@@ -144,7 +144,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const key=legend('Key'),inView=m.clinics.filter((c,i)=>all||c.gap||i<TODAY_ROWS),hidden=m.clinics.length-inView.length;
     // A small department names everyone on duty; a large one the first few of each clinic, the rest behind +N.
     const names=Math.min(12,Math.max(3,Math.floor(24/Math.max(1,inView.filter(c=>c.people.length).length))));
-    const line=()=>nowIn(m)?el('span',{class:'home-strip-line','aria-hidden':'true'}):null;
+    const line=()=>nowIn(m)?key.mark(el('span',{class:'home-strip-line','aria-hidden':'true'}),'line','lg-now-line','Now',3):null;
     const grid=()=>m.ticks.map(t=>at(el('span',{class:'home-strip-tick','aria-hidden':'true'}),'--x',share(m,t.at)));
     const nowAt=share(m,m.at),strip=el('div',{class:'home-strip','data-all':all});
     at(strip,'--now',nowAt);
@@ -172,7 +172,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
         panel.append(el('div',{class:'home-chips home-now-people'},...list.map(x=>chip(x,tags))),tags.root);},{label:`On duty now, ${c.name}`}),'',
         {class:'link-button',title:`Everyone on duty now at ${c.name}`,'aria-label':shownName([`+${list.length-shown.length}`],`everyone on duty now at ${c.name}, ${plural(list.length,'person','people')}`),...popup('dialog')}):null;
       return [...gaps,...shown.map(x=>chip(x)),more,
-        c.people.length?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
+        c.people.length||gaps.length&&next?.short.length?null:el('span',{class:'muted'},next?`From ${formatTime(new Date(next.start).toISOString(),zone)}`:c.state==='now'?'Nobody':`Finished ${formatTime(new Date(last.end).toISOString(),zone)}`)];};
     strip.append(el('div',{class:'home-strip-row home-strip-head'},summary(m),
       el('div',{class:'home-strip-axis','aria-hidden':'true'},...m.ticks.map(t=>{const x=share(m,t.at);
         return at(el('span',{class:'home-strip-hour mono'+(x<.02?' first':x>.98?' last':'')+(nowIn(m)&&Math.abs(x-nowAt)<.11?' covered':'')},t.label),'--x',x);}),

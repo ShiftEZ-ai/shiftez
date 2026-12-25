@@ -73,11 +73,11 @@ def organisation_view(db, actor):
     return {'grants': _views(db, actor, _reachable(actor))}
 
 
-def waiting(db, actor):
-    """How many requests this administrator can answer now."""
+def waiting_count(actor):
+    """How many requests this administrator can answer now, to select beside another count."""
     since = m.now() - timedelta(days=s.SUPPORT_LIMITS['pending_days'])
-    return db.scalar(select(func.count()).select_from(G).where(_reachable(actor), G.requested_by != actor.identity_id,
-        G.decided_at.is_(None), G.ended_at.is_(None), G.created_at > since)) or 0
+    return select(func.count()).select_from(G).where(_reachable(actor), G.requested_by != actor.identity_id,
+        G.decided_at.is_(None), G.ended_at.is_(None), G.created_at > since).scalar_subquery()
 
 
 def _locked(db, *where):

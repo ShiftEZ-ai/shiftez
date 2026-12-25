@@ -460,8 +460,9 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         assert history_state['tabLeft'] >= history_state['listLeft'] - 1, history_state
         assert history_state['badgeRight'] <= history_state['listRight'] + 1, history_state
         assert history_state['badgeRight'] <= history_state['innerWidth'] + 1, history_state
-        if history_state['scrollWidth'] > history_state['clientWidth'] + 1:
-            assert history_state['fadeStart'] and not history_state['fadeEnd'], history_state
+        past = history_state['scrollWidth'] - history_state['clientWidth'] - history_state['scrollLeft']
+        assert history_state['fadeStart'] == (history_state['scrollLeft'] > 1), history_state
+        assert history_state['fadeEnd'] == (past > 1), history_state  # Support access stands after Role history
 
         # Narrow to 320px to guarantee horizontal overflow and verify both edge fade cues and active-tab reveal.
         page.set_viewport_size({'width': 320, 'height': 844})
@@ -470,6 +471,9 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         expect(tablist).to_have_class(re.compile(r'\bfade-end\b'))
         navigate(page, 'access/history')
         expect(main).to_have_attribute('data-loaded-tab', 'history')
+        expect(tablist).to_have_class(re.compile(r'\bfade-start\b'))
+        navigate(page, 'access/support')
+        expect(main).to_have_attribute('data-loaded-tab', 'support')
         expect(tablist).to_have_class(re.compile(r'\bfade-start\b'))
         expect(tablist).not_to_have_class(re.compile(r'\bfade-end\b'))
     finally:

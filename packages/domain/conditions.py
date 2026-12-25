@@ -1386,7 +1386,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     # A limit per calendar week has one strength in each week, as a quota has in each window.
     week = None
     if duty_day is not None and setting.get('window') == 'week' and not unlimited:
-        first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation']['week_start']) % 7)
+        first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation'].get('week_start', 0)) % 7)
         week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b))
     if cache_key in cache:

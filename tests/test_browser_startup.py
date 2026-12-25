@@ -250,6 +250,11 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         context.close()
 
 
+# What the front server sends on: its headers come from here, never from the request.
+SERVED = ('text/html; charset=utf-8', 'text/javascript; charset=utf-8', 'text/css; charset=utf-8', 'application/json',
+          'application/manifest+json', 'image/png', 'image/svg+xml', 'image/vnd.microsoft.icon', 'font/woff2')
+
+
 @contextmanager
 def slow_front(origin):
     """The app behind a server that can hold its start page back. Holding it in the browser (`context.route`) turns the
@@ -260,7 +265,7 @@ def slow_front(origin):
         def log_message(self, *_): pass
 
         def do_GET(self):
-            status, headers, body = 500, [('content-type', 'application/json')], b'{}'
+            status, kind, cache, body = 500, 'application/json', 'no-cache', b'{}'
             if state['slow'] and self.path == '/':
                 state['starts'] = state.get('starts', 0) + 1
                 if state['gone']:
@@ -268,17 +273,18 @@ def slow_front(origin):
                 held.append(answer := Queue())
                 if (body := answer.get()) is None:
                     return  # the connection ends without an answer
-                status, headers = 200, [('content-type', 'text/html')]
+                status, kind = 200, 'text/html; charset=utf-8'
             elif not (state['slow'] and self.path == '/api/me'):
                 app = HTTPConnection(urlsplit(origin).netloc)
                 app.request('GET', self.path, headers={k: v for k, v in self.headers.items() if k.lower() not in {'accept-encoding', 'connection'}})
                 reply = app.getresponse()
-                status, headers, body = reply.status, reply.getheaders(), reply.read()
+                status, body, said = reply.status, reply.read(), reply.getheader('content-type', '').split(';')[0]
+                kind = next((k for k in SERVED if k.split(';')[0] == said), 'application/octet-stream')
+                cache = 'public, max-age=31536000, immutable' if 'immutable' in reply.getheader('cache-control', '') else 'no-cache'
                 app.close()
             self.send_response(status)
-            for name, value in headers:
-                if name.lower() not in {'content-length', 'transfer-encoding', 'connection'}:
-                    self.send_header(name, value)
+            self.send_header('content-type', kind)
+            self.send_header('cache-control', cache)
             self.send_header('content-length', str(len(body)))
             self.end_headers()
             with suppress(OSError):  # the page has gone on

@@ -162,8 +162,9 @@ def test_an_exception_is_never_covered_even_where_a_third_line_forbids_as_much(h
     per_day = [line('max', 2, where=at, **day), line('max', 2, who=one('person_ids', a), where=at, **day), line('max', 2, **day)]
     in_a_row = [line('max', 1, where=at), line('max', 4, None, who=one('category_ids', h.seed['category']), where=at), line('max', 1)]
     shifts = {'workload_limit': [(5, hour, clinic, ROOM, [a]) for hour in (8, 13, 18)], 'days_in_a_row': [(day, 8, clinic, ROOM, [b]) for day in (4, 5)]}
-    for entry, lines in (('workload_limit', per_day), ('days_in_a_row', in_a_row)):
-        assert said(entry, lines, people) == {1: {'max': [3]}}, entry  # the line behind the third one, never the exception to it
+    # Per day line 1 is behind line 3 for everybody else. In a row it decides for nobody, and lends its strength to the blank one.
+    for entry, lines, covered in (('workload_limit', per_day, {1: {'max': [3]}}), ('days_in_a_row', in_a_row, {})):
+        assert said(entry, lines, people) == covered, entry  # never the exception, line 2
         data = with_shifts(rota, shifts[entry])
         with_it, without = ({owner for owner, _, _ in listed(data, entry, rows)} for rows in (lines, [lines[0], lines[2]]))
         assert lines[0]['id'] not in with_it and lines[0]['id'] in without, entry

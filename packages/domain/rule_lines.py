@@ -2395,6 +2395,30 @@ def _apply_quality_line(policy, line):
             'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
 
 
+def _replaced_throughout(direct, lines, sources, policy, line):
+    """The person lines of `direct` that replace `line` on every day it holds, alone or one after the other, and their people.
+    A person line with other dates replaces it on its own days only: before and after them the broader number still holds."""
+    def held(row):
+        source = sources[source_key(policy, row)]
+        return str(source['starts_on'] or ''), str(source['ends_on'] or '\uffff')
+
+    first, last = held(line)
+    named, spans = {w: named_people(lines[w]) for w in direct}, {}
+    for w in direct:
+        for person in named[w]:
+            spans.setdefault(person, []).append(held(lines[w]))
+
+    def throughout(days):
+        until = first
+        for start, end in sorted(days):
+            if start > until:
+                return False
+            until = max(until, end)
+        return until >= last
+    people = {person for person, days in spans.items() if throughout(days)}
+    return {w for w in direct if people.issuperset(named[w])}, sorted(people)
+
+
 def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal=True):
     from .conditions import and_scope_conditions, effective_severity
 
@@ -2471,7 +2495,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
-        people = sorted({p for w in direct for p in named_people(lines[w])})
+        direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])

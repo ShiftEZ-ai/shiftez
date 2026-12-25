@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import form_submit, browser, live_server, sign_in, navigate, fill_catalogue, no_opening_hours  # noqa: F401
+from .test_browser import config_section, form_submit, browser, live_server, sign_in, navigate, fill_catalogue, no_opening_hours  # noqa: F401
 from .test_browser_requests import day, new_request, published
 
 pytestmark = pytest.mark.browser
@@ -220,7 +220,7 @@ def test_a_new_recurring_session_keeps_its_usual_assignees_by_default_and_says_s
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name='Recurring sessions', exact=True).click()
+        config_section(page, 'Recurring sessions').click()
         page.get_by_role('button', name='New recurring session', exact=True).click()
         form = fill_catalogue(page, 'Usual assignees kept')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')

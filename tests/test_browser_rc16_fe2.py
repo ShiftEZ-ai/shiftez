@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now
 from .governance_support import identity
-from .test_browser import department_tab, browser, live_server, sign_in, navigate, open_config, no_opening_hours  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, open_config, no_opening_hours  # noqa: F401
 from .test_browser_requests import published, new_request, row, day
 from .test_browser_person_profile import person, open_person, W
 from .test_resources_calendars import calendar, update
@@ -159,8 +159,7 @@ def test_swap_kinds_in_settings_and_the_offer_form(browser, live_server, h):
     # The admin allows only exchanges, without open offers: the form then names a colleague and offers no choice.
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        department_tab(page, 'Swaps')
+        open_config(page, 'Swaps')
         pane = page.locator('.config-pane')
         pane.get_by_label('Open swap offers', exact=True).uncheck()
         pane.get_by_role('group', name='Swap kinds allowed').get_by_role('checkbox', name='Give away', exact=True).uncheck()
@@ -303,15 +302,16 @@ def test_rescoring_is_mentioned_only_when_score_weights_change(browser, live_ser
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
-        pane.get_by_label('Wish points per person (0 = wishes off)', exact=True).fill('12')
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
+        pane.get_by_label('Wish points per person', exact=True).fill('12')
         pane.get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog', name='Save auto-schedule defaults', exact=True)
         expect(dialog).to_contain_text('New auto-schedule runs start from these.')
         expect(dialog).not_to_contain_text('recalculated')
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         # A weight typed back to its saved value is no change either.
-        pane.get_by_role('tab', name='How it decides', exact=True).click()
+        pane.get_by_role('tab', name='Main choices', exact=True).click()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         coverage = pane.get_by_label('Coverage weight', exact=True)
         saved = coverage.input_value()
         coverage.fill(str(int(float(saved)) + 5))

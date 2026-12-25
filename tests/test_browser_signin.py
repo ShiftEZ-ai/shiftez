@@ -696,7 +696,7 @@ def test_remember_me_days_is_validated_saved_and_undone(browser, live_server, h)
     _role_ready(h, INSTALLATION_ADMIN_ROLE)
     context, page = sign_in(browser, live_server, INSTALLATION_ADMIN_ROLE, route="configuration/sign-in")
     try:
-        days = page.locator(".config-pane").get_by_label("Remember me for (days)", exact=True)
+        days = page.locator(".config-pane").get_by_label("Remember me for", exact=True)
         expect(days).to_have_value("30")
         days.fill("0")  # outside 1–90: the form says so and nothing opens
         page.get_by_role("region", name="Unsaved changes").get_by_role("button", name="Save", exact=True).click()

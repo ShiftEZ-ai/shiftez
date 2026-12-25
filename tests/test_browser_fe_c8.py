@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import reads_settled, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock, reads_settled  # noqa: F401
 from .test_browser_p2_groups import display, person, group
 
 pytestmark = pytest.mark.browser
@@ -549,9 +549,9 @@ def test_leaving_unsaved_settings_for_another_section_names_that_section(browser
     "…to Configuration" (the page you are already on)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.get_by_label('Department name', exact=True).fill('Fictional unsaved department')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Tags', exact=True).click()
+        config_section(page, 'Tags').click()
         expect(page.get_by_role('dialog', name='Leave this page?')).to_contain_text('Your changes on this page are lost if you go to Tags.')
     finally:
         context.close()

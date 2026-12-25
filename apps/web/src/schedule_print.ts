@@ -7,7 +7,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck,hasCheck} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally,placesNumber,findingsNow,outOfDate,waitsForCheck,hasCheck} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -406,7 +406,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     const head=el('div',{class:'wk-row wk-head',role:'row'},el('div',{class:'wk-corner',role:'columnheader'},cornerLabel));
     for(const d of days){
       const wknd=isWknd(d),out=outside(d),t=tally(onDay(d));
-      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
+      const cov=data.staffing&&!out?el('span',{class:'wk-cov'},!t.sessions?'—':data.checked&&data.checks!==false?placesNumber(t):String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
       const markers=(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name));
       const cell=el('div',{class:`wk-day${wknd?' weekend':''}${t.short?' short':t.over?' over':''}${out?' sd-ctx':''}${data.draft_bounds&&d===data.draft_bounds[0]?' sd-edge':''}`,role:'columnheader'},
         el('div',{class:'wk-day-top'},el('strong',{},dayName(d)),el('span',{},String(Number(d.slice(8)))),cov),
@@ -538,7 +538,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
         const daySessions=inMonth?[...onDay(d)].sort((a,b)=>a.start.localeCompare(b.start)):[];
         const num=Number(d.slice(8)),dayTag=num===1||d===days[0]?`${num} ${monthShort(d)}`:String(num);
         const t=tally(daySessions);
-        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?`${t.have}/${t.need}`:String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
+        const cov=inMonth&&data.staffing&&!out&&t.sessions?el('span',{class:'wk-cov'},data.checked&&data.checks!==false?placesNumber(t):String(t.sessions),t.old&&data.checks!==false?waitNote(t.old):''):null;
         const markers=inMonth?(data.date_markers?.[d]||[]).map(m=>el('span',{class:`sp-date-mark${m.colour?' duty-'+m.colour:''}`},m.name)):[];
         const cell=el('div',{class:`wk-cell sp-cell sp-mo-cell${inMonth?'':' mo-out'}${wknd&&inMonth?' weekend':''}${out?' sd-ctx':''}`,role:'cell','data-day':d},
           el('div',{class:'sp-mo-dayhead'},el('span',{class:'sp-day-num'},dayTag),cov,markers.length?el('span',{class:'sp-date-marks'},...markers):''));

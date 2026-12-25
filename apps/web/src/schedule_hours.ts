@@ -70,7 +70,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
     grid.append(el('div',{class:'wl-hr wl-axis',role:'row'},el('div',{class:'wl-rh',role:'columnheader'},b.days.length>1?el('b',{},formatDate(day,b.zone)):b.groupLabel||'Sessions',dateMarks(b.data.date_set_markers?.[day])),
       el('div',{class:'wl-ticks',role:'columnheader','aria-label':`${hourWords(axis.from)} to ${hourWords(axis.to)}`},...axis.ticks.map((t,i)=>{const n=el('span',{'aria-hidden':'true',class:i?i===axis.ticks.length-1&&axis.at(t)>97?'end':'':'first'},hourWords(t));n.style.setProperty('left',axis.at(t)+'%');return n;}))));
     if(live.some(x=>facts.of(x.s).known)){
-      const steps=onDuty(live.map(x=>{const f=facts.of(x.s);return {from:x.from,to:x.to,have:f.have,need:f.need,open:f.open};}),axis.from,axis.to),top=Math.max(1,...steps.flatMap(s=>[s.have,s.need]));
+      const steps=onDuty(live.map(x=>{const f=facts.of(x.s);return {from:x.from,to:x.to,have:f.known?f.have:0,need:f.need,open:f.open};}),axis.from,axis.to),top=Math.max(1,...steps.flatMap(s=>[s.have,s.need]));
       const y=(n:number)=>38-n/top*32,path=(k:'have'|'need')=>steps.map((s,i)=>`${i?'L':'M'}${(axis.at(s.from)*10).toFixed(1)} ${y(s[k]).toFixed(1)}L${(axis.at(s.to)*10).toFixed(1)} ${y(s[k]).toFixed(1)}`).join('');
       const short:{from:number;to:number;n:number}[]=[];for(const s of steps)if(s.short){const l=short.at(-1);if(l&&l.to===s.from){l.to=s.to;l.n=Math.max(l.n,s.short);}else short.push({from:s.from,to:s.to,n:s.short});}
       const chart=svg('svg',{viewBox:'0 0 1000 40',preserveAspectRatio:'none','aria-hidden':'true',class:'wl-duty'},...short.map(x=>svg('rect',{x:axis.at(x.from)*10,width:(axis.at(x.to)-axis.at(x.from))*10,y:0,height:40,class:'short'})),

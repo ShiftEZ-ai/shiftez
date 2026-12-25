@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES,hasCheck,outsideDraft,outsideWords,publishedOn} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES,hasCheck,outsideDraft,outsideWords,publishedOn} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -345,7 +345,10 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
   if(o.checks!==false&&o.validation){
     // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
     const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false&&!outOfDate(held).has(String(shift.id)));
-    if(cover.known)box.append(note(coverageText(cover),'info'));
+    // The check may not know yet that somebody is away: whom they leave short is counted as in the grids (coverOf).
+    const away=awayOn(shift,'',sessionFindings,o.name),left=away?openPlaces(coverOf({workspace:held,shifts:[shift]} as unknown as WorkspaceData).get(shift.id)):0;
+    if(left)box.append(note(`${plural(left,'open place')}: ${away!.words}`,'warning'));
+    else if(cover.known)box.append(note(away&&coverageText(cover)==='Covered'?`Covered, though ${away.words.replace(/ away$/,'')} ${away.count===1?'is':'are'} away`:coverageText(cover),'info'));
     else if(o.fresh!==false)box.append(note('The last check does not say if this session has enough people.','info'));
   }
   const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
@@ -739,6 +742,8 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // One gap in words; whatever else must be fixed is counted beside it.
       const gap=o.data&&!open&&!isClosed(s)&&!told?roleGap(o.data,s.id,cover.get(s.id)):'';
       const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):COVERAGE_CODES.has(String(f.code))&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
+      const away=o.hidePlanningBadges?null:awayOn(s,s.publication_id?'published':String(o.data?.workspace.status||''),ofShift.get(s.id)||[],fullName,notice?me:null);
+      if(away?.unsaid)others.push({id:'away:'+s.id,revision:0,code:'UNAVAILABLE',severity:'error',message:away.words,shift_id:s.id});
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),
         // Coded names: the item's own full line already says everyone in words.
         namesHidden()?null:el('span',{class:'sr-only'},teams.map(x=>teamLabel(x.t,fullName,rank,x.problem)).join('; '))):null;
@@ -765,7 +770,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
         el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
           turnaroundNode(ownTurnaround,'ag-turnaround'),
-          notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
+          away?el('small',{class:'ag-leave',...(away.unsaid?{'aria-hidden':'true'}:{})},away.words):null,notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
         others.length?agIssue(others):null,
@@ -1414,10 +1419,18 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return list.flatMap(s=>{const people_=s.participants as Row[],hidden=people_.filter(p=>!drawn.has(s.id+':'+p.person_id)),at=`${s.type_snapshot.name} ${time(s)}`;
       const away=absentFrom(s,w.status,byKey.get(s.id)||[]);
       return [...hidden.flatMap(p=>{const said=personIssues(s,p,false),who=fullNameOf(people.get(p.person_id)),has=(...codes:string[])=>said.some(i=>codes.includes(i.code||'')),clash=has('TIME_OVERLAP')?undefined:clashesOf(s,p.person_id)[0];
-          return [...said.map(i=>({...i,where:`${at} · ${who}`})),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),where:at,shift:String(s.id)}]:[]),
+          return [...said.map(i=>({...i,where:`${at} · ${who}`})),...(clash?[booked(clash,s)]:[]),
             ...(away.has(p.person_id)&&!has(...ABSENCE_CODES)?[{severity:'error' as const,words:`${who} absent`,where:at,shift:String(s.id)}]:[])];}),
-        ...(!cut.has(s)||hooks.hidePlanningBadges?[]:sessionIssues(s).map(f=>findingIssue(f,at)))];});
+        ...(!cut.has(s)||hooks.hidePlanningBadges?[]:unstaffed(sessionIssues(s).map(f=>findingIssue(f,at)),s,at))];});
   }
+  function booked(c:Parameters<typeof clashText>[0],s:Row):MarkIssue{return {severity:'error',code:'TIME_OVERLAP',words:clashText(c),where:`${s.type_snapshot.name} ${time(s)}`,shift:String(s.id)};}
+  /** A missing team lead, skill or supervisor that no finding names is said too. */
+  function unstaffed(said:MarkIssue[],s:Row,where:string):MarkIssue[]{const role=checks&&!isClosed(s)&&!said.some(i=>i.severity==='error')&&roleGap(data,s.id,cover.get(s.id));
+    return role?[...said,{severity:'error',words:ROLE_GAP_WORDS[role],where,shift:String(s.id)}]:said;}
+  /** The double bookings of the people a Month cell does draw: the cell has no room for the sessions' own marks. */
+  function bookedHere(list:readonly Row[],cell:HTMLElement):MarkIssue[]{return list.flatMap(s=>(s.participants as Row[]).flatMap(p=>{
+    if(!cell.querySelector(`.pchip[data-shift="${CSS.escape(String(s.id))}"][data-person="${CSS.escape(String(p.person_id))}"]`)||personIssues(s,p,false).some(i=>i.code==='TIME_OVERLAP'))return [];
+    const c=clashesOf(s,p.person_id)[0];return c?[booked(c,s)]:[];}));}
   function monthBands(){
     const unit=DIMENSIONS.find(d=>d.key===weekView.groupBy),idleWords=(n:number)=>unit?plural(n,unit.one,unit.many):plural(n,'group');
     const js=((period.weekStart??ctx.me.organisation.week_start??6)+1)%7,dow=(d:string)=>new Date(d+'T12:00:00Z').getUTCDay();
@@ -1448,6 +1461,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           if(list.length)cell.dataset.session=list.map(s=>s.id).join(' ');
           // A session's marks a Month cell leaves out (its lock, clash and later chips) are not entered in the key.
           cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]).filter(n=>!n.querySelector('.wk-pending')));}return chips.slice(0,limit);},c=>c));
+          const twice=bookedHere(list,cell);if(twice.length)cell.append(el('span',{class:'wk-cell-mark'},issueMarker(twice,{title:`${group.name}, ${formatDate(d,zone)}`,key})));
           const waits=list.filter(s=>stale.has(s.id)).length;if(waits&&total<=limit)cell.append(el('span',{class:'wk-cell-mark'},waitMark(w,key,waits)));
           if(total>limit){
             const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${group.name}`,action:'show all',cls:'pchip more',

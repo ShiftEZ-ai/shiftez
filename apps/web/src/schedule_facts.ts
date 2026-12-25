@@ -38,7 +38,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
     const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&(checked||c.required>0)?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(checked&&!old||c.required>0),old};
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&(checked&&!old||c.required>0)?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(checked&&!old||c.required>0),old};
     const urgent=must.length||clashes||away.size;
     const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
     const troubles=closed?[]:troublesOf(s,base),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};

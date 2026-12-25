@@ -4,11 +4,11 @@
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
-import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
+import {addDays,touchesDay,isWeekend,rangeWords,awayOn,findingsNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
-import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,markWeekend,type WeekHooks,waitMark} from './planner_week.js';
+import {periodNav,dutyColour,ownDutyNotice,weekView,showPairs,teamLayout,groupWay,drawnPeople,colourRule,coverOf,markWeekend,type WeekHooks,waitMark} from './planner_week.js';
 import {dutyCode,propertiesOf,itemParts,itemNodes,itemWords,ITEM_DRAWS,type PropKey} from './schedule_item.js';
 import {personPill} from './person_pill.js';
 import {issueGlyph} from './issue_marker.js';
@@ -551,7 +551,10 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const peopleAfter=(parts:ReturnType<typeof itemParts>)=>{const at=props.findIndex(p=>p.key==='people');return parts.filter(x=>props.findIndex(p=>p.key===x.key)<at).length;};
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l])),services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const minute=(iso:string)=>{const l=toLocal(iso,zone);return (l.slice(0,10)<day?-1440:l.slice(0,10)>day?1440:0)+Number(l.slice(11,13))*60+Number(l.slice(14,16));};
-  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(data,s)||waitsForCheck(data.workspace,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  // Open places as every grid counts them (planner_week coverOf), whoever is away included. A gap with every place filled
+  // (a missing team lead, skill or supervisor) is -1: short, but with no open place to fill.
+  const cover=coverOf(data),gapOf=(s:Row)=>{const c=cover.get(s.id);return c?.basic||(c?.gap?-1:0);};
+  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     people.get(String(p.person_id)),
     p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,
@@ -601,11 +604,12 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const who=[(showPairs('bar')?teamText(rest,nameOf,tl,s.participants as Row[]):drawn.shown.map(p=>nameOf(p.person_id)+tl(p)).join(' · ')),hidden?`+${hidden} others`:''].filter(Boolean).join(' · ')||'No one yet';
       // A screen reader hears everyone in full, whatever label the bar shows (the hover card lists them too).
       const fullWho=[teamText(s.participants as Row[],id=>fullNameOf(people.get(id))||'named supervisor',tl),hidden?`${hidden} others`:''].filter(Boolean).join(' · ')||'No one yet';
-      const gap=gapOf(data,s),open=Math.max(0,gap),change=diff(s);if(change)changes++;
+      const gap=gapOf(s),open=Math.max(0,gap),change=diff(s);if(change)changes++;
       // The same issue marks as the Week grid (S-15): blocking rule findings and double bookings, in icon, count and words.
-      const issues=sessionErrs.length+clashesOf(s).length;
       const layer=s.context||data.workspace.status==='published'?'published':'draft';
       const notice=ownDutyNotice(s,ctx.me.person_id,layer==='published');
+      const away=awayOn(s,layer==='published'?'published':String(data.workspace.status),sessionErrs,id=>fullNameOf(people.get(id)),notice?ctx.me.person_id:null);
+      const issues=sessionErrs.length+clashesOf(s).length+(away?.unsaid||0);
       const parts=itemParts(ctx,s,'',zone,props,{only:words}),time=parts.find(x=>x.key==='time'),said=itemWords(parts.filter(x=>x!==time&&x.key!=='duty'));  // the name says both
       const text=itemNodes(parts.filter(x=>x!==time),key,()=>'sd-part');
       const who0=on('people')&&!(boxed.length&&!rest.length&&!hidden)?[el('span',{class:'sd-part','data-part':'people'},who)]:[];
@@ -614,12 +618,13 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       const unshown=[s.type_snapshot.name,...(time?[]:[`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`]),...said,...(on('people')?[fullWho]:[])].filter(x=>!shownWords.includes(x));
       const bar=el('button',{type:'button',class:`sd-bar${layer==='draft'?' draft':''}${overlay?' half'+(layer==='draft'?' lower':''):''}${s.cancelled?' cancelled':''}`,
         // The bar's own words as drawn (what · who, when), so saying them names it; then what it does not show.
-        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
+        'aria-label':`${layer==='draft'?'Draft':'Published'}, ${shownWords}${unshown.map(x=>', '+x).join('')}${open?`, ${plural(open,'open place')}`:gap<0?', every place filled, a team lead, skill or supervisor is missing':''}${issues?`, ${plural(issues,'issue')}`:''}${away?', '+away.words:''}${layer==='draft'&&outOfDate(data.workspace).has(String(s.id))?', '+checkWords(data.workspace).toLowerCase():''}${change?', '+change.toLowerCase():''}${notice?', '+notice:''}`},
         notice?el('strong',{},notice):null,
         // Two lines: what and who over when, so a short bar still names its duty (its place on the axis says the time).
         time||text.length?el('span',{class:'sd-words'},text.length?el('span',{class:'truncate'},...text.flatMap((n,i)=>i?[' · ',n]:[n])):null,' ',time?el('time',{'data-part':'time'},time.text):null):null,
         ...boxed.map(x=>teamView(x.t,{density:'row',presentational:true,key,nameOf:id=>people.has(id)?viewName(people.get(id)):'Named supervisor',fullName:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,problem:x.problem,layout:teamLayout()})),
         issues?(()=>{const g=issueGlyph('error',issues);g.classList.add('sd-issue');return key.mark(g,'issue',issueGlyph('error'),'Must fix: breaks a rule or double-booked',LEGEND_ORDER.mark);})():null,
+        away?key.mark(badge(away.short,'err'),'absent',badge('1 away','err'),'Absent: leave or rotation',LEGEND_ORDER.mark):null,
         open?key.mark(badge('+'+open,'warn'),'open',badge('+1','warn'),'Open places',LEGEND_ORDER.state):gap<0&&!told?badge('Needs role','warn'):null,layer==='draft'&&!s.cancelled&&outOfDate(data.workspace).has(String(s.id))?waitMark(data.workspace,key):null,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.state):null);
       if(layer==='draft')bar.dataset.session=s.id;
       // The bar is its layer (fill or dashed), its colour (Colour by, colourRule), and the TL, pairs and closed it says.
@@ -632,7 +637,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
       bar.addEventListener('click',()=>s.context||hooks.open?(s.context?readOnly(s):hooks.open!(s)):hooks.details(s));
       hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(locations.get(s.location_id))}`))),...(notice?[el('p',{},notice)]:[]),el('ul',{class:'hc-people'},...teamGroups(s.participants as Row[]).map(t=>el('li',{},teamView(t,{density:'card',nameOf:id=>fullNameOf(people.get(id))||'Named supervisor',rankOf:rank,
         problem:teamProblem(t,s.participants as Row[],errs),layout:teamLayout(),member:e=>personPill({label:fullNameOf(people.get(e.p.person_id))+tl(e.p)})}))))]);
-      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!issues&&!open&&gap>=0&&!change&&!s.cancelled});
+      (laneBars[`${overlay&&s.context}|${lane}`]??=[]).push({bar,a,b,plain:!boxed.length&&!away&&!issues&&!open&&gap>=0&&!change&&!s.cancelled});
       track.append(bar);
     }
     // A short bar's words run on into the free time after it in its lane, so its duty and people stay readable.
@@ -670,15 +675,6 @@ function markNow(grid:HTMLElement,key:Legend,day:string,zone:string,from:number,
   place();
   const timer=window.setInterval(()=>{if(grid.isConnected)place();else window.clearInterval(timer);},60_000);
 }
-const coverCache=new WeakMap<object,Map<string,number>>();
-function gapOf(data:WorkspaceData,s:Row){
-  if(!data.workspace.validation)return 0;const v=coverageNow(data.workspace);
-  // Open places as the rota summary counts them (TL-02): a gap with every place filled (a missing team lead, skill or
-  // supervisor) is -1 here, short but with no open place to fill.
-  let m=coverCache.get(v);if(!m){m=new Map();for(const r of v)if(r.status==='gap'){const n=Math.max(0,(r.required??1)-(r.available_eligible??0));m.set(r.shift_id,Math.max(m.get(r.shift_id)??-1,n||-1));}coverCache.set(v,m);}
-  return m.get(s.id)||0;
-}
-
 // ---- Overlap: where a draft fits beside the published rotas (GET /api/schedule/overlaps) ----
 export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];conflict:boolean;options:Row[]};
 export type OverlapValue={choice:'start_after'|'replace_from'|'amend';starts_on:string;publication_id?:string};

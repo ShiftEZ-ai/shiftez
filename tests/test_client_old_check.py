@@ -38,6 +38,13 @@ SETUP = """
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true});}
   if(input.locked)shifts[0].locked=true;
   if(input.absent)shifts[0].absence_reports=[{person_id:'a',status:'approved'}];
+  // Leave recorded after the last check: the session itself says it, no finding does.
+  if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
+    if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
+  if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'}];}
+  // Two people fill a Month cell; what the session still lacks stands behind its "+N".
+  if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
+    Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:2,places_open:0,scheduled:2,available_eligible:2});}
   if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});}
   // The two changed sessions with cover of their own: numbers no other session here has.
   if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
@@ -57,7 +64,7 @@ SETUP = """
   const paper=mode=>{pw.weekView.forPrint=true;try{const at=host();at.append(...[sp.renderSchedulePrint(sp.buildPrintData(ctx,data,{mode,days,weekStart:0,label:{parts:['full'],honorific:'dr'},tallies:true}))].flatMap(r=>[r.root,r.legend]));return at;}finally{pw.weekView.forPrint=false;}};
   if(input.only)pw.weekView[input.only]=true;
   const DRAW={
-    grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
+    grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),todayMonth:()=>pw.weekGrid(ctx,data,shifts,{...period,unit:'month',label:'2026-10-01'},()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
     people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
     hours:()=>other({layout:'hours',range:'day'}),month:()=>other({layout:'month',range:'month'}),monthDiff:()=>other({layout:'month',range:'month',monthShow:'diff'}),monthMarks:()=>other({layout:'month',range:'month',monthShow:'marks'}),
     monthPaper:()=>other({layout:'month',range:'month'},{paper:true}),coverage:()=>other({layout:'coverage'}),coveragePaper:()=>other({layout:'coverage'},{paper:true}),board:()=>other({layout:'board'}),boardStatus:()=>other({layout:'board',columns:'status'}),
@@ -70,7 +77,7 @@ SETUP = """
 """
 LAYOUTS = ['grid', 'matrix', 'matrixCounts', 'people', 'peopleCodes', 'peopleCounts', 'hours', 'month', 'monthDiff', 'monthMarks',
            'monthPaper', 'coverage', 'coveragePaper', 'board', 'boardStatus', 'boardPaper', 'year', 'yearFill', 'list', 'todayCoverage',
-           'agenda', 'day', 'panel', 'weekPaper', 'monthPrint', 'compare']
+           'agenda', 'day', 'panel', 'weekPaper', 'monthPrint', 'compare', 'todayMonth']
 READ = """
   const out={};
   for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
@@ -292,6 +299,57 @@ def test_a_group_never_closes_over_a_session_that_waits_for_its_check(client_mod
     waiting = said(changed=True, flipped=['sv-fine'])
     assert waiting == {'Clinic broke': 'true', 'Clinic fine': 'true', 'Clinic same': 'false'}
     assert said(changed=True) == waiting
+
+
+@pytest.mark.parametrize('state', [{}, {'changed': True}, {'changed': True, 'ended': True}, {'never': True}], ids=['checked', 'checking', 'ended', 'never'])
+def test_every_view_says_who_is_away_without_waiting_for_a_check(client_modules, state):
+    """Leave recorded after the last check, while one runs, or on a rota nobody checked: the server sends it with the session."""
+    # People names leave from the leave it reads itself (its Leave layer), so it is not asked here.
+    views = ['grid', 'matrix', 'hours', 'month', 'board', 'list', 'coverage', 'agenda', 'todayCoverage', 'day', 'panel']
+    away = drawn(client_modules, views, away=True, **state)
+    for view in views:
+        said = away[view].get('said', '')
+        assert re.search(r'(away|absent)(?![a-z])|to fix', said, re.I), (view, away[view])
+        if view in ('agenda', 'todayCoverage', 'day'):
+            assert 'Staff A Example away' in said, (view, said[:400])
+        if not state:  # the place that person leaves is open
+            assert 'Covered' not in said or view not in ('panel', 'agenda', 'day'), (view, said[:400])
+            assert re.search(r'1 open|\+1|0/1|needs cover|to fix', said), (view, said[:400])
+    if not state:
+        assert '1 open place: a away' in away['panel']['said'], away['panel']['said'][:300]
+
+
+def test_a_session_with_enough_people_without_the_one_away_stays_covered_and_says_so(client_modules):
+    said = drawn(client_modules, ['panel', 'agenda', 'day'], away='spare')
+    assert 'Covered, though a is away' in said['panel']['said'], said['panel']['said'][:300]
+    assert 'Staff A Example away' in said['agenda']['said'] and '1 open' not in said['agenda']['said'], said['agenda']['said'][:300]
+    assert 'Staff A Example away' in said['day']['said'] and '1 open place' not in said['day']['said'], said['day']['said'][:300]
+
+
+def test_todays_month_marks_a_double_booking_and_its_plus_n_a_missing_role(client_modules):
+    plain, booked = (drawn(client_modules, ['todayMonth'], away=False, **state)['todayMonth'] for state in ({'cover': 'filled'}, {'booked': True}))
+    assert 'Elsewhere' in booked['said'] and booked['marks'] > 0, booked['said'][:400]
+    assert 'Elsewhere' not in plain['said']
+    role = drawn(client_modules, ['todayMonth'], role=True)['todayMonth']
+    assert 'Needs a skill or supervisor' in role['said'] and role['marks'] > 0, role['said'][:400]
+
+
+@pytest.mark.parametrize('ended', [False, True])
+def test_no_layout_writes_zero_of_zero_where_every_session_waits(client_modules, ended):
+    for layout, state in drawn(client_modules, changed=True, ended=ended).items():
+        assert '0/0' not in state['said'] and '0 of 0' not in state['said'], (layout, state['said'][:400])
+
+
+def test_todays_coverage_counts_no_session_as_staffed_without_a_check(client_modules):
+    for state in ({'never': True}, {'changed': True}):
+        said = drawn(client_modules, ['todayCoverage'], **state)['todayCoverage']['said']
+        assert '1 session' in said and ('staffed' not in said if 'never' in state else '1 of 1 sessions' not in said), said[:400]
+
+
+def test_a_waiting_session_counts_its_people_never_nobody(client_modules):
+    """"0" beside the clock would read as nobody on it: its places are not known, its people are."""
+    cells = drawn(client_modules, ['coverage'], changed=True)['coverage']['cells']
+    assert any('1 person' in cell and 'Checking' in cell for cell in cells) and not any('0 people' in cell for cell in cells), cells
 
 
 def test_the_list_counts_what_else_is_wrong_after_the_whole_of_what_it_names(client_modules):

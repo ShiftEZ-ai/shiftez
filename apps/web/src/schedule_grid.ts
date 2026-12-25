@@ -11,7 +11,7 @@ import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
-import {addDays,isClosed,isWeekend,staffingTally,staffingWords,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck} from './planner_logic.js';
+import {addDays,isClosed,isWeekend,staffingTally,staffingWords,placesNumber,findingsNow,outOfDate,checkWords,waitsForCheck,hasCheck} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
 import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
@@ -220,7 +220,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       const t=fill(own),isShort=t.short,isOver=!isShort&&t.over;
       if(isShort)node.classList.add('short');else if(isOver)node.classList.add('over');
       tally(node,own);
-      node.textContent=`${t.have}/${t.need}`;node.setAttribute('aria-label',`${label}: ${node.textContent}, ${staffingWords(t,', ')}`);if(t.old)node.append(waiting(own,key)!);return node;
+      node.textContent=placesNumber(t);node.setAttribute('aria-label',`${label}: ${[placesNumber(t),staffingWords(t,', ')].filter(Boolean).join(', ')}`);if(t.old)node.append(waiting(own,key)!);return node;
     }
     const sorted=[...list].sort((a,b)=>String(a.s.start).localeCompare(String(b.s.start)));
     // Stacked chips, one per thing they say with its count ("2×M"); a repeated one opens the list. Past two, "+N".
@@ -246,7 +246,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));by.set(k,[...(by.get(k)||[]),s]);}
     return el('div',{class:'pg-row tl-cover',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('small',{},checked?'Staffed / needed':'Sessions')),
       ...columns.map(b=>{const own=by.get(b.key)||[],t=fill(own),isShort=checked&&t.short,isOver=checked&&!t.short&&t.over;
-        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?`${t.have}/${t.need}, ${staffingWords(t,', ')}`:plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
+        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?[placesNumber(t),staffingWords(t,', ')].filter(Boolean).join(', '):plural(own.length,'session')}`},!own.length?'':checked?placesNumber(t):String(own.length)),b),checked?own:[]);
         if(checked&&t.old)n.append(waiting(own,key)!);
         return isShort?key.mark(n,'short',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Short of staff',2)
           :isOver?key.mark(n,'over',el('b',{class:'tl-over lg-mark','aria-hidden':'true'},'4/2'),'Overfilled',2):n;}),
@@ -254,7 +254,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const total=(line:Line)=>{
     if(lastHead==='Hours')return `${Math.round(line.units.reduce((a,u)=>a+hoursOf(u),0))} h`;
     if(byPerson)return String(line.units.length);
-    const own=sessionsOf(line.units);return checked?(({need,have})=>`${have}/${need}`)(fill(own)):String(own.length);};
+    const own=sessionsOf(line.units);return checked?placesNumber(fill(own)):String(own.length);};
   const order=(lines:Line[])=>{
     if(table&&axes.rows==='person'){
       const load=new Map(lines.map(l=>[l.key,{hours:sumHours(l.units),duties:l.units.length}])),by=table.people(id=>load.get(id)!,days[0]);

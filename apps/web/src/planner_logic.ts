@@ -116,6 +116,12 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   }
   for(const r of (s.absence_reports||[]) as Row[])if(onDuty(r.person_id))out.add(String(r.person_id));
   return out;};
+/** Who on a session is away (absentFrom), for a view that draws no struck-through name: how many, who in words, and how
+ *  many of them no finding names. The server sends absences with every read and save, so this never waits for a check. */
+export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{count:number;short:string;words:string;unsaid:number}|null{
+  const ids=isClosed(s)?[]:[...absentFrom(s,status,findings)].filter(id=>id!==except);if(!ids.length)return null;
+  const said=new Set(findings.filter(f=>ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
+  return {count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
@@ -324,8 +330,12 @@ export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions
   const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions&&!old?100:0;
   return {have,need,filled,open,short,over,pct,old,ended};
 }
+/** Every session that needs somebody waits for its check: "0/0" would read as nobody needed. The clock beside it says why. */
+const uncounted=(t:{need:number;old?:number})=>!t.need&&!!t.old;
+/** Places filled of those needed, as a number; '' while none can be counted. */
+export const placesNumber=(t:Pick<StaffingTally,'have'|'need'|'old'>)=>uncounted(t)?'':`${t.have}/${t.need}`;
 /** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
 export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>&{old?:number;ended?:boolean},sep=' · ')=>
-  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old,t.ended):''}`;
+  uncounted(t)?waitingWords(t.old!,t.ended):`${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old,t.ended):''}`;
 /** What a total leaves out, said after it: "12 open · 2 being checked". */
 export const waitingWords=(n:number,ended=false)=>`${n} ${ended?'not checked':'being checked'}`;

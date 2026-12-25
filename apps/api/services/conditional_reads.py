@@ -49,7 +49,10 @@ def conditional_response(request, tag, *, cache_control="private, no-cache"):
 
 
 def conditional_json(request, value, actor, *, tag=None):
-    response = JSONResponse(jsonable_encoder(value))
+    try:
+        response = JSONResponse(value)  # most projections are plain JSON values already
+    except TypeError:
+        response = JSONResponse(jsonable_encoder(value))
     if tag is None:
         digest = hashlib.sha256(json.dumps([actor.identity_id, actor.department_id, actor.person_id,
                                            sorted(actor.roles)], separators=(",", ":")).encode())

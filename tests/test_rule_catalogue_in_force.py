@@ -115,7 +115,7 @@ def test_catalogue_projection_keeps_full_and_in_force_shapes_separate(h):
         compact_again = rule_catalogue.catalogue(db, actor, day=day, _stamp=stamp, in_force_only=True)
 
     assert 'entries' in full and 'catalogue_counts' in full
-    assert compact == compact_again and set(compact) == {'catalogue_counts'}
+    assert compact == compact_again and set(compact) == {'catalogue_counts', 'work_limits'}
     assert full == full_again and 'entries' in full_again
 
 
@@ -404,21 +404,25 @@ def test_the_counts_say_how_many_people_have_no_limit_from_today_on(h):
     with transaction(h.app.state.engine) as db:
         rows = db.execute(select(m.Membership.person_id, m.Membership.category_id).where(
             m.Membership.department_id == h.seed['department_id'])).all()
-    rank = rows[0].category_id
-    people, ranked = {row.person_id for row in rows}, {row.person_id for row in rows if row.category_id == rank}
+    rank, people = rows[0].category_id, len({row.person_id for row in rows})
+    others = len({row.person_id for row in rows if row.category_id != rank})
+    second = h.configure('categories', {'name': 'Synthetic second rank', 'starts_on': '2020-01-01'})['record']['id']
+
+    def joins(category):
+        person = h.configure('people', {'display_name': 'Synthetic newcomer'})['record']['id']
+        h.command('admin', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2026-01-01',
+                                                 'reason': 'Synthetic membership'})
     rest = {'kind': 'min_rest', 'hours': 11}
     add_policy(h, rest, definition={'scope': {'category_ids': [rank]}})
-    assert limited(h) == [1, 0, len(people), len(people - ranked), 0]
+    assert limited(h) == [1, 0, people, others, 0]
+    # People who join move the count at once, although no rule changed: one of the limited rank, one of another.
+    joins(rank)
+    assert limited(h) == [1, 0, people + 1, others, 0]
+    joins(second)
+    assert limited(h) == [1, 0, people + 2, others + 1, 0]
     # A rule for everybody that only begins later leaves the days until then: "may miss", no longer "no limit".
     add_policy(h, rest, starts_on=date(2030, 1, 1))
-    assert limited(h) == [1, 0, len(people), 0, len(people - ranked)]
-    # A person who joins moves the count at once, although no rule changed.
-    person = h.configure('people', {'display_name': 'Synthetic newcomer'})['record']['id']
-    other = next((row.category_id for row in rows if row.category_id != rank), None) or h.configure(
-        'categories', {'name': 'Synthetic other rank', 'short_code': 'SOR', 'rank': 90})['record']['id']
-    h.command('admin', 'membership.create', {'person_id': person, 'category_id': other, 'starts_on': '2026-01-01',
-                                             'reason': 'Synthetic membership'})
-    assert limited(h) == [1, 0, len(people) + 1, 0, len(people - ranked) + 1]
+    assert limited(h) == [1, 0, people + 2, 0, others + 1]
 
 
 def test_the_built_in_fair_share_is_not_a_work_limit(h):

@@ -33,6 +33,7 @@ console.log(JSON.stringify({expression}));process.exit(0);  // a skeleton's own 
 def test_a_reader_with_lists_gets_every_fact_at_once_and_an_empty_one_is_left_out(client_modules):
     got = summary(client_modules, "{facts:names(m.listFacts(lists,'p1')),"
                   "drawn:words(m.personHover(ctx(lists),new N('button'),'p1','Dr Synthetic Person')),"
+                  "unread:m.personHover(ctx(lists),new N('button'),'p1','Dr Synthetic Person').map(n=>n.getAttribute('aria-hidden')),"
                   "bare:words(m.personHover(ctx({...lists,people:[{id:'p2',display_name:'Dr Bare'}]}),new N('button'),'p2','Dr Bare'))}")
     assert got['facts'] == {'ranks': ['Resident'], 'programmes': ['Practice', 'Fellowship'], 'rotations': ['Community'],
                             'cohorts': ['Cohort 27'], 'tags': ['Evenings', 'First aid']}
@@ -41,6 +42,7 @@ def test_a_reader_with_lists_gets_every_fact_at_once_and_an_empty_one_is_left_ou
     # Each kind says what it is for a screen reader; the cohort is left to the opened card.
     assert who == 'Rank: ResidentProgramme: PracticeProgramme: FellowshipRotation: Community'
     assert got['bare'] == ['Dr Bare']
+    assert got['unread'] == ['true', None, None]  # the control says the name; its description does not repeat it
 
 
 def test_a_reader_without_lists_never_gets_what_no_screen_showed_them(client_modules):

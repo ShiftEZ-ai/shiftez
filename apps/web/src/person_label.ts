@@ -40,8 +40,9 @@ export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=o
  *  the full name. One card for a name wherever it is drawn; a phone has no hover and a tap opens the full card. */
 let summary:((target:HTMLElement,personId:string,full:string)=>Node[])|null=null;
 export const onPersonHover=(build:typeof summary)=>{summary=build;};
-export function describePerson<T extends HTMLElement>(n:T,personId:string,full:string):T{
-  hoverCard(n,()=>summary?summary(n,personId,full):[document.createTextNode(full)],280,'who-card');return n;
+/** `focusOnly`: a control about the person (a row, its Open) shows it for the keyboard; the pointer has the name. */
+export function describePerson<T extends HTMLElement>(n:T,personId:string,full:string,focusOnly=false):T{
+  hoverCard(n,()=>summary?summary(n,personId,full):[document.createTextNode(full)],280,{cls:'who-card',focusOnly});return n;
 }
 /** What a screen reader hears for a shown name: the shown words, then the full name when they do not already say it
  *  (WCAG 2.5.3: the accessible name starts with the visible label). */

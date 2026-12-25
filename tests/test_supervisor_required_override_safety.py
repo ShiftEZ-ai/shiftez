@@ -280,8 +280,8 @@ def test_neither_scheduler_offers_a_missing_supervisor_as_a_finished_rota(h):
     for day, named in ((5, None), (6, second)):
         workspace = staffed(h, workspace, day, typ, [first, second], trainee, named)
     kept = h.snapshot(workspace)
-    on(kept['shifts'], 6)['participants'][-1].update(override_reason=REASON)
-    assert on(kept['shifts'], 6)['participants'][-1]['person_id'] == trainee
+    seat = next(p for p in on(kept['shifts'], 6)['participants'] if p['person_id'] == trainee)
+    seat.update(override_reason=REASON)
     unsupervised = on(kept['shifts'], 5)['id']
     empty = copy.deepcopy(kept)
     for row in empty['shifts']:

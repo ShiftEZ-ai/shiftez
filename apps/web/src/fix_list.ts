@@ -3,7 +3,7 @@ import {issueGlyph,issueList,focusShown,dayLabels,type Issue} from './issue_mark
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,formButton,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {get,keptRead,forgetInflight,downloadBlob,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
-import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,summaryWaits,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {issueKey} from './findings.js';
 import {skeleton,swap,clock} from './loading.js';
@@ -564,7 +564,8 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
   if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
-  else if(o.clear!==null){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
+  // While a check runs, or the last one is out of date, nothing says that all is well: whoever draws these says the state.
+  else if(o.clear!==null&&!summaryWaits(s)){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
   return wrap;

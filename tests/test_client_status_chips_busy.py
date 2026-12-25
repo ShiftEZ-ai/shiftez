@@ -53,13 +53,14 @@ out.stoppedWithFlag = inspectPills(f.fixPills({
     assert out['idle'][0]['label'] == 'Ready to submit · score 82.5'
     assert out['idle'][1]['label'] == '2 could improve'
 
+    # Not "Ready", no score and no green beside a check that runs or has not answered: only what could improve stays.
+    for key in set(out) - {'idle'}:
+        assert [pill['label'] for pill in out[key]] == ['2 could improve'], (key, out[key])
     for key in ('activeRunning', 'activeQueued', 'activeUnlabelled'):
-        assert len(out[key]) == 2
         for pill in out[key]:
             assert pill['busy'] == 'true' and pill['spinner'] == 1, (key, out[key])
 
     for key in ('staleWithFlag', 'succeededWithFlag', 'failedWithFlag', 'cancelledWithFlag', 'stoppedWithFlag'):
-        assert len(out[key]) == 2
         for pill in out[key]:
             assert pill['busy'] is None and pill['spinner'] == 0, (key, out[key])
 

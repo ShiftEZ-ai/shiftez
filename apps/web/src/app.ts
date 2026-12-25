@@ -3,7 +3,7 @@ import {rankedTurnDetails} from './ranked_review.js';
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
-import {checkingWords,waitingWord,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
+import {checkingWords,waitingWord,summaryWaits,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
@@ -7334,7 +7334,7 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
   // Owner, 7 Nov 2026: the score shows whenever the rota has one, not only once nothing must be fixed. Capped, it says
   // only "capped": the must-fix pill beside it gives the one count (two different numbers side by side confused).
   const shown=score?shownScore(score):s.uncapped_score??s.score;
-  if(!g&&s.must&&shown!=null&&(score||loadWhole)){
+  if(!g&&s.must&&shown!=null&&!summaryWaits(s)&&(score||loadWhole)){
     const pill=scorePill(id,score||{score:shown,publishable:false,blocking_count:s.must},pid=>name('people',pid),sid=>{const x=byId.get(sid);if(x&&!openSession(x))readOnlySession(x);},
       w?.status==='draft'&&!w.archived_at?reviewScores(id):undefined,loadWhole?()=>void loadWhole(()=>document.querySelector<HTMLElement>('.app-footer .score-pill')?.click()):undefined);
     const said=`Schedule score ${shown} of 100, capped while anything must be fixed: ${mustWords(s.must)}`;
@@ -8131,6 +8131,7 @@ async function fixPage(target:HTMLElement,id:string,mySerial:number){
     press.mounted=data&&!closureReadError&&pageGate.kind==='idle'?{serial:mySerial,root:column,workspace:data.workspace,list}:undefined;
   const pageActive=gateBusy(pageGate.kind),jobActive=pageActive&&pageGate.kind!=='results';
   const summary=checkSummary({...list.summary,checking:pageActive,...(jobActive?{stale:false,check_status:pageGate.kind==='waiting'?'queued':'running'}:{})} as FixSummary),health=fixHealth(id,summary,data),retry=summary.check_stop?.tryAgain;
+  if(!health.childElementCount&&!retry)health.append(el('span',{class:'health-pill neutral',role:'status'},icon('clock'),summary.checking?waitingWord(summary.check_status||undefined)||'Checking…':TERMS.needsCheck));
   target.append(footerStatus(retry?staleHealth(health,button(CHECK_AGAIN,retry,'secondary small',{'data-check-request':''})):health));
   // A mandatory shortfall can prevent submission. The approver can still inspect the closes on the Fix list.
   if(permits(CAPABILITY.APPROVER)&&((!data&&closureReadError)||data?.workspace.status==='draft')){

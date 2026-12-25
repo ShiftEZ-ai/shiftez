@@ -147,6 +147,8 @@ export const summaryCheckWords=(s?:{checking?:boolean;check_status?:string|null;
 /** Whether a FixSummary describes a check actively in flight (not idle, stale, stopped, or terminal). */
 export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale?:boolean;check_status?:string|null}|null)=>
   !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
+/** Its check runs, stopped or is out of date: nothing it counted says that all is well. */
+export const summaryWaits=(s:{checking?:boolean;check_stop?:unknown;stale?:boolean})=>!!(s.checking||s.check_stop||s.stale);
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the

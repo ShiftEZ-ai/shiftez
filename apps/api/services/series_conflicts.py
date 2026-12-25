@@ -92,6 +92,9 @@ def cancel_actions(db, actor, conflicts):
     return result
 
 
+NAMED_PER_READ = 10_000
+
+
 def neighbour_duties(db, actor, findings, own):
     """Names the duty of another rota that a rest, next-day or overlap finding is about: its type and times, and that
     rota's name and days. The stored finding holds only ids, and a planner has to know where to go. Other departments'
@@ -109,12 +112,13 @@ def neighbour_duties(db, actor, findings, own):
             ids |= duties
     if not ids:
         return lambda row: None
+    from .planning import chunks
     S, W = m.Shift, m.Workspace
-    # One read however many findings, as in `cancel_actions`: both rotas are bounded.
-    rows = {row.id: row for row in db.execute(
+    # One rota holds at most 1,500 sessions, but any number of rotas can lie around it, and a statement takes 65,535 values.
+    rows = {row.id: row for batch in chunks(sorted(ids), NAMED_PER_READ) for row in db.execute(
         select(S.id, S.workspace_id, W.name, W.starts_on, W.ends_on, S.start, S.end,
                S.type_snapshot['name'].as_string().label('duty')).join(W, W.id == S.workspace_id).where(
-            W.department_id == actor.department_id, S.id.in_(ids)))}
+            W.department_id == actor.department_id, S.id.in_(batch)))}
     rota = {sid: row.workspace_id for sid, row in rows.items()}
 
     def other(row):

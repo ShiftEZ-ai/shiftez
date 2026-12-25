@@ -108,6 +108,27 @@ def test_many_findings_about_another_rota_still_cost_one_read(h):
     assert read[-1]['detail']['other_duty']['rota'] == 'Rota A' and not any('other_duty' in row['detail'] for row in read[:-1])
 
 
+def test_more_ids_than_one_read_takes_are_read_in_batches_and_all_named(h, monkeypatch):
+    found = rest(broken_rest(h, 'two')['validation'])
+    said = [f['detail'].pop('other_duty') for f in found]
+    ids = {f['detail'][key] for f in found for key in ('previous_shift_id', 'next_shift_id')}
+    monkeypatch.setattr(series_conflicts, 'NAMED_PER_READ', 1)  # Both duties of each finding in batches of their own.
+    with transaction(h.app.state.engine) as db, naming_reads(h) as asked:
+        read = finding_actions(db, viewer(h), {'findings': found})['findings']
+    assert len(asked) == len(ids) == 4 and [f['detail']['other_duty'] for f in read] == said and all(said)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_more_ids_than_a_statement_takes_are_still_read(h):
+    """Nothing limits how many rotas lie around this one."""
+    [found, _] = rest(broken_rest(h, 'two')['validation'])
+    said = found['detail'].pop('other_duty')
+    many = [found, *({**found, 'shift_id': str(uuid.uuid4()), 'detail': {'previous_shift_id': str(uuid.uuid4())}} for _ in range(35_000)), found]
+    with transaction(h.app.state.engine) as db, naming_reads(h) as asked:
+        read = finding_actions(db, viewer(h), {'findings': many})['findings']
+    assert len(asked) == 8 and read[0]['detail']['other_duty'] == read[-1]['detail']['other_duty'] == said
+
+
 @pytest.mark.parametrize('rotas,reads', [('one', 0), ('two', 1)])
 def test_every_reader_asks_for_the_other_rotas_duties_once_or_not_at_all(h, rotas, reads):
     w = broken_rest(h, rotas)

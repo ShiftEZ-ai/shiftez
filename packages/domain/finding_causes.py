@@ -466,7 +466,10 @@ class FindingCauses:
 
     @cached_property
     def bookings(self):
-        return template_bookings(self.data)
+        from .overlap import MAX_DUTY_DURATION
+        workspace, zone = self.data['workspace'], self.data['organisation']['timezone']
+        # The last night of the draft may run on by the longest duty.
+        return template_bookings(self.data, until=local_midnight(date.fromisoformat(str(workspace['ends_on'])), zone) + MAX_DUTY_DURATION)
 
     def pattern(self, series, first, last, extension):
         data, workspace = self.data, self.data['workspace']

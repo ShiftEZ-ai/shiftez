@@ -1254,8 +1254,9 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const own=prior&&shift?{person:String(prior.person_id),times:{start:String(prior.start),end:String(prior.end),segments:((prior.segments||[]) as Row[]).map(x=>({start:String(x.start),end:String(x.end)}))},was:{start:String(shift.start),end:String(shift.end)}}:null;
       const saved=(id:string|undefined)=>prior?.id&&id?{value:id,label:fullNameOf(lookup(ctx,'people',id))}:undefined;
       const person=people.picker('Participant',{value:prior?.person_id||'',saved:saved(prior?.person_id)});
-      const participation=select('Participation role',[{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.participation||'staff');
-      const overtime=check('Overtime',prior?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
+      // Somebody new to the session has the role of their rank and skills, decided when it is saved, unless one is chosen here.
+      const participation=select('Participation role',[{value:'',label:'By their rank and skills'},{value:'staff',label:'Staff member'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor · verified capability required'}],prior?.id?prior.participation||'staff':'',false);
+      const overtime=check('Overtime',prior?.id?prior.overtime||false:Boolean(lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)),fixed=check('Keep assigned',prior?.fixed||false);
       // Two ideas named side by side (SR-15): Keep assigned holds this person; Lock (on the session) holds all of it.
       fixed.wrap.dataset.tip='Auto-schedule keeps this person here. Lock the session to keep everyone.';
       const supervisor=people.picker('Named supervisor',{value:prior?.supervisor_person_id||'',
@@ -1279,6 +1280,18 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
         overtime.input.setAttribute('aria-label',`Overtime — ${who}`);fixed.input.setAttribute('aria-label',`Keep assigned — ${who}`);
         supervisor.wrap.hidden=participation.input.value!=='trainee'&&!supervisor.input.value;
       };
+      // Another person never takes over what was decided for the one before: role, overtime and Keep assigned start anew
+      // (on extra cover the overtime stays with the place), and choosing the first person again brings theirs back.
+      let seated=person.input.value;
+      person.input.addEventListener('change',()=>{
+        if(person.input.value===seated)return;
+        seated=person.input.value;
+        const back=!!prior?.id&&seated===prior.person_id;
+        participation.input.value=back?prior.participation||'staff':'';
+        if(back)overtime.input.checked=!!prior.overtime;
+        else if(!lookup(ctx,'assignment_types',typ.input.value)?.definition?.extra_cover)overtime.input.checked=false;
+        fixed.input.checked=back&&!!prior.fixed;
+      });
       person.input.addEventListener('change',syncRow);participation.input.addEventListener('change',syncRow);supervisor.input.addEventListener('change',syncRow);syncRow();
       const inspect=button('Check supervisors',()=>{
         if(!decision.canReuse()){
@@ -1331,7 +1344,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       const node=el('div',{class:'nested-card'},el('div',{class:'form-grid'},person.wrap,participation.wrap,lead.wrap,supervisor.wrap,flags));
       const remove=()=>{rows.splice(rows.indexOf(row),1);leadSyncs.splice(leadSyncs.indexOf(syncLead),1);leadInputs.splice(leadInputs.indexOf(leadInput),1);form.removeEventListener('supervisors-stale',suspend);person.dispose();decision.dispose();supervisor.dispose();node.remove();syncLeads();rowsChanged();};
       const row={node,likely,replaced,matchesSeat,ended:supervisor.ended,person:()=>person.input.value,name:()=>person.input.selectedOptions[0]?.textContent||undefined,inspect,supervisor:decision,
-        remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,participation:participation.input.value as ParticipantInput['participation'],
+        remove,read:(range:{start:string;end:string})=>({person_id:person.input.value,...(participation.input.value?{participation:participation.input.value as ParticipantInput['participation']}:{}),
         supervisor_person_id:replaced()?null:supervisor.input.value||null,team_lead:lead.input.checked,overtime:overtime.input.checked,fixed:fixed.input.checked,
         // The times and segments only: `cut` is the form's own warning, never sent (the server refuses extra fields).
         ...(({cut:_cut,...times})=>times)(attendance(range))}),

@@ -7814,7 +7814,7 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
     if(!to||(at.isConnected&&now===at))return;
     if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
-    const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
+    const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],summary,[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
     let target=same||scope?.querySelector<HTMLElement>('button')||null;
     if(!target&&cause&&scope){if(!scope.hasAttribute('tabindex'))scope.setAttribute('tabindex','-1');target=scope;}
     target?.focus({preventScroll:true});};

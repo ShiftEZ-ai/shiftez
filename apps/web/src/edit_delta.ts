@@ -80,7 +80,7 @@ export interface EditDeltaQuotas {
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings, coverage and quota rows are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
-  base_revision:number;revision:number;stale?:boolean;
+  base_revision:number;revision:number;stale?:boolean;base_checked?:boolean;
   shifts?:Row[];removed_shift_ids?:string[];
   assignments?:Row[];removed_assignment_ids?:string[];
   findings?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
@@ -271,6 +271,9 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // findings/coverage outside the last edit and must never be upgraded to an authoritative check by a delta.
   if(!held||held.partial||held.current_fingerprint===''||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
   if(Number(held.workspace.revision)!==Number(d.base_revision)||Number(w.revision)!==Number(d.revision))return null;
+  // This copy still waits for an earlier edit's check, which ended on the server unread here: what that check cleared is
+  // in no delta, so it would stay for good and be shown as current.
+  if(d.base_checked&&held.workspace.validation?.scope==='command_changes')return null;
   const byId=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
   // Assignments on their own: each lands in its session (by shift_id); a session not held means the copy is incomplete.
   const leaving=new Set(d.removed_assignment_ids||[]);

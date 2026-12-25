@@ -158,6 +158,36 @@ def test_a_clash_is_settled_by_choosing_the_number_that_wins(browser, live_serve
         context.close()
 
 
+def test_a_wish_never_takes_people_out_of_a_must(browser, live_server, h):
+    """Two lines of one tier for the same person: the must can win over the wish, the wish never over the must, and what
+    is stored after choosing leaves the must as it was."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    rank = at('category_ids', h.seed['category'])
+    wish = line({'max': {'value': 5, 'level': 'high'}}, **WEEK, who=at('tags', tagged))
+    v2_rule(h, 'workload_limit', [cap(4, who=rank), wish])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        card = page.locator('.wr-settle').filter(has_text='Which wins?')
+        expect(card).to_contain_text('The mandatory number always counts.')
+        expect(card).to_contain_text('Keep both, stricter counts')
+        expect(card.get_by_role('button', name=re.compile('^This number wins'))).to_have_count(1)
+        card.get_by_role('button', name='This number wins: line 1', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            must, wished = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines']
+        assert must['who'] == rank and must['numbers']['max'] == {'value': 4, 'level': 'mandatory'}
+        assert {'field': 'tags', 'op': 'any', 'values': [tagged]}.items() <= wished['who']['conditions'][0].items()
+        assert wished['who']['conditions'][1]['op'] == 'none' and wished['who']['conditions'][1]['field'] == 'category_ids'
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrows(browser, live_server, h):
     flag(h, legacy=False)
     kinds = [t['id'] for t in h.get('admin', '/api/catalogues')['assignment_types']][:1]

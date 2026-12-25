@@ -191,19 +191,17 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     press.addEventListener('click',run);const box=el('div',{class:'wr-pickside'},press,whoPills(r,l),l.where?.conditions?.length&&!only(l,'service_ids')?wherePills(r,l,1):'');
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
-  /** Leaving the winner's people out is safe only when the winner says everything the other line says for them: each of
-   *  its numbers, on all its days and hours, for as long as it holds. */
-  const covers=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).every(([k,v])=>!v||!!w.numbers[k as keyof RuleLine['numbers']])&&daysOf(o).every(d=>daysOf(w).includes(d))&&(wholeDay(w)||w.start_time===o.start_time&&w.end_time===o.end_time)
-    &&(!w.starts_on||!!o.starts_on&&o.starts_on>=w.starts_on)&&(!w.ends_on||!!o.ends_on&&o.ends_on<=w.ends_on)&&w.calendar_entry_id==null;
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
-    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;if(w&&loser)loser.who=without(loser.who,w.who);}});};
-    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&covers(w,loser)&&!!leftOut(w.who)&&(!loser.who||loser.who.match!=='any'||loser.who.conditions.length===1);
+    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
+    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&(!loser.who||loser.who.match!=='any'||loser.who.conditions.length===1);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;
     const one=(l:RuleLine,o:RuleLine,first:boolean)=>can(l,o)?side(l,win(first),`This number wins: line ${lines().indexOf(l)+1}`,'This number wins for the people both lines reach. It joins your changes until you propose it.'):side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`,'Open this line');
     const keep=el('button',{type:'button',class:'wr-pickside is-now','data-tip':'What happens now'},strict==null?wbIcon('check',16):el('b',{},String(strict)),el('span',{},'Keep both, stricter counts'));
     keep.addEventListener('click',()=>desk.list().acknowledge(g));
-    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[])];
+    // A must can win over a wish, never the other way round: said where the choice is missing.
+    const held=r.editable&&(losesAMust(a,b)||losesAMust(b,a));
+    return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[]),...(held?[el('small',{class:'muted'},'The mandatory number always counts.')]:[])];
   }
   function reveal(id:string){opened=id;const l=lineOf(id);if(!l||placeAt.get(e.id)===placeKey(l)&&(!held.has(id)||asTable.has(e.id)))return;placeAt.set(e.id,placeKey(l));refresh();}
   const setTable=(on:boolean)=>{on?asTable.add(e.id):asTable.delete(e.id);refresh();};
@@ -211,6 +209,21 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
 }
 /** "≤ 5" of "≤ 5 duties per calendar week": the unit is the card's own. */
 const shortNumber=(said:string)=>/^[≤≥=→]?\s*[\d.,]+(?:\s*[–-]\s*[\d.,]+)?/.exec(said)?.[0].trim()||said.split(' · ')[0];
+type Setting=RuleLine['numbers'][string];
+/** How strong a number is, 0 the strongest. One without a word is a must, as the server reads it; a strength left to a
+ *  broader line is not known here, so it never takes the place of another (`unknown`). */
+const rank=(n:Setting,unknown:number)=>{if(n?.level===null)return unknown;const at=(['mandatory','critical','high','medium','low'] as const).indexOf((n?.level||'mandatory') as 'low');return Math.max(0,at);};
+const hasValue=(k:string,n:Setting)=>k==='apply'||n?.value!=null;
+/** Whether one number may stand in for another: at least as strong, and never "no number" in place of a number. */
+const standsIn=(k:string,w:Setting,o:Setting)=>!hasValue(k,o)||hasValue(k,w)&&rank(w,9)<=rank(o,0);
+/** Whether the other line's must would be lost to a weaker number, or to none, if the first line won. */
+export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>!!v&&hasValue(k,v)&&rank(v,0)===0&&(!w.numbers[k]||!standsIn(k,w.numbers[k],v)));
+/** Leaving the winner's people out of the other line is safe only when the winner says everything that line says for
+ *  them: each of its numbers, at least as strongly, counted the same way, on all its days and hours, for as long as it holds. */
+export const saysAll=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).every(([k,v])=>!v||!!w.numbers[k]&&standsIn(k,w.numbers[k],v))
+  &&JSON.stringify(w.settings||{})===JSON.stringify(o.settings||{})&&(w.apply_max_deficit??null)===(o.apply_max_deficit??null)
+  &&daysOf(o).every(d=>daysOf(w).includes(d))&&(wholeDay(w)||w.start_time===o.start_time&&w.end_time===o.end_time)
+  &&(!w.starts_on||!!o.starts_on&&o.starts_on>=w.starts_on)&&(!w.ends_on||!!o.ends_on&&o.ends_on<=w.ends_on)&&w.calendar_entry_id==null;
 /** The people a who names as one simple condition, which another line can leave out; null when it is more than that. */
 const leftOut=(t:Conditions|null|undefined):Condition|null=>{const c=t?.conditions?.length===1?t.conditions[0]:null;return c&&!('conditions' in c)&&(c.op||'any')==='any'&&c.values?.length&&c.value==null&&!c.entry_names?.length?c:null;};
 /** A who that also leaves out the people another names. */

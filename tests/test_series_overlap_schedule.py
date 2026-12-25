@@ -402,13 +402,15 @@ def test_day_limited_schedule_flags_overnight_peers_and_returns_only_what_runs_t
     assert {flag['person_id'] for flag in flags} == ({own, other} if role == 'coordinator' else {own})
     assert all(flag['other_clinic_names'] for flag in flags)
     if separate_publications:
-        assert len(result['sources']) == 1
+        # Exactly the rotas whose duties are returned, so each duty has its rota.
+        assert [s['id'] for s in result['sources']] == [row['publication_id'] for row in result['shifts']]
         peer_workspace = created['workspace'] if read_day == '2026-10-05' else first_workspace
         assert h.get(role, path + '&exclude=' + peer_workspace['id'])['shifts'][0].get(
             'double_booking_conflicts', []) == []
     if role == 'staff':
         assert set(result['people']) == {own}
         assert set(result['colleague_people']) == {other}
-        # The overlapping peer is hidden, and the visible duty's colleague is available only to the panel.
-        assert [p['person_id'] for p in result['shifts'][0]['participants']] == [own]
-        assert [p['person_id'] for p in result['shifts'][0]['colleagues']] == [other]
+        # Each returned duty shows its own participant only; the colleague is available only to the panel.
+        for row in result['shifts']:
+            assert [p['person_id'] for p in row['participants']] == [own]
+            assert [p['person_id'] for p in row['colleagues']] == [other]

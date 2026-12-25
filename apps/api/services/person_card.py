@@ -17,7 +17,7 @@ from .conditional_reads import revision_etag
 from apps.api import live
 
 
-def card_etag(db, actor, person, upcoming=3):
+def card_etag(db, actor, person, upcoming=3, *, partial=False):
     """Build a bounded validator before workload, schedule and fairness projections."""
     department = db.get(m.Department, actor.department_id)
     organisation = db.get(m.Organisation, department.organisation_id)
@@ -34,14 +34,14 @@ def card_etag(db, actor, person, upcoming=3):
     # Raised when what the card says changes without a change to its records: v3, the rules of the day only.
     representation = "person-card-v3" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
-        representation, person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
+        representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),
         department.revision, department.catalogue_revision, organisation.revision,
         m.now().astimezone(ZoneInfo(organisation.timezone)).date(), organisation.input_revision, organisation.availability_revision,
         live.activity(db, actor.department_id))
 
 
-def read(db, actor, person_id, upcoming=3, *, person=None):
+def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     person = person if person is not None else require_person(db, actor, person_id, s.ROLE_NAMES)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     day = m.now().astimezone(ZoneInfo(zone)).date()
@@ -119,8 +119,10 @@ def read(db, actor, person_id, upcoming=3, *, person=None):
         result['permitted_sections'].append('can_work')
     if actor.permits(*s.TEAM_READER_ROLES):
         from .policies import rules_for_person
-        found = rules_for_person(db, actor, person_id, day)
-        result['rules'], result['rules_incomplete'] = found['rules'], len(found['incomplete'])
+        found = rules_for_person(db, actor, person_id, day, partial=partial)
+        result['rules'] = found['rules']
+        if partial:
+            result['rules_incomplete'] = len(found['incomplete'])
         result['permitted_sections'].append('rules')
     if actor.permits(*s.PERMISSIONS['audit.read']):
         result['permitted_sections'].append('history')

@@ -75,12 +75,21 @@ def test_person_rules_and_previews_keep_clinic_specific_skill_context(h, monkeyp
 
 
 def test_person_rules_share_one_context_budget_with_inherited_quota_levels(h, monkeypatch):
-    """One budget for all lines of the answer: when it is used up, each rule is either complete or named."""
+    person, _, _, _ = scoped_policy(h, 'quota', True)
+    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', 1)
+    result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05', status=422)
+    assert result['error']['code'] == 'VALUE_INVALID'
+    assert 'narrower scope or separate reconciliation' in result['error']['message']
+
+
+def test_a_partial_answer_names_every_rule_that_is_not_complete(h, monkeypatch):
+    """Who asks for a partial answer gets one when the shared budget is used up: each rule is either complete or named. Who
+    does not, such as a page from before this field, is refused rather than shown a part as if it were the whole."""
     person, policy_id, _, _ = scoped_policy(h, 'quota', True)
 
     def answer(budget):
         monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', budget)
-        result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')
+        result = h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05&partial=true')
         rules = {}
         for row in result['rules']:
             rules.setdefault(row['policy_id'], []).append(row)
@@ -91,8 +100,15 @@ def test_person_rules_share_one_context_budget_with_inherited_quota_levels(h, mo
     enough = next(budget for budget in range(200) if not answer(budget)[1])
     assert enough > len(whole) and answer(enough) == (whole, {})  # shared: no rule has a budget of its own
     assert answer(0)[1][policy_id] == 'Clinic quota context'
-    assert h.get('coordinator', f'/api/people/{person}/card')['rules_incomplete'] > 0
+    card = f'/api/people/{person}/card'
+    assert h.get('coordinator', card + '?partial=true')['rules_incomplete'] > 0
+    h.get('coordinator', card, status=422)
     for budget in range(enough):
         found, incomplete = answer(budget)
         assert incomplete and all(found.get(rule) == rows or rule in incomplete for rule, rows in whole.items())
         assert all(row in whole[rule] for rule, rows in found.items() for row in rows)
+    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', enough - 1)
+    plain = f'/api/policies/applies?person_id={person}&day=2026-10-05'
+    h.get('coordinator', plain, status=422)
+    monkeypatch.setattr('packages.domain.quotas.MAX_SUBJECT_CONTEXTS', enough)
+    assert set(h.get('coordinator', plain)) == {'person_id', 'day', 'rules'}

@@ -78,7 +78,7 @@ def _sessions_to_try(data, *of):
         spent = budget is not None and budget[0] <= 0
         if tried >= MAX_SESSIONS or spent:
             raise (SubjectContextBudgetExhausted if spent else ScopeContextLimit)(
-                'Too many kinds of session to try: this line needs a narrower scope')
+                'These clinic-scoped quota conditions need a narrower scope or separate reconciliation')
         if budget is not None:
             budget[0] -= 1
         yield session

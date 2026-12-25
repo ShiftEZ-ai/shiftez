@@ -498,11 +498,12 @@ def sessions_past_midnight(db, actor, day, zone):
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
-def rules_for_person(db, actor, person_id, day):
+def rules_for_person(db, actor, person_id, day, *, partial=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
-    to try; `incomplete` names the rules with a line that it could not settle, so no line is missing without a word."""
+    to try. A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -518,7 +519,7 @@ def rules_for_person(db, actor, person_id, day):
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
-        return {"person_id": person.id, "day": day.isoformat(), "rules": [], "incomplete": []}
+        return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -538,6 +539,8 @@ def rules_for_person(db, actor, person_id, day):
                 if not answers[key] and (duty := night_duty(data, copy, person.id, duties)) is not None:
                     answers[key], until[key] = True, duty['end'].astimezone(zone_info(zone))
             except ScopeContextLimit:
+                if not partial:
+                    raise
                 answers[key] = None
         return answers[key]
     def unknown(copies):
@@ -584,7 +587,7 @@ def rules_for_person(db, actor, person_id, day):
                        "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, "why": why})
-    return {"person_id": person.id, "day": day.isoformat(), "rules": result, "incomplete": incomplete}
+    return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):

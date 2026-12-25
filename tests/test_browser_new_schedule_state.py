@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser import browser, holding, live_server, sign_in  # noqa: F401
 from .test_browser_workbench_schedule import CHANGE
 
 pytestmark = pytest.mark.browser
@@ -176,18 +176,14 @@ def test_a_link_opened_while_the_first_view_still_loads_is_followed(browser, liv
     person = h.seed['people'][0]
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
-        held = []  # the read of the saved views, which both openings wait for
-        page.route('**/api/table-views?table=planner*', lambda route: held.append(route))
-        page.goto(f"{live_server}/#schedule/week/2026-10-14?edit={d['id']}&look=new")
-        for _ in range(100):
-            if held:
-                break
-            page.wait_for_timeout(100)
-        assert held
-        page.evaluate("at=>{location.hash=at}", f"schedule/month/2026-10-14?edit={d['id']}&person={person}")
-        page.wait_for_timeout(1500)
-        for route in held:
-            route.continue_()
+        views = '**/api/table-views?table=planner*'  # the read both openings wait for
+        with holding(page) as held:
+            held.hold(views)
+            with page.expect_request(views):
+                page.goto(f"{live_server}/#schedule/week/2026-10-14?edit={d['id']}&look=new")
+            with page.expect_response('**/api/schedule/sessions?*'):  # the second opening is under way
+                page.evaluate("at=>{location.hash=at}", f"schedule/month/2026-10-14?edit={d['id']}&person={person}")
+            held.release(views)
         expect(page.locator('.wb-bar [role=tab][aria-selected=true]')).to_have_text(re.compile('^Month'), timeout=30000)
         expect(page.locator('.wb-strip')).to_be_visible()
     finally:

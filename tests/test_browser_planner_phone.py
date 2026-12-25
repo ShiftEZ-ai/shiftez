@@ -171,7 +171,7 @@ def test_list_toolbar_preserves_rota_scope_collection_view_and_empty_recovery(br
         expect(page.locator("tr.dt-open")).to_have_count(7)
         filter_pick(filters, "Location", names[h.seed["locations"][0]])
         close_popover(page)
-        expect(bar.get_by_role("button", name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(bar.get_by_role("button", name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         search.fill("No such duty or person")
         expect(page.locator("tr.dt-open")).to_have_count(0)
         expect(search).to_be_visible()

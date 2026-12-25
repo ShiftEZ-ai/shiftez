@@ -493,7 +493,7 @@ def test_filters_take_several_values_and_are_saved_in_the_view(browser, live_ser
         bar = page.locator(".planner-toolbar")
         filter_pick(planner_filter(page), "Duty type", "QA clinic")
         close_popover(page)
-        expect(bar.get_by_role("button", name=re.compile(r"^Filter: .+ \(1 active\)$"))).to_be_visible()
+        expect(bar.get_by_role("button", name=re.compile(r"^Filter: .+, 1 active$"))).to_be_visible()
         toolbar(bar, "Saved views").get_by_role("menuitem", name="New view…", exact=True).click()
         form = page.get_by_role("dialog", name="New view"); form.get_by_label("View name", exact=True).fill("QA clinic only")
         save_dialog(form, "Save view")

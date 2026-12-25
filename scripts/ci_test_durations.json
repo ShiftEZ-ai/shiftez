@@ -853,7 +853,7 @@
 "tests/test_client_coverage_projection.py":{"seconds":1.0},
 "tests/test_client_data_health.py":{"seconds":1.8},
 "tests/test_client_dates_roles.py":{"seconds":7.5},
-"tests/test_client_department_general_save.py":{"seconds":1.3},
+"tests/test_client_settings_sections.py":{"seconds":1.3},
 "tests/test_client_department_today.py":{"seconds":0.9},
 "tests/test_client_dept_settings_help_icons.py":{"seconds":0.4},
 "tests/test_client_dirty_dialog_leave.py":{"seconds":0.2},

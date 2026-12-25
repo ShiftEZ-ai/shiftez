@@ -14,7 +14,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
 from .conftest import TEST_PASSWORD, sqlite_harness
 from .governance_support import identity
-from .test_browser import (  # noqa: F401
+from .test_browser import (config_section,   # noqa: F401
     PAGE_LOAD_MS, ROOT, _live_server_env, _live_server_event, _wait_for_live_server,
     browser, expect_loaded, live_server, navigate, new_context, open_app,
 )
@@ -250,7 +250,7 @@ def walk_page(page, role, key, visit, *, whole=True):
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
     if whole and key in ROLE_TABS.get(role, {}):
-        assert names == ROLE_TABS[role][key]
+        assert [re.sub(r'[ ,]+\d+$', '', n) for n in names] == ROLE_TABS[role][key]  # a tab may end in its count
     addresses = tabs.evaluate_all('nodes => nodes.map(n => n.id.slice("page-tab-".length))')
     if addresses:
         opened = tabs.and_(page.locator('[aria-selected=true]')).get_attribute('id').removeprefix('page-tab-')
@@ -261,8 +261,7 @@ def walk_page(page, role, key, visit, *, whole=True):
     elif key == 'configuration':
         sections = page.locator('.config-nav [data-section]')
         for section in sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)'):
-            control = sections.and_(page.locator(f'[data-section="{section}"]'))
-            control.click()
+            config_section(page, section).click()
             expect(page.locator('.config-pane')).to_have_attribute('data-kind', section)
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', key)
             visit()

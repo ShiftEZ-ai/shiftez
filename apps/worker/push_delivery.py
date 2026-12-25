@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import logging
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -23,7 +24,9 @@ from apps.api.services import pwa_transport as transport
 from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from .failure_logging import job_exception_fields
 
+log = logging.getLogger("rota.worker.push")
 
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
 
@@ -117,7 +120,13 @@ def _authorization(db, settings, config, key_id, origin):
     return authorization, state
 
 
-def claim_batch(db, settings):
+def _log_failure(fields, exc=None):
+    """One line per push that will not be tried again, written once its result is saved: ids, codes and the provider only."""
+    log.warning('push_delivery_failed', extra={**fields, **(job_exception_fields(exc) if exc is not None else {})})
+
+
+def claim_batch(db, settings, unprepared=None):
+    """`unprepared` collects (outbox ID, code, exception) of each push cancelled because it could not be prepared."""
     require_current_schema(db)
     config = pwa.system(db)[0]
     if not config.enabled:
@@ -163,7 +172,11 @@ def claim_batch(db, settings):
                 event.last_error = 'PUSH_PROVIDER_PAUSED' if provider.paused else 'PUSH_PROVIDER_COOLDOWN'
                 continue
         except Exception as exc:
-            _cancel(event, delivery, getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')); continue
+            code = getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')
+            _cancel(event, delivery, code)
+            if unprepared is not None:
+                unprepared.append((event.id, code, exc))
+            continue
         lease = db.get(m.PushTransportLease, event.id)
         if lease is None:
             lease = m.PushTransportLease(outbox_id=event.id, owner=m.uid(), generation=1,
@@ -197,6 +210,8 @@ def _retry_after(value):
 
 
 def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailable=False):
+    """Store one result. False when the claim is no longer this worker's, otherwise `failure`: the log fields of a push
+    that will not be tried again, else None."""
     lease = db.get(m.PushTransportLease, claim['outbox_id'])
     if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
         return False
@@ -204,6 +219,7 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
     delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
     subscription = db.get(m.PushSubscriptionVersion, delivery.subscription_id)
     lease.until = m.now()
+    provider_paused = False
     if not _sendable(event, delivery):
         outcome = 'cancelled_in_flight'
     elif status is not None and 200 <= status < 300:
@@ -251,19 +267,22 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
         outcome = 'configuration' if status in (401, 403) else 'protocol'
         if status in (401, 403):
             provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
+            provider_paused = not provider.paused
             provider.paused = True
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live
     live.signal(db, event.department_id, scope="inbox", id=event.id)
     db.add(m.PushAttempt(delivery_id=delivery.id, attempt=event.attempts, duration_ms=duration_ms, status=status, outcome=outcome))
-    return True
+    return {'failure': None if outcome in ('accepted', 'cancelled_in_flight', 'retrying') else {
+        'outbox_id': event.id, 'error_code': event.last_error, 'status': status, 'attempts': event.attempts,
+        'provider_origin': claim['origin'], 'provider_paused': provider_paused}}
 
 
 def _send(engine, settings, claim):
     engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     # A fresh projection narrows privacy/access immediately before I/O; no transaction spans the send.
-    denied, prepared = None, None
+    denied, prepared, error = None, None, None
     with transaction(engine) as db:
         lease = db.get(m.PushTransportLease, claim['outbox_id'])
         if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
@@ -285,8 +304,8 @@ def _send(engine, settings, claim):
                     source = db.get(m.Outbox, delivery.source_outbox_id)
                     if not published_cover_alerts.still_short(db, source):
                         denied = 'PUSH_COVER_NO_LONGER_SHORT'
-            except Exception:
-                denied = COVER_CHECK_UNAVAILABLE
+            except Exception as exc:
+                denied, error = COVER_CHECK_UNAVAILABLE, exc
         if not denied:
             try:
                 config = pwa.system(db)[0]
@@ -302,15 +321,17 @@ def _send(engine, settings, claim):
                     claim['authorization'], ttl=remaining, topic=topic, urgency=urgency)
                 prepared = endpoint, body, headers, min(config.timeout_seconds, WORKER_IDLE_MAX_SECONDS)
             except Exception as exc:
-                denied = getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')
+                denied, error = getattr(exc, 'code', 'PUSH_PREPARATION_FAILED'), exc
     if denied == COVER_CHECK_UNAVAILABLE:
-        retry_write(engine, lambda db: finish(db, claim, None, None, 0, cover_check_unavailable=True))
+        stored = retry_write(engine, lambda db: finish(db, claim, None, None, 0, cover_check_unavailable=True))
+        if stored and stored['failure']:
+            _log_failure(stored['failure'], error)
         return claim['department_id']
     if denied:
         def cancel(db):
             lease = db.get(m.PushTransportLease, claim['outbox_id'])
             if lease is None or lease.owner != claim['owner'] or lease.generation != claim['generation']:
-                return
+                return False
             event = db.get(m.Outbox, claim['outbox_id'])
             delivery = db.scalar(select(m.PushDelivery).where(m.PushDelivery.outbox_id == event.id))
             if denied != 'PUSH_PROVIDER_COOLDOWN':
@@ -323,15 +344,19 @@ def _send(engine, settings, claim):
                     event.state, event.last_error = 'retry', denied
                     event.revision += 1
             lease.until = m.now()
-        retry_write(engine, cancel)
+            return True
+        if retry_write(engine, cancel) and error is not None:
+            _log_failure({'outbox_id': claim['outbox_id'], 'error_code': denied, 'provider_origin': claim['origin']}, error)
         return claim['department_id']
     started = time.monotonic()
     try:
         status, retry_after = transport.post(*prepared)
-    except Exception:
-        status, retry_after = None, None
+    except Exception as exc:
+        status, retry_after, error = None, None, exc
     elapsed = int((time.monotonic() - started) * 1000)
-    retry_write(engine, lambda db: finish(db, claim, status, retry_after, elapsed))
+    stored = retry_write(engine, lambda db: finish(db, claim, status, retry_after, elapsed))
+    if stored and stored['failure']:
+        _log_failure(stored['failure'], error)
     return claim['department_id']
 
 
@@ -340,7 +365,14 @@ def dispatch_pending(engine, settings):
         if db.scalar(select(m.Outbox.id).where(m.Outbox.kind == 'push', not_paused(m.Outbox.department_id),
                 m.Outbox.state.in_(('queued', 'retry')), m.Outbox.next_attempt_at <= m.now()).limit(1)) is None:
             return set()
-    claims = retry_write(engine, lambda db: claim_batch(db, settings))
+    unprepared = []
+
+    def claim(db):
+        unprepared.clear()  # a repeated transaction starts over
+        return claim_batch(db, settings, unprepared)
+    claims = retry_write(engine, claim)
+    for outbox_id, code, exc in unprepared:
+        _log_failure({'outbox_id': outbox_id, 'error_code': code}, exc)
     if not claims:
         return set()
     with ThreadPoolExecutor(max_workers=len(claims)) as pool:

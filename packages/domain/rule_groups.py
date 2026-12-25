@@ -154,7 +154,8 @@ def plan(policies, labels=None, week_start=0, held=()):
                         code = 'different_group_checks'
             except ValueError as error:
                 code = 'invalid_group_settings'
-                logger.warning('Rule grouping failed for rules %s: %s', ids, error, extra={'rule_ids': ids, 'problem_code': code})
+                logger.warning('Rule grouping failed for rules %s', ids, extra={
+                    'rule_ids': ids, 'problem_code': code, 'error_type': type(error).__name__})
             if code:
                 problems.append({'shape': shape, 'rule_ids': ids, 'kind': members[0]['kind'], 'name': payload['name'],
                                  'problem_code': code, 'problem': RULE_GROUP_PROBLEMS[code]})

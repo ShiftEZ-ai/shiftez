@@ -595,7 +595,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     """
     from datetime import date
     import uuid
-    from packages.domain.conditions import scope_applies
+    from packages.domain.conditions import people_by_duty
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import within_dates
@@ -617,24 +617,22 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     tagged = _tagged(data, rows)
     would, _ = _reach(data, tagged, a, b, include_held=False)
     focus = set(data.get('focus_ids') or ())
-    people = tuple(sorted(data.get('people') or {}))
+    shifts = [shift for shift in data.get('shifts') or () if (not focus or shift['id'] in focus)
+              and not shift.get('cancelled') and within_dates(shift, a, b, zone)]
+    data = {**data, '_person_dates_cache': {}, '_scope_interval_cache': {}}  # This read's own, shared by its lines.
     conflicts = []
     for row in sorted(tagged, key=lambda item: item['id']):
         lines = row['definition']['rule'].get('lines') or []
+        reached = {}  # line position: the people it applies to, per counted session
         for left, right, _ in _both(row, would, include_safety=True):
+            for n in (left, right):
+                if n not in reached:
+                    read = people_by_duty(data, scope_of(lines[n]), data.get('people') or (), a, b)
+                    reached[n] = [read(shift) for shift in shifts]
             first_line, second_line = lines[left], lines[right]
             line_ids = [first_line['id'], second_line['id']]
             line_refs = [left + 1, right + 1]
-            sessions = 0
-            for shift in sorted(data.get('shifts') or (), key=lambda item: (item.get('start', ''), item['id'])):
-                if focus and shift['id'] not in focus:
-                    continue
-                if shift.get('cancelled') or not within_dates(shift, a, b, zone):
-                    continue
-                if any(scope_applies(data, scope_of(first_line), person_id, shift, a, b)
-                       and scope_applies(data, scope_of(second_line), person_id, shift, a, b)
-                       for person_id in people):
-                    sessions += 1
+            sessions = sum(not one.isdisjoint(other) for one, other in zip(reached[left], reached[right]))
             conflict_id = str(uuid.uuid5(uuid.NAMESPACE_URL,
                                          'fmuc:why-conflict:' + ':'.join([row['id'], *line_ids])))
             conflicts.append({

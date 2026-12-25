@@ -10,6 +10,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 /** The page as its parts read it. */
 export interface RulesDesk{view:()=>RulesView;list:()=>RuleList;
   /** Lines a search or a line filter matched in a rule; null: all of them. */matched:(e:Entry)=>ReadonlySet<string>|null;
+  /** The order a sort by lines gives a rule's lines; null: their own. */order:(e:Entry)=>ReadonlyMap<string,number>|null;
   /** The person asked about, and how each line fares for them (chosen in Which rule applies?). */asked:()=>{name:string;lines:ReadonlyMap<string,'wins'|'replaced'>}|null;
   open:(rule:string,line?:string)=>void;/** The open rule's id. */current:()=>string;/** A rule's findings, the same one at several clinics as one: the one count of them on this page. */findings:(e:Entry)=>Issue[][]}
 

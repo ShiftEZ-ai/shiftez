@@ -838,7 +838,7 @@ def command(db, actor, command, settings):
                     'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                     'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
                     'participation': 'staff', 'overtime': False, 'fixed': False, 'supervisor_person_id': None,
-                    'team_lead': False, 'segments': [], **planning.assignment_source(actor, 'manual')})
+                    'team_lead': False, 'segments': []})
     elif value.kind == 'move':
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False}
@@ -851,7 +851,12 @@ def command(db, actor, command, settings):
         replacements = {selected['id']: other['person_id'], other['id']: selected['person_id']}
         for sh in changed:
             sh['participants'] = replaced_participants(sh['participants'], replacements)
+    # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
+    stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:
+        for p in sh['participants']:
+            if stays.get(p['id']) != p['person_id']:
+                p.update(planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual'))
         sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
         if value.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
             sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
@@ -966,7 +971,43 @@ def submit(db, actor, row, workspace, command):
             'changes': public_changes(row, candidate.validation, db=db, actor=actor)}
 
 
+def carried_reasons(db, workspace):
+    """The people of a change whose reason was given for somebody else or another duty, as changes were stored before
+    reasons stayed with their person: they neither held the duty with it, nor was it typed in this draft.
+
+    Every draft based on a publication with a change list is asked: a withdrawn and restored one is no longer in the list."""
+    if not workspace.base_publication_id or change_list(db, workspace.base_publication_id) is None:
+        return []
+    seats = [(shift, seat) for shift, seat in db.execute(
+        select(m.Shift, m.Assignment).join(m.Assignment, m.Assignment.shift_id == m.Shift.id)
+        .where(m.Shift.workspace_id == workspace.id, m.Assignment.override_reason.is_not(None)))
+        if seat.source_at is None or aware(seat.source_at) < aware(workspace.created_at)]
+    if not seats:
+        return []
+    issued = db.get(m.Publication, workspace.base_publication_id).snapshot['shifts']
+    held = {(sh.get('lineage_id') or sh['id'], p['person_id'], p.get('override_reason')) for sh in issued for p in sh['participants']}
+    return [seat for shift, seat in seats if (shift.lineage_id or shift.id, seat.person_id, seat.override_reason) not in held]
+
+
+def drop_carried_reasons(db, workspace):
+    seats = carried_reasons(db, workspace)
+    for seat in seats:
+        seat.override_reason = None
+        seat.revision += 1
+    if seats:
+        workspace.validation = None  # the reason is no part of the check's fingerprint
+    return bool(seats)
+
+
+def require_own_reasons(db, workspace):
+    require(not carried_reasons(db, workspace), 'REASON_OF_ANOTHER_PERSON',
+            'This change still carries a reason that was given for another person or duty. '
+            'Reopen it, check it and submit it again.', 409)
+
+
 def on_reviewed(db, actor, workspace, reason):
+    if workspace.status == 'draft':
+        drop_carried_reasons(db, workspace)
     row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
     if row and any(c['workspace_id'] == workspace.id for c in row.changes):
         note = workspace.return_note if workspace.status == 'draft' else None

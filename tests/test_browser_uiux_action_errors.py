@@ -3,7 +3,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .test_browser import config_section, route_fetch, browser, live_server, sign_in, navigate, wait_held  # noqa: F401
-from .test_browser_fairness_dashboard import against_guide, october, published_month, section
+from .test_browser_fairness_dashboard import against_guide, october, published_month
 from .test_browser_uiux_sessions import switch_account
 
 pytestmark = pytest.mark.browser

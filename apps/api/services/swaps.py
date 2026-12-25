@@ -845,9 +845,6 @@ def told_before(db, row):
 
 def tell_owner(db, row, outcome, *, reason=None):
     """One notice that nobody can take the offer now, not again while each publication ends the same way."""
-    key = f"swap:{row.id}:{row.revision}:{outcome}"
-    if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)):
-        return
     for earlier in continued_offers(db, row):
         notice = offer_notice(db, earlier)
         state = notice.payload if notice is not None else {}
@@ -857,7 +854,7 @@ def tell_owner(db, row, outcome, *, reason=None):
             break
         if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == f"swap:{earlier.id}:1:{outcome}")):
             return
-    outbox(db, system_actor(db, row.department_id), key, "swap",
+    outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:{row.revision}:{outcome}", "swap",
            {"swap_id": row.id, "person_ids": [row.proposer_person_id], "notice": outcome,
             "no_eligible_recipients_reason": reason})
 
@@ -893,8 +890,8 @@ def refused_automation(db, organisation_id, limit, *, paused=()):
 def resume_audience(db, swap_id, job_id):
     """Queue the refused search again, on the same job and notice, while the offer can still be taken.
 
-    One that cannot (its owner left, the duty changed or closed, a later rota) is settled: its owner hears it once, and
-    the offer keeps no place among those still to be taken up."""
+    One that cannot (its owner left, the duty changed or closed, a later rota) is settled and keeps no place among those
+    still to be taken up. Its owner hears it once, while the duty is still ahead and unless an earlier notice said so."""
     job, row = db.get(m.Job, job_id, with_for_update=True), db.get(m.SwapRequest, swap_id)
     notice = offer_notice(db, row)
     if (job.status != "failed" or not notice.payload.get("audience_failed") or notice.payload.get("audience_settled")
@@ -902,7 +899,11 @@ def resume_audience(db, swap_id, job_id):
         return False
     if not audience_live(db, row):
         notice.payload = {**notice.payload, "audience_settled": True}
-        tell_owner(db, row, "audience_failed")
+        duty = db.get(m.Assignment, row.first_assignment_id)
+        told = db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.in_(
+            [f"swap:{row.id}:{row.revision}:{said}" for said in ("audience_failed", "no_recipients", "rota_changed")])).limit(1))
+        if duty is not None and aware(duty.start) > m.now() and told is None:
+            tell_owner(db, row, "audience_failed")
         return False
     notice.payload = {**notice.payload, "audience_pending": True, "audience_failed": False}
     notice.state = "queued"

@@ -1,16 +1,19 @@
 """Offers that an earlier worker ended are taken up again one organisation at a time, and nobody's hold up another's.
 
 On PostgreSQL the worker's own login reads and writes, as in an installation."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+import threading
 
 import pytest
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
 from apps.api.services import swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
+from .clock_support import freeze_clock
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
 from .test_organisation_row_security import _rota
 from .test_staff_swaps import fixed_clock  # noqa: F401
@@ -152,9 +155,12 @@ def test_organisations_with_nothing_to_take_up_cost_no_statement(two, monkeypatc
         db.add_all(rows)
         db.flush()
         db.add_all(m.Department(organisation_id=row.id, name='Synthetic department') for row in rows)
-    assert round_of() == nothing and nothing[0] == 0 and nothing[1] <= 2 and nothing[2] == []
+    # With nothing to take up, or everything taken up, a round is the one read and nothing else.
+    assert round_of() == nothing == (0, 1, [])
     first.offers(1)
     assert round_of() == one and one[0] == 1 and one[2] == [first.id]
+    statements.clear()
+    assert worker.resume_refused_offers(engine) == 0 and not statements, 'nothing at all before the next round'
 
 
 def test_a_pass_stops_after_its_time_and_the_next_goes_on(two, monkeypatch):
@@ -163,3 +169,75 @@ def test_a_pass_stops_after_its_time_and_the_next_goes_on(two, monkeypatch):
     monkeypatch.setattr(worker, 'REFUSED_OFFER_PASS_SECONDS', 0)
     assert [worker.resume_refused_offers(engine) for _ in range(3)] == [1, 1, 0]
     assert statuses(first.owner, jobs) == {'queued'}
+
+
+def test_the_owner_hears_only_of_an_open_offer_for_a_duty_still_ahead_and_not_again(two, monkeypatch):
+    engine, first, _ = two
+    told, expired, news = (first.offers(1, dead=True, expires=n) for n in (1, 2, 3))
+    with transaction(first.owner, write=True) as db:
+        said = db.get(m.Job, told[0]).input_snapshot['swap_id']
+        row = db.get(m.SwapRequest, said)
+        db.add(m.Outbox(department_id=row.department_id, event_key=f'swap:{said}:{row.revision}:no_recipients', kind='swap', state='available_in_app',
+                        payload={'swap_id': said, 'person_ids': [first.person], 'notice': 'no_recipients'}))
+        db.execute(update(m.SwapRequest).where(m.SwapRequest.id == db.get(m.Job, expired[0]).input_snapshot['swap_id'])
+                   .values(expires_at=aware(m.now()) - timedelta(minutes=1)))
+        heard = db.get(m.Job, news[0]).input_snapshot['swap_id']
+    assert worker.resume_refused_offers(engine) == 0
+
+    def owners_notices():
+        with transaction(first.owner) as db:
+            return [key.split(':')[1] for key in db.scalars(select(m.Outbox.event_key).where(m.Outbox.event_key.like('swap:%:audience_failed')))]
+    assert owners_notices() == [heard]
+
+    # The update comes after the duty: an offer that is open only by its date is settled in silence.
+    later = aware('2026-10-05T09:00:00+00:00')
+    freeze_clock(monkeypatch, later)
+    over = first.offers(1, dead=True)
+    start()
+    assert worker.resume_refused_offers(engine) == 0
+    assert owners_notices() == [heard]
+    with transaction(engine) as db:
+        assert swaps.organisations_with_refused_automation(db) == [], 'and settled'
+    assert statuses(first.owner, over) == {'failed'}
+
+
+def test_two_workers_at_once_take_each_offer_up_once(two, monkeypatch):
+    engine, first, _ = two
+    good, dead = first.offers(5), first.offers(5, dead=True, expires=1)
+    ask, both_read = swaps.refused_automation, threading.Barrier(2, timeout=60)
+
+    def together(*args, **kwargs):
+        rows = ask(*args, **kwargs)
+        both_read.wait()  # both hold the same list before either takes up its first offer
+        return rows
+    monkeypatch.setattr(swaps, 'refused_automation', together)
+    # Two worker processes share no memory of a round: each engine has its own.
+    engines = [engine.execution_options(worker=n) for n in (1, 2)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        taken = [run.result(timeout=120) for run in [pool.submit(worker.resume_refused_offers, one) for one in engines]]
+    assert sum(taken) == 5
+    assert statuses(first.owner, good) == {'queued'} and statuses(first.owner, dead) == {'failed'}
+    assert owners_told(first.owner) == 5
+
+
+def test_an_old_worker_beside_the_new_one_costs_an_offer_only_time(two):
+    """The old worker may claim the offer again first and end it once more. The next round takes it up, and it ends once."""
+    engine, first, _ = two
+    job_id, = first.offers(1)
+    assert worker.resume_refused_offers(engine) == 1
+    with transaction(first.owner, write=True) as db:  # what the earlier release writes on its claim
+        job = db.get(m.Job, job_id)
+        job.status, job.error_code, job.completed_at = 'failed', 'ACCESS_REVOKED', m.now()
+        swaps_notice = db.scalar(select(m.Outbox).where(m.Outbox.event_key == job.input_snapshot['event_key']))
+        swaps_notice.payload = {**swaps_notice.payload, 'audience_pending': False, 'audience_failed': True, 'audience_count': 0}
+        swaps_notice.state = 'superseded'
+    start()
+    assert worker.resume_refused_offers(engine) == 1
+    start()
+    assert worker.resume_refused_offers(engine) == 0, 'queued once, not twice'
+    while worker.process_one(engine):
+        pass
+    assert statuses(first.owner, [job_id]) == {'succeeded'}
+    assert owners_told(first.owner) == 0
+    start()
+    assert worker.resume_refused_offers(engine) == 0

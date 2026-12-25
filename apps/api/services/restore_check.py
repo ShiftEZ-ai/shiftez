@@ -17,8 +17,9 @@ from apps.api.errors import Problem
 from apps.api.snapshots import SNAPSHOT_WINDOW_PADDING, domain_snapshot, snapshot_hash
 from packages.contracts.schemas import NEVER_OVERRIDDEN
 from packages.domain.assignment_override import assignment_reason_allowed
+from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.proposal_reconciliation import comparison
-from packages.domain.rota_summary import COVERAGE_CODES, fix_list_context, normalized_check
+from packages.domain.rota_summary import fix_list_context, normalized_check
 from packages.domain.time import aware
 from . import archive_effect, independence, reviews, schedule
 from .common import neutral_rota_name

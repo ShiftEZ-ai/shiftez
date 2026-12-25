@@ -6169,7 +6169,33 @@ class RuleCatalogueInForceEntry(Schema):
         description='Live display levels by source line and number on the read day or the line’s effective start. Null means unresolved.')
 
 
-class RuleCatalogueCheckContext(Schema):
+class RuleReachGroup(Schema):
+    """People, or clinics or places, that the same filters of a line matched. `at`: their positions in `ids`."""
+    matched_paths: list[str]
+    count: Literal['each', 'together'] | None = Field(default=None, description='How clinics and places are counted. None for people.')
+    at: list[Annotated[int, Field(ge=0)]]
+
+
+class RuleReachLine(Schema):
+    line_id: ID
+    people: list[RuleReachGroup]
+    clinics: list[RuleReachGroup]
+    places: list[RuleReachGroup]
+
+
+class RuleCompactReach(Schema):
+    """Whom and where each checked line reaches: each line and each ID once, without the configured limits."""
+    ids: list[ID]
+    lines: list[RuleReachLine]
+
+
+class RuleReply(Schema):
+    """How much of whom a rule reaches a rule check sends back. `compact`: the catalogue check sends reach_details as
+    RuleCompactReach, and the check of one definition leaves them out."""
+    reply: Literal['full', 'compact'] = 'full'
+
+
+class RuleCatalogueCheckContext(RuleReply):
     day: date | None = None
 
 
@@ -7393,6 +7419,7 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
+    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and the reach is not worked out. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
     consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
 
 
@@ -12921,6 +12948,8 @@ def _bulk_action_fields(key, name, action):
         cls = _BULK_ACTION_SCHEMAS.get(kind, Decision)
     # Selection supplies the selected parent; audit reasons and revision guards are outside the action form.
     exclude = {'reason', 'override_reason', 'expected_revision', 'expected_policy_id', 'fact_id', 'predecessor_revision'}
+    if key in {'policies', 'policy_lines'}:
+        exclude.add('reply')  # how much the answer holds is the caller's, never a value to choose
     if key == 'people':
         exclude.add('person_id')
     if key in {'sessions', 'issues'}:

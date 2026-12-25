@@ -2698,7 +2698,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       const version=++checkVersion,definition=readPolicy().definition;
       compatibility.replaceChildren(working('Checking rule…'));
       try{
-        const result=await request<{compatible:boolean;issues:Array<{message:string}>;people_now?:number}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition})});
+        const result=await request<{compatible:boolean;issues:Array<{message:string}>;people_now?:number}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition,reply:'compact'})});
         if(version!==checkVersion||!form.isConnected)return false;
         // Live preview from the same evaluator the checks use.
         matching.textContent=result.people_now===undefined?'':`Matches ${result.people_now} ${result.people_now===1?'person':'people'} now.`;

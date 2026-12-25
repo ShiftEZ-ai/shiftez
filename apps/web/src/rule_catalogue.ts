@@ -18,7 +18,7 @@ import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
-import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
+import {lineReach,reachRows,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
 import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
@@ -28,7 +28,7 @@ import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
-import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
+import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleCompactReach,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {goalMeasure,METRIC_WORDS,RANKED_METRICS,RANKED_OFF,RANKED_TURNS,rankedMeasure,turnSettings} from './balance_goal.js';
@@ -554,7 +554,7 @@ export function wire(lines:RuleLine[],saved:RuleLine[]):RuleLine[]{
 export const lineProposal=(draft:Draft,lines:RuleLine[]):Body=>({on:draft.on||draft.baseId===null&&lines.length>0,lines,settings:draft.settings,balance:draft.balance,seen:draft.seen});
 export async function propose(e:Entry,body:Body,reason:string):Promise<Row>{
   const payload={catalogue_id:e.id,catalogue_version:e.catalogue_version,expected_policy_id:e.rule?.id??null,expected_revision:e.rule?.revision??null,on:body.on,settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e),
-    expected_line_ids:body.seen??linesOf(e).map(l=>l.id),lines:wire(body.lines,linesOf(e)),acknowledged_overlaps:[],reason};
+    expected_line_ids:body.seen??linesOf(e).map(l=>l.id),lines:wire(body.lines,linesOf(e)),acknowledged_overlaps:[],reply:'compact',reason};
   return (await command('rule.propose',payload)).record;
 }
 // ---- The page ----
@@ -1129,7 +1129,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
   let plan:LeadPlan|null=null,asked=0,error='';
   const load=async()=>{const n=++asked,day=dateValue(on.input);plan=null;error='';shown.replaceChildren(working('Checking…'));
     if(!day){shown.replaceChildren();return;}
-    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day})});
+    try{const r=await request<LeadPlan>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:JSON.stringify({catalogue_version:e.catalogue_version,on:true,settings:{},lines:[],legacy_effective_on:day,reply:'compact'})});
       if(n!==asked)return;plan=r;}
     catch(err){if(n!==asked||sessionChanged(err))return;
       error=(err as Error).message;
@@ -1149,7 +1149,7 @@ function convertLeads(e:Entry,names:Namer,refresh:()=>Promise<void>){
     if(!plan.legacy_lead_conversion)throw new Error('Nothing to convert.');
     if(plan.duplicates.length||plan.issues.length||plan.differences?.length)throw new Error('This conversion is refused as shown.');
     try{await command('rule.propose',{catalogue_id:e.id,catalogue_version:e.catalogue_version,expected_policy_id:null,expected_revision:null,
-      on:true,settings:{},lines:plan.lines,legacy_lead_conversion:plan.legacy_lead_conversion,reason});}
+      on:true,settings:{},lines:plan.lines,legacy_lead_conversion:plan.legacy_lead_conversion,reply:'compact',reason});}
     catch(err){if(err instanceof ApiError&&['STALE_LEAD_CONVERSION','LEAD_CONVERSION_CHANGED'].includes(err.code)){await load();
       throw new Error('Duty type leadership changed. Review the updated lines, then propose again.');}throw err;}
     notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',el('div',{class:'span-2'},on.wrap,shown));
@@ -1218,7 +1218,7 @@ function combineFamily(e:Entry,found:RuleFamilyConflicts,resolution:NonNullable<
     ...resolution.notes.map(x=>el('small',{class:'muted'},x.message)));
   confirmAction(`Combine into one version of ${e.name}`,'It applies to every rota on these dates. Retiring it later brings the separate rules back.',async reason=>{
     await command('rule.propose',{catalogue_id:e.id,catalogue_version:resolution.catalogue_version,expected_policy_id:resolution.expected_policy_id,
-      expected_revision:resolution.expected_revision,on:true,consolidates:resolution.consolidates,reason});
+      expected_revision:resolution.expected_revision,on:true,consolidates:resolution.consolidates,reply:'compact',reason});
     notify(`Proposed; ${e.name} applies once another authorised person approves it.`);await refresh();},'Propose',intro);
 }
 /** Group-by values of a line (the rule page's hidden properties). */
@@ -2247,12 +2247,13 @@ export const checkLines=(e:Entry,body:Body,_signal?:AbortSignal,fresh=false)=>{
   for(const [k,v] of checked)if(v.settled&&now-v.settled>1000)checked.delete(k);
   // `fresh`: a check that gates a proposal never takes a settled answer (another rule may have changed meanwhile).
   let hit=checked.get(key);if(fresh&&hit?.settled)hit=undefined;
-  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})};
+  if(!hit){const mine:{settled:number;answer:Promise<Check>}={settled:0,answer:request<Check&{reach_details?:RuleCompactReach}>(`/api/rules/catalogue/${e.id}/check`,{method:'POST',question:true,body:sent})
+      .then(r=>r.reach_details?.ids?{...r,reach_details:reachRows(r.reach_details)}:r)};
     checked.set(key,mine);hit=mine;
     mine.answer.then(()=>{mine.settled=Date.now();},()=>{if(checked.get(key)===mine)checked.delete(key);});}
   return hit.answer.then(r=>{learn(body.lines,r.line_specificity);learnDates(body.lines,r.dated);return r;});
 };
-const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e)});
+const checkBody=(e:Entry,body:Body)=>JSON.stringify({catalogue_version:e.catalogue_version,day:body.day,reply:'compact',on:body.on,lines:wire(body.lines,linesOf(e)),settings:body.settings??settingsOf(e),balance_between_people:body.balance??balanceOf(e)});
 /** Withdraw or decline one proposal, with Undo (it comes back waiting for approval). A catalogue rule's Undo is the
  *  shared one (api.ts); a legacy rule's is offered here, so the legacy page's own declines (inside its corrections and
  *  their Undo) still end its undo batch instead of offering a second Undo. */

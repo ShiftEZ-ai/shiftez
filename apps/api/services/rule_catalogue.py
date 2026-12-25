@@ -1887,24 +1887,53 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False):
+def _compact_reach(details):
+    """Reach details as the line editor reads them (RuleCompactReach): the rows of one line together, and people, clinics
+    and places grouped by the filters that matched them. Only what an unsaved line cannot know is left out: its counts."""
+    lines = {}
+    for row in details['lines']:
+        sides = lines.setdefault(row['line_id'], {'people': {}, 'clinics': {}, 'places': {}})
+        for side, key in (('people', 'person_id'), ('clinics', 'service_id'), ('places', 'location_id')):
+            for item in row[side]:
+                paths, count = sides[side].get(item[key], ((), item.get('count')))
+                # Counted for each when any counting bucket of the line counts it so.
+                sides[side][item[key]] = (item['matched_paths'] if not paths else {*paths, *item['matched_paths']},
+                                          'each' if 'each' in (count, item.get('count')) else count)
+    ids = sorted({ident for sides in lines.values() for found in sides.values() for ident in found})
+    position = {ident: n for n, ident in enumerate(ids)}
+
+    def grouped(found):
+        groups = {}
+        for ident, (paths, count) in sorted(found.items()):
+            groups.setdefault((tuple(sorted(paths)), count), []).append(position[ident])
+        return [{'matched_paths': list(paths), 'count': count, 'at': at} for (paths, count), at in groups.items()]
+    return {'ids': ids, 'lines': [{'line_id': line_id, **{side: grouped(found) for side, found in sides.items()}}
+                                  for line_id, sides in lines.items()]}
+
+
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
-    that both apply to people today) and issues (each line through the old schemas and the solver). Pure."""
+    that both apply to people today) and issues (each line through the old schemas and the solver). Pure.
+    `reach`: False leaves out whom each line reaches, for a caller that reads only the findings."""
     from packages.contracts.rule_catalogue import catalogue_entry
     require_role(actor, "admin", "coordinator", "approver")
     entry = catalogue_entry(catalogue_id, body.get("catalogue_version", 1))
     require(entry is not None, "NOT_FOUND", "Not a rule in the catalogue", 404)
-    strength_context = s.RuleCatalogueCheckContext.model_validate({'day': body.get('day')}) if display_strengths else None
+    context = s.RuleCatalogueCheckContext.model_validate(
+        {'day': body.get('day'), 'reply': body.get('reply', 'full')}) if display_strengths else None
+    preview = None
     if catalogue_id == 'team_leads' and body.get('legacy_effective_on'):
         from .leadership import conversion_plan
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
-        found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
-                       strength_context=strength_context)
-        return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+        body = {**body, 'lines': preview['lines']}
+    result = _check(db, actor, entry, body, reach_preview=reach, strength_context=context)
+    if context is not None and context.reply == 'compact' and 'reach_details' in result:
+        result['reach_details'] = _compact_reach(result['reach_details'])
+    if preview is not None:
+        return {**result, **preview}
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -2415,7 +2444,7 @@ def propose(db, actor, command):
                 "volunteer_required", default if default is not None else prior.get(
                     line["id"], True))
     balance = value.balance_between_people
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance})
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach=value.reply == 'full')
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']
@@ -2461,5 +2490,5 @@ def propose(db, actor, command):
     from .rule_family import captured, proposed_family, remaining
     family = proposed_family(db, actor, row)
     history(db, actor, "policy", row, value.reason, snapshot_extra={"consolidation": captured(family, row)} if superseded else None)
-    return {"record": record(row), "check": found, "family_conflicts": [family.view(other) for other in remaining(family, row)],
+    return {"record": record(row), **({"check": found} if value.reply == 'full' else {}), "family_conflicts": [family.view(other) for other in remaining(family, row)],
             "message": "Proposed; it applies once another authorised person approves it (retiring it later brings back the version before)."}

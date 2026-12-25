@@ -1946,6 +1946,17 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
+def starts_in_rota(workspace, start, zone):
+    """A session belongs to the rota it starts in (schedule.py), so its last night may end after the last day. How long
+    it may run is its duty type's maximum."""
+    return local_midnight(workspace.starts_on, zone) <= aware(start) < local_midnight(workspace.ends_on, zone)
+
+
+def outside_rota(workspace):
+    first, last = (f'{day:%a} {day.day} {day:%b}' for day in (workspace.starts_on, workspace.ends_on - timedelta(days=1)))
+    return f'A session must start on a day of its rota: {first} to {last}'
+
+
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None):
@@ -1989,8 +2000,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
                 if participant.supervisor_person_id:
                     checked(m.Person, participant.supervisor_person_id)
     zone = known['organisation'].timezone
-    require(local_midnight(workspace.starts_on, zone) <= value.start and value.end <= local_midnight(workspace.ends_on, zone),
-            "OUTSIDE_WORKSPACE", "The full session, including its overnight end, must lie inside the workspace")
+    require(starts_in_rota(workspace, value.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
     if ('definition', typ.id) not in known:
         known['definition', typ.id] = s.TypeDefinition.model_validate(typ.definition)
         known['snapshot', typ.id] = record(typ)
@@ -2204,7 +2214,6 @@ def selected_series(db, actor, ids):
 def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=timedelta(0), detach_series=False, session_map=None):
     assignment_map, batch = {}, {'shifts': [], 'links': []}
     zone = db.get(m.Organisation, actor.organisation_id).timezone
-    lo, hi = local_midnight(workspace.starts_on, zone), local_midnight(workspace.ends_on, zone)
     prime_shift_batch(db, actor, batch, (
         (m.Person, {pid for old in source['shifts'] for p in old['participants']
                     for pid in (p['person_id'], p.get('supervisor_person_id')) if pid}),
@@ -2231,7 +2240,7 @@ def copy_snapshot_into(db, actor, workspace, source, preserve_ids=False, offset=
                       template_skipped=old.get('template_skipped', []))
         if preserve_ids:
             row.created_at, row.revision = aware(old["created_at"]), old["revision"]
-        require(lo <= row.start and row.end <= hi, "OUTSIDE_WORKSPACE", "Copied session falls outside the workspace")
+        require(starts_in_rota(workspace, row.start, zone), "OUTSIDE_WORKSPACE", outside_rota(workspace))
         batch['shifts'].append(row)
         if session_map is not None:
             session_map[row.id] = old['id']
@@ -2340,7 +2349,7 @@ def create_workspace(db, actor, command, settings):
             finish = target + (b.date()-a.date())
             start = local_stamp(target, a.time().isoformat(), zone)
             end = local_stamp(finish, b.time().isoformat(), zone)
-            if target >= value.ends_on or end > local_midnight(value.ends_on, zone):
+            if target >= value.ends_on:
                 setup['skipped'] += 1
                 continue
             def aligned(stamp):

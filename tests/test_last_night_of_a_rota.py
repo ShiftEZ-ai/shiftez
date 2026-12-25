@@ -1,0 +1,123 @@
+"""#4620: a session belongs to the rota it starts in, so a rota can hold its last night. That night is planned once, and
+rest, overlap and hours of the two rotas count it once. Rota A is 4 to 10 Oct (Sunday first), rota B the week after."""
+import pytest
+
+from .test_series_reconciliation import REASON, template
+
+A, B = ('2026-10-04', '2026-10-11'), ('2026-10-11', '2026-10-18')
+LAST_NIGHT = ('2026-10-10T20:00:00+02:00', '2026-10-11T08:00:00+02:00')
+
+
+def nightly(h, people=(), **definition):
+    return template(h, starts_on='2026-10-01', ends_on='2026-12-01', definition={'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04',
+        'service_ids': [h.seed['services'][0]], 'default_person_ids': list(people), 'usual_assignees_fixed': False,
+        'days': [{'weekday': d, 'start_time': '20:00', 'end_time': '08:00'} for d in range(7)], **definition})
+
+
+def expand(h, w, series):
+    return h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [series['id']]}, revision=w['revision'])
+
+
+def starts(h, w):
+    return sorted(r['start'][:13] for r in h.detail(w)['shifts'])
+
+
+def codes(h, w, person):
+    return {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f.get('person_id') == person and f['severity'] == 'error'}
+
+
+def test_a_week_of_nights_is_added_whole_undone_and_redone(h):
+    series = nightly(h)
+    w = h.workspace('Rota A', *A)
+    saved = expand(h, w, series)
+    nights = [f'2026-10-{day:02}T18' for day in range(4, 11)]
+    assert saved['created_count'] == 7 and starts(h, w) == nights
+    undone = h.command('coordinator', 'workspace.undo', {'reason': REASON}, w['id'], saved['workspace']['revision'])['workspace']
+    assert starts(h, w) == []
+    redone = h.command('coordinator', 'workspace.redo', {'reason': REASON}, w['id'], undone['revision'])['workspace']
+    assert starts(h, w) == nights
+    # Undo of a later edit restores sessions across the end as well.
+    last = next(r for r in h.detail(w)['shifts'] if r['start'].startswith('2026-10-10'))
+    closed = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [last['id']], 'action': 'delete',
+                                                       'reason': REASON}, revision=redone['revision'])['workspace']
+    h.command('coordinator', 'workspace.undo', {'reason': REASON}, w['id'], closed['revision'])
+    assert starts(h, w) == nights
+
+
+def test_two_rotas_in_a_row_hold_each_night_once(h):
+    series = nightly(h)
+    dates = []
+    for name, period in (('Rota A', A), ('Rota B', B)):
+        made = h.command('coordinator', 'workspace.create', {'name': name, 'starts_on': period[0], 'ends_on': period[1],
+                                                             'series_ids': [series['id']]})
+        assert made['setup']['created'] == 7
+        dates += [r['occurrence_on'] for r in h.detail(made['workspace'])['shifts']]
+    assert sorted(dates) == [f'2026-10-{day:02}' for day in range(4, 18)]
+
+
+def test_the_last_night_by_hand_by_copy_and_in_a_change_to_a_published_rota(h):
+    own = h.seed['people'][0]
+    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own])['workspace']
+    for start, end in (('2026-10-11T00:00:00+02:00', '2026-10-11T04:00:00+02:00'), ('2026-10-03T20:00:00+02:00', '2026-10-04T08:00:00+02:00')):
+        refused = h.shift(w, start, end, status=422)['error']
+        assert (refused['code'], refused['message']) == ('OUTSIDE_WORKSPACE', 'A session must start on a day of its rota: Sun 4 Oct to Sat 10 Oct')
+    copied = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': B[0], 'ends_on': B[1],
+        'source_workspace_id': w['id'], 'source_revision': w['revision'], 'copy_people': True})
+    assert copied['setup'] == {'created': 1, 'skipped': 0} and starts(h, copied['workspace']) == ['2026-10-17T18']
+    first = h.shift(h.workspace('Rota C', '2026-10-18', '2026-10-25'), '2026-10-18T20:00:00+02:00', '2026-10-19T08:00:00+02:00')
+    moved = h.command('coordinator', 'shift.copy', {'workspace_id': first['workspace']['id'], 'shift_ids': [first['shift_id']],
+                                                    'offset_days': 6, 'reason': REASON}, revision=first['workspace']['revision'])['workspace']
+    assert starts(h, moved) == ['2026-10-18T18', '2026-10-24T18']
+    pub = h.publish(w)['publication_id']
+    change = h.workspace('Change A', *A, base=pub)
+    assert starts(h, change) == ['2026-10-10T18']
+    change = h.shift(change, *LAST_NIGHT, people=[h.seed['people'][1]], service=1)['workspace']
+    assert starts(h, change) == ['2026-10-10T18'] * 2
+
+
+@pytest.mark.parametrize('first', ['A', 'B', 'context'])
+def test_rest_and_overlap_hold_over_the_boundary_whichever_rota_comes_first(h, first):
+    own = h.seed['people'][0]
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    morning = {'MIN_REST': ('2026-10-11T18:00:00+02:00', '2026-10-11T22:00:00+02:00'),
+               'TIME_OVERLAP': ('2026-10-11T06:00:00+02:00', '2026-10-11T10:00:00+02:00'),
+               None: ('2026-10-11T19:00:00+02:00', '2026-10-11T23:00:00+02:00')}
+    if first != 'B':
+        a = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own])['workspace']
+        if first == 'A':
+            h.publish(a)
+        for code, duty in morning.items():
+            b = h.command('coordinator', 'workspace.create', {'name': f'Rota B {code}', 'starts_on': B[0], 'ends_on': B[1],
+                **({'context_draft_id': a['id']} if first == 'context' else {})})['workspace']
+            b = h.shift(b, *duty, people=[own], seed_restricted=True)['workspace']
+            assert codes(h, b, own) & {'MIN_REST', 'TIME_OVERLAP'} >= ({code} if code else set())
+            assert code or not codes(h, b, own) & {'MIN_REST', 'TIME_OVERLAP'}
+        return
+    b = h.shift(h.workspace('Rota B', *B), *morning['MIN_REST'], people=[own])['workspace']
+    h.publish(b)
+    a = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own], seed_restricted=True)['workspace']
+    assert 'MIN_REST' in codes(h, a, own)
+    assert h.lifecycle(a, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+@pytest.mark.parametrize('limit,breaks', [(11, True), (12, False)])
+def test_the_hours_of_the_night_count_once_in_the_week_they_fall_in(h, limit, breaks):
+    """Four hours before the week's midnight, eight after it: with four more in rota B the second week has twelve."""
+    own = h.seed['people'][0]
+    h.policy({'kind': 'max_hours', 'hours': limit, 'window': 'week'})
+    a = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own])['workspace']
+    assert 'MAX_HOURS' not in codes(h, a, own)
+    h.publish(a)
+    b = h.shift(h.workspace('Rota B', *B), '2026-10-14T08:00:00+02:00', '2026-10-14T12:00:00+02:00', people=[own], seed_restricted=True)['workspace']
+    assert ('MAX_HOURS' in codes(h, b, own)) is breaks
+
+
+def test_a_usual_assignee_booked_on_the_morning_after_is_left_out_and_named(h):
+    """template_bookings ended at the rota's last midnight: it did not see a duty that only the last night's end meets."""
+    own = h.seed['people'][0]
+    h.publish(h.shift(h.workspace('Rota B', *B), '2026-10-11T06:00:00+02:00', '2026-10-11T10:00:00+02:00', people=[own])['workspace'])
+    w = h.workspace('Rota A', *A)
+    saved = expand(h, w, nightly(h, people=[own], excluded_dates=[f'2026-10-{day:02}' for day in range(4, 10)]))
+    [night] = h.detail(w)['shifts']
+    assert night['occurrence_on'] == '2026-10-10' and night['participants'] == []
+    assert [(r['person_id'], r['code']) for r in saved['template_skipped']] == [(own, 'TIME_OVERLAP')]

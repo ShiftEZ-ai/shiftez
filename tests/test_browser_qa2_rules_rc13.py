@@ -70,6 +70,7 @@ def open_first_line(page):
     return page.locator('.rc-line-panel')
 
 
+@pytest.mark.todays_rules
 def test_line_settings_say_what_an_empty_list_means(browser, live_server, h):
     quota_world(h)
     context, page = themed(browser, live_server, 'coordinator')
@@ -85,6 +86,7 @@ def test_line_settings_say_what_an_empty_list_means(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('role,theme', [('auditor', 'light'), ('approver', 'dark'), ('programme_lead', 'light')])
 def test_read_only_line_shows_strength_only_for_its_numbers(browser, live_server, h, role, theme):
     quota_world(h)

@@ -307,6 +307,26 @@ def agent_tool_reads_its_own_organisations_published_rota(h, first, second):
     assert [row[1:3] for row in audit] == [("my_schedule", "OK")]
 
 
+def worker_finishes_each_organisations_jobs(h, first, second):
+    """A claimed job is bound to its own organisation from its first statement, through to its stored result."""
+    ids = {}
+    for prefix, organisation in (("", first), (OTHER, second)):
+        with h.app.state.engine.connect() as db:
+            db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": organisation["id"]})
+            revision = db.scalar(text("SELECT revision FROM workspaces WHERE id = :id"), {"id": organisation["draft"]})
+        reply = h.command(prefix + "coordinator", "job.create",
+                          {"workspace_id": organisation["draft"], "kind": "validation"}, revision=revision)
+        ids[organisation["id"]] = reply["job"]["id"]
+    from apps.worker.main import process_one
+    for _ in range(6):
+        process_one(h.worker_engine, settings=h.settings)
+    with transaction(h.worker_engine) as db:
+        found = dict(db.execute(text("SELECT id, status || ' ' || COALESCE(error_code, '') FROM jobs WHERE id = ANY(:ids)"),
+                                {"ids": list(ids.values())}).all())
+        assert found == {job: "succeeded " for job in ids.values()}
+        assert db.scalar(text("SELECT current_setting('rota.organisation_id', true)")) in (None, "")
+
+
 @pytest.mark.postgres
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
@@ -317,3 +337,4 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
     agent_tool_reads_its_own_organisations_published_rota(h, first, second)
+    worker_finishes_each_organisations_jobs(h, first, second)

@@ -1,11 +1,12 @@
 """A rule check and a proposal can answer in a compact form (`reply: compact`). Whom each line reaches reads the same on
 the page, the full form stays the default, and a stored receipt answers as it was stored."""
 import json
+from collections import Counter
 from uuid import uuid4
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import rule_catalogue
+from apps.api.services import duty_relative, rule_catalogue
 from packages.contracts import schemas as s
 from packages.domain import rule_map
 from .test_client_read_recovery import run
@@ -128,6 +129,21 @@ def test_lines_added_in_bulk_are_checked_without_working_out_their_reach(h, monk
                                                     'expected_revision': policy['revision'], 'payload': {'add_lines': [added]}}]}})
     assert preview.status_code == 200, preview.text
     assert asked.count(True) <= 1 < len(asked)  # the proposal itself keeps its full reply; the checks before it do not
+
+
+def test_a_deep_link_reads_the_department_once(h, monkeypatch):
+    lines = varied(h)
+    approve(h, propose(h, 'duties_per_week', lines)['record'])
+    approve(h, propose(h, 'duties_per_month', [line(numbers={'max': {'value': 9}})])['record'])
+    path = '/api/rules/catalogue/duties_per_week/detail?day=2026-10-04&line_id=' + lines[0]['id']
+    entry = next(e for e in h.get('coordinator', '/api/rules/catalogue?day=2026-10-04')['entries'] if e['id'] == 'duties_per_week')
+    calls = Counter()
+    for module, name in ((rule_catalogue, '_rows'), (rule_catalogue, '_in_force'), (rule_catalogue, 'draft_findings'),
+                         (duty_relative, 'department_notices')):
+        monkeypatch.setattr(module, name, lambda *a, _name=name, _real=getattr(module, name), **k: (
+            calls.update([_name]) or _real(*a, **k)))
+    assert h.get('coordinator', path)['entry'] == entry
+    assert calls == {'_rows': 1, '_in_force': 1, 'department_notices': 1}
 
 
 def test_the_line_panel_reads_the_same_reach_from_either_form(client_modules, h, tmp_path):

@@ -1296,10 +1296,11 @@ def _source_options(db, actor, live):
 def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *, catalogue_id=None, people=None,
                         in_force_only=False, shared_body=False, capture: RulesCapture | None = None):
     """Every catalogue entry with its active editable rule and the version waiting for approval (with what it changes),
-    each line's reach today and how many lines a more specific one outranks."""
+    each line's reach today and how many lines a more specific one outranks. With `catalogue_id`, that entry alone, and
+    the inputs and rules in force it was read from: what the page says of the whole department is not worked out."""
     from packages.contracts.rule_catalogue import (FAMILIES, RULE_CATALOGUE, RULE_CATALOGUE_V2, CATALOGUE_MAPPING,
                                                  catalogue_counts, workload_fields)
-    from packages.domain.rule_lines import attention, inherited, tier, line_validity
+    from packages.domain.rule_lines import attention, inherited, outranking_by_number, tier, line_validity
     from . import independence
     require_catalogue_read(actor, None if in_force_only else 'policies')
     day = day or independence.today(db, actor.department_id)
@@ -1371,15 +1372,15 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             if not found['issues'] and not found['duplicates']]))
     strengths = (_strength_projection(db, actor, data, strength_copies, a, b)
                  if strength_copies is not None else None)
-    live_definitions = _catalogue_definitions(rows) if capture is None else {}
-    source_options = None if shared_body or capture is not None else _source_options(db, actor, live_definitions)
     entries = []
     for entry in registry:
         if catalogue_id is not None and entry['id'] != catalogue_id:
             continue
         rule = next((p for p in active if p["definition"]["rule"]["id"] == entry["id"]), None)
         waiting = waiting_by_entry.get(entry['id'])
-        overlaps = _line_overlaps(tagged[rule["id"]], would) if rule else {}
+        by_number = outranking_by_number(tagged[rule['id']]) if rule else {}
+        overlaps = (_line_overlaps(tagged[rule["id"]], would, outranked=_winning(tagged[rule['id']], would, by_number))
+                    if rule else {})
         lines = rule["definition"]["rule"]["lines"] if rule else []
         found = waiting_checks.get(entry['id'])
         diff = waiting and _diff(rule and rule["definition"]["rule"], waiting["definition"]["rule"])
@@ -1405,7 +1406,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                         # The rule's reach: each person once, however many of its lines hold for them.
                         "people": len(set().union(*(reach.get(line["id"], ()) for line in lines))),
                         "line_overlaps": overlaps, "overlaps": _gives_way(overlaps),
-                        'line_replaces': _line_replaces(tagged[rule['id']], would) if rule else {},
+                        'line_replaces': _line_replaces(tagged[rule['id']], would, by_number=by_number) if rule else {},
                         # Blank inherits: the numbers each line takes from a broader line (shown, never hidden).
                         "inherited": inherited(tagged[rule["id"]], would) if rule else {}})
         if entry['id'] == 'fair_share':
@@ -1416,7 +1417,8 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             conversion = conversion_plan(db, actor, day)['legacy_lead_conversion'] if rule is None and waiting is None else None
             entries[-1]['legacy_leads'] = len(conversion['sources']) if conversion else 0
     primary_ids = {entry['rule']['id'] for entry in entries if entry['rule']}
-    supplements = [row for group in by_entry.values() for row in group if row['id'] not in primary_ids] + not_on_catalogue
+    supplements = [row for key, group in by_entry.items() if catalogue_id in (None, key)
+                   for row in group if row['id'] not in primary_ids] + (not_on_catalogue if catalogue_id is None else [])
     if supplements:
         from packages.domain.rule_map import reach as policy_reach
         reached = policy_reach(data, in_force, a, b)
@@ -1439,6 +1441,15 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
         if not include_hidden:
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
+    for entry in entries:
+        entry['numbers'] = _display_safety_slots(entry['numbers'])
+        for key in ('rule', 'proposed'):
+            if entry[key]:
+                entry[key] = _display_safety_levels(entry[key], captured=capture is not None)
+    if catalogue_id is not None:
+        return {'entries': entries, 'inputs': data, 'in_force': in_force}
+    live_definitions = _catalogue_definitions(rows) if capture is None else {}
+    source_options = None if shared_body or capture is not None else _source_options(db, actor, live_definitions)
     findings, planned = draft_findings(db, actor) if capture is None else ([], None)
     issues = attention(list(tagged.values()), would, day, findings, planned=planned)
     if capture is None:
@@ -1456,18 +1467,13 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
                              'baseline_id': capture.baseline_id, 'captured_at': capture.captured_at},
                   'captured_other_rules': [_captured_rule_details(row) for ident, row in other_rules.items()
                                            if ident not in primary_ids]}
-    for entry in entries:
-        entry['numbers'] = _display_safety_slots(entry['numbers'])
-        for key in ('rule', 'proposed'):
-            if entry[key]:
-                entry[key] = _display_safety_levels(entry[key], captured=capture is not None)
     return {"catalogue_version": version, "catalogue_counts": {**catalogue_counts(), 'in_force': len(in_force),
                 'lines': sum(row['lines'] for group in by_entry.values() for row in group)
                          + sum(row['lines'] for row in not_on_catalogue)},
             "authorable_entries": [{**entry, 'numbers': _display_safety_slots(entry['numbers'])}
                                    for entry in RULE_CATALOGUE_V2],
             "families": [{"id": f, "name": n} for f, n in FAMILIES], "entries": entries,
-            'not_on_catalogue': not_on_catalogue if catalogue_id is None else [], "day": str(day),
+            'not_on_catalogue': not_on_catalogue, "day": str(day),
             "attention": issues, "attention_counts": attention_counts(pending),
             "rule_notices": _rule_notices(db, actor, day, capture),
             **(source if capture is not None else
@@ -1580,22 +1586,20 @@ def _catalogue_overlay(db, actor, body):
             'source_options': _source_options(db, actor, body['_live_definitions'])}
 
 
-def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue_id=None, people=None, _stamp=None,
+def catalogue(db, actor, version=1, include_hidden=False, day=None, *, _stamp=None,
               build_wait_seconds=None, in_force_only=False, workspace_id=None):
     """Return the catalogue from a revision-keyed disposable projection when possible.
 
-    ``people`` is an explicit detail-page context and is intentionally never cached. Every other input is covered
-    by the stamp, which is read from the database on each request and therefore remains safe across API processes.
+    Every input is covered by the stamp, which is read from the database on each request and therefore remains safe
+    across API processes.
     """
     require_catalogue_read(actor, None if in_force_only else 'policies')
     if workspace_id is not None:
         capture = rules_source(db, actor, workspace_id)
         with _captured_projection():
             return _catalogue_uncached(db, actor, version, include_hidden, day, capture=capture)
-    if (people is not None
-            or db is not None and (db.connection().info.get('rota_write') or db.new or db.dirty)):
-        return _catalogue_uncached(db, actor, version, include_hidden, day, catalogue_id=catalogue_id, people=people,
-                                   in_force_only=in_force_only)
+    if db is not None and (db.connection().info.get('rota_write') or db.new or db.dirty):
+        return _catalogue_uncached(db, actor, version, include_hidden, day, in_force_only=in_force_only)
     build_wait_seconds = (Settings().catalogue_build_wait_seconds
                           if build_wait_seconds is None else build_wait_seconds)
     day = day or independence.today(db, actor.department_id)
@@ -1605,9 +1609,10 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
         stamp = (_catalogue_stamp(db, actor) if db is not None and actor.permits('coordinator') and not in_force_only
                  else _stamp if _stamp is not None else _catalogue_stamp(db, actor))
     from .read_projections import cached_department, department_audience
-    audience_values = ('catalogue-shared-v1', version, include_hidden, str(day), catalogue_id, in_force_only)
+    # None stands where a single entry was once named: stored projections keep their key.
+    audience_values = ('catalogue-shared-v1', version, include_hidden, str(day), None, in_force_only)
     audience = department_audience(db, actor, audience_values, shared_body=True)
-    key = (_cache_database(db), actor.department_id, version, include_hidden, str(day), catalogue_id, in_force_only,
+    key = (_cache_database(db), actor.department_id, version, include_hidden, str(day), None, in_force_only,
            stamp, audience)
     with _catalogue_cache_lock:
         cached = _catalogue_cache.get(key)
@@ -1647,8 +1652,8 @@ def catalogue(db, actor, version=1, include_hidden=False, day=None, *, catalogue
     try:
         def build():
             with shared_scope(db, actor):
-                return _catalogue_uncached(db, actor, version, include_hidden, day, catalogue_id=catalogue_id,
-                                          in_force_only=in_force_only, shared_body=True)
+                return _catalogue_uncached(db, actor, version, include_hidden, day, in_force_only=in_force_only,
+                                           shared_body=True)
 
         # Durable hits and cold builds use the same existing single-flight guard.
         # This also leaves a bounded fallback for departments without a workspace FK anchor.
@@ -1696,9 +1701,9 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
     require(catalogue_entry(catalogue_id, version) is not None, 'NOT_FOUND', 'Not a rule in the catalogue', 404)
     day = day or independence.today(db, actor.department_id)
     people = people_data(db, actor, day)
-    [entry] = catalogue(db, actor, version, include_hidden=True, day=day, catalogue_id=catalogue_id, people=people)['entries']
-    data, a, b = people
-    _, policies = _in_force(data, _rows(db, actor, data), a, b)
+    found = _catalogue_uncached(db, actor, version, True, day, catalogue_id=catalogue_id, people=people)
+    [entry], data, policies = found['entries'], found['inputs'], found['in_force']
+    _, a, b = people
     in_force_ids = {policy['id'] for policy in policies}
     choices = [policy for policy in (entry['rule'], entry['proposed']) if policy is not None]
     if policy_id in {row['id'] for row in entry['also_in_force']}:

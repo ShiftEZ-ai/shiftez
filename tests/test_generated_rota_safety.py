@@ -420,7 +420,8 @@ def test_reused_checks_equal_a_fresh_check_after_every_edit(case, extra, changes
         before, data = data, edit(case, data, change, serial)
         fresh = evaluate(data, session_parts=True)
 
-        scope = validation.incremental_edit_scope(data, before, previous, fix_list_context(data)['sources'])
+        scope = validation.incremental_edit_scope(data, {**before, 'shifts': own_shifts(before)}, previous,
+                                                  fix_list_context(data)['sources'])
         event(f"{change[0]}: {'reused' if scope else 'full check'}")
         # Structural edits may change which rules and types matter; the product then checks in full.
         assert scope is not None or change[0] not in ASSIGNMENT_EDITS

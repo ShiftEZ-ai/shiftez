@@ -326,6 +326,22 @@ def test_a_limit_between_two_departments_does_not_depend_on_who_publishes_first(
         assert not scheduler(alone(copy.deepcopy(data), own), 5, deterministic=True)['additions']
 
 
+@pytest.mark.parametrize('own', ['later', 'earlier'], ids=['this rota is the later one', 'this rota is the earlier one'])
+@pytest.mark.parametrize('named', ['late', 'day', None])
+@pytest.mark.parametrize('overtime', ['in the other rota', 'nowhere'])
+def test_a_next_day_limit_for_overtime_reads_the_overtime_of_the_other_rota(own, named, overtime):
+    """`overtime_only`: the pair counts when either duty is overtime, also when that duty stands in the other rota."""
+    rule = {**NEXT_DAY, 'overtime_only': True}
+    case = border([-1, 'late'], [0, 'day'], rule, type=named) if own == 'later' else border([5, 'day'], [4, 'late'], rule, type=named)
+
+    def worked(data):
+        for shift in data['shifts']:
+            for person in shift['participants']:
+                person['overtime'] = overtime == 'in the other rota' and shift['id'] not in data['focus_ids']
+        return data
+    assert answers(case, worked) == [overtime == 'nowhere'] * 3
+
+
 @pytest.mark.parametrize('named', ['late', 'day'])
 @pytest.mark.parametrize('rule', [{'kind': 'min_rest', 'hours': 11}, NEXT_DAY], ids=['rest', 'next day'])
 def test_the_rota_after_counts_as_the_rota_before_and_a_cancelled_duty_does_not(rule, named):
@@ -405,3 +421,50 @@ def test_a_change_to_a_published_rota_is_refused_as_with_a_limit_for_every_duty(
     assert attempt(shifts[0], own) == 'VALIDATION_FAILED'
     assert attempt(shifts[1], spare) is None
     assert h.get('coordinator', '/api/publications/' + issued)['snapshot'] == stored['snapshot']
+
+
+def replan(h, w, shift, person):
+    return h.command('coordinator', 'shift.update', {'workspace_id': w['id'], 'shift_id': shift['id'], 'attributes': {},
+        **{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end')},
+        'participants': [{'person_id': person, 'start': shift['start'], 'end': shift['end']}]},
+        revision=h.detail(w)['workspace']['revision'], status=(200, 422))
+
+
+@pytest.mark.parametrize('way_out', ['somebody else takes the duty', 'the duty is removed'])
+@pytest.mark.parametrize('ours', ['the morning', 'the evening'])
+@pytest.mark.parametrize('limit', [LIMITS[0], LIMITS[1], LIMITS[2], LIMITS[4]])
+def test_a_pair_that_was_published_already_holds_up_only_its_own_person_and_can_be_solved(h, limit, ours, way_out):
+    """Both rotas were published before the limit found their pair. An amendment for somebody else goes through. One that
+    changes another duty of the same person is refused, and is published once the pair is solved in it. A limit for every duty has always answered like this."""
+    own, other, spare = h.seed['people']
+    late, day = (h.configure('assignment_types', {'name': name, 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1}]}})['record']['id'] for name in ('Late', 'Day'))
+    rows = [('Rota A', A, LATE, late), ('Rota B', B, MORNING, day)]
+    theirs, mine = rows if ours == 'the morning' else rows[::-1]
+    days = ('14', '16') if ours == 'the morning' else ('05', '07')
+    elsewhere, same_person = ((f'2026-10-{on}T08:00:00+02:00', f'2026-10-{on}T12:00:00+02:00') for on in days)
+    h.publish(rota(h, *theirs, [own]))
+    w = h.shift(rota(h, *mine, [own]), *elsewhere, people=[other], typ=day)['workspace']
+    issued = h.publish(h.shift(w, *same_person, people=[own], typ=day)['workspace'])['publication_id']
+    scope, rule = scope_and_rule(limit, late, day)
+    h.policy(rule, scope)
+    code = 'MIN_REST' if limit.startswith('rest') else 'FORBIDDEN_TRANSITION'
+
+    def on(w, times):
+        return next(row for row in h.detail(w)['shifts'] if aware(row['start']) == aware(times[0]))
+    w = h.workspace('Amendment for somebody else', *mine[1], base=issued)
+    issued = h.publish(replan(h, w, on(w, elsewhere), spare)['workspace'])['publication_id']
+
+    w = h.workspace('Amendment for the same person', *mine[1], base=issued)
+    replan(h, w, on(w, same_person), spare)
+    w = h.detail(w)['workspace']
+    refused = h.lifecycle(w, 'submit', status=422)['error']
+    assert refused['code'] == 'VALIDATION_FAILED'
+    assert len(breaches(h, w, code)) == 1
+    if way_out == 'the duty is removed':
+        w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [on(w, mine[2])['id']], 'action': 'remove',
+                                                      'reason': REASON}, revision=w['revision'])['workspace']
+    else:
+        w = replan(h, w, on(w, mine[2]), spare)['workspace']
+    assert not breaches(h, w, code)
+    assert h.publish(w)['publication_id']

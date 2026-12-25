@@ -397,6 +397,21 @@ def test_an_organisation_whose_offers_are_gone_before_its_turn_ends_the_round(tw
     assert statuses(first.owner, left) == {'failed'}
 
 
+def test_a_paused_organisation_s_offers_wait_until_it_goes_on(two):
+    engine, first, second = two
+    waiting, other = first.offers(1), second.offers(1)
+
+    def pause(at):
+        with transaction(first.owner, write=True) as db:
+            db.get(m.Organisation, first.id).paused_at = at
+        start()
+    pause(m.now())
+    assert worker.resume_refused_offers(engine) == 1
+    assert statuses(first.owner, waiting) == {'failed'} and statuses(first.owner, other) == {'queued'}
+    pause(None)
+    assert worker.resume_refused_offers(engine) == 1 and statuses(first.owner, waiting) == {'queued'}
+
+
 def test_an_offer_without_its_department_is_left_alone(two, monkeypatch):
     """The keys of the database rule it out. The function that writes still answers instead of failing."""
     engine, first, _ = two

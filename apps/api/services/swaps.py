@@ -23,6 +23,7 @@ from apps.api.snapshots import (domain_snapshot, snapshot_hash, workspace_shifts
                                 inactive_series_shift_ids)
 from .access import SWAP_AUTOMATION_ISSUER
 from .leave_disclosure import staff_overlap_labels
+from .organisation_pause import not_paused
 from . import former_staff
 from .common import scoped, expected, outbox, supersede_outbox, neutral_rota_name
 from .conditional_reads import row_revision_stamp
@@ -870,7 +871,7 @@ def tell_owner(db, row, outcome, *, reason=None):
 
 def _refused_automation(columns, paused):
     """Open offers without colleagues only because their department's automation was refused as a disabled sign-in.
-    One found dead once (resume_audience) is not among them again."""
+    One found dead once (resume_audience) is not among them again. A paused organisation's wait until it goes on."""
     S, J, I, D = m.SwapRequest, m.Job, m.Identity, m.Department
     return (select(*columns).select_from(S).join(D, D.id == S.department_id)
         .join(m.Outbox, m.Outbox.event_key == 'swap:' + S.id + ':1:reopened')
@@ -878,7 +879,7 @@ def _refused_automation(columns, paused):
         .join(J, and_(J.department_id == S.department_id, J.requested_by == I.id, J.kind == "swap_audience",
                       J.status == "failed", J.error_code == "ACCESS_REVOKED",
                       J.input_snapshot["swap_id"].as_string() == S.id))
-        .where(unclaimed_open(), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
+        .where(unclaimed_open(), not_paused(S.department_id), S.id.not_in(paused), m.Outbox.payload["audience_failed"].as_boolean().is_(True),
                m.Outbox.payload["audience_settled"].as_boolean().is_not(True)))
 
 

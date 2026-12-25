@@ -4,7 +4,8 @@
  *  server's answers are drawn (rule_catalogue.ts RuleLines). */
 import {el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
-import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
+import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
+import {RULE_ENDING_DAYS} from './terms.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
@@ -29,7 +30,8 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   function rowsShown(){
     const matched=everyLine.has(e.id)?null:desk.matched(e),affected=r.affected();
     const wanted=r.rows.filter(x=>affected?r.issues(x.line.id).length>0:!matched||matched.has(x.line.id)||r.changedLine(x.line)||r.proposed(x.line.id));
-    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)),rows=endedShown.has(e.id)?wanted:wanted.filter(x=>!ended.includes(x));
+    const ended=wanted.filter(x=>isEnded(x.line,r.day)&&!hasRunOut(x.line)&&!matched?.has(x.line.id)),rows=endedShown.has(e.id)?wanted:wanted.filter(x=>!ended.includes(x)),order=desk.order(e);
+    if(order){const at=(x:{line:RuleLine})=>order.get(x.line.id)??Infinity;rows.sort((a,b)=>at(a)===at(b)?0:at(a)-at(b));}
     return {rows:rows.map(x=>x.line),ended:ended.length,hidden:affected?0:r.rows.length-wanted.length};
   }
   function draw():(Node|string)[]{
@@ -83,12 +85,14 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   /** Lines that say the same for several single clinics read as one. */
   function merged(ls:RuleLine[]):RuleLine[][]{
     const m=new Map<string,RuleLine[]>();for(const l of ls){const clinic=only(l,'service_ids'),said=clinic&&!r.changedLine(l)?sayKey(l):l.id,k=m.get(said)?.some(x=>only(x,'service_ids')===clinic)?l.id:said;m.set(k,[...(m.get(k)||[]),l]);}return [...m.values()];}
-  const list=(ls:RuleLine[])=>el('div',{class:'wr-cards wr-flat'},...merged([...ls].sort((a,b)=>tier(a)-tier(b))).map(g=>card(g,true)));
+  const list=(ls:RuleLine[])=>el('div',{class:'wr-cards wr-flat'},...merged(desk.order(e)?ls:[...ls].sort((a,b)=>tier(a)-tier(b))).map(g=>card(g,true)));
   const clinicsMark=(n:number)=>el('span',{class:'rp place'},wbIcon('service',12),` ${plural(n,'clinic')}`);
   function openOne(g:RuleLine[],at:HTMLElement){
     if(g.length===1){r.open(g[0].id);return;}
     popover(at,(panel,close)=>panel.append(el('div',{class:'wr-pick'},...g.map(l=>{const b=button(placeName(l,r.names),()=>{close();r.open(l.id);},'',{class:'menu-item'});return b;}))),{label:'Which clinic’s line?'});
   }
+  /** Said while a line still holds and its last day is near. */
+  const ending=(l:RuleLine):Child=>{const days=endsIn(l,r.day);return days!==null&&days>=0&&days<=RULE_ENDING_DAYS?badge(`Ends in ${plural(days,'day')}`,'warn','',{icon:'clock'}):'';};
   /** One line, or the same line at several clinics. */
   function card(g:RuleLine[],where=false):HTMLElement{
     const l=g[0],show=desk.view().show,n=lines().indexOf(l),proposed=r.proposed(l.id),big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id));
@@ -106,6 +110,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
         show.strength?el('span',{class:'wr-levels'},...big.levels):'',
         proposed?badge('Proposed','info','',{icon:'clock'}):r.changedLine(l)?badge(e.rule&&(e.rule.definition?.rule?.lines||[]).some((x:RuleLine)=>x.id===l.id)?'Changed':'New','info'):'',
         l.ends_on&&hasRunOut(l)?badge(`Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
+        ending(l),
         says.length?badge(r.issues(l.id)[0]?.title||'Check','warn','',{tip:says.join(' ')}):'',
         fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
         lineState(l,r.day)||(show.reach?reachMark(reach):''),proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1))),
@@ -123,10 +128,13 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
       const shared=ps[0].filter(l=>tier(l)<3||ps.length===1).sort((a,b)=>tier(a)-tier(b)),personal=ps.length>1?ps.flatMap(ls=>ls.filter(l=>tier(l)===3)):[];
       const name=ps.length>1?`Each of ${ps.length} clinics`:placeName(ps[0][0],r.names),bad=ps.some(ls=>ls.some(troubled));
       const go=button(name,()=>pick(placeKey(ps[0][0])),'',{class:'wr-also-place','data-tip':ps.length>1?ps.map(ls=>placeName(ls[0],r.names)).join(', '):name});go.prepend(wbIcon(placeIcon(ps[0][0]),14));
-      return el('li',{},go,el('div',{class:'wr-also-says'},...[...shared,...personal].slice(0,12).map(l=>{const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d=whenShort(e,l,r.draft.settings);
-        const num=el('button',{type:'button',class:'wr-mini','aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-tip':[big.unit,d].filter(Boolean).join(' · ')||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
-        drawn.push(l.id);return el('span',{class:'wr-also-one'},whoPills(r,l,1),num);}),shared.length+personal.length>12?el('span',{class:'muted'},`+${shared.length+personal.length-12}`):''),
-        bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):'');}));
+      // The days beside each number; the strength once for the row, or beside each when they differ.
+      const show=desk.view().show,lines12=[...shared,...personal],said=lines12.slice(0,12).map(l=>({l,big:bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d:show.when?whenShort(e,l,r.draft.settings):''}));
+      const level=(x:typeof said[number])=>x.big.levels.map(b=>b.textContent).join(),one=said.every(x=>level(x)===level(said[0]));
+      return el('li',{},go,el('div',{class:'wr-also-says'},...said.map(({l,big,d})=>{
+        const num=el('button',{type:'button',class:'wr-mini','aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
+        drawn.push(l.id);return el('span',{class:'wr-also-one'},whoPills(r,l,1),num,d?el('small',{class:'muted'},d):'',...(show.strength&&!one?big.levels:[]),ending(l));}),lines12.length>12?el('span',{class:'muted'},`+${lines12.length-12}`):''),
+        el('span',{class:'wr-also-end'},...(show.strength&&one?said[0]?.big.levels||[]:[]),bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):''));}));
   }
 
   // ---- What has to be settled ----

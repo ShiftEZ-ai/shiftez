@@ -6,13 +6,13 @@
 import {mayDecide} from './independence.js';
 import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
-import {command,sessionKey,sessionChanged,type Undone} from './api.js';
+import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
@@ -185,11 +185,12 @@ export interface RuleList{data:Catalogue;all:Entry[];names:Namer;canEdit:boolean
   on:(e:Entry)=>boolean;safe:(e:Entry)=>boolean;fault:(e:Entry)=>string;unexplained:(e:Entry)=>boolean;sentence:(e:Entry)=>string;changes:(e:Entry)=>number;totalChanges:()=>number;
   issues:()=>Issue[];kindOf:(x:Issue)=>typeof KINDS[string];what:(x:Issue)=>string;choices:(x:Issue)=>IssueChoice[];acknowledge:(list:Issue[])=>void;attention:()=>number;acknowledged:()=>number;waiting:()=>number;
   conflicts:(e:Entry)=>{sentence:string;others:Entry[]}[];turn:(e:Entry,on:boolean)=>boolean;held:(e:Entry)=>string;properties:()=>Record<string,[string,string[],string]>;/** What the search can look in, and what lines may be sorted by. */search:typeof LINE_SEARCH;lineSorts:string[];
+  /** A box that ticks rules for the selection bar; the ticks are one set wherever they are made. */box:(label:string,rules:Entry[])=>HTMLElement;unselect:()=>void;/** Every rule the page lists before its search and filter, older kinds included. */total:()=>number;
   /** Today's list and its parts (the Table layout and the issue list), its counts, and the captured-rules choice. */
   body:HTMLElement;key:HTMLElement;bar:HTMLElement;count:HTMLElement;source:()=>HTMLElement|'';redraw:()=>void;/** The header's and footer's counts, after a change to a draft. */paint:()=>void}
 export interface RuleBenchList{/** The open view as the list reads it; the page owns and keeps it. */state:()=>State;/** The built-in choices that hold (safety, advisory, recent). */presets:()=>string[];
   /** The list is ready: the page's content. */place:(list:RuleList)=>HTMLElement;/** Opens a rule in place; false: the address is another page's. */go:(view:string)=>boolean;open:(mode:Mode,filters:Record<string,string[]>)=>void;
-  /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
+  /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
 
 /** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
 export const ruleTreeViews=()=>fetchViews<Saved>('rule-tree');
@@ -265,6 +266,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const attentionCount=attentionLineCount;
   /** One number for actionable items needing attention, matching the Needs attention view. */
   const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;  // a limit the app ends is an issue of its own
+  /** How many issues these are to the reader: on the new page the same one at several clinics is one. */
+  const countOf=(list:Issue[])=>bench?bench.tally(list):list.length;
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
   async function ack(list:Issue[],on:boolean,note=''){
     if(!list.length)return false;
@@ -281,7 +284,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       finally{picked.clear();await refresh();
         if(failed)cells().forEach(c=>c.replaceChildren(failedMark(conflict(failed)?undefined:()=>void send(acknowledging,text,restoreNotes))));}};
     if(!await send(on,note))return false;
-    notify(on?`${plural(list.length,'issue')} acknowledged for everyone.`:`${plural(list.length,'acknowledgement')} taken back.`,'success',{label:'Undo',run:()=>void send(!on,'',!on)});
+    notify(on?`${plural(countOf(list),'issue')} acknowledged for everyone.`:`${plural(countOf(list),'acknowledgement')} taken back.`,'success',{label:'Undo',run:()=>void send(!on,'',!on)});
     return true;
   }
   /** Ask for a note (required when keeping overlapping lines), then acknowledge. */
@@ -292,7 +295,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         async reason=>{await ack(list,true,reason);},'Keep both',undefined,false);
       return;
     }
-    confirmAction(`Acknowledge ${plural(list.length,'issue')}`,hasOverlap
+    confirmAction(`Acknowledge ${plural(countOf(list),'issue')}`,hasOverlap
       ?'Give a reason to keep overlapping lines. Everyone who opens Rules sees them as acknowledged, with your name and reason, until their lines change. The rules and rota checks do not change.'
       :'Everyone who opens Rules sees them as acknowledged, with your name and note, until their lines change. The rules and rota checks do not change.',
       async reason=>{await ack(list,true,!hasOverlap&&reason===routineReason('')?'':reason);},'Acknowledge',undefined,!hasOverlap);
@@ -309,6 +312,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return 'No editable lines to select.';
   };
   if(!captured&&all.some(e=>ruleProposing(ruleKey(e))))redrawWhenSettled(target,refresh);
+  // A search or filter hides a tick without losing it: what it hides is neither counted nor changed until it shows again.
+  let visible=new Set<string>();
+  const leavesOf=(groups:RuleGroup[])=>new Set(groups.flatMap(g=>g.rows.flatMap(shownLeaves)));
+  const isPicked=(k:string)=>selected.has(k)&&visible.has(k);
   const lines=(e:Entry)=>ruleView(e).lines;
   const leaves=(e:Entry)=>{const l=lines(e);return l.length?l.map(x=>'l:'+x.id):['r:'+e.id];};
   const totalChanges=()=>all.reduce((n,e)=>n+ruleChanges(e),0);
@@ -471,7 +478,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     // Each rule's tags are read once per search pass, not once per line.
     const m=recordMatcher(v.q,o),tags=new Map<string,Row[]>(),tagged=(e:Entry)=>()=>{let t=tags.get(e.id);if(!t)tags.set(e.id,t=ruleTags(e));return t;};
     return m?{name:(text:string|undefined)=>!!text&&m({own:()=>[text]}),line:(e:Entry,l:RuleLine)=>m(lineRecord(e,l,tagged(e)))}:null;};
-  const endsIn=(l:RuleLine)=>l.ends_on?Math.round((Date.parse(l.ends_on+'T12:00:00Z')-Date.parse(data.day+'T12:00:00Z'))/86400000)-1:null;
   const issuesOf=(e:Entry)=>issues().filter(x=>x.catalogue_id===e.id);
   // What needs attention, counted in lines (RU-02): an overlap is one issue per pair of lines, so 150 person lines read
   // as "146"; the lines involved are what someone acts on. An issue with no line counts as one.
@@ -485,7 +491,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return e.overlaps>0;
   };
   const facetsOf=(e:Entry)=>({state:[isOn(e)||ruleView(e).on&&lines(e).length?'On':'Off',...(e.proposed?[WAITING]:[]),...(ruleChanges(e)?['Changed']:[])],family:[families.get(e.family)||e.family],availability:[availability(e)],
-    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
+    issue:[...(hasActionableOverlap(e)?['Overlaps']:[]),...(lines(e).some(l=>{const d=endsIn(l,data.day);return d!==null&&d>=0&&d<=RULE_ENDING_DAYS;})?[`Ends within ${RULE_ENDING_DAYS} days`]:[]),...(issuesOf(e).length?['Needs attention']:[])]});
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines','attention'].includes(k));
@@ -529,7 +535,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  select-all, so "Rule on" cannot switch on rules with no lines). */
   const lineLeaves=(rows:Shown[])=>rows.flatMap(shownLeaves).filter(k=>k.startsWith('l:'));
   /** The list's head: select every line shown, and open or close every rule (no column headings). */
-  function header(rows:Shown[]){
+  function header(every:Shown[]){
+    const rows=groupsOf(every).flatMap(g=>g.rows);  // without the groups a view hides
     const keys=lineLeaves(rows),allOpen=rows.length>0&&rows.every(isOpen);
     const toggleAll=el('button',{type:'button',class:'icon-button bare rt-toggle','data-key':'toggle-all','aria-label':'All rules','aria-expanded':String(allOpen),'data-tip':allOpen?'Collapse all':'Expand all'},icon(allOpen?'chevronDown':'chevronRight'));
     toggleAll.addEventListener('click',()=>setOpen(rows.map(x=>x.e.id),!allOpen));
@@ -541,10 +548,26 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A tri-state box over some leaves (lines, or a rule without lines). */
   // Every box drawn, with the leaves it stands for: a tick updates them in place (a redraw of the whole table per tick
   // cost a second at department scale).
-  let boxes:[HTMLInputElement,string[]][]=[],picks:[HTMLElement,Entry][]=[];
+  let boxes:[HTMLInputElement,string[]][]=[],picks:[HTMLElement,Entry][]=[],lastTicked='';
+  /** The row a box belongs to: its line, else its rule ('' for a group's box or select-all). */
+  const rowOfBox=(b:HTMLElement)=>{const line=b.closest<HTMLElement>('[data-line]'),rule=b.closest<HTMLElement>('[data-rule]');
+    return line?'l:'+line.dataset.line:rule?'r:'+rule.dataset.rule:'';};
+  /** Shift-click: every line between the last box ticked and this one takes this one's state. A closed rule in between
+   *  counts whole, an open one by its own lines (also from its own box to one of them); a box that cannot be ticked is passed over. */
+  function tickRange(to:HTMLInputElement){
+    const all=[...body.querySelectorAll<HTMLInputElement>('input.bulk-check')],a=all.findIndex(b=>!!lastTicked&&rowOfBox(b)===lastTicked),z=all.indexOf(to);
+    if(a<0||z<0)return;
+    const keysOf=new Map(boxes),ends=[all[a],to],within=(b:HTMLElement)=>ends.every(x=>b.closest('[data-rule]')!.contains(x));
+    for(const b of all.slice(Math.min(a,z),Math.max(a,z)+1)){
+      const row=rowOfBox(b);
+      if(b.disabled||!row||row.startsWith('r:')&&(!ends.includes(b)||within(b))&&b.closest('[data-rule]')!.querySelector('[data-line]'))continue;
+      for(const k of keysOf.get(b)||[])to.checked?selected.add(k):selected.delete(k);
+    }
+  }
   function box(label:string,keys:string[],why=''){
     const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
     setTriState(b,triStateOf(keys.filter(k=>selected.has(k)).length,keys.length));
+    b.addEventListener('click',ev=>{if(ev.shiftKey)tickRange(b);lastTicked=rowOfBox(b);});
     b.addEventListener('change',()=>{for(const k of keys)b.checked?selected.add(k):selected.delete(k);syncSelection();});
     boxes.push([b,keys]);
     const wrap=checkTarget(b);
@@ -555,7 +578,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function syncSelection(){
     boxes=boxes.filter(([b])=>b.isConnected);picks=picks.filter(([n])=>n.isConnected);
     for(const [b,keys] of boxes)setTriState(b,triStateOf(keys.filter(k=>selected.has(k)).length,keys.length));
-    for(const [n,e] of picks){const all=lines(e).length,mine=leaves(e).filter(k=>selected.has(k)).length;n.textContent=mine&&all?`${mine} of ${all} selected`:'';}
+    for(const [n,e] of picks){const all=lines(e).length,mine=leaves(e).filter(isPicked).length;n.textContent=mine&&all?`${mine} of ${all} selected`:'';}
     selectionShown();
   }
   function setOpen(ids:string[],on:boolean){s.open=on?[...new Set([...s.open,...ids])]:s.open.filter(id=>!ids.includes(id));
@@ -565,6 +588,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const old=body.querySelector<HTMLElement>(`li.rt-item[data-rule="${CSS.escape(id)}"]`);
     const rows=shown(),x=rows.find(r=>r.e.id===id);
     if(!old||!x||s.mode!=='rules'){draw();return;}
+    visible=leavesOf(groupsOf(rows));
     const focused=document.activeElement as HTMLElement|null,key=focused&&old.contains(focused)?focused.dataset.key||focused.getAttribute('aria-label'):null;
     const next=ruleItem(x,rows);old.replaceWith(next);
     body.querySelector('.rt-lhead')?.replaceWith(header(rows));
@@ -590,7 +614,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
     const e=x.e,d=ruleView(e),ls=d.lines,openNow=isOpen(x),region=`rt-lines-${e.id}`;
-    const mine=leaves(e).filter(k=>selected.has(k)).length;
+    const mine=leaves(e).filter(isPicked).length;
     const toggle=el('button',{type:'button',class:'icon-button bare rt-toggle','data-key':'toggle:'+e.id,'aria-expanded':String(openNow),'aria-controls':region,'aria-label':`${e.name} lines`,'data-tip':'Alt+click: all rules'},icon(openNow?'chevronDown':'chevronRight'));
     toggle.addEventListener('click',ev=>setOpen(ev.altKey?rows.map(r=>r.e.id):[e.id],!openNow));
     const on=d.on&&(!!e.rule||ls.length>0);
@@ -660,7 +684,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  this exception replaces, only when certain. */
   function lineItem(e:Entry,l:RuleLine,n:number,live:Map<string,string>,from:(id:string)=>string,one:boolean,instead=''){
     // Overlaps only where two lines both apply (equal tiers, no winner); a winning exception and its anchor are not a warning.
-    const ov=e.line_overlaps?.[l.id]||[],days=endsIn(l),state=!live.has(l.id)?'New':live.get(l.id)!==JSON.stringify(l)?'Changed':'';
+    const ov=e.line_overlaps?.[l.id]||[],days=endsIn(l,data.day),state=!live.has(l.id)?'New':live.get(l.id)!==JSON.stringify(l)?'Changed':'';
     // An Applies number reads as its mode alone ("next day combination", "no duties"), never "applies · …".
     const mode=l.numbers.apply&&e.modes&&!e.measures?unitText(e,l,settingsOf(e)):'';
     const noDuties='apply' in (l.numbers||{})&&appliesWord(e)==='no duties';
@@ -736,6 +760,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),
       conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
       turn,held:e=>!canEdit?'':!editable(e)?ruleSelectWhy(e):turnedOn(e)?'':cannotStart(e),properties:()=>properties(s.mode!=='rules'),search:LINE_SEARCH,lineSorts:LINE_SORT_LABELS.map(([k])=>k),
+      box:(label,es)=>box(label,es.filter(editable).flatMap(leaves),es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.'),unselect:()=>{selected.clear();picked.clear();bar.show(null);},
+      total:()=>all.filter(current).length+olderShown(older,tree()).length+(captured||tree()?0:keptRules(ctx).length),
       body,key:keyRoot,bar:bar.root,count,source:()=>sourceControl?.()||'',redraw,paint};
   }
   /** Everything an issue offers someone who may change its rule; the server's recommendation first. */
@@ -744,9 +770,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return x.fixes.filter(f=>canEdit&&!!e&&(f.kind==='resolve'||editable(e))).map(f=>({label:fixWords(x,f,true),recommended:!!f.recommended,stages:f.ops.length>0,run:()=>{fix(x,f);}}));
   }
   function drawRules(){
-    boxes=[];picks=[];
+    boxes=boxes.filter(([b])=>b.isConnected&&!body.contains(b));picks=[];  // the new page's side list has boxes of its own
     const rows=shown();
-    const groups=groupsOf(rows);
+    const groups=groupsOf(rows);visible=leavesOf(groups);
     // A conflict shows once, under the first of its two rules drawn (CONTRACT §6): the server's sentence and line numbers.
     const told=new Set<string>();
     const sections=groups.map(g=>{
@@ -801,12 +827,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** The rules and lines picked, per rule (only rules that can change). */
   function chosen():Chosen{
-    return all.filter(e=>editable(e)).flatMap(e=>{const ids=new Set(lines(e).filter(l=>selected.has('l:'+l.id)).map(l=>l.id));return ids.size?[{e,draft:draftOf(e),ids}]:[];});
+    return all.filter(e=>editable(e)).flatMap(e=>{const ids=new Set(lines(e).filter(l=>isPicked('l:'+l.id)).map(l=>l.id));return ids.size?[{e,draft:draftOf(e),ids}]:[];});
   }
-  const pickedRules=()=>all.filter(e=>editable(e)&&leaves(e).some(k=>selected.has(k)));
+  const pickedRules=()=>all.filter(e=>editable(e)&&leaves(e).some(isPicked));
   function selectionShown(){
     if(s.mode!=='rules')return;
-    const rules=pickedRules(),lineCount=chosen().reduce((a,g)=>a+g.ids.size,0),count=selected.size;
+    const rules=pickedRules(),lineCount=chosen().reduce((a,g)=>a+g.ids.size,0),count=[...selected].filter(isPicked).length;
+    const hidden=count<selected.size?all.filter(editable).flatMap(leaves).filter(k=>selected.has(k)&&!visible.has(k)).length:0;
     const after=()=>{for(const g of chosen())keepDraft(g.e,g.draft);redraw();};
     const actions:SelectionAction[]=[
       {label:'Rule on',icon:'check',tip:'Turn the selected rules on',run:()=>{for(const e of rules)turn(e,true);}},
@@ -814,8 +841,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(lineCount?[{label:'Numbers…',icon:'edit' as const,primary:true,run:()=>numbersPopover(barButton('Numbers…'),chosen(),after)},
         {label:'Valid dates…',icon:'calendar' as const,run:()=>datesDialog(chosen(),after)},
         {label:'Duplicate…',icon:'copy' as const,more:true,run:()=>datesDialog(chosen(),after,true)},
-        {label:'Remove lines',icon:'trash' as const,danger:true,armed:true,run:()=>{for(const g of chosen()){g.draft.lines=g.draft.lines.filter(l=>!g.ids.has(l.id));keepDraft(g.e,g.draft);}selected.clear();redraw();}}]:[])];
-    bar.show(count?{count,noun:['item','items'],detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
+        {label:'Remove lines',icon:'trash' as const,danger:true,armed:true,run:()=>{for(const g of chosen()){g.draft.lines=g.draft.lines.filter(l=>!g.ids.has(l.id));keepDraft(g.e,g.draft);for(const id of g.ids)selected.delete('l:'+id);}redraw();}}]:[])];
+    bar.show(count?{count,noun:['item','items'],detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):'',hidden?`${hidden} more hidden, left out`:''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
   }
 
   // ---- Needs attention ----
@@ -856,18 +883,18 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :notices.length?'':empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'));
     if(body.isConnected)closeOrphanPopover();
     // Every issue picked, also one a search or filter hides now: the bar's count and its actions agree.
-    const chosenIssues=()=>shown.filter(x=>picked.has(x.id));
+    const chosenIssues=()=>shown.filter(x=>picked.has(x.id)),tally=()=>countOf(chosenIssues());
     const detail=[...new Set(chosenIssues().map(x=>KINDS[shownKind(x)]?.label))].join(' · ');
-    if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:picked.size,noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
+    if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Take back',icon:'reset',run:()=>void ack(chosenIssues(),false)}]}:null);return;}
-    bar.show(picked.size&&canEdit?{count:picked.size,noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
+    bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Apply recommended',icon:'check',primary:true,run:()=>applyRecommended(chosenIssues())},
       {label:'Acknowledge',icon:'shield',run:()=>acknowledge(chosenIssues())}]}:null);
   }
   /** Draft fixes and shared acknowledgements have different effects; confirm their actual union before changing either. */
   function applyRecommended(chosen:Issue[]){
     const ready=chosen.filter(x=>{const e=byId.get(x.catalogue_id);return e&&editable(e)&&x.fixes[0].kind!=='resolve'&&x.fixes[0].recommended;});
-    const keep=ready.filter(x=>!x.fixes[0].ops.length),edits=ready.filter(x=>x.fixes[0].ops.length),skipped=chosen.length-ready.length;
+    const keep=ready.filter(x=>!x.fixes[0].ops.length),edits=ready.filter(x=>x.fixes[0].ops.length),skipped=countOf(chosen.filter(x=>!ready.includes(x)));
     const left=skipped?`${plural(skipped,'issue')} must be opened individually (a draft rota, a rule awaiting approval, or a choice only you can make).`:'';
     if(!ready.length){notify(left||'No recommended fixes selected.','info');return;}
     const run=async(note='')=>{
@@ -879,7 +906,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     };
     const overlapKeep=keep.some(x=>x.kind==='both'||x.kind==='duplicate');
     if(keep.length)confirmAction('Apply recommended fixes',[
-      `${plural(keep.length,'issue')} will be acknowledged for everyone now, with your name and ${overlapKeep?'required reason':'optional note'}.`,
+      `${plural(countOf(keep),'issue')} will be acknowledged for everyone now, with your name and ${overlapKeep?'required reason':'optional note'}.`,
       edits.length?`${plural(edits.length,'fix')} will be staged locally and must be proposed for independent approval.`:'No rule change will be proposed.',left].filter(Boolean).join(' '),
       reason=>run(!overlapKeep&&reason===routineReason('')?'':reason),'Apply',undefined,!overlapKeep);
     else void run();
@@ -989,15 +1016,30 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const total=totalChanges();
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
+    // Kept across a retry in the same dialog: what was sent is not sent again, unless its Undo brought the change back.
+    const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
-      let n=0,proposedId='';
-      for(const [i,e] of rules.entries()){
-        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
-        catch(err){await orHeld(refresh());throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
-      }
-      applied.clear();o.setLeave?.(null);
-      notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
-        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);
+      // This press alone: an earlier one said what it sent, with its own Undo.
+      const refused:string[]=[],left=rules.filter(e=>!sent.has(e.id)||changesOf(e)),done:Entry[]=[];let proposedId='';
+      // One Undo for all that was sent, however slow one of them is.
+      await holdUndo(async()=>{for(const e of left){
+        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);sent.add(e.id);done.push(e);}
+        catch(err){
+          if(sessionChanged(err))throw err;
+          const why=`${e.name}: ${(err as Error).message}`;
+          // A refusal is about this rule alone: its change stays unsent and the others are still sent. Without a clear
+          // answer (the connection, a server fault), or when nobody's would be taken (signed out, too many), nothing more is sent.
+          if(err instanceof ApiError&&[400,404,409,422].includes(err.status)&&!maybeSavedKind(err)){refused.push(why);continue;}
+          await orHeld(refresh());
+          throw new Error([`${done.length} of ${left.length} proposed.`,...(refused.length?[`Not sent: ${refused.join(' ')}`]:[]),`Stopped at ${why}`].join(' '));
+        }
+      }});
+      const n=done.length;
+      if(!n){await orHeld(refresh());throw new Error(`Nothing was proposed. ${refused.join(' ')}`);}
+      if(!refused.length)applied.clear();o.setLeave?.(null);  // a kept change keeps its fixes staged
+      if(refused.length)notify(`${n} of ${left.length} proposed. Not sent, and kept as unsent changes: ${refused.join(' ')}`,'warning',undefined,undefined,undefined,{undoOnWarning:true,stay:true});
+      else notify(n===1?`Proposed 1 rule (${done[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
+        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>done[0],done[0].name).hash)}:undefined);
       await refresh();},'Propose',intro);
   }
 
@@ -1005,7 +1047,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** Redraw the table; a box, toggle or button that had keyboard focus hands it to the same control in the new table
    *  (by its key, else its name), so ticking with Space or opening a rule with Enter does not drop focus to the page. */
   function draw(){
-    save();if(bench&&!bench.listed())return;
+    save();if(bench&&!bench.listed()){if(s.mode==='rules')visible=leavesOf(groupsOf(shown()));selectionShown();return;}
     // Selection, expansion and wrapping keep the place being read; a different result set starts at its first row.
     const scope=JSON.stringify([s.mode,s.q,s.filters,s.conditions,s.group,s.sort,s.then_sort]),keepPosition=scope===treePosition?.scope,layout=s.mode==='rules'?'rules':'issues';
     // Native scroll events already keep the horizontal position for a new result set. Reading the old viewport here

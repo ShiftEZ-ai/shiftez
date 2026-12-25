@@ -106,6 +106,8 @@ def create(db, actor, command, settings):
     db.add(department)
     db.flush()
     seed_leave_types(db, department.id)
+    from .accounts import revoke_links_on_grant
+    revoke_links_on_grant(db, identity.id, department.id, 'admin')
     binding = m.RoleBinding(department_id=department.id, identity_id=identity.id, role='admin',
                             starts_on=today(db, department.id))
     db.add(binding)

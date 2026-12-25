@@ -92,7 +92,7 @@ import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drif
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
 import {DEPARTMENT_SECTIONS,NAME_MODES,SETTINGS} from './settings_defs.js';
-import {historyButton} from './settings_history.js';
+import {auditReference,auditValueLines,copyAuditReference,historyButton,openAuditDetail} from './settings_history.js';
 import {departmentSection,displaySection,sessionsSection,type SettingsHost} from './settings_pages.js';
 import {areaList,forgetAreas,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
@@ -144,7 +144,7 @@ import {showPersonHover} from './person_summary.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
-import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
+import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as AUDIT_GROUP_LABELS,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
 import {readAgainAfter} from './read_again.js';
@@ -3152,7 +3152,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
           :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
           :`rules/${encodeURIComponent(entry.id)}`);
       }
-      if(ruleCatalogueOn())await (workbenchOn('rules',routeQuery)?(await import('./wb_rules.js')).rulesPage:ruleCataloguePage)(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,
+      if(ruleCatalogueOn())await (workbenchOn('rules',routeQuery)?(await import('./wb_rules.js')).rulesPage:ruleCataloguePage)(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,earlierRules:async()=>{await loadRetired();return referencePolicy;},
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openSheet:p=>{void openRuleSource(p.id,{sheet:true}).catch(reportError);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,openNotice,inDraft:draftHealth,impact:previewImpact,ahead:rulesRead,
@@ -6401,19 +6401,9 @@ const merged=(list:Row[],extra?:Record<string,{id:string;revision?:number}>)=>{i
 const academicCache=new Map<string,Promise<Row[]>>();
 let academicRevision='';
 let pendingMembershipPreset:{programme_id:string;starts_on:string;ends_on:string}|null=null;
-/** Whether this viewer may manage programme memberships for `programmeId` (mirrors server programme_access:
- *  admins and coordinators for any programme; programme leads only for programmes they lead). */
-function canManageProgrammeMembers(programmeId:string):boolean{
-  if(!catalogueEditable('programme_memberships')||!permits(...paths.programmes.roles))return false;
-  if(permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))return true;
-  if(!programmeId)return false;
-  const programme=find('programmes',programmeId);
-  const today=departmentToday();
-  if(programme?.owner_identity_id===me?.identity_id)return true;
-  if(me?.person_id&&rows('programme_memberships').some(m=>m.person_id===me!.person_id&&m.programme_id===programmeId&&m.starts_on<=today&&m.ends_on>today))return true;
-  // A pure programme lead receives only their own led programmes from /api/calendar even before catalogues hydrate.
-  return !programme&&!permits(CAPABILITY.APPROVER,CAPABILITY.AUDITOR);
-}
+/** Whether this viewer may add people to a programme (server: enrolment_access: membership gives a lead
+ *  authority over the person, so a coordinator or admin starts it). */
+const canEnrol=()=>catalogueEditable('programme_memberships')&&permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR);
 /** Filters for Programmes › Programme memberships narrowed to the academic calendar entry's programme and period. */
 function programmeMembershipsFilter(entry:Row):{filters:Record<string,string[]>;conditions:Conditions|null}{
   const programmeId=String(entry.programme_id||''),startsOn=String(entry.starts_on||''),endsOn=String(entry.ends_on||'');
@@ -6437,7 +6427,7 @@ function openProgrammeMemberships(entry:Row){
 }
 /** Inline action beside the uncovered-period warning pill, shown only when the viewer can add members to that programme. */
 function missingMembersAction(entry:Row):HTMLButtonElement|null{
-  if(!canManageProgrammeMembers(String(entry.programme_id||'')))return null;
+  if(!entry.programme_id||!canEnrol())return null;
   return button('Add members',()=>openProgrammeMemberships(entry),'',{class:'link-button'});
 }
 async function academicBand(days:string[]):Promise<HTMLElement[]>{
@@ -7677,7 +7667,7 @@ function focusIn(root:HTMLElement|null):(to:HTMLElement|null)=>void{
     if(!to||(at.isConnected&&now===at))return;
     if(now&&now!==document.body&&!(to.closest('.dock-panel')||to).contains(now))return;
     const scope=cause?to.querySelector<HTMLElement>(`[data-cause="${CSS.escape(cause)}"]`):to;
-    const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
+    const same=[...(scope||to).querySelectorAll<HTMLElement>('button,a[href],summary,[tabindex]')].find(n=>(n.getAttribute('aria-label')||n.textContent?.trim()||'')===name);
     let target=same||scope?.querySelector<HTMLElement>('button')||null;
     if(!target&&cause&&scope){if(!scope.hasAttribute('tabindex'))scope.setAttribute('tabindex','-1');target=scope;}
     target?.focus({preventScroll:true});};
@@ -8871,8 +8861,9 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(catalogueKind!=='programme_memberships')pendingMembershipPreset=null;
   const createPreset=catalogueKind==='programme_memberships'&&pendingMembershipPreset?pendingMembershipPreset:undefined;
   const items=rows(catalogueKind);
-  // Programme leads read rotation types (department-wide) but only coordinators change them.
-  const creates=catalogueKind!=='rotation_types'||catalogueEditable(catalogueKind);
+  // Programme leads read rotation types (department-wide) but only coordinators change them, or add programme members.
+  const creates=(catalogueKind!=='rotation_types'||catalogueEditable(catalogueKind))
+    &&(catalogueKind!=='programme_memberships'||canEnrol());
   const create=createLabel(catalogueKind);
   // No tagline under a section's name: what a kind is for is behind the "?" beside it, with or without records; what it
   // changes in scheduling (effectOf, e.g. calendar entries never create leave) stays visible above the list.
@@ -9491,7 +9482,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       return el('div',{class:'ph'},whichRuleLookup(p.id,false),own?profileSection('Exceptions','',exceptionsTable(refresh,p.id)):'');
     }:undefined,
     team:()=>{const box=el('div',{},skeleton('lines','Loading their team…')),run=()=>void detailsRecords().then(m=>box.replaceChildren(m.personTeam(p.id)),e=>box.replaceChildren(readFailed('their team',e,run)));run();return box;},
-    feed:events=>auditFeed(events),
+    feed:events=>auditFeed(events,{details:openAuditDetail}),
   });
   let shown=tab,panelHead:((title:string,sub:string)=>void)|null=null,panelTab:((key:string)=>void)|null=null;
   const body=(p:Row)=>{const list=personProfilePanels(ctx(),p,parts(p));if(!list.some(x=>x[0]===shown))shown=list[0][0];
@@ -13458,7 +13449,7 @@ async function accessPage(target:HTMLElement,data:Promise<Row>,tab:'people'|'his
       acts.push({label:a.invite_open?'Resend invitation':'New invitation link',icon:'send',run:link('account.resend','Invitation link','New invitation link')});
       if(a.invite_open)acts.push({label:'Revoke invitation',icon:'close',danger:true,armed:true,run:async()=>{await command('account.revoke_invite',{reason:'Invitation revoked'},i.id);await refresh();notify('Invitation revoked. The link no longer works.');}});}
     if(a&&!i.disabled&&a.accepted_at)acts.push({label:'Password reset link',icon:'lock',run:link('account.reset_link','Password reset link','Password reset link')});
-    if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify(r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`);}});
+    if(!i.disabled&&(!a||a.accepted_at))acts.push({label:'End all sessions and calendar link',icon:'logout',danger:true,armed:true,run:async()=>{const r=await command('account.end_sessions',{reason:'Ended all sessions'},i.id);notify((r.ended?`${who} was signed out everywhere (${plural(r.ended,'session')}).`:`${who} had no open sessions.`)+(r.calendar_links_ended?' Their calendar link stopped too.':''));}});
     return acts;};
   const orderedIdentities=orderSignInIdentities(identities,accounts);
   const people=()=>dataTable<Row>({id:'access',noun:['person','people'],rows:orderedIdentities,rowId:i=>i.id,searchLabel:'Search people with access',searchPlaceholder:admin?'Name or sign-in':'Name',
@@ -13832,8 +13823,8 @@ function auditWords(action:string,n=1,e?:Row){
     (said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:aOrAn(said[0])):'a record')+(title?` “${title}”`:'');
   return {noun,head,verb,what,chip,colour};
 }
-const AUDIT_GROUPS:[string,string,string[]][]=[['','All',[]],['rotas','Rotas & sessions',['workspace','shift','publication','scheduling','job','generation','series']],['config','Configuration',['catalogue','department','membership','eligibility','grant','closure','tag']],
-  ['rules','Rules',['policy','rule','exception']],['people','Requests & swaps',['availability','availability_pattern','request','swap']],['access','Access',['role','identity','self_approval']],['self','Self-approved',[]]];
+/** The contract's own groups, so a newly registered kind of event is in its filter without a change here. */
+const AUDIT_GROUPS:[string,string][]=[['','All'],...Object.entries(AUDIT_GROUP_LABELS),['self','Self-approved']];
 /** Read-only and sign-in audit actions derived from the contract catalogue, filtered out by the Changes only preset. */
 const AUDIT_NON_MUTATION_VERBS=new Set(['signed in on','signed out on','first signed in to','read','read all','previewed','tested']);
 const AUDIT_NON_MUTATION_ACTIONS=Object.entries(AUDIT_ACTION_CATALOGUE as Record<string,{verb:string}>)
@@ -13855,8 +13846,8 @@ let auditOptions:SearchOptions|undefined;
 const hasAuditFilters=()=>Boolean(auditFilter||auditPerson||auditFrom||auditTo||auditSearch.trim()||auditConditions||normalSearch(auditOptions));
 /** The page's filters and sort order as server query parameters, so they span all history rather than one loaded page. */
 function auditQuery(){
-  const p=new URLSearchParams(),group=AUDIT_GROUPS.find(g=>g[0]===auditFilter)!;
-  if(auditFilter==='self')p.set('self_approved','true');else for(const a of group[2])p.append('action',a);
+  const p=new URLSearchParams();
+  if(auditFilter==='self')p.set('self_approved','true');else if(auditFilter)p.set('group',auditFilter);
   for(const [k,v] of [['from',auditFrom],['to',auditTo],['actor_id',auditPerson],['q',auditSearch.trim()]])if(v)p.set(k,v);
   const so=normalSearch(auditOptions);
   const f:Record<string,unknown>={};
@@ -13871,38 +13862,37 @@ function auditQuery(){
 }
 /** History rows (System › Audit and a person's History): consecutive events with the same person, change and reason on
  *  one day fold into one, grouped by day by default or by kind/person/flat when configured in the collection toolbar. */
-function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGroupOrder?:boolean}={}):DocumentFragment{
+function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGroupOrder?:boolean;/** Opens an entry in full. */details?:(events:Row[],summary:string)=>void}={}):DocumentFragment{
   const out=document.createDocumentFragment(),selfApproved=(e:Row)=>!!e.detail?.self_approved;
   const groupBy=opts.group===undefined?'day':opts.group;
   const hidden=new Set(opts.hidden||[]);
-  const runs:{e:Row;n:number;last:Row}[]=[];
+  const runs:{e:Row;n:number;last:Row;all:Row[]}[]=[];
   for(const e of events){
     const r=runs.at(-1);
     if(r&&!(e.target_label&&(e.kind==='policy'||e.kind==='rule'))&&r.e.action===e.action&&r.e.actor_id===e.actor_id&&r.e.reason===e.reason&&
       (e.action!=='role.grant'||r.e.detail?.source===e.detail?.source)&&
-      !e.detail?.leave_allowance_changes&&!r.e.detail?.leave_allowance_changes&&
+      !e.detail?.leave_allowance_changes&&!r.e.detail?.leave_allowance_changes&&!e.detail?.changes&&!r.e.detail?.changes&&
       r.e.detail?.catalogue===e.detail?.catalogue&&(r.e.target_label||'')===(e.target_label||'')&&
       toLocal(r.e.created_at,zone()).slice(0,10)===toLocal(e.created_at,zone()).slice(0,10)){
       r.n++;
-      r.last=e;
-    }else runs.push({e,n:1,last:e});
+      r.last=e;r.all.push(e);
+    }else runs.push({e,n:1,last:e,all:[e]});
   }
-  const entries=runs.map(({e,n,last})=>{
+  const entries=runs.map(({e,n,last,all})=>{
     const {verb,what,chip,colour}=auditWords(e.action,n,e);
     const firstTime=formatTime(e.created_at,zone()),lastTime=formatTime(last.created_at,zone());
     const time=n>1&&lastTime!==firstTime?(String(e.created_at)<=String(last.created_at)?`${firstTime}–${lastTime}`:`${lastTime}–${firstTime}`):firstTime;
     const dayKey=toLocal(e.created_at,zone()).slice(0,10);
     const who=e.actor_person_id?personName(e.actor_person_id,e.actor_display_name):(e.actor_display_name||'Account not available');
     const summary=`${who} ${verb} ${what}${verb==='submitted'?' for review':''}`;
-    return {e,n,last,verb,what,chip,colour,time,dayKey,who,baseLabel:`Copy reference for ${time} change, ${summary}`};
+    return {e,all,summary,n,last,verb,what,chip,colour,time,dayKey,who,baseLabel:`Copy reference for ${time} change, ${summary}`};
   });
-  const labelCounts=new Map<string,number>(),seenLabels=new Map<string,number>(),refs:HTMLButtonElement[]=[];
+  const labelCounts=new Map<string,number>(),seenLabels=new Map<string,number>(),refs:HTMLButtonElement[]=[],opens:HTMLButtonElement[]=[];
   for(const row of entries)labelCounts.set(row.baseLabel,(labelCounts.get(row.baseLabel)||0)+1);
   const shortDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
   const longDay=(d:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
-  const appendRow=({e,verb,what,chip,colour,time,dayKey,who,baseLabel}:(typeof entries)[number])=>{
+  const appendRow=({e,all,summary,verb,what,chip,colour,time,dayKey,who,baseLabel}:(typeof entries)[number])=>{
     // The reference (account, correlation and action) is for support: one Copy reference button, distinct per row and roving-focused.
-    const ref=`Account ${e.actor_id} · Reference ${e.correlation_id} · ${e.action}`;
     let copyLabel=baseLabel;
     if((labelCounts.get(baseLabel)||0)>1){
       const shortRef=String(e.correlation_id||e.id||'').slice(0,8);
@@ -13910,8 +13900,10 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
       const seen=(seenLabels.get(candidate)||0)+1;seenLabels.set(candidate,seen);
       copyLabel=seen>1||!shortRef?`${candidate} #${seen}`:candidate;
     }
-    const copyRef=hidden.has('reference')?null:iconButton(copyLabel,'copy',async()=>{try{await navigator.clipboard.writeText(ref);notify('Reference copied.');}catch{notify('Copying is blocked here. The reference is '+ref,'info');}},{class:'audit-ref','data-tip':ref});
+    const copyRef=hidden.has('reference')?null:iconButton(copyLabel,'copy',()=>void copyAuditReference(e),{class:'audit-ref','data-tip':auditReference(e)});
     if(copyRef)refs.push(copyRef);
+    const open=opts.details?iconButton(copyLabel.replace('Copy reference for','Open'),'chevronRight',()=>opts.details!(all,summary),{class:'audit-open','data-tip':'Open this entry'}):null;
+    if(open)opens.push(open);
     // A reason that only repeats the change ("Signed in" on a sign-in) is left out.
     const said=!hidden.has('reason')&&e.reason&&e.reason!==e.action&&!verb.startsWith(String(e.reason).toLowerCase())?e.reason:'';
     const allowances=(e.detail?.leave_allowance_changes||[]) as {leave_type_name:string|null;effective_year_start:string|null;before_days:number|null;after_days:number|null}[];
@@ -13922,8 +13914,8 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
       hidden.has('time')?null:el('span',{class:'audit-time mono'},timeLabel),
       hidden.has('kind')?null:badge(chip,colour,'audit-kind truncate',{'data-ctip':chip}),
       el('div',{class:'audit-text'},el('span',{},whoNode,` ${verb}${what?` ${what===e.target_label?isolate(what):what}`:''}${verb==='submitted'?' for review':''}`,selfApproved(e)?badge('Self-approved','warn','audit-self',{tip:'Their own work, allowed by a self-approval permission'}):''),said?el('small',{title:said},'“'+said+'”'):null,
-        allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`))),
-      copyRef));
+        allowances.map(line=>el('span',{},`${line.leave_type_name||'Leave'}${line.effective_year_start?' from '+formatDate(line.effective_year_start):''} · ${days(line.before_days)} → ${days(line.after_days)}`)),e.detail?.changes?auditValueLines(e):null),
+      open?el('span',{class:'audit-acts'},open,copyRef):copyRef));
   };
   if(!groupBy){
     for(const row of entries)appendRow(row);
@@ -13943,7 +13935,7 @@ function auditFeed(events:Row[],opts:{group?:string;hidden?:string[];preserveGro
       for(const row of items)appendRow(row);
     }
   }
-  rovingList(refs);
+  rovingList(refs);if(opens.length)rovingList(opens);
   return out;
 }
 async function auditPage(target:HTMLElement){
@@ -14055,7 +14047,7 @@ async function auditPage(target:HTMLElement){
     list.classList.toggle('audit-no-time',auditHidden.includes('time'));
     list.classList.toggle('audit-no-kind',auditHidden.includes('kind'));
     list.classList.toggle('audit-wrap',auditWrap.includes('reason'));
-    list.replaceChildren(auditFeed(events,{group:auditGroup,hidden:auditHidden,preserveGroupOrder:!!auditSort&&auditSort[0]===auditGroup}));
+    list.replaceChildren(auditFeed(events,{details:openAuditDetail,group:auditGroup,hidden:auditHidden,preserveGroupOrder:!!auditSort&&auditSort[0]===auditGroup}));
     if(!runs)list.append(hasAuditFilters()||auditOffset?empty('Nothing matches','Try another kind of change, other dates or clear the search.',null,'search'):empty('No decisions yet','Every change, approval and publication is recorded here.',null,'history'));
     shown.textContent=events.length?`${auditOffset+1}–${auditOffset+events.length} changes`:'No changes';bar.shown(runs,undefined,['change','changes']);
     const hasNext=typeof data.has_more==='boolean'?data.has_more:events.length>=100;
@@ -14075,7 +14067,7 @@ async function auditPage(target:HTMLElement){
 function selfApprovedPanel(){
   dockPanel({key:'self-approved',title:'Self-approved decisions',build:({body})=>{
     const load=()=>get(`/api/audit?self_approved=true&people=false&from=${addDays(departmentToday(),-30)}`).then(d=>{
-      body.replaceChildren(d.events.length?auditFeed(d.events):empty('No self-approved decisions','None in the last 30 days.',null,'history'));
+      body.replaceChildren(d.events.length?auditFeed(d.events,{details:openAuditDetail}):empty('No self-approved decisions','None in the last 30 days.',null,'history'));
     },e=>{if(!sessionChanged(e))body.replaceChildren(failedNote(couldntLoad('the self-approved decisions',e),e,load));});
     void load();}});
 }

@@ -11,6 +11,7 @@ import pytest
 from sqlalchemy import func, select, update
 
 from apps.api import models as m
+from apps.api.auth import digest
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.main import create_app
@@ -176,6 +177,16 @@ def test_signing_out_during_a_pause_ends_the_session_for_good(harbour):
     post(h, f"/{organisation}/reactivate")
     kept = anonymous(h).get("/api/me", headers={"cookie": f"rota_session={token}"})
     assert (kept.status_code, kept.json()["error"]["code"]) == (401, "SESSION_EXPIRED")
+
+
+def test_a_session_ended_before_the_pause_still_signs_out_during_it(harbour):
+    h, organisation, client = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])).values(revoked=True))
+    post(h, f"/{organisation}/pause")
+    assert client.post("/auth/logout", headers={"x-csrf-token": "not-this-session"}).status_code == 403
+    assert client.post("/auth/logout").json()["signed_out"] is True
+    assert not {"rota_session", "rota_csrf"} & set(client.cookies)
 
 
 def second_operator(h, client):

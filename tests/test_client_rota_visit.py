@@ -51,7 +51,8 @@ CASES = [
     ('programmes', [C, L], [L], AGAIN), ('programmes', [D, L], [D], AGAIN), ('programmes', [S, C], [S], AGAIN), ('programmes', [D, C], [D], CLOSE),
     ('insights/fairness', [S, C], [S], AGAIN), ('insights/fairness', [C], [U], CLOSE), ('insights/exports', [S, C], [S], AGAIN),
     ('rules', [C], [S], AGAIN), ('rules', [S, C], [S], AGAIN), ('configuration', [D], [S], AGAIN), ('configuration', [S, C], [S], AGAIN),
-    ('configuration', [D, C], [C], DRAW),
+    # An administrator reads the audit log, and a coordinator does not: an entry left open closes with that role.
+    ('configuration', [D, C], [C], CLOSE), ('system/audit', [D, C], [D], CLOSE), ('system/audit', [D, C], [C], AGAIN),
     ('access/people', [D, U], [U], AGAIN), ('access/routes', [C], [U], CLOSE), ('access/routes', [S, C], [S], AGAIN),
     ('system/audit', [S, U], [S], AGAIN), ('system/bulk', [S, C], [S], AGAIN), ('system/imports', [C, U], [U], AGAIN), ('system/audit', [C, U], [U], CLOSE),
     ('inbox', [S, C], [S], CLOSE), ('feedback', [S, C], [S], CLOSE), ('people', [S], [S, C], STAY), ('people', [C], [C], STAY),

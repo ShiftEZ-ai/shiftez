@@ -3665,6 +3665,15 @@ export function keepFocus(old:Element,swap:()=>void){
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
+/** The sections (<details>) the reader opened or folded in `old` stay so in what replaces it, matched by their own words
+ *  without the counts, in order. Read before the redraw; the answer sets the new ones. */
+export function keepSections(old:ParentNode):(next:ParentNode)=>void{
+  const sections=(root:ParentNode)=>{const seen=new Map<string,number>();
+    return [...root.querySelectorAll('details')].map(d=>{const name=(d.querySelector(':scope>summary')?.textContent||'').replace(/\d+/g,''),n=seen.get(name)||0;
+      seen.set(name,n+1);return [`${n}:${name}`,d] as const;});};
+  const was=new Map(sections(old).map(([key,d])=>[key,d.open]));
+  return next=>{if(was.size)for(const [key,d] of sections(next)){const open=was.get(key);if(open!==undefined&&d.open!==open)d.open=open;}};
+}
 /** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
  *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
 export function rovingList(items:readonly HTMLElement[]){

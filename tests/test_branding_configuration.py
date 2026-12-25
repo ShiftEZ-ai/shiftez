@@ -273,7 +273,8 @@ def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurren
 @pytest.mark.parametrize('elsewhere', ['department', 'organisation'])
 @pytest.mark.usefixtures('branding_editor')
 def test_all_application_departments_require_current_admin_and_no_second_organisation(h, grant, elsewhere, monkeypatch):
-    """A current grant in another department edits the shared name and logo, until a second organisation shares them."""
+    """A current grant in another department of the same organisation edits the shared name and logo. One in another
+    organisation does not count here, and that organisation's existence leaves them to the operator."""
     # The signed-in department is already on October 4, while the other grant's department is on October 3.
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 22, tzinfo=timezone.utc))
     client = h.client('admin')
@@ -297,8 +298,8 @@ def test_all_application_departments_require_current_admin_and_no_second_organis
                 starts_on=today + timedelta(days=1) if grant == 'future' else today - timedelta(days=2),
                 ends_on={'expired': today, 'current': today + timedelta(days=1)}.get(grant),
                 revoked=grant == 'revoked'))
-    assert (s.INSTALLATION_ADMIN_ROLE in h.get('admin', '/api/me')['roles']) is (grant == 'current')
     allowed = grant == 'current' and elsewhere == 'department'
+    assert (s.INSTALLATION_ADMIN_ROLE in h.get('admin', '/api/me')['roles']) is allowed
     assert h.get('admin', '/api/admin/branding')['can_edit'] is allowed
     h.get('admin', '/api/admin/branding/history', status=200 if allowed else 403)
     h.command('admin', 'branding.update', names(), revision=1, key='branding-scope-replay', status=200 if allowed else 403)

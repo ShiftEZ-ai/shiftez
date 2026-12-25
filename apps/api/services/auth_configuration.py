@@ -237,12 +237,18 @@ def change(db, actor, value, settings, *, action="update"):
         db.add(row)
     else:
         row.revision += 1
+    # A session made through a link or provider that is gone must not outlive it. The admin saving this stays signed in.
+    from .accounts import end_sessions
+    offered = data.institutional_enabled and data.mode != "password_only"
+    ended = sum(end_sessions(db, identity_id, keep=actor.session_id, actor=actor, method="oidc",
+                             correlation_id=db.info.get("correlation_id"))
+                for identity_id, prior in sorted(prior_bindings.items()) if not offered or bindings.get(identity_id) != prior)
     row.data, row.secret_ciphertext, row.previous = data.model_dump(mode="json"), encrypted, previous
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                        action="auth.config." + action, target_id=SINGLETON, reason=value.reason,
                        detail={"revision": row.revision, "mode": data.mode,
                                "changed_fields": sorted(k for k in row.data if previous["data"].get(k) != row.data[k]),
-                               "client_secret_changed": previous["secret_ciphertext"] != encrypted},
+                               "client_secret_changed": previous["secret_ciphertext"] != encrypted, "sessions_ended": ended},
                        correlation_id=db.info.get("correlation_id") or "auth-configuration"))
     db.flush()
     return status(db, actor, settings)

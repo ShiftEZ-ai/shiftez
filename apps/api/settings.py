@@ -399,6 +399,7 @@ class Settings:
     worker_supersession_retry_max_seconds: int = 600
     worker_heartbeat_max_age_seconds: int = 180
     smtp_private_host_allowlist: str = ""
+    smtp_sender_allowlist: str = ""  # addresses or domains the deployment's mail account and private relays may send as; empty: any
     worker_poll_seconds: int = 2
     worker_claim_max_defer_seconds: int = 20
     worker_interactive_slots: int = 2
@@ -443,6 +444,7 @@ class Settings:
             password_login_enabled=os.getenv("ROTA_PASSWORD_LOGIN_ENABLED", "false") == "true",
             password_login_progressive_delay=os.getenv("ROTA_PASSWORD_LOGIN_PROGRESSIVE_DELAY", "true") == "true",
             smtp_private_host_allowlist=env_alias("SMTP_PRIVATE_HOST_ALLOWLIST", ""),
+            smtp_sender_allowlist=env_alias("SMTP_SENDER_ALLOWLIST", ""),
             feedback_github_token=secret_from_env("FEEDBACK_GITHUB_TOKEN", optional=True),
             feedback_github_repo=os.getenv("FEEDBACK_GITHUB_REPO", "").strip(),
             fmuc_data_key=secret_from_env_alias("DATA_KEY", optional=True),

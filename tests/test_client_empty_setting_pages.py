@@ -29,7 +29,7 @@ const state=main.querySelector('.empty-state');
 assert.equal(state.querySelector('h2').textContent,'No tags yet');
 assert.equal(state.querySelector('p').textContent,CONFIG_KINDS.tags.line);
 assert.equal(state.querySelectorAll('button').length,1);
-const help=main.querySelector('.section-head [data-help]');
+const head=main.querySelector('.section-head'),help=head.querySelector('[data-help]');
 assert.equal(help.getAttribute('aria-label'),'About Tags');assert.equal(help.getAttribute('data-tip'),CONFIG_KINDS.tags.purpose);
-assert.equal(main.querySelector('.section-head h2').textContent,'Tags');
+assert.equal(head.querySelector('h2').textContent,'Tags');
 """)

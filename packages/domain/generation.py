@@ -2069,7 +2069,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     lead_goals = [p for p in data['_distribution_goals'] if p['definition']['rule']['metric'] == 'lead_turns']
     lead_preferences = lead_preference_rules(data)
     historical_lead_goals = least_used_lead_goals(data)
-    lead_turns = leadership.lead_turn_pairs(data)
     lead_turn_counts = Counter()
     # Closed duties an absence policy keeps in the workload targets still count as turns, as in the fairness report.
     # The least-used-lead history below reads only the duties that take place, as the score does.
@@ -2077,12 +2076,18 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     counted_closures = {s['id'] for s in data['shifts'] if inactive(s) and any(p.get('team_lead') for p in s['participants'])
                         and counts_in_workload_targets(data, s, policies=closure_policies)}
 
-    def count_lead_turns():
-        counted = lead_turns if not counted_closures else leadership.lead_turn_pairs(
-            data, [s for s in data['shifts'] if not inactive(s) or s['id'] in counted_closures])
-        lead_turn_counts.clear()
-        lead_turn_counts.update(pid for _, pid in counted)
+    # The same live duties, with a planned copy of each counted closure (nobody's place on one changes in a run).
+    counted_data = {**data, 'shifts': [{**s, 'cancelled': False, 'closed': False} if s['id'] in counted_closures else s
+                                       for s in data['shifts']]} if counted_closures else data
 
+    def count_lead_turns():
+        nonlocal lead_turns, counted_turns
+        counted_turns = leadership.lead_turn_pairs(counted_data)
+        lead_turns = leadership.lead_turn_pairs(data) if counted_closures and historical_lead_goals else counted_turns
+        lead_turn_counts.clear()
+        lead_turn_counts.update(pid for _, pid in counted_turns)
+
+    lead_turns = counted_turns = None
     count_lead_turns()
 
     focus_ids = set(data['focus_ids'])
@@ -2192,8 +2197,6 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     index_turn(shift, participant)
 
     def recount_lead_turns():
-        nonlocal lead_turns
-        lead_turns = leadership.lead_turn_pairs(data)
         count_lead_turns()
         rebuild_lead_times()
 
@@ -2201,20 +2204,26 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
 
     def record_new_lead(shift, participant):
         pid = participant['person_id']
-        # Adding a flag can displace credit only inside the shared groups it joins.
-        duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(data, shift)
-                      for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
-        for sid, (duty, row) in duplicates.items():
-            if (sid, pid) in lead_turns:
-                lead_turns.remove((sid, pid))
-                lead_turn_counts[pid] -= 1
-                index_turn(duty, row, remove=True)
-        if shift['id'] not in duplicates:
-            lead_turns.add((shift['id'], pid))
-            lead_turn_counts[pid] += 1
+
+        def credit(view, turns):
+            # Adding a flag can displace credit only inside the shared groups it joins.
+            duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(view, shift)
+                          for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
+            lost = [row for sid, row in duplicates.items() if (sid, pid) in turns]
+            turns.difference_update((duty['id'], pid) for duty, _ in lost)
+            gained = shift['id'] not in duplicates
+            if gained:
+                turns.add((shift['id'], pid))
+            return lost, gained
+
+        lost, gained = credit(data, lead_turns)
+        for duty, row in lost:
+            index_turn(duty, row, remove=True)
+        if gained:
             index_turn(shift, participant)
-        if counted_closures:  # One of them can already hold this person's turn in the shared group.
-            count_lead_turns()
+        if counted_closures:  # One of them can hold this person's turn in the shared group.
+            lost, gained = credit(counted_data, counted_turns)
+        lead_turn_counts[pid] += gained - len(lost)
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])

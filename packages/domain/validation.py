@@ -3975,7 +3975,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                             sid, pid, a, b, rule=requirement.get('policy'),
                             extra={'lead_sources': [leadership.source(requirement)], **order_detail})
                 for requirement in lead['_requirements']:
-                    count = lead['available']
+                    count, optional = lead['available'], empty_open_extra
                     if leadership.count_conflict_at(blocked_lead_counts, sid, requirement, a, b):
                         continue
                     if requirement.get('count_scope', 'duty') == 'concurrent_duties':
@@ -3988,6 +3988,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         if sid != leadership.group_anchor(group, lead_selected, lead_focus):
                             continue
                         count, scheduled_count = group['available'], group['scheduled']
+                        # The gap is advice only while nobody has to come: one duty of the group that takes place
+                        # makes it a must, whichever of them reports it.
+                        optional = all(is_open_extra_cover(definitions[duty['id']]) and not duty['participants']
+                                       for duty, _ in group['duties'])
                         extra = {'lead_sources': [leadership.source(requirement)],
                                  'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}
                     else:
@@ -3995,7 +3999,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         extra = {'lead_sources': [leadership.source(requirement)]}
                     if count < requirement['minimum']:
                         detail = {'required': requirement['minimum'], 'available': count, **extra}
-                        if empty_open_extra:
+                        if optional:
                             derived_findings.append({'code': 'LEAD_GAP', 'severity': 'warning', 'detail': detail})
                         else:
                             add('LEAD_GAP', 'This session needs a team lead' if requirement['minimum'] == 1 else

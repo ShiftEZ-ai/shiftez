@@ -262,6 +262,128 @@ def test_bounded_greedy_counts_the_lead_turns_of_a_closure_kept_in_the_targets(h
     assert named == (second if counted else first)
 
 
+def test_a_partial_check_never_leaves_the_gap_to_a_session_outside_it(h):
+    data, outside, inside = pair(h)
+    # A swap checks chosen sessions only and names them, though the whole rota stays in focus.
+    partial = {'shifts': {inside}, 'people': set(), 'coverage_focus': {inside}}
+    one_gap({'findings': evaluate({**data, '_partial': partial, 'quota_subjects': set()})['session_findings']},
+            inside, {outside, inside})
+
+
+def test_a_solver_draft_minimises_a_gap_it_shares_with_a_session_outside_the_rota(h):
+    data, night, day = two_rotas(h, 'cancelled-first')
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    # A draft may keep open places. This one it can fill, so it must be charged to the session of this rota.
+    draft = cp_sat(data, 10, workers=1, diagnostic_proposal=True)
+    assert [row['shift_id'] for row in draft['additions'] if row['participant'].get('team_lead')] == [day]
+
+
+NIGHT, EARLY, LATE = '2026-10-05T22:00:00+02:00', '2026-10-06T03:00:00+02:00', '2026-10-06T06:00:00+02:00'
+MIDNIGHT = '2026-10-06T00:00:00+02:00'
+with_cancelled = pytest.mark.parametrize('cancelled', [False, True], ids=['two-sessions', 'and-a-cancelled-one'])
+
+
+def night_rota(h, typ, *, cancelled, led=True):
+    """22:00-03:00 with a lead and 22:00-06:00 without: nobody leads from 03:00. The cancelled session ends at 03:00."""
+    lead, other, third = h.seed['people']
+    seat = {'person_id': lead, 'start': NIGHT, 'end': EARLY, 'team_lead': led}
+    short = h.shift(h.workspace(), NIGHT, EARLY, typ=typ, people=[seat])
+    long = h.shift(short['workspace'], NIGHT, LATE, typ=typ, people=[other], service=1)
+    w, ids = long['workspace'], [short['shift_id'], long['shift_id']]
+    if cancelled:
+        extra = h.shift(w, MIDNIGHT, EARLY, typ=typ, people=[third], location=1)
+        w = act(h, extra['workspace'], extra['shift_id'], 'cancel')
+    return w, *ids
+
+
+@with_cancelled
+def test_a_night_is_cut_where_its_last_lead_leaves_after_midnight(h, cancelled):
+    typ = duty_type(h)
+    w, _, long = night_rota(h, typ, cancelled=cancelled)
+    data = with_rule(h.snapshot(w), typ, h.seed['people'][:2])
+    [gap] = lead_errors(evaluate(data))
+    assert (gap['message'], gap['shift_id'], aware(gap['start']), aware(gap['end'])) == (
+        MISSING, long, aware(EARLY), aware(LATE))
+    assert gap['detail']['affected_shift_ids'] == [long]
+
+
+@with_cancelled
+@schedulers
+def test_both_schedulers_lead_a_whole_night(h, scheduler, cancelled):
+    typ = duty_type(h)
+    w, _, long = night_rota(h, typ, cancelled=cancelled, led=False)
+    data = with_rule(h.snapshot(w), typ, h.seed['people'][:2], maximum=None)
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    assert long in lead_places(scheduler, data)
+
+
+@with_cancelled
+def test_a_night_without_a_lead_after_midnight_is_not_published(h, cancelled):
+    typ = duty_type(h)
+    activate(h, proposal(h, [shared_line(typ, h.seed['people'][:2])]))
+    w, _, long = night_rota(h, typ, cancelled=cancelled)
+    w, result = checked(h, w)
+    [gap] = lead_errors(result)
+    assert (gap['shift_id'], aware(gap['start'])) == (long, aware(EARLY))
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def beside_extra_cover(h, first, *, seated=False):
+    """An ordinary session without a lead and an extra-cover session nobody has to take, at the same time."""
+    data, extra, ordinary = pair(h, first)
+    row = session(data, extra)
+    row['type_snapshot'] = copy.deepcopy(row['type_snapshot'])
+    row['type_snapshot']['definition']['extra_cover'] = True
+    if not seated:
+        row['participants'] = []
+    return data, extra, ordinary
+
+
+@both_orders
+def test_an_empty_extra_cover_session_never_makes_a_missing_lead_advice(h, first):
+    data, extra, ordinary = beside_extra_cover(h, first)
+    reporter = min(extra, ordinary)
+    one_gap(evaluate(data), reporter, {extra, ordinary})
+    # A run may be limited to the extra session: it reads the same must.
+    one_gap(evaluate({**data, 'generation_session_ids': [extra]}), extra, {extra, ordinary})
+    # Nobody has to come once the ordinary session is cancelled: the lead of the empty session is advice again.
+    end_session(data, ordinary)
+    result = evaluate(data)
+    assert not lead_errors(result)
+    assert [f['severity'] for f in finding_observations(result) if f['code'] == 'LEAD_GAP'] == ['warning']
+
+
+def test_an_extra_cover_session_somebody_took_needs_its_lead(h):
+    data, extra, ordinary = beside_extra_cover(h, 'cancelled-first', seated=True)
+    end_session(data, ordinary)
+    one_gap(evaluate(data), extra)
+
+
+@both_orders
+def test_the_basic_scheduler_counts_turns_once_beside_a_counted_closure(h, first, monkeypatch):
+    """A closure in the count costs no further count of the whole rota, and shares the turn of its group."""
+    data, closed, active = pair(h, first)
+    person = h.seed['people'][1]
+    session(data, closed)['participants'][0]['person_id'] = person
+    name_lead(data, closed)
+    end_session(data, closed)
+    closure = policy(data, {'kind': 'absence_closure', 'exclude_from_workload_targets': False})
+    closure['id'] = '00000000-0000-4000-8000-000000000096'
+    data['generation_options'] = {'mode': 'fill_gaps'}
+    calls, original = [], leadership.lead_turn_pairs
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+    monkeypatch.setattr(leadership, 'lead_turn_pairs', counted)
+    assert lead_places(SCHEDULERS['bounded-greedy'], data) == [active]
+    excluded = len(calls)
+    calls.clear()
+    data['policies'].append(closure)
+    assert lead_places(SCHEDULERS['bounded-greedy'], data) == [active]
+    assert len(calls) == excluded
+
+
 def governed_pair(h):
     """An approved shared rule and a draft whose first session holds the only lead."""
     lead, other, _ = h.seed['people']

@@ -137,9 +137,13 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
     def facts_of(shown, facts):
         return shown.locator(facts) if facts else page.locator('.hovercard.who-card')
 
-    def says(node, facts):
+    def says(node, facts, keyboard):
         node.scroll_into_view_if_needed()
-        node.hover()
+        if keyboard:
+            page.keyboard.press('Shift')  # the card follows the focus for whoever uses the keyboard
+            node.focus()
+        else:
+            node.hover()
         expect(card).to_have_count(1)
         expect(card).to_contain_text(name)
         for tag in TAGS:
@@ -147,16 +151,17 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
     faults = {}
 
-    def look(place, node, facts, opened=None):
+    def look(place, node, facts, opened, keyboard=False):
         """One place; the others are looked at whatever it says."""
         try:
-            if opened:
-                opened()
-            says(node, facts)
+            opened()
+            says(node, facts, keyboard)
+            if keyboard:
+                node.blur()
             page.mouse.move(720, 1)  # not over the collapsed sidebar, which opens over the grid
             expect(card).to_have_count(0)
         except (AssertionError, Error) as fault:
-            faults[place] = str(fault)[:600]
+            faults[place] = str(fault)[-900:]
             page.mouse.move(720, 1)
 
     def rows(**view):
@@ -172,11 +177,11 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
         look('a person as a row', matrix.locator('.wk-rowhead .clamp-2').filter(has_text=name).first, None, lambda: rows(rows='person'))
         look('a duty in any grid', matrix.locator(f'.mx-item .pchip[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
-             lambda: rows(rows='service'))
+             lambda: rows(rows='service'), keyboard=True)
         # Two drafts beside each other in a layout without the duty's card: the person's own.
         look('two drafts', page.locator(f'.wl-compare button.pchip[data-details="person:{alex}"]').first, None,
              lambda: show_new(page, f"schedule/day/2026-10-14{draft}&mode=side&compare={other['id']}&look=new"))
-        assert not faults, faults
+        assert not faults, '\n\n'.join(f'{place}: {fault}' for place, fault in faults.items())
     finally:
         context.close()
 

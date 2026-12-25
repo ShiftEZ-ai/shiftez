@@ -7,6 +7,7 @@ from functools import partial
 import pytest
 
 from apps.worker.main import process_one
+from packages.contracts.schemas import SupervisionContinuity
 from packages.domain.cp_sat import generate
 from .test_template_scheduler_audit import use_cp_sat
 from .test_todays_lists import add_entry, room, rule_for, step
@@ -161,3 +162,81 @@ def test_both_schedulers_count_a_share_with_the_places_of_the_publication(h, eng
     assert process_one(h.app.state.engine, settings=h.settings, **options)
     job = h.get('coordinator', '/api/jobs/' + job['id'])['job']
     assert job['status'] == 'succeeded' and bool(job['result'].get('additions')) == filled, job.get('error_code')
+
+
+@pytest.fixture
+def pairings(h):
+    """Three duties in three windows of a rotation; the trainee is one only by rank, and that rank may end."""
+    from .test_supervision_continuity import _continuity_data, _uid
+
+    def build(ends_on, *, before=None, severity='mandatory', draft=True, paired=('2027-01-10', '2027-02-10', '2027-03-10'), **more):
+        data, first, _, trainee, rule = _continuity_data(
+            h, rotations=[{'rotation_type_id': _uid('rot-type', 'continuing'), 'starts_on': '2027-01-01', 'ends_on': '2027-04-01'}],
+            shift_days=['2027-01-10', '2027-02-10', '2027-03-10'], severity=severity, pre_pairs=dict.fromkeys(paired, _uid('sup', 1)), **more)
+        for shift in data['shifts']:
+            for row in shift['participants']:
+                if row['person_id'] == trainee:
+                    row['participation'] = 'staff'
+        data['policies'][0]['definition']['scope'] = {'person_id': trainee}
+        rank, other = h.seed['trainee_category'], _uid('other rank')  # the other rank keeps them in the department
+        data['categories'][other] = {**data['categories'][rank], 'id': other, 'name': 'Synthetic other rank'}
+        data['memberships'] += [{**row, 'id': _uid('other', row['id']), 'category_id': other}
+                                for row in data['memberships'] if row['person_id'] == trainee]
+        made, today = ({**data['categories'], rank: {**data['categories'][rank], 'ends_on': end}} for end in (before, ends_on))
+        # An old draft keeps the ranks it was made with and holds today's beside them; a new one has today's twice.
+        data.update({'_duty_categories': today, 'categories': made if draft else today})
+        return data, rule
+    return build
+
+
+def missed(data, rule):
+    from packages.domain.validation import evaluate
+    return [row['detail'] for row in evaluate(data)['findings'] if row['rule_id'] == rule]
+
+
+@pytest.mark.parametrize('before,today,holds', [
+    pytest.param(None, None, True, id='the rank stands'), pytest.param(None, '2027-03-01', False, id='the rank ended before the third duty'),
+    pytest.param(None, '2020-02-01', False, id='the rank ended long ago'), pytest.param('2020-02-01', None, True, id='the rank was given after the draft')])
+def test_continuity_has_only_a_minimum_and_counts_the_pairings_of_todays_trainees(pairings, before, today, holds):
+    assert {name for name in SupervisionContinuity.model_fields if name.startswith(('min', 'max'))} == {'minimum_pairings'}
+    old, new = (missed(*pairings(today, before=before, draft=draft)) for draft in (True, False))
+    assert old == new and (not old) == holds
+
+
+def solved(data):
+    return generate(data, 10, workers=1, deterministic=True)
+
+
+MARCH = {'paired': ('2027-01-10', '2027-02-10'), 'workspace_start': '2027-03-01', 'focus_from': '2027-03-01'}
+
+
+@pytest.mark.parametrize('before,today,feasible', [(None, None, True), (None, '2027-02-01', False), ('2027-02-01', None, True)])
+def test_auto_schedule_counts_earlier_pairings_of_todays_trainees(pairings, before, today, feasible):
+    """January and February are done, March is open. February counts only if the person is a trainee then by today's ranks."""
+    for draft in (True, False):
+        data, _ = pairings(today, before=before, draft=draft, **MARCH)
+        assert (solved(data)['status'] == 'candidate_feasible') == feasible, draft
+
+
+def test_what_auto_schedule_pairs_counts_in_an_old_and_a_new_draft(pairings):
+    """The rank ends in March. The draft still knows it, so its new duty says "trainee" in so many words, which counts anywhere."""
+    from .scheduler_departments import apply
+    data, rule = pairings('2027-03-01', **MARCH)
+    result = solved(data)
+    assert result['status'] == 'candidate_feasible'
+    made = apply(data, result)
+    assert not missed(made, rule) and not missed({**made, 'categories': made['_duty_categories']}, rule)
+
+
+def test_advice_on_continuity_keeps_the_ranks_of_the_draft(pairings):
+    assert not missed(*pairings('2027-03-01', severity='advisory'))
+
+
+def test_a_trainee_by_either_list_still_needs_a_supervisor(pairings):
+    """The safety side is as strict as before: the rank ended today, the draft still knows it, and nobody supervises."""
+    from packages.domain.validation import evaluate
+    data, _ = pairings('2020-02-01')
+    for shift in data['shifts']:
+        for row in shift['participants']:
+            row.pop('supervisor_person_id', None)
+    assert 'SUPERVISION_PAIRING' in {row['code'] for row in evaluate(data)['findings']}

@@ -20,7 +20,7 @@ from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_name, scoped
-from .catalogue import CatalogueWrite, programme_write_access, write_catalogue
+from .catalogue import CatalogueWrite, programme_write_access, with_code, write_catalogue
 from .credential_impact import coverage, eligibility_losses
 from .test_classification import is_test_identity
 from .schedule import LIVE, current_publications
@@ -207,7 +207,7 @@ def _preview_source(db, actor, command):
         if payload.catalogue != "programmes":
             programme_write_access(db, actor, payload.catalogue,
                                    CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value))
-    before = record(source) if source is not None else None
+    before = with_code(payload.catalogue, record(source)) if source is not None else None
     if before is not None and payload.catalogue == "people":
         # Match the record write_catalogue returns, so a contact-only change still compares equal.
         before["is_test"] = is_test_identity(source, db, organisation_id=actor.organisation_id)

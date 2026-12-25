@@ -207,3 +207,35 @@ def test_a_code_another_active_record_holds_is_refused_in_its_form(browser, live
         assert next(r for r in h.get('admin', '/api/catalogues')[catalogue] if r['id'] == other['id'])['short_code'] == ''
     finally:
         context.close()
+
+
+def test_a_service_renamed_in_its_list_prints_its_new_code_at_once(browser, live_server, h):
+    """The list takes the save's answer and reads nothing again: the bars exported next say the new short form."""
+    service = h.seed['services'][0]
+    coded(h, 'service', 0, '', 'Fictional Old Service')
+    w = h.shift(h.workspace('Fictional renamed service'), '2026-10-05T08:00:00+03:00', '2026-10-05T16:00:00+03:00',
+                people=[h.seed['people'][0]])['workspace']
+    context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
+
+    def exported(code, name):
+        navigate(page, f'schedule/week/2026-10-05?edit={w["id"]}'); settled(page)
+        dialog, preview = open_export(page)
+        dialog.get_by_role('radiogroup', name='Layout').get_by_role('radio', name='Coverage bars', exact=True).click()
+        entry = preview.locator('.export-key li[data-lg-entry]', has=page.locator('.xl-code'))
+        expect(entry).to_contain_text([name])
+        expect(entry.locator('.xl-code')).to_have_text([code])
+    try:
+        exported('FOS', 'Fictional Old Service')
+        page.keyboard.press('Escape')
+        expect(page.get_by_role('dialog', name='Print or export', exact=True)).to_have_count(0)
+        navigate(page, 'configuration/services')
+        cell = page.locator(f'tr[data-row="{service}"] td.dt-edit[data-col=name]')
+        cell.focus()
+        page.keyboard.press('Enter')
+        page.locator('.dt-editor input').fill('Fictional New Unit')
+        page.keyboard.press('Enter')
+        expect(page.locator('.dt-editor')).to_have_count(0)
+        expect(cell).to_contain_text('Fictional New Unit')
+        exported('FNU', 'Fictional New Unit')
+    finally:
+        context.close()

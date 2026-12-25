@@ -1,4 +1,4 @@
-import {keepSections,el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {keepSections,el,icon,guard,askDirtyDialog,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -406,6 +406,8 @@ export const dockDirty=()=>!!live()?.g.dirty();
 export function dockLeave(then?:()=>void){focusReturn=null;const cur=live();if(!cur)return true;
   if(cur.g.dirty()){pending=then?()=>{stack=[];covered=null;finish(false,true);then();}:null;cur.g.tryClose();return false;}
   stack=[];covered=null;finish(false,true);return true;}
+/** A step on a page that stays (another rule, back, Undo): a popover or window with unsaved changes asks first, then the panel. */
+export function askFirst(go:()=>void){const on=()=>{if(dockLeave(go))go();};if(!askDirtyDialog(on))on();}
 /** D-139: a panel bound to a rota never outlives it. Once the page shows another rota or none (`rota`), a clean one
  *  closes; one with unsaved changes asks with the same Keep editing / Discard changes guard (Discard closes it). */
 export function dockOutlived(rota:string){const cur=live();if(!cur?.o.rota||cur.o.rota===rota)return;

@@ -512,3 +512,44 @@ def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h)
         assert errors == []
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('step', ['another rule', 'back', 'undo'])
+def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_server, h, step):
+    """What waits in a popover for its own button (Numbers…, Settings) is never dropped by a step that stays on the page."""
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    off = page.locator('.wr-item.is-off')
+    try:
+        if step == 'undo':
+            page.get_by_label('Select Workload limit', exact=True).check(force=True)
+            page.locator('.selection-bar').get_by_role('button', name='Rule off', exact=True).click()
+            expect(off).to_have_count(1)
+        elif step == 'back':
+            view(page, 'Table')
+            page.locator('.rt-rule-link', has_text='Workload limit').press('Enter')
+        press = {'another rule': page.locator('.wr-nav .wr-item').filter(has_text='Days in a row'), 'back': page.get_by_role('button', name='All rules', exact=True),
+                 'undo': page.get_by_role('button', name='Undo your last change')}[step]
+        expect(press).to_be_visible()
+        before = page.url
+        page.evaluate("""async () => {
+          const {popover} = await import(new URL('dom.js', document.querySelector('script[src*="app.js"]').src).href);
+          const box = document.createElement('input'); box.setAttribute('aria-label', 'Waiting number');
+          popover(document.querySelector('.wr-rule button'), panel => panel.append(box), {label: 'Waiting', edits: true});}""")
+        waiting = page.get_by_role('dialog', name='Waiting', exact=True)
+        number = waiting.get_by_label('Waiting number')
+        number.fill('7')
+        press.click()
+        expect(waiting.locator('.unsaved-bar')).to_be_visible()
+        expect(number).to_have_value('7')
+        assert page.url == before and off.count() == (step == 'undo')  # nothing has moved behind the question
+        waiting.get_by_role('button', name='Discard changes', exact=True).click()
+        expect(waiting).to_have_count(0)
+        if step == 'undo':
+            expect(off).to_have_count(0)
+        else:
+            expect(page).not_to_have_url(before)
+        assert errors == []
+    finally:
+        context.close()

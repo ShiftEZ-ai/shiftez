@@ -6020,10 +6020,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
         dockPanel({key:'day-summary',width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
           build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
-      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,
+      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
         dims:board!.dims,
         empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
-        open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='day')openDay(id,siblings);},
+        open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')openDay(id,siblings);},
         go:goTo,away:awayDays||seesAway&&yearDays?d=>awayDays?.get(d)||0:undefined,
         week:weekDays?{days:weekDays,source:w?.id||''}:undefined,
         year:yearDays?{of,days:yearDays,drafts:[w?.id].filter(Boolean) as string[],checks:!scope.hidePlanningBadges&&team,
@@ -8263,7 +8263,9 @@ function markShift(id:string,person=''){
   scrollPlannerTo(first,{block:'center',inline:'nearest'});first.focus({preventScroll:true});
   for(const n of spots){n.classList.remove('issue-spot');void n.offsetWidth;n.classList.add('issue-spot');}
 }
-const spotsOf=(id:string)=>[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+const spotsOf=(id:string)=>{const at=[...document.querySelectorAll<HTMLElement>(`[data-rk*='"shift":"${CSS.escape(id)}"']`)];
+  // A line of the new Month or a Coverage cell stands for several sessions.
+  return at.length?at:[...document.querySelectorAll<HTMLElement>(`.wl-host [data-session~="${CSS.escape(id)}"]`)];};
 /** A session's ring (.issue-spot) as it runs: when it began and ends, read from its CSS animation (none: no ring). */
 type Ring={from:number;until:number};
 const ringsOf=(n:HTMLElement)=>n.getAnimations().filter(a=>a instanceof CSSAnimation&&a.animationName==='issue-spot');

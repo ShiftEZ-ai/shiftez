@@ -145,6 +145,15 @@ export interface WeekHooks {
 type TableParts=Omit<ToolbarSpec,'label'>;
 export type MenuTarget={shift?:Row;day?:string;person_id?:string;shifts?:Row[]};
 export type MenuEntry={label:string;icon:IconName;run:()=>void;hint?:string};
+/** Replace, Exchange, Remove and Move for a person on a session, in every layout's menu. */
+export const assignmentEntries=(hooks:WeekHooks,s:Row,p:Row,w:Row,open:(next:Omit<Panel,'workspace'>)=>void=next=>openCurrent?.open(next)):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
+  {label:'Replace…',icon:'people',run:()=>open({kind:'fill',shift:s.id,replace:p.id})},
+  ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
+  {label:'Remove from this session',icon:'trash',run:()=>void removeFromPanel(hooks,w,s,p.id).catch(reportError)},
+  ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
+/** Lock / Unlock this session: one click, Undo in the message. */
+export const lockEntries=(hooks:WeekHooks,s:Row):MenuEntry[]=>hooks.editable&&hooks.lock&&!isClosed(s)?[{label:s.locked?'Unlock this session':'Lock this session',icon:'lock',
+  hint:hooks.sessionsHeld?onlyRotaCoordinator('lock'):s.locked?'Lets you and auto-schedule change it':'Auto-schedule keeps it as it is',run:()=>void hooks.lock!(s,!s.locked)}]:[];
 /** Row, day and person heads get a ⋯ button (shown on hover) and a right-click menu. */
 export function attachMenu(node:HTMLElement,menu:WeekHooks['menu'],target:MenuTarget,label:string){
   if(!menu)return node;
@@ -579,16 +588,17 @@ export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weeken
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
 /** A chip's wish mark: the shared outline star; one that goes against the wish is also struck through
  *  (shape and words, never colour alone). */
-const wishMark=(kind:'grants'|'against')=>el('span',{class:'wk-wish-mark '+kind,'aria-hidden':'true'},icon('star'));
+export const wishMark=(kind:'grants'|'against')=>el('span',{class:'wk-wish-mark '+kind,'aria-hidden':'true'},icon('star'));
 /** A double booking's key entry (Week's mark and the agenda's tag). */
 const CLASH_SWATCH=()=>el('span',{class:'clash-tag','aria-hidden':'true'},icon('alert')),CLASH_WORDS='Double-booked: someone is on two sessions at once';
-const line=(tone:'ok'|'err'|'warn'|'info'|'na',title:string,detail='')=>el('li',{class:'hc-line '+tone},el('span',{class:'hc-icon','aria-hidden':'true'},tone==='ok'?'✓':tone==='na'?'–':tone==='info'?'i':'!'),el('span',{},el('strong',{},title),detail?el('small',{},detail):null));
+/** One line of a hover card. */
+export const line=(tone:'ok'|'err'|'warn'|'info'|'na',title:string,detail='')=>el('li',{class:'hc-line '+tone},el('span',{class:'hc-icon','aria-hidden':'true'},tone==='ok'?'✓':tone==='na'?'–':tone==='info'?'i':'!'),el('span',{},el('strong',{},title),detail?el('small',{},detail):null));
 /** "Why here" in an assignment's hover card: the score with this person on the session (fair share, preferences) and
  * each wish it grants or goes against, from the server's Why (the same answer as the session panel's Why tab). Asked only
  * after the pointer rests on the name (SI-04): sweeping across the grid reads nothing; shown when it arrives, never a
  * loading line. */
 const WHY_DWELL=700;
-function whyHere(w:Row,s:Row,personId:string):HTMLElement{
+export function whyHere(w:Row,s:Row,personId:string):HTMLElement{
   const list=el('ul',{class:'hc-lines','aria-label':'Why here'});list.hidden=true;
   window.setTimeout(()=>{if(!list.isConnected)return;
     whyOne(w,s.id,personId).then(r=>{
@@ -601,8 +611,14 @@ function whyHere(w:Row,s:Row,personId:string):HTMLElement{
     }).catch(()=>{});},WHY_DWELL);
   return list;
 }
+/** A person's hours and rest around a session, and what else they do that day: the lines of a name's card. */
+export function workLines(mine:Duty[],s:Row,dayOf:(s:Row)=>string,weekFrom:number,time:(s:Row)=>string,windowOnly=false):HTMLElement[]{
+  const f=workFacts(mine,s,dayOf,weekFrom),today=mine.filter(x=>x.s.id!==s.id&&dayOf(x.s)===dayOf(s));
+  return [...windowOnly?[]:[line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`)],
+    ...(today.length?[line('info','Also today',today.map(x=>`${x.s.type_snapshot.name} ${time(x.s)}`).join(' · '))]:[])];
+}
 const iconBtn=(label:string,glyph:'chevronLeft'|'chevronRight',run:()=>void,disabled:boolean)=>{const b=el('button',{type:'button',class:'icon-button','aria-label':label,'data-tip':label},icon(glyph)) as HTMLButtonElement;b.disabled=disabled;b.addEventListener('click',run);return b;};
-const hcHead=(badge:string,title:string,sub:string,cls='')=>el('div',{class:'hc-head'},el('span',{class:'hc-badge '+cls},badge),el('div',{},el('strong',{},title),el('small',{},sub)));
+export const hcHead=(badge:string,title:string,sub:string,cls='')=>el('div',{class:'hc-head'},el('span',{class:'hc-badge '+cls},badge),el('div',{},el('strong',{},title),el('small',{},sub)));
 
 /** Previous / period / next. The planner moves it into its toolbar beside the view picker; elsewhere it sits above the grid.
  *  The weekday names are their own spans: a narrow container drops them ("27 Sept – 10 Oct"), so the period fits whatever the font. */
@@ -1426,22 +1442,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       location:labelOf(locations.get(s.location_id)),service:svc,groupBy:weekView.groupBy,thenBy,rowTimeShown:!!prop('time').on});
   }
   /** Replace, Exchange, Remove and Move on a person's chip (LIVE-36, SR-14): a coordinator's draft session that may change. */
-  const chipEntries=(s:Row,p:Row,lw:Row):MenuEntry[]=>!hooks.editable||hooks.open||s.locked||isClosed(s)||heldFixed(hooks,p)?[]:[
-    {label:'Replace…',icon:'people',run:()=>openPanel({kind:'fill',shift:s.id,replace:p.id})},
-    ...(hooks.exchange?[{label:'Exchange with…',icon:'swap' as IconName,run:()=>hooks.exchange!(p.id)}]:[]),
-    {label:'Remove from this session',icon:'trash',run:()=>void removeFromPanel(hooks,lw,s,p.id).catch(reportError)},
-    ...(hooks.move?[{label:'Move to…',icon:'route' as IconName,run:()=>hooks.move!(p.id)}]:[])];
+  const chipEntries=(s:Row,p:Row,lw:Row)=>assignmentEntries(hooks,s,p,lw,openPanel);
   // A person's hours and rest from the whole rota before the toolbar's filters and My duties (the hover card's facts, SI-03).
   const weekFrom=((ctx.me.organisation.week_start??6)+1)%7;let rota=hooks.rota||hooks.unfiltered||data.shifts,facts=new Map<string,Duty[]>();
   function personFacts(s:Row,pid:string):HTMLElement[]{
     let mine=facts.get(pid);if(!mine){mine=attendance(rota,pid);facts.set(pid,mine);}
-    const f=workFacts(mine,s,dayOf,weekFrom),today=mine.filter(x=>x.s.id!==s.id&&dayOf(x.s)===dayOf(s));
-    return [...hooks.windowOnly?[]:[line('info',`${f.week} h this week · ${f.rota} h this rota`,f.rest===null?'No earlier duty':f.rest>=48?`Off ${Math.round(f.rest/24)} days before`:`Rested ${Math.round(f.rest)} h`)],
-      ...(today.length?[line('info','Also today',today.map(x=>`${x.s.type_snapshot.name} ${time(x.s)}`).join(' · '))]:[])];
+    return workLines(mine,s,dayOf,weekFrom,time,hooks.windowOnly);
   }
-  /** Lock / Unlock this session: one click, Undo in the message (a person's right-click menu). */
-  const lockEntry=(s:Row):MenuEntry[]=>hooks.editable&&hooks.lock&&!isClosed(s)?[{label:s.locked?'Unlock this session':'Lock this session',icon:'lock',
-    hint:hooks.sessionsHeld?onlyRotaCoordinator('lock'):s.locked?'Lets you and auto-schedule change it':'Auto-schedule keeps it as it is',run:()=>void hooks.lock!(s,!s.locked)}]:[];
+  const lockEntry=(s:Row)=>lockEntries(hooks,s);
   /** How many chips cellContent draws for a session, without drawing them (keep the two in step). */
   function chipCount(s:Row):number{
     if(isClosed(s))return 1;

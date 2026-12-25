@@ -4,6 +4,7 @@ import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
 import {dayHead,dayNumber,dayNumbers,factsOf,weekdayName,type LayoutBoard} from './schedule_layout.js';
+import {dressSessions,markPublished,outsideDraft} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
@@ -15,7 +16,7 @@ import type {Row} from './types.js';
 type Scope=readonly (readonly [WbDim,string])[];
 export type MatrixColumn={key:string;head:string;sub?:string;label:string;/** The day it is, when it is one. */day?:string;weekend?:boolean;today?:boolean};
 export interface MatrixOptions{view:ScheduleView;dims:Dims;columns:readonly MatrixColumn[];/** The columns of a session, or of one person on it. */columnsOf:(session:Row,person?:Row)=>string[];
-  toggle:(group:string)=>void;/** Sessions of a cell drawn before "+N". */limit?:number}
+  toggle:(group:string)=>void;/** For paper: every session, nothing to press. */still?:boolean;/** Sessions of a cell drawn before "+N". */limit?:number}
 
 export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):void{
   const {view:v,dims}=o,rows=(v.rows==='none'?'duty':v.rows) as WbDim,then=v.then==='none'||v.then===v.group?null:v.then,facts=factsOf(b);
@@ -24,7 +25,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
   const coded:LayoutBoard=v.cells==='codes'?{...b,name:code}:b;
   const grid=el('planner-scroll-box',{class:'wk-grid mx-grid',role:'grid','aria-label':`${wbDim(rows).many} by ${o.columns[0]?.day?'day':'column'}`});
   grid.style.setProperty('--days',String(Math.max(1,o.columns.length)));
-  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}return n;};
+  const shade=<E extends Element>(n:E,c:MatrixColumn)=>{if(c.weekend&&b.shadeWeekends){n.classList.add('weekend');markWeekend(b.legend,n);}if(c.today){n.classList.add('today');markToday(b.legend,n);}if(c.day&&outsideDraft(b,c.day))markPublished(b.legend,n as unknown as HTMLElement);return n;};
   const corner=el('div',{class:'wk-corner',role:'columnheader'},[v.group==='none'?'':wbDim(v.group).label,then?wbDim(then).label:'',wbDim(rows).label].filter(Boolean).join(' · '));
   const columnIcon=(c:MatrixColumn)=>{const icon=c.day||c.sub!==undefined?null:dims.icon(v.columns as WbDim,c.key);return icon?iconTile(icon,dims.hue(v.columns as WbDim,c.key)):null;};
   const inColumn=(list:readonly Row[],c:MatrixColumn)=>list.filter(s=>columns(s).includes(c.key));
@@ -45,12 +46,13 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
       when=o.columns[0]?.day?time:`${weekdayName(day)} ${dayNumber(day)} ${time}`;
     const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}`;
     // One person's row names the duty; every other row names the people, after the duty's time.
-    const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,'data-tip':label},
+    const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},
       ...(own?[type.icon(),el('span',{class:'truncate'},v.cells==='codes'?sessionCode(b.ctx,s):type.name),o.columns[0]?.day?null:el('small',{},`${weekdayName(day)} ${dayNumber(day)}`)]:[when]));
     open.addEventListener('click',()=>b.open('session',String(s.id)));
+    if(own&&at.some(([d,k])=>d==='person'&&k))dressSessions(b,open,[s],{person:at.find(([d])=>d==='person')![1],cell:false});else dressSessions(b,open,[s],{cell:false});
     // A row of one person's value cannot hold the session's open places: they belong to nobody yet.
-    const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key==='')}):sessionPeople(coded,s,{limit:v.teamRows});
-    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null),
+    const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key===''),still:o.still}):sessionPeople(coded,s,{limit:o.still?undefined:v.teamRows,still:o.still});
+    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null),
       'c:'+type.key,el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
   }
   /** How many of a cell or a heading: places filled of those needed, or, for people's own values, their duties. An open
@@ -60,7 +62,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const words=!personal?`${tally(list)} places filled`:[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):''].filter(Boolean).join(', ');
     return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':`${name}, ${c.label}: ${words}`},personal?String(own+open):tally(list));
   }
-  const limit=o.limit??12;
+  const limit=o.still?Infinity:o.limit??12;
   function cell(list:Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
     const personal=at.length>0||byColumn,nobody=at.some(([,key])=>key===''),here=inColumn(list,c).filter(s=>!personal||nobody||about(s,at,c.key).length),n=shade(el('div',{class:'wk-cell mx-cell',role:'gridcell'}),c);
     if(!here.length){n.setAttribute('aria-label',`${name}, ${c.label}: none`);return n;}

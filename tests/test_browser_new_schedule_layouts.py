@@ -140,3 +140,78 @@ def test_a_board_card_says_where_its_session_is(browser, live_server, h):
         expect(page.locator('.wl-board .wl-card .wl-card-place').first).not_to_be_empty()
     finally:
         context.close()
+
+
+def test_a_month_and_a_coverage_offer_what_the_week_does(browser, live_server, h):
+    """Menus, the hover card, the issue marker's own window, the week's number and the words of a gap."""
+    from .test_browser_schedule import october, watch
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        edit = f"?edit={d['id']}&look=new"
+        show_new(page, 'schedule/month/2026-10-14' + edit)
+        menu, card = page.get_by_role('menu'), page.locator('.hovercard')
+        line = page.locator('.wl-day:not(.wl-out) .wl-line[data-assignment]:not(.wl-ctx)').first
+        line.click(button='right')
+        expect(menu.get_by_role('menuitem', name='Replace…')).to_be_visible()
+        expect(menu.get_by_role('menuitem', name=re.compile('^Lock this session'))).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(menu).to_have_count(0)
+        # A published day around the draft is grey and read-only.
+        expect(page.locator('.wl-day.wl-ctx .wl-line.wl-ctx').first).to_be_visible()
+        # The session's card names when, where and the rules; a modifier adds the session to the selection.
+        page.mouse.move(2, 2)
+        line.hover()
+        expect(card).to_contain_text(re.compile(r'\d\d:\d\d–\d\d:\d\d'))
+        line.click(modifiers=['Control'])
+        expect(line).to_have_class(re.compile('rk-selected'))
+        page.keyboard.press('Escape')
+        # A day by the keyboard: Shift+F10 opens its menu, Tab goes on to its lines.
+        head = line.locator('xpath=ancestor::div[contains(@class,"wl-day ") or @class="wl-day"][1]').locator('.wl-day-head')
+        head.focus()
+        page.keyboard.press('Shift+F10')
+        expect(menu.get_by_role('menuitem', name='Open the week')).to_be_visible()
+        expect(menu.get_by_role('menuitem', name=re.compile('^Rules that apply here'))).to_be_visible()
+        page.keyboard.press('Escape')
+        marker = page.locator('.wl-day-top > button.iss-mark').first
+        marker.click()
+        expect(page.locator('.iss-pop')).to_be_visible()
+        page.keyboard.press('Escape')
+        page.get_by_role('button', name=re.compile(r'^Wk \d+.*Open the week$')).nth(1).click()
+        expect(page.locator('#schedule-view .wk-grid')).to_be_visible()
+        # Coverage says a gap in words, and its cell has the session's menu.
+        show_new(page, 'schedule/coverage/2026-10-14' + edit)
+        gap = page.locator('.wl-cell.bad, .wl-cell.short').first
+        expect(gap.locator('.wl-cell-word')).to_be_visible()
+        gap.click(button='right')
+        expect(menu.get_by_role('menuitem', name=re.compile('^Rules that apply here'))).to_be_visible()
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_a_running_auto_schedule_moves_a_month_and_counts_up_coverage(browser, live_server, h):
+    from .test_browser_schedule import october, watch
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    # One place filled, as the live view draws it, then the same person taken off again.
+    fill = """async selector => {
+        const base = document.querySelector('script[src$="app.js"]').src.replace(/app\\.js.*/, '');
+        const live = await import(base + 'autoschedule_live.js'), grid = document.querySelector(selector);
+        const cell = [...grid.querySelectorAll('[data-session]')].find(n => n.matches('.short,.bad') && !n.closest('.wl-out')), s = cell.dataset.session.split(' ')[0];
+        const day = cell.closest('.wl-day')?.querySelector('.wl-day-head').dataset.day || '';
+        const view = live.layoutView(grid, {shift: () => null, day: () => day, duty: () => null, name: () => 'New Person', label: () => ''});
+        const run = op => view.apply(op, 'none', {add: x => x.write()}, {speed: 1, reduced: true}), said = () => [grid.querySelector('.wl-live')?.textContent || '', cell.querySelector('.wl-n')?.textContent || ''];
+        const before = said(); run({t: 'fill', s, p: 'x'}); const after = said(), ringed = view.ring({t: 'fill', s, p: 'x'}).length;
+        run({t: 'leave', s, p: 'x'}); return [before, after, ringed > 0, said()];}"""
+    try:
+        show_new(page, f"schedule/month/2026-10-14?edit={d['id']}&look=new")
+        assert page.evaluate(fill, '.wl-month') == [['', ''], ['+ New Person', ''], True, ['', '']]
+        show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}&look=new")
+        before, after, ringed, back = page.evaluate(fill, '.wl-cover')
+        assert int(after[1].split('/')[0]) == int(before[1].split('/')[0]) + 1 and ringed and back == before
+        assert not errors, errors
+    finally:
+        context.close()

@@ -168,3 +168,27 @@ def test_staff_are_not_offered_an_empty_filter(browser, live_server, h):
         expect(page.locator('.wb-tools [data-page=filter]')).to_have_count(0)
     finally:
         context.close()
+
+
+def test_a_link_opened_while_the_first_view_still_loads_is_followed(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    person = h.seed['people'][0]
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        held = []  # the read of the saved views, which both openings wait for
+        page.route('**/api/table-views?table=planner*', lambda route: held.append(route))
+        page.goto(f"{live_server}/#schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held
+        page.evaluate("at=>{location.hash=at}", f"schedule/month/2026-10-14?edit={d['id']}&person={person}")
+        page.wait_for_timeout(1500)
+        for route in held:
+            route.continue_()
+        expect(page.locator('.wb-bar [role=tab][aria-selected=true]')).to_have_text(re.compile('^Month'), timeout=30000)
+        expect(page.locator('.wb-strip')).to_be_visible()
+    finally:
+        context.close()

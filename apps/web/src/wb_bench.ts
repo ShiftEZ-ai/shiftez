@@ -5,7 +5,7 @@ import {indexQuotas,quotaOver,totalText} from './planner_totals.js';
 import {alive,button,el,formatDay,helpButton,keepFocus,labelOf,notify,panelSearch,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {elapsed,observeSize} from './loading.js';
-import {serverChecking} from './api.js';
+import {onSessionReset,serverChecking} from './api.js';
 import {supervisedBy} from './planner_teams.js';
 import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
@@ -52,6 +52,7 @@ let find='';
 let busy='';
 /** The last answer for a place: it stays readable while the rota's next revision is asked about. */
 let held:{key:string;result:Row}|null=null;
+onSessionReset(()=>{done=place=cover=held=null;followed=find=busy='';all=false;});
 /** How each panel draws itself again. The one on the page is asked: a grid may be drawn and never shown. */
 const redraws=new WeakMap<Element,()=>void>();
 const shownPanel=()=>{const n=document.querySelector('.wg-bench');return n?redraws.get(n):undefined;};

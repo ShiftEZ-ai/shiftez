@@ -115,6 +115,14 @@ def test_every_settings_page_opens_and_keeps_the_keyboard(browser, live_server, 
         page.evaluate("views.open('size')")
         page.get_by_role('radio', name='Large').click()
         expect(page.get_by_role('radio', name='Large')).to_be_focused()
+        if kind == 'schedule':  # Month: rows for everybody, and what its days hold as names, codes or counts
+            page.evaluate("views.store.change(v => {v.layout = 'month'; v.monthShow = 'names';}); views.open('main')")
+            days, cells = page.get_by_role('radiogroup', name='Each day shows'), page.get_by_role('radiogroup', name='Cells show')
+            expect(cells.get_by_role('radio')).to_have_text(['Names', 'Codes', 'Counts'])
+            days.get_by_role('radio', name='Rows').click()
+            expect(cells.get_by_role('radio')).to_have_text(['Names', 'Counts'])
+            days.get_by_role('radio', name='Icons').click()
+            expect(cells).to_have_count(0)
         if role == 'staff':
             page.evaluate("views.open('main')")
             expect(page.get_by_role('radio', name='Coverage')).to_have_count(0)
@@ -310,6 +318,7 @@ def test_a_view_changed_shared_or_deleted_elsewhere_says_so_and_can_be_shown(bro
         page.get_by_role('button', name='All views').click()
         page.wait_for_function("() => views.store.tabs.some(t => t.name === 'Brought')")
         expect(page.get_by_role('menuitemradio', name='Ours')).to_be_visible()
+        expect(page.get_by_role('menuitemradio', name='Brought')).to_be_visible()
         page.keyboard.press('Escape')
 
         # Deleted elsewhere: the reason, and what is on screen is kept.
@@ -317,6 +326,7 @@ def test_a_view_changed_shared_or_deleted_elsewhere_says_so_and_can_be_shown(bro
         other.evaluate("id => {views.store.open(id); return views.store.remove();}", made)
         page.get_by_role('button', name='Save', exact=True).click()
         expect(tab(page, 'Ours')).to_have_accessible_name(re.compile('deleted by someone else'))
+        expect(messages).to_contain_text('“Ours” was deleted by someone else. Save it as a new view')
         assert page.evaluate('views.store.view.head.wish') is False
         assert page.errors == []
     finally:

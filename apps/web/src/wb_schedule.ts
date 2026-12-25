@@ -29,14 +29,18 @@ onSessionReset(()=>{page=opening=null;session++;});
 export const openPage=()=>page;
 /** The open view, read once a visit: the address (`asked`) names it, or what was left open, or a default. */
 export async function openSchedule(o:{planner:boolean;asked:string;state:PageState;redraw:()=>void;/** What the address shows beside the view; `layout`: its own layout and period too. */address:(layout:boolean)=>void;
-  /** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
-  if(page){page.settle();return page;}
-  // A newer draw waits for the one that is opening the view.
-  return opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
+  /** This draw has the open view, with what its address asks for. */visited:boolean;/** The address names what must be seen (PageView.settle). `session`: one session, shown in the link's own layout. */link:{reveal:boolean;session:boolean}|null}):Promise<PageView>{
+  if(page&&o.visited){page.settle();return page;}
+  const later=!!opening;
+  opening??=(async()=>{const store=scheduleStore({planner:o.planner,asked:o.asked}),mine=new PageView(store,o.state,o.redraw),its=session;
     await store.ready;
     // A default opens as it was saved; without one, a link's own period and layout are shown.
     mine.settle(true,()=>o.address(!!o.link?.session||!(o.asked||store.isDefault('personal')||store.isDefault('department'))),o.link);
     if(its===session)page=mine;return mine;})().catch(e=>{opening=null;throw e;});
+  const it=await opening;
+  // A newer draw waited for the one that opened the view; what its own address asks for comes on top of what that chose.
+  if(later){if(o.asked)await it.visit(o.asked,()=>o.address(false),o.link);else{if(o.link)o.address(false);it.settle(false,undefined,o.link);}}
+  return it;
 }
 /** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */
 const QUIET_DAY=.25;
@@ -87,8 +91,9 @@ const gridLook=(b:Board|null):GridLook=>{
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };
   return look;};
-/** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. */
-export const dressPaper=(board:Board)=>{weekView.look=gridLook(board);};
+/** An export's pages order, sort and tint as the view they are drawn from, which may not be the open tab's. `data`: a
+ *  table of data, one row for each session and no headings between them. */
+export const dressPaper=(board:Board,data=false)=>{weekView.look=gridLook(board);if(data)weekView.look.list=(columns,sessions)=>{const l=listLook(board,columns,sessions);return {...l,arrange:{...l.arrange,state:{...l.arrange.state,group:'',then:''}}};};};
 /** Before each draw of the Schedule: the look its grids are drawn in, for the open view when there is one. */
 export function dressSchedule(panel:HTMLElement,board:Board|null=null):Promise<void>{
   weekView.look=gridLook(board);panel.classList.add('wb-schedule');

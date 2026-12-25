@@ -464,3 +464,34 @@ def test_a_link_to_another_layout_opens_the_tab_that_has_it(browser, live_server
         expect(page).to_have_url(re.compile('mode=side'))
     finally:
         context.close()
+
+
+def test_the_keyboard_comes_back_to_the_tools_while_the_schedule_draws_again(browser, live_server, h):
+    """Each choice draws the page again, its tabs and tools included: what opened the settings, or what follows a removed
+    filter, has the keyboard in the row drawn last."""
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        redraw = "async () => {const m = await import(document.querySelector('script[type=module][src*=\"app.js\"]').src.replace('app.js', 'wb_schedule.js')); m.openPage().store.change(v => {v.head.count = !v.head.count;});}"
+        for name in ('sort', 'filter', 'sort'):
+            tool = page.locator(f'.wb-tool[data-page={name}]')
+            tool.focus()
+            page.keyboard.press('Enter')
+            expect(page.locator('.wb-panel')).to_be_visible()
+            old = tool.element_handle()
+            page.evaluate(redraw)
+            page.wait_for_function('old => !old.isConnected', arg=old)
+            page.locator('.wb-panel button').first.focus()
+            page.keyboard.press('Escape')
+            expect(page.locator('.wb-panel')).to_be_hidden()
+            expect(tool).to_be_focused()
+        page.evaluate(CHANGE, {'status': ['open'], 'search': 'x'})
+        page.locator('.wb-strip').get_by_role('button', name='Show all').focus()
+        old = page.locator('.wb-bar').element_handle()
+        page.keyboard.press('Enter')
+        page.wait_for_function('old => !old.isConnected', arg=old)
+        expect(page.locator('.wb-tool[data-page=filter]')).to_be_focused()
+    finally:
+        context.close()

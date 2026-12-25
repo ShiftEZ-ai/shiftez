@@ -220,3 +220,22 @@ def test_staff_can_print_this_rota_from_a_year_of_published_days(browser, live_s
         close(page, dialog, before)
     finally:
         context.close()
+
+
+def test_a_data_file_has_one_line_for_each_session_whatever_the_groups(browser, live_server, h):
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/list/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(CHANGE, {'group': 'status', 'then': 'type'})
+        table = page.locator('#schedule-view [data-table=planner-list]')
+        expect(table.locator('.dt-subgroup').first).to_be_visible()
+        text = as_data(open_export(page)[0], 'As in the list')
+        lines = [line for line in text.inner_text().splitlines() if line.strip()]
+        assert len(lines) > 1
+        assert all(line.count(',') >= lines[0].count(',') for line in lines[1:]), lines
+    finally:
+        context.close()

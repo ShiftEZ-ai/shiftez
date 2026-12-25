@@ -23,6 +23,7 @@ const NOTHING:Kept={open:'',order:[],hidden:[],style:'both',extras:{},drafts:{},
 type Tab<V>={meta:ViewMeta;view:V;extra:WbExtra;row?:Saved};
 export type StoreEvent='view'|'tabs';
 
+const goneWords=(name:string)=>`“${name}” was deleted by someone else. Save it as a new view to keep it.`;
 const changedWords=(name:string)=>`“${name}” was changed by someone else. Undo your changes to see it as it is now, or save what you see as a new view.`;
 export class ViewStore<V extends WbView=WbView>{
   readonly page:Page;readonly ready:Promise<void>;
@@ -212,7 +213,7 @@ export class ViewStore<V extends WbView=WbView>{
     try{return await ownErrors(()=>command<T>(kind,payload,id,revision));}
     // Changed or deleted elsewhere: the tabs say so, and offer what can still be done.
     catch(e){if(!(id&&e instanceof ApiError&&(e.status===404||e.status===409)))throw e;
-      await this.refresh(true);const t=this.#tab(id);throw t?.row?.latest?new ApiError(e.code,changedWords(t.meta.name),e.status,e.details):e;}
+      await this.refresh(true);const t=this.#tab(id);throw t?.meta.gone||t?.row?.latest?new ApiError(e.code,t.meta.gone?goneWords(t.meta.name):changedWords(t.meta.name),e.status,e.details):e;}
     finally{this.#own=this.#own.filter(x=>x!==own);}}
   async #create(name:string,shared:boolean,view:V,extra:WbExtra,after='',from=this.#open){
     const saved=toSaved(this.page,view),r=await this.#sending<{view:Saved}>('table_view.create',{table_key:KEY[this.page],name,definition:withExtra(this.page,saved.definition,{...extra,...saved.extra}),...(shared?{scope:'department'}:{})});

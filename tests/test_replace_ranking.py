@@ -871,3 +871,23 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
 def test_a_50_issue_replace_ranking_time(replace_ranking_measurement, record_property):
     *_, elapsed = replace_ranking_measurement
     check_budgets(record_property, {'ranking': (elapsed, 1)})
+
+
+def test_a_stand_in_takes_the_trainee_over_as_the_reference_does(h):
+    """The random batches reach this only by chance: a supervisor with a trainee on the session is replaced."""
+    from tests.test_manual_supervision_staffing import checked
+    _, source, _, trainee, supervisor, candidate = _supervised_world(h)
+    shift = source['shifts'][0]
+    proposal = checked(source, shift, trainee)['supervision']['proposal']
+    shift['participants'].append({**proposal, 'id': 'trainee', 'shift_id': shift['id'], 'fixed': False})
+    targets = {(shift['id'], supervisor): ['replace']}
+    grants = [g for g in source['grants'] if g['person_id'] != candidate]
+    source['grants'] = grants + [{**g, 'id': 'candidate-' + g['id'], 'person_id': candidate} for g in grants if g['person_id'] == supervisor]
+    rows = best_replacements(source, targets, {candidate})
+    assert (rows[0]['replacement_id'], rows[0]['trainee_ids']) == (candidate, ['trainee'])
+    assert reference_replacements(source, targets, {candidate}) == rows
+    # Without the right to supervise nobody takes the trainee over, and both say so.
+    source['grants'] = grants
+    rows = best_replacements(source, targets, {candidate})
+    assert 'trainee_ids' not in rows[0]
+    assert reference_replacements(source, targets, {candidate}) == rows

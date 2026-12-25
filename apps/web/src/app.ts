@@ -16,7 +16,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -63,6 +63,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,notif
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
+import {lostQuestion,textFile} from './text_file.js';
 import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingSection} from './branding_settings.js';
@@ -1035,6 +1036,11 @@ const SIGNIN_ERRORS:Record<string,string>={
   config:'Institutional sign-in isn’t set up correctly. Contact an administrator.',
   failed:'Couldn’t sign you in. Try again.',
 };
+/** Come from an account link whose password was just saved: said once, and taken off the address. */
+function takePasswordSet(){
+  const url=new URL(location.href);if(!url.searchParams.has('password_set'))return false;
+  url.searchParams.delete('password_set');writeAddress(url.pathname+url.search+url.hash);return true;
+}
 function takeSigninError(){
   const url=new URL(location.href),code=url.searchParams.get('signin_error');if(code===null)return '';
   url.searchParams.delete('signin_error');writeAddress(url.pathname+url.search+url.hash);
@@ -1193,7 +1199,7 @@ async function showLogin(reason='',resume=''){
   const known=rememberedAccount(),continuing=known&&(passwords?!!known.username:config.institutional_login)?known:null;
   // The brand (the app's own mark) and "Sign in": an internal tool needs no story (N-06); the account card says who.
   // Test or production as the footer shows it: an icon in the card's corner, named in its tooltip.
-  const formWrap=signedOutCard(config.deployment,el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):null);
+  const formWrap=signedOutCard(config.deployment,el('h1',{},'Sign in'),reason?el('div',{class:'notice warning',role:'status'},reason):!resume&&takePasswordSet()?note('Password saved. Sign in with it now.','success'):null);
   // Institutional sign-in returns to this page, as the built-in one does; Remember me goes with it.
   const back:Record<string,string>=location.hash.length>1?{next:location.hash}:{};
   const startUrl=(remembered:boolean,returnHere=true)=>'/auth/start?'+new URLSearchParams({...(returnHere?back:{next:'#home'}),...(remembered?{remember_me:'true'}:{})});
@@ -3283,9 +3289,9 @@ async function pageTabs(target:HTMLElement,build:Record<string,(t:HTMLElement)=>
   const panel=list.length>1?el('div',{role:'tabpanel',id:'page-tab-panel','aria-labelledby':`page-tab-${open.key}`}):el('div',{});
   // Attach panel to the building page before the tab builds so alive() and whenPageMounts() see its nodes.
   target.append(el('div',{class:'page-tabs-wrap'},list.length>1?strip:'',panel));
-  // Counts (when the page has them cheaply) as in Rules: a number beside the name, which stays the tab's name.
+  // Counts (when the page has them cheaply) as in Rules: a number beside the name, and part of it (WCAG 2.5.3).
   const [,n]=await Promise.all([build[open.key](panel),counts?.()]);liftHeader(panel);
-  if(n)for(const b of strip.querySelectorAll<HTMLElement>('[role=tab]')){const k=b.id.replace('page-tab-','');if(n[k]!==undefined){b.setAttribute('aria-label',b.textContent||'');b.append(el('span',{class:'tab-count','aria-hidden':'true'},String(n[k])));}}
+  if(n)for(const b of strip.querySelectorAll<HTMLElement>('[role=tab]')){const k=b.id.replace('page-tab-','');if(n[k]!==undefined){b.append(' ',el('span',{class:'tab-count'},String(n[k])));}}
   if(list.length>1)observeSize(strip,()=>revealSelectedTab(strip));
 }
 /** One table row per finding: its level, what it says (and its cause), who and when. */
@@ -5141,7 +5147,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   plannerRota=w;
   const period=periodNow(planDay,ws) as Period&ReturnType<typeof calendarPeriod>;
   // Add session starts on the first day in view that is in the rota, not the rota's first day (LIVE-37).
-  const shownDay=(d:WorkspaceData)=>({day:period.days.find(x=>x>=d.workspace.starts_on&&x<d.workspace.ends_on)||d.workspace.starts_on});
+  // The first day in view that is still to come; where all are past, the first of the rota in view.
+  const shownDay=(d:WorkspaceData)=>{const own=period.days.filter(x=>x>=d.workspace.starts_on&&x<d.workspace.ends_on),today=departmentToday();
+    return {day:own.find(x=>x>=today)||own[0]||d.workspace.starts_on};};
   // New rota from Schedule with no rota open starts after the latest rota like Home, unless the period in view is
   // wholly in the future and ahead of every existing rota (then that viewed period is kept).
   const inView=()=>{const month=rangeNow()==='month',first=month?period.days[0].slice(0,7)+'-01':period.days[0];
@@ -5624,15 +5632,18 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const away=picked.filter(s=>!period.days.includes(toLocal(s.start,zone()).slice(0,10))).length;
     // Resolve these (SI-16): their open places and blocking problems one by one, as Resolve does for the whole rota.
     const toResolve=resolveQueue(data,selected);
+    // A menu of one entry is a needless step: Lock (or Unlock) alone stands in the bar.
+    const canLock=picked.some(s=>!s.locked&&!s.cancelled),canUnlock=picked.some(s=>s.locked),outdated=picked.some(s=>types.has(s.assignment_type_id)&&types.get(s.assignment_type_id)!==s.type_revision);
+    const folded=[canLock,canUnlock,outdated].filter(Boolean).length>1;
     sel.show({count:selected.size,noun:['session','sessions'],key:JSON.stringify([data.workspace.id,...picked.map(s=>s.id).sort()]),detail:[closed?`${closed} closed`:'',locked?`${locked} locked`:'',away?`${away} in other weeks`:''].filter(Boolean).join(' · ')||undefined,
       clear:()=>{selected.clear();void redraw();},actions:[
       ...(toResolve.length?[{label:'Resolve these',icon:'target' as IconName,run:()=>{startResolve(data.workspace.id,selected);schedulingSettings.open=schedulingSettings.editing=false;toCalendar(toResolve[0].shift);void redraw();},tip:plural(toResolve.length,'step')}]:[]),
       ...(picked.some(s=>!s.cancelled)?[{label:'Close sessions',icon:'close' as IconName,run:bulkRun('cancel'),...heldAct(onlyRotaCoordinator('close'),'Kept on the rota, marked closed')}]:[]),
       ...(picked.some(s=>s.cancelled)?[{label:'Reopen',icon:'play' as IconName,run:bulkRun('reopen'),...heldAct(onlyRotaCoordinator('close'))}]:[]),
       {label:'Copy',icon:'copy',run:()=>copySelected(data),tip:'Copy to other days or weeks'},
-      ...(picked.some(s=>!s.locked&&!s.cancelled)?[{label:'Lock',icon:'lock' as IconName,run:lockAll(true),more:true,...heldAct(onlyRotaCoordinator('lock'),'Auto-schedule keeps locked sessions as they are')}]:[]),
-      ...(picked.some(s=>s.locked)?[{label:'Unlock',icon:'lock' as IconName,run:lockAll(false),more:true,...heldAct(onlyRotaCoordinator('lock'))}]:[]),
-      ...(picked.some(s=>types.has(s.assignment_type_id)&&types.get(s.assignment_type_id)!==s.type_revision)?[{label:'Refresh type versions',icon:'history' as IconName,run:bulkRun('refresh_types'),tip:'Use the current duty type settings',more:true}]:[]),
+      ...(canLock?[{label:'Lock',icon:'lock' as IconName,run:lockAll(true),more:folded,...heldAct(onlyRotaCoordinator('lock'),'Auto-schedule keeps locked sessions as they are')}]:[]),
+      ...(canUnlock?[{label:'Unlock',icon:'lock' as IconName,run:lockAll(false),more:folded,...heldAct(onlyRotaCoordinator('lock'))}]:[]),
+      ...(outdated?[{label:'Refresh type versions',icon:'history' as IconName,run:bulkRun('refresh_types'),tip:'Use the current duty type settings',more:folded}]:[]),
       {label:'Remove',icon:'trash',run:bulkRun('remove'),tip:'Delete these sessions from the draft',danger:true,...heldAct(onlyRotaCoordinator('remove'))}]});};
   if(draft)target.append(selectionBarRoot);selectionUpdate();
   const people=Object.fromEntries(sctx().catalogues.people.map(r=>[r.id,r])),locations=Object.fromEntries(sctx().catalogues.locations.map(r=>[r.id,r]));
@@ -8075,7 +8086,7 @@ function healthPills(data:WorkspaceData,fresh:boolean,counts:NonNullable<Schedul
   // Sessions short of people are must-fix causes too (the server counts them in `must`): one pill lists both, the open
   // places first, never a separate "need staff" count beside it.
   const must=counts.must||(errors?errors:0)||(gaps?gaps:0),could=counts.could||warnings;
-  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:problem?null:fresh?'All clear':'Was clear',
+  if(must||could){const shown=wrap;wrap=fixPills({must,could,checking:false,submission_issue:null,score:null,checked_at:null} as unknown as FixSummary,{step:null,clear:problem||absent.length||extra?null:fresh?'All clear':'Was clear',
     lists:{must:close=>{const r=rotaIssues(data,close),xs=[...r.gaps,...r.otherErrors];
         return xs.length?issueList(xs,{label:mustWords(must),limit:60,done:close}):emptyLine('Nothing to show.',null,'popover-section');},
       could:close=>groupedWarnings(data,close)},before:causes});
@@ -8589,7 +8600,7 @@ function namesPage(target:HTMLElement,mySerial:number){
         people.length?el('p',{class:'names-eg'},...people.slice(0,2).flatMap((p,i)=>[i?' · ':'',el('span',{class:'code-chip'},shortCode(p)),' '+fullNameOf(p)])):'')));
   function ruleToggle(label:string,key:'ignore_al_prefix'|'avoid_duplicate_codes'){const c=check(label,draft[key]);c.input.addEventListener('change',()=>{draft[key]=c.input.checked;touch();});return c.wrap;}
   // One person editor (People): a code opens that person's record, where it is changed like any other detail.
-  const codeInput=(p:Row)=>canEdit?button(shortCode(p),()=>personDetails(p),'',{class:'code-chip code-open','aria-label':'Short code for '+fullNameOf(p),'data-tip':'Open '+fullNameOf(p)+' to change it'})
+  const codeInput=(p:Row)=>canEdit?button(shortCode(p),()=>personDetails(p),'',{class:'code-chip code-open','aria-label':shownName([shortCode(p)],'short code for '+fullNameOf(p)),'data-tip':'Open '+fullNameOf(p)+' to change it'})
     :el('span',{class:'code-chip'},shortCode(p));
   const codeState=(p:Row)=>(used.get(shortCode(p))||0)>1?'Needs a look':p.short_code?'Edited':'Automatic';
   const table=dataTable<Row>({id:'names',noun:['person','people'],rows:people,rowId:p=>p.id,scroll:'page',searchLabel:'Find people',searchPlaceholder:'Name, code or ID',
@@ -10946,7 +10957,7 @@ function subscriptionPanel(visit:FeedVisit){
         selection.set(state.detail);
         if(usable()&&!visit.changing)void setDetail(state,v);
       },{activation:'manual'});
-      detail=el('div',{class:'subscription-detail'},el('span',{class:'muted'},'Shows'),selection);
+      detail=el('div',{class:'subscription-detail'},el('span',{class:'muted'},'Shows'),selection,el('small',{class:'muted'},shows[state.detail as keyof typeof shows]||''));
     }
     const hold=()=>{for(const b of [subscribe,more,...(detail?.querySelectorAll<HTMLElement>('[role="radio"]')??[])])
       if(b)notYet(b,'Your last calendar change is still being saved.');};
@@ -11032,13 +11043,15 @@ function subscriptionDialog(){
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */
 const yesNo=(v:unknown)=>/^(true|yes|y|1)$/i.test(String(v??'').trim())?'Yes':'No';
-async function importMapping(batchId:string){
+async function importMapping(batchId:string,said=''){
   const batch=(await get('/api/imports/'+batchId)).batch;
   if(batch.status!=='preview'){showDialog('Import source evidence',batch.source_name,body=>body.append(note('This source batch was already saved into a draft. The reviewed matches for each imported row are preserved.'),table(['Source row','Type','Location','Service','Person','Team lead','Overtime','Source note','Status'],batch.rows.map((r:any)=>[r.row_number,r.data.assignment_type,r.data.location,r.data.service,r.data.person||fullNameOf(rows('people').find(p=>p.id===r.resolved?.person_id)),yesNo(r.data.team_lead),yesNo(r.data.overtime),r.data.source_note||'',statusBadge(r.shift_id?'current':'',r.shift_id?'Mapped':'Not mapped')]))));return;}
   const w=(await rotaMeta(batch.workspace_id)).workspace;
   if(batch.workspace_revision!==w.revision){confirmAction('Refresh reconciliation preview','The draft changed since this preview. Preserve the original source batch, then reconfirm every mapping against the current draft.',async reason=>{await command('import.refresh',{workspace_id:w.id,batch_id:batch.id,reason},undefined,w.revision);await refresh();notify('Preview refreshed. Open Review row mappings again to reconfirm every row.');},'Confirm',undefined,true);return;}
   formDialog('Reconcile import identities','Every source row requires explicit reviewed catalogue selections. Suggested unique label matches are not clinical grants or approvals.',form=>{
     const mapping:Record<string,HTMLSelectElement>[]=[];
+    const lost=lostQuestion(batch.rows.flatMap((r:Row)=>Object.values(r.data as Row).map(String)));
+    form.append(...(said?[el('div',{class:'span-2'},note(said))]:[]),...(lost?[lost.wrap]:[]));
     const sharedClinics:(()=>string[])[]=[];
     const exact=(kind:string,label:string)=>{const matches=rows(kind).filter(r=>labelOf(r)===label);return matches.length===1?matches[0].id:'';};
     // Choosing a match once fills every other row with the same source text that is still unmatched (each stays reviewable).
@@ -11099,11 +11112,11 @@ async function dataPage(target:HTMLElement){
       ...(source.source_updates.length?[el('h3',{},'Source dates'),table(['Dataset','Source reports updated'],source.source_updates.map((r:Row)=>[r.label,r.updated]))]:[]),
       records.root));
   }
-  const newImport=()=>formDialog('Preview CSV source','Upload a UTF-8 CSV file, then review every identity match before saving a draft.',form=>{
-    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=field('CSV file','file','',{required:true,accept:'.csv,text/csv'});
+  const newImport=()=>formDialog('Preview CSV source','Upload a CSV file, then review every identity match before saving a draft.',form=>{
+    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=textFile('CSV file',{accept:'.csv,text/csv',limit:1_000_000,tooLarge:'This source exceeds the 1 MB limit.',later:true});
     form.append(workspace.wrap,source.wrap,file.wrap,el('div',{class:'span-2'},el('strong',{},'Required columns'),el('ul',{class:'mono'},...['assignment_type','location','service','person','start','end','overtime'].map(c=>el('li',{},c))),
       el('ul',{},el('li',{},'start and end: ISO timestamps with the UTC offset'),el('li',{},'overtime: true or false'),el('li',{},'Optional typed fields: field_<key>'),el('li',{},'Up to 1 MB and 1,000 data rows'))));
-    return async()=>{const f=file.input.files?.[0];if(!f)throw new Error('Select a CSV source.');if(f.size>1_000_000)throw new Error('This source exceeds the 1 MB limit.');const w=(await rotaMeta(workspace.input.value)).workspace;const result=await command('import.preview',{workspace_id:w.id,source_name:source.input.value,csv_text:await f.text()},undefined,w.revision);await refresh();await importMapping(result.batch.id);};
+    return async()=>{const csv_text=await file.text(),said=file.said(),w=(await rotaMeta(workspace.input.value)).workspace;const result=await command('import.preview',{workspace_id:w.id,source_name:source.input.value,csv_text},undefined,w.revision);await refresh();await importMapping(result.batch.id,said);};
   },'Parse and preview');
   // One tab per kind of import, each with its own header and upload.
   const sessionTable=()=>el('div',{},sectionHead('Session imports','',button('Upload CSV source',newImport,'primary',{disabled:!drafts.length,why:TERMS.needsDraft})),el('section',{class:'panel'},dataTable<Row>({id:'imports',noun:['import','imports'],rows:batchData.batches,rowId:r=>r.id,searchLabel:'Search imports',searchPlaceholder:'Source name',
@@ -13075,7 +13088,7 @@ async function inboxPage(target:HTMLElement){
   const initialFilters=tableFilters('inbox'),wantDefaultUnread=inboxDefaulted!==me!.identity_id;
   const startUnread=wantDefaultUnread?seenUnread!==0:inboxUnreadOnly(initialFilters);
   let readPath=inboxPath(0,startUnread);
-  let page=inboxPending&&inboxPendingPath===readPath?inboxPending:await get<NotificationList>(readPath);
+  let page=inboxPending&&inboxPendingPath===readPath?inboxPending:await get<NotificationList>(readPath,{fresh:true});  // opened: asks the server, never what was kept
   inboxPending=null;inboxPendingPath='';
   let unread=page.unread_total??0;
   const {read,...rest}=initialFilters;
@@ -13647,7 +13660,7 @@ function auditWords(action:string,n=1,e?:Row){
   }
   if(head==='account'&&n===1&&title&&/\bfor$/.test(verb))return {noun,head,verb,what:`“${title}”`,chip,colour};
   const what=title&&cat?.noun==='rule'?title:
-    (said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:`${/^[aeiou]/i.test(said[0])?'an':'a'} ${said[0]}`):'a record')+(title?` “${title}”`:'');
+    (said?(said[0]===said[1]?said[0]:n>1?`${n} ${said[1]}`:aOrAn(said[0])):'a record')+(title?` “${title}”`:'');
   return {noun,head,verb,what,chip,colour};
 }
 const AUDIT_GROUPS:[string,string,string[]][]=[['','All',[]],['rotas','Rotas & sessions',['workspace','shift','publication','scheduling','job','generation','series']],['config','Configuration',['catalogue','department','membership','eligibility','grant','closure','tag']],

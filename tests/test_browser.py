@@ -1086,7 +1086,7 @@ def press_escape(page):
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)

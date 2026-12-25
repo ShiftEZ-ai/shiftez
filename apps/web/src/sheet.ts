@@ -1,4 +1,4 @@
-import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
+import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
@@ -570,7 +570,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:changes||addFields(key)?[withIcon(button('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
       empty:[`No ${noun[1]} yet`,'']}).root);
     if(host.isConnected)liftFooterStatus(host);
   }

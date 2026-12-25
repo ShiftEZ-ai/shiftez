@@ -64,7 +64,7 @@ catalogueForm({...ctx,catalogues:{...ctx.catalogues,assignment_types:[type('Clin
 const dialog=document.querySelector('dialog'),field=dialog.querySelectorAll('fieldset').find(f=>f.getAttribute('name')==='Clinics and services');
 const box=field.querySelector('input'),duty=dialog.querySelectorAll('select').find(s=>s.getAttribute('name')==='Duty type');
 const problem=()=>box.said||'';
-change(duty,'Clinic duty');assert.equal(problem(),'Choose at least one clinic.');
+change(duty,'Clinic duty');assert.equal(problem(),'Choose at least one clinic');
 change(duty,'Teaching');assert.equal(problem(),'');
 change(duty,'Clinic duty');box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));assert.equal(problem(),'');
 """)

@@ -1078,7 +1078,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
       if(missingServices)missingServices.hidden=!need;
       const holder=services.wrap.querySelector<HTMLSelectElement|HTMLInputElement>('select[data-native],input[type=checkbox]');if(!holder)return;
       const was=holder.required;if(holder instanceof HTMLSelectElement)holder.required=need;
-      holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic.':'');
+      holder.setCustomValidity(need&&!services.values().length?'Choose at least one clinic':'');
       syncProblem(holder);
       const form=services.wrap.closest('form');if(form&&was!==holder.required)markFields(form);};
     services.wrap.addEventListener('change',needService);typ.input.addEventListener('change',needService);needService();
@@ -1752,7 +1752,9 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
     const copy=requests.status==='unavailable'?null:mine.some(r=>r.source==='request'&&r.kind===x.kind&&(r.leave_type_id??null)===(x.leaveType||null)&&r.start===range.start&&r.end===range.end);
     if(turn!==asked||!alive(wrap))return copy;
     const over=(r:Row)=>Date.parse(String(r.start))<hi&&Date.parse(String(r.end))>lo;
-    const duties=events?overlappingPublishedDuties(events,x.person,range.start,range.end):[];
+    // Only a duty still to come can need cover: the approver's list counts the same (services/availability.py `_impact`).
+    const all=events?overlappingPublishedDuties(events,x.person,range.start,range.end):[],now=Date.now();
+    const duties=hi>now?all.filter(d=>Date.parse(String(d.end))>now):[],past=all.length-duties.length;
     const others=mine.filter(over);
     const when=(r:Row)=>spanLabel(r.start,r.end,zone);
     // Filing for someone else (a coordinator): the notes name them, never "you".
@@ -1762,7 +1764,8 @@ function requestClash(ctx:Context,form:HTMLElement,read:()=>RequestDates&{person
       ...(requests.status==='unavailable'?[unavailable('duplicate or overlapping requests',requests.error)]:[]),
       calendar.status==='unavailable'?unavailable('duties on these dates',calendar.error):duties.length?note(own?`On these dates you have ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, your coordinator arranges cover.`
           :`On these dates ${name} has ${plural(duties.length,'duty','duties')}: ${list}. If it is approved, arrange cover.`,'warning')
-        :note(events?(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
+        :note(events?past?`${own?'Your':name+'’s'} ${past===1?'duty on these dates is':'duties on these dates are'} already over: no cover is needed.`
+            :(own?'No duty of yours on these dates.':`${name} has no duty on these dates.`):own?'Your duties on these dates could not be checked.':`${name}’s duties on these dates could not be checked.`,'info'),
       ...(others.length&&!copy?[note(`${own?'You already have':name+' already has'} ${plural(others.length,'request')} on these dates: ${others.slice(0,3).map(r=>`${leaveTypeName(r)||'Request'} ${when(r)}`).join('; ')}.`,'info')]:[]));
     return copy;
   };
@@ -2262,23 +2265,23 @@ function patternFields(ctx:Context,kind:string,config:HTMLElement,given:Record<s
   config.append(mode.wrap,level.wrap,people.wrap,help('Set by a coordinator and activated by an approver. Only planners see this rule; the people named are never told about each other.'));
   return ()=>({kind,mode:mode.input.value,level:level.input.value,person_ids:people.values()});
 }
-/** Step one of Propose rule: rule kinds as cards. The hidden input keeps the form's existing value/change contract. */
+/** Step one of Propose rule: rule kinds as cards, none chosen until the person chooses (#4578). The hidden input keeps the
+ *  form's existing value/change contract. */
 function ruleTypeCards(kinds:string[]){
   const input=el('input',{type:'hidden',value:''}) as HTMLInputElement;
-  const wrap=el('fieldset',{class:'multi-field span-2 rule-cards',role:'radiogroup','aria-label':'Supported rule'},el('legend',{},'Supported rule'),'');
-  let first='';
+  const wrap=el('fieldset',{class:'multi-field span-2 rule-cards',role:'radiogroup','aria-label':'Rule type'},el('legend',{},'Rule type'),
+    // Said above the cards: at their end, where a group's message goes by itself, it stands far below the first card that gets the focus.
+    el('small',{class:'field-error',id:'rule-type-problem','data-auto':'',hidden:true}));
   for(const {name:group,kinds:list} of RULE_TOPICS){
     const cards=RULE_KINDS.filter(k=>list.includes(k[0])&&kinds.includes(k[0]));
     if(!cards.length)continue;
     wrap.append(el('div',{class:'rule-card-group'},el('span',{class:'rule-card-label'},group),el('div',{class:'rule-card-grid'},...cards.map(([value,name,desc,eg])=>{
-      if(!first)first=value;
       const radio=el('input',{type:'radio',name:'rule-kind',value,'aria-label':name,required:true}) as HTMLInputElement;
       radio.addEventListener('change',()=>{if(radio.checked){input.value=value;input.dispatchEvent(new Event('change',{bubbles:true}));}});
       return el('label',{class:'rule-card'},radio,el('span',{class:'rule-card-text'},el('strong',{},name),el('span',{},desc),el('small',{},'e.g. '+eg)));
     }))));
   }
   const choose=(value:string)=>{const r=wrap.querySelector<HTMLInputElement>(`input[value="${value}"]`);if(r){r.checked=true;input.value=value;}};
-  choose(kinds.includes('restriction')?'restriction':first);
   wrap.append(input);
   return {wrap,input,choose};
 }
@@ -2359,6 +2362,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     const config=el('div',{class:'span-2 form-grid'});let readRule=()=>({} as Record<string,unknown>),readPeople=():PersonAmount[]=>[],readListed=()=>false;
     let unsupported='';
     function render(){unsupported='';queueMicrotask(syncStrength);config.replaceChildren();const value=type.input.value;severity.input.disabled=false;allowed.input.disabled=false;readPeople=()=>[];readListed=()=>false;
+      if(!value){config.dataset.step='Settings';config.append(el('p',{class:'hint span-2'},'Choose a rule type first: its settings appear here.'));readRule=()=>({kind:''});return;}
       if(catalogue.always_mandatory_kinds.includes(value)){
         severity.input.value='mandatory';severity.input.disabled=true;
       }
@@ -2646,7 +2650,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       const kind=RULE_KINDS.find(k=>k[0]===type.input.value)?.[1]||'';
       const num=config.querySelector<HTMLInputElement>('input[type=number]');
       const unit=(num?.labels?.[0]?.textContent||'').toLowerCase().match(/hours|days|minutes|duties|people|weekends/)?.[0]||'';
-      offerTitle([kind,num?.value?`${num.value}${unit?' '+unit:''}`:'',who].filter(Boolean).join(' · ').slice(0,160));
+      offerTitle(!kind?'':[kind,num?.value?`${num.value}${unit?' '+unit:''}`:'',who].filter(Boolean).join(' · ').slice(0,160));
     }
     form.addEventListener('input',e=>{if(e.target!==name.input)suggestTitle();});form.addEventListener('change',e=>{if(e.target!==name.input)suggestTitle();});
     // Controlled overrides: this rule replaces others for the people it matches (never a safety rule; the server checks the rest).
@@ -2665,6 +2669,7 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
     form.append(compatibility);
     let checkVersion=0,checkTimer:number|undefined;
     const checkDefinition=async()=>{
+      if(!type.input.value){compatibility.replaceChildren(emptyLine('Nothing to check yet: no rule type is chosen.'));return false;}
       // This check replaces a pending debounced one: that one would start later and discard this check's answer.
       window.clearTimeout(checkTimer);
       const version=++checkVersion,definition=readPolicy().definition;

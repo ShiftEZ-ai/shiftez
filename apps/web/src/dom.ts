@@ -652,6 +652,8 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
 /** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
  *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
+/** "a duty", "an offer", and by its sound "a username", "a unit". */
+export const aOrAn=(w:string)=>(/^(?!u(?:se|ni))[aeiou]/i.test(w)?'an ':'a ')+w;
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;
@@ -927,7 +929,8 @@ export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},
   el('span',{class:'desktop-only-icon','aria-hidden':'true'},icon('monitor')),el('h2',{id:'desktop-only-title'},'Best on a desktop'),
-  el('p',{},`${page} is built for a larger screen.`),actions);
+  // A computer's window counts as small when it is narrow or zoomed in: there, that is what to change.
+  el('p',{},`${page} is built for a larger screen.`),typeof matchMedia==='function'&&matchMedia('(hover:hover) and (pointer:fine)')?.matches?el('small',{class:'muted'},'On a computer, widen the window or zoom out.'):null,actions);
 /** The compact empty() for a card, panel, popover or list: one short sentence and at most one next action,
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
@@ -3052,8 +3055,10 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
+  // One of several radio buttons is not the field: what is missing is a choice of their group.
+  const group = c.type === 'radio' ? c.closest('[role=radiogroup]')?.getAttribute('aria-label') : '';
   const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
-  return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
+  return (group || c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };
@@ -3072,10 +3077,10 @@ export function validationSummary(form: HTMLFormElement): string {
 }
 /** Standard required-field error in the field's own words ("Add a first day", "Choose a leave type"). */
 export function missingProblem(c: Control): string {
-  const name = fieldName(c);
+  const name = c.dataset.noun || fieldName(c);  // data-noun: where the label is no thing to choose ("Swap with")
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
-  const article = noun ? (/^[aeiou]/i.test(noun) ? 'an ' : 'a ') + noun : '';
+  const article = noun ? aOrAn(noun) : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
   return c.type === 'checkbox' && !c.closest('.pick-field,.pick') ? `Tick ${name ? '“' + name + '”' : 'this box'} to continue` : noun ? `${choice ? 'Choose' : 'Add'} ${article}` : c.validationMessage || 'Fill out this field.';
 }

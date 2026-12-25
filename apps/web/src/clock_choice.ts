@@ -10,10 +10,10 @@ const choiceError=(issue:Issue)=>issue.kind==='ambiguous'?`Choose which ${issue.
 
 // Ordinary duties use the organisation zone; existing series keep their own zone.
 function clockField(f:Field,initial?:string,locked=false,seriesId?:string,dayLabel:(day:string)=>string=formatDay){
-  if(locked&&initial)return {read:async()=>initial,order:(_message:string)=>{}};
-  const {input,wrap}=f,shown=el('div',{'aria-live':'polite'}),time=wrap.querySelector<HTMLInputElement>('.datetime-box input[role=spinbutton]')!;
+  if(locked&&initial)return {read:async()=>initial,order:(_message:string,_offer?:HTMLElement)=>{}};
+  const {input,wrap}=f,shown=el('div',{'aria-live':'polite'}),offered=el('div',{'aria-live':'polite'}),time=wrap.querySelector<HTMLInputElement>('.datetime-box input[role=spinbutton]')!;
   const choice=el('input',{type:'hidden',value:initial?String(Date.parse(initial)):''});
-  wrap.append(choice,shown);
+  wrap.append(choice,shown,offered);
   const original=dateValue(input);
   let suggested:{local:string;instant:string}|undefined;
   const priorStamp=()=>suggested?.instant||(dateValue(input)===original?initial:undefined);
@@ -73,18 +73,23 @@ function clockField(f:Field,initial?:string,locked=false,seriesId?:string,dayLab
     if(prior&&Math.floor(Date.parse(stamp)/60000)===Math.floor(Date.parse(prior)/60000))return prior;
     return stamp;
   };
-  return {read,order(message:string){orderError=message;validate();}};
+  return {read,order(message:string,offer?:HTMLElement){orderError=message;validate();offered.replaceChildren(...(offer?[offer]:[]));}};
 }
 
 export function clockRange(start:Field,end:Field,prior?:{start?:string|null;end?:string|null},locked=false,seriesId?:string,dayLabel:(day:string)=>string=formatDay){
   const from=clockField(start,prior?.start||undefined,locked,seriesId,dayLabel),until=clockField(end,prior?.end||undefined,locked,seriesId,dayLabel);
   let generation=0;
   const order='The session must end after it starts.';
+  /** A night duty typed as "20:00 to 07:00" on one day: the end is meant on the next one, and one press puts it there. */
+  const nextDay=()=>{const [day,time]=dateValue(end.input).split('T'),next=shiftDay(day,1);
+    if(day!==dateValue(start.input).slice(0,10)||end.input.max&&next>end.input.max.slice(0,10)||end.input.readOnly||end.input.disabled)return undefined;
+    return button(`Ends the next day · ${dayLabel(next)}`,()=>{setDateValue(end.input,next+'T'+time);
+      end.input.dispatchEvent(new Event('input',{bubbles:true}));end.input.dispatchEvent(new Event('change',{bubbles:true}));end.input.focus();},'secondary small');};
   async function read(){
     const version=generation,values=[dateValue(start.input),dateValue(end.input)];
     const [a,b]=await Promise.all([from.read(),until.read()]);
     if(version!==generation||values[0]!==dateValue(start.input)||values[1]!==dateValue(end.input))throw new Error('Check the session times again.');
-    if(Date.parse(a)>=Date.parse(b)&&!(a===prior?.start&&b===prior?.end)){until.order(order);throw new Error(order);}
+    if(Date.parse(a)>=Date.parse(b)&&!(a===prior?.start&&b===prior?.end)){until.order(order,nextDay());throw new Error(order);}
     until.order('');
     return {start:a,end:b};
   }

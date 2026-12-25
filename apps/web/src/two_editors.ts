@@ -15,8 +15,11 @@ const plain=(v:unknown):v is Values=>!!v&&typeof v==='object'&&!Array.isArray(v)
 const flat=(v:Values):Values=>Object.fromEntries(Object.entries(v).flatMap(([k,x])=>k==='definition'&&plain(x)?Object.entries(x).map(([d,y])=>['definition.'+d,y]):[[k,x]]));
 const sorted=(v:unknown):unknown=>Array.isArray(v)?v.map(sorted):plain(v)?Object.fromEntries(Object.keys(v).sort().filter(k=>v[k]!==undefined).map(k=>[k,sorted(v[k])])):v;
 const exact=(v:unknown)=>JSON.stringify(sorted(v))??'';
+/** Opening hours by day: a form names every day, a record may leave its closed ones out. */
+const openDays=(v:unknown)=>Array.isArray(v)&&v.length&&v.every(x=>plain(x)&&'weekday' in x&&Array.isArray(x.windows))
+  ?(v as {weekday:number;windows:unknown[]}[]).filter(x=>x.windows.length).sort((a,b)=>a.weekday-b.weekday):v;
 /** Empty in the form ('') and empty in the record (null, no list) are the same. */
-const same=(a:unknown,b:unknown)=>{const n=(v:unknown)=>v===''||v==null||Array.isArray(v)&&!v.length?'':exact(v);return n(a)===n(b);};
+const same=(a:unknown,b:unknown)=>{const n=(x:unknown)=>{const v=openDays(x);return v===''||v==null||Array.isArray(v)&&!v.length?'':exact(v);};return n(a)===n(b);};
 /** The stored switch, not today's state of a dated record. */
 const stored=(r:Row):Values=>flat({...r,active:r.configured_active??r.active});
 
@@ -82,8 +85,8 @@ export interface TwoEditors{
   /** The record as it was last read. */record:()=>Row|undefined;
   /** Takes a refusal: true when it was a newer version, which is now shown. */refused:(e:unknown)=>Promise<boolean>;
   /** Throws while something that both changed has no answer, or while the changes were not in view yet. */settled:()=>void}
-/** A field's name and a value in words: bulkWords (bulk_change.ts), handed in so that this file stays free of the forms. */
-export interface Words{label:(kind:string,key:string)=>string;value:(kind:string,key:string,v:unknown)=>string}
+/** A field's name and its two values in words: bulkWords (bulk_change.ts), handed in so that this file stays free of the forms. */
+export interface Words{label:(kind:string,key:string)=>string;both:(kind:string,key:string,mine:unknown,theirs:unknown)=>[mine:string,theirs:string]}
 /** One question: a line for each field it decides, both sides written out. */
 export interface Pair{lines:{label:string;mine:string;theirs:string}[];/** Chosen already. */side?:Side;pick:(side:Side)=>void}
 let sets=0;
@@ -127,7 +130,7 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
    *  asks again, so that nothing typed after “Use theirs” is dropped. */
   const to=({key,fields}:Question,side:Side)=>exact([Object.entries(stored(latest!)).filter(([p])=>keyOf(kind,p)===key),side==='theirs'?fields.map(d=>[d.path,d.mine]):0]);
   const answer=(q:Question):Side|undefined=>{const a=answers.get(q.key);return a&&a.to===to(q,a.side)?a.side:q.fields[0].asks?undefined:'theirs';};
-  const words=(d:Difference,v:unknown)=>say.value(kind,d.path.replace('definition.',''),v);
+  const line=(d:Difference)=>{const key=d.path.replace('definition.',''),[mine,theirs]=say.both(kind,key,d.mine,d.theirs);return {label:say.label(kind,key),mine,theirs};};
   const state=(list:Question[])=>exact(list.map(q=>[q,answer(q)]));
   const draw=()=>{
     let list:Question[];try{list=questions(found());}catch{return;}  // a line still being filled in
@@ -138,7 +141,7 @@ export function twoEditors(form:HTMLFormElement,kind:string,row:Row|undefined,re
     slot.replaceChildren(note(!list.length?'Someone else saved this record meanwhile. Nothing differs from yours: save again.'
       :open?'Someone else saved this record meanwhile. Choose where you both changed something, then save again.'
       :'Someone else saved this record meanwhile. Their changes are taken over: save again.','warning'),
-      list.length?sideBySide(list.map(q=>({lines:q.fields.map(d=>({label:say.label(kind,d.path.replace('definition.','')),mine:words(d,d.mine),theirs:words(d,d.theirs)})),
+      list.length?sideBySide(list.map(q=>({lines:q.fields.map(line),
         side:answer(q),pick:side=>answers.set(q.key,{side,to:to(q,side)})}))):'');
   };
   // Typing on changes what is asked. A choice made here only changes the words above.

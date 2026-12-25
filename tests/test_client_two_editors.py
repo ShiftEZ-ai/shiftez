@@ -97,6 +97,48 @@ console.log(JSON.stringify(p.map(([kind,key,v])=>w.value(kind,key,v))));process.
     assert mode == 'Virtual' and none == '—'
 
 
+
+def test_two_versions_list_the_same_items_in_the_same_order(client_modules):
+    """What one version leaves out is said there, not left to be guessed; what both leave out is not listed."""
+    hours = lambda *spans: [{'start_time': a, 'end_time': b} for a, b in spans]
+    day = lambda weekday, *spans: {'weekday': weekday, 'windows': hours(*spans)}
+    pair = lambda first, second=None: {'trainee_category_ids': ['Junior'], 'require_pairing': first, 'trainees_per_supervisor': second}
+    got = run(client_modules, """document.getElementById=()=>null;globalThis.window=globalThis;const {bulkWords:w}=await mod('bulk_change.js');
+console.log(JSON.stringify(p.map(([kind,key,a,b])=>w.both(kind,key,a,b).map(t=>t.split('\\n')))));process.exit(0);""", [
+        # The form names every day, the record only its open ones, and Wednesday is open in one version only.
+        ['operating_calendars', 'week', [day(6), day(0, ('08:00', '15:00')), day(1, ('08:00', '16:00')), *map(day, (2, 3, 4, 5))],
+         [day(2, ('10:00', '12:00'), ('13:00', '14:00')), day(1, ('08:00', '12:00')), day(0, ('09:00', '16:00'))]],
+        ['operating_calendars', 'overrides', [{'on': '2026-12-26', 'label': 'Second holiday', 'windows': []}],
+         [{'on': '2026-12-25', 'label': 'Holiday', 'windows': []}, {'on': '2026-12-26', 'label': 'Second holiday', 'windows': hours(('09:00', '11:00'))}]],
+        ['date_sets', 'entries', [{'id': 'e1', 'name': 'First', 'repeat': 'once'}, {'id': 'e3', 'name': 'Third', 'repeat': 'once'}],
+         [{'id': 'e1', 'name': 'First', 'repeat': 'yearly'}, {'id': 'e2', 'name': 'Second', 'repeat': 'once'}, {'id': 'e3', 'name': 'Third', 'repeat': 'once'}]],
+        ['date_sets', 'entries', [{'id': 'e1', 'name': 'First'}, {'id': 'e2', 'name': 'Second'}], [{'id': 'e2', 'name': 'Second'}, {'id': 'e1', 'name': 'First'}]],
+        ['assignment_types', 'requirements', [{'minimum': 2, 'target': None}], [{'minimum': 2, 'target': 3}, {'from_minute': 60, 'minimum': 1}]],
+        ['assignment_types', 'supervision', pair(True), pair(False, 2)],
+        ['assignment_types', 'supervision', None, pair(True)],
+        ['services', 'mode', 'virtual', 'physical']])
+    week, dates, entries, order, staff, named, added, mode = got
+    assert week == [['Mon · 08:00–15:00', 'Tue · 08:00–16:00', 'Wed · Closed'], ['Mon · 09:00–16:00', 'Tue · 08:00–12:00', 'Wed · 10:00–12:00, 13:00–14:00']]
+    assert [[line.split(' · ')[1:] for line in side] for side in dates] == [[['—'], ['Second holiday', 'Closed']], [['Holiday', 'Closed'], ['Second holiday', '09:00–11:00']]]
+    assert dates[0][0].split(' · ')[0] == dates[1][0].split(' · ')[0] != '—'
+    assert [[line.split(' · ')[0] for line in side] for side in entries] == [['First', 'Third', 'Second']] * 2 and entries[0][2] == 'Second · —'
+    assert order == [['First', 'Second'], ['Second', 'First']]  # another order is the difference itself
+    assert staff == [['Minimum: 2 · Target: —', '—'], ['Minimum: 2 · Target: 3', staff[1][1]]] and 'Minimum: 1' in staff[1][1]
+    assert [text for text in named[0][0].split(' · ')[1:]] and 'Yes' in named[0][0] and ': No' in named[1][0] and named[0][0].endswith(': —')
+    assert added[0] == ['—'] and 'Yes' in added[1][0]
+    assert mode == [['Virtual'], ['In person']]
+
+
+def test_the_same_opening_hours_are_no_difference_when_one_side_leaves_out_the_closed_days(client_modules):
+    day = lambda weekday, end: {'weekday': weekday, 'windows': [{'start_time': '08:00', 'end_time': end}] if end else []}
+    week = lambda *days: {'definition': {'timezone': 'UTC', 'week': list(days)}}
+    was = {**ROW, **week(day(1, '16:00'))}
+    opened = {**FORM, **week(day(0, ''), day(1, '16:00'), day(2, ''))}
+    agreed, both = run(client_modules, MERGE, [
+        case('operating_calendars', was, week(day(1, '15:00')), opened, week(day(0, ''), day(1, '15:00'), day(2, ''))),
+        case('operating_calendars', was, week(day(1, '12:00')), opened, week(day(0, ''), day(1, '15:00'), day(2, '')))])
+    assert agreed['asks'] == {} and both['asks'] == {'definition.week': True}
+
 def test_a_contact_the_form_leaves_out_stays_with_the_server(client_modules):
     was = {'id': 'p1', 'revision': 1, 'display_name': 'Sam Example', 'work_phone': '100', 'active': True}
     opened = {'display_name': 'Sam Example', 'active': True}  # JSON leaves an undefined work_phone out

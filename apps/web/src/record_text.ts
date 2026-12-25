@@ -1,4 +1,4 @@
-import {plural,formatDate,EMPTY_DASH} from './dom.js';
+import {plural,formatDate,weekOrder,EMPTY_DASH} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {treeText,numbersText,daysText,validText,type Namer} from './rule_catalogue.js';
 import {staffNeeded,SETTING_LABELS} from './forms.js';
@@ -52,13 +52,59 @@ export function recordText(key:string,v:unknown,name:(id:string)=>string|undefin
   if('requirements' in o||'purpose' in o)return [o.default_timing?`${o.default_timing.start_time}–${o.default_timing.end_time}`:'',staffNeeded({definition:o} as unknown as Row)].filter(Boolean).join(' · ')||EMPTY_DASH;
   return Object.entries(o).filter(([k,x])=>!blank(x)&&k!=='schema_version').map(([k,x])=>`${words(k)}: ${recordText(k,x,name)}`).join(' · ')||EMPTY_DASH;
 }
-/** A structured value with nothing left out, one item on a line: for a choice between two versions, where "2 items" beside
- *  "2 items" would say nothing. */
-export function writtenOut(key:string,v:unknown,name:(id:string)=>string|undefined):string{
-  if(Array.isArray(v)&&v.some(isObject))return v.map(x=>writtenOut(key,x,name)).join('\n')||EMPTY_DASH;
-  if(!isObject(v)||'everyone' in v||'conditions' in v||key==='who'||key==='where')return recordText(key,v,name);
-  const {start_time:start,end_time:end,weekday,...rest}=v,day=typeof weekday==='number'?daysText({weekdays:[weekday]} as unknown as RuleLine):'';
-  const inner=(k:string,x:unknown)=>writtenOut(k,x,name).replaceAll('\n',', ');
-  return [day,start||end?`${start||''}–${end||''}`:'',...Object.entries(rest).filter(([k,x])=>!blank(x)&&!['id','schema_version'].includes(k))
-    .map(([k,x])=>k==='name'||k==='label'?String(x):k==='windows'?inner(k,x):`${/^\d{4}-/.test(k)?recordText('',k,name):words(k)}: ${inner(k,x)}`)].filter(Boolean).join(' · ')||EMPTY_DASH;
+type Item=Record<string,unknown>;
+/** What tells the items of a list apart: the first of these that every item has, each a different one. */
+const ITEM_KEYS=['weekday','on','year','id','key','date_set_id','resource_pool_id','capability_id'];
+const dayName=(day:unknown)=>daysText({weekdays:[day]} as unknown as RuleLine);
+/** Two versions of a structured value, one item on a line, written so that they can be compared: both list the same items
+ *  in the same order with the same settings. What both leave out is not listed; what one leaves out is said there (a day
+ *  "Closed", a setting "No" or a dash). */
+export function bothWritten(key:string,mine:unknown,theirs:unknown,name:(id:string)=>string|undefined):[string,string]{
+  const sides=[mine,theirs],lists=sides.every(v=>blank(v)||Array.isArray(v)&&v.every(isObject));
+  if(lists&&sides.some(v=>!blank(v)&&Array.isArray(v)))return itemsWritten(key,(mine||[]) as Item[],(theirs||[]) as Item[],name);
+  if(!sides.every(isObject)||key==='who'||key==='where'||sides.some(v=>'everyone' in (v as Item)||'conditions' in (v as Item)))
+    return sides.map(v=>isObject(v)&&!sides.every(isObject)?writtenOut(key,v,name):recordText(key,v,name)) as [string,string];
+  const [a,b]=sides as Item[],said:[string[],string[]]=[[],[]];
+  const add=(x:string,y:string)=>{said[0].push(x);said[1].push(y);};
+  if('weekday' in a||'weekday' in b)add(dayName(a.weekday),dayName(b.weekday));
+  if('on' in a||'on' in b)add(recordText('on',a.on,name),recordText('on',b.on,name));
+  const hours=[a,b].map(x=>x.start_time||x.end_time?`${x.start_time||''}–${x.end_time||''}`:EMPTY_DASH);
+  if(hours.some(h=>h!==EMPTY_DASH))add(hours[0],hours[1]);
+  for(const k of new Set([...Object.keys(a),...Object.keys(b)])){
+    if(['id','schema_version','weekday','on','start_time','end_time'].includes(k)||k!=='windows'&&blank(a[k])&&blank(b[k]))continue;
+    const [x,y]=bothWritten(k,a[k],b[k],name).map(t=>t.replaceAll('\n',', ')),label=/^\d{4}-/.test(k)?recordText('',k,name):words(k);
+    if(k==='windows')add(blank(a[k])?'Closed':x,blank(b[k])?'Closed':y);
+    else if(k==='name'||k==='label')add(String(a[k]||EMPTY_DASH),String(b[k]||EMPTY_DASH));
+    else add(`${label}: ${x}`,`${label}: ${y}`);
+  }
+  return [said[0].join(' · ')||EMPTY_DASH,said[1].join(' · ')||EMPTY_DASH];
 }
+/** One version alone. */
+export const writtenOut=(key:string,v:unknown,name:(id:string)=>string|undefined):string=>blank(v)?recordText(key,v,name):bothWritten(key,v,v,name)[0];
+
+function itemsWritten(key:string,mine:Item[],theirs:Item[],name:(id:string)=>string|undefined):[string,string]{
+  // Hours within a day: each side reads as its own day.
+  const alone=(v:Item[])=>v.map(x=>writtenOut(key,x,name)).join('\n')||EMPTY_DASH;
+  if([...mine,...theirs].every(x=>'start_time' in x&&!('weekday' in x)))return [alone(mine),alone(theirs)];
+  const by=ITEM_KEYS.find(k=>[mine,theirs].every(v=>v.every(x=>!blank(x[k]))&&new Set(v.map(x=>x[k])).size===v.length));
+  const ids=(v:Item[])=>v.map((x,i)=>by?x[by]:i),own=ids(mine),other=ids(theirs);
+  let order=[...own,...other.filter(x=>!own.includes(x))];
+  if(by==='weekday')order=weekOrder().filter(d=>order.includes(d));
+  else if(by==='on')order.sort();
+  // The same items in another order: that is the difference, so each side keeps its own.
+  else if(exactly(own.filter(x=>other.includes(x)))!==exactly(other.filter(x=>own.includes(x))))return [alone(mine),alone(theirs)];
+  const said=order.flatMap(id=>{
+    const x=mine[own.indexOf(id)],y=theirs[other.indexOf(id)],one=x||y;
+    if(by==='weekday'&&'windows' in one){
+      if(blank(x?.windows)&&blank(y?.windows))return [];
+      const day=(v?:Item)=>dayName(id)+' · '+(blank(v?.windows)?'Closed':writtenOut('windows',v!.windows,name).replaceAll('\n',', '));
+      return [[day(x),day(y)]];
+    }
+    if(x&&y)return [bothWritten(key,x,y,name)];
+    const title=!by?'':by==='weekday'?dayName(id):by==='on'?recordText('on',id,name):String(one.name||one.label||`${words(by)}: ${recordText(by,id,name)}`);
+    const none=[title,EMPTY_DASH].filter(Boolean).join(' · ');
+    return [x?[writtenOut(key,x,name),none]:[none,writtenOut(key,y,name)]];
+  });
+  return [said.map(l=>l[0]).join('\n')||EMPTY_DASH,said.map(l=>l[1]).join('\n')||EMPTY_DASH];
+}
+const exactly=(v:unknown)=>JSON.stringify(v);

@@ -20,6 +20,13 @@ def test_each_layout_draws_the_rota_and_opens_what_is_pressed(browser, live_serv
         expect(page.locator('.wl-month .wl-day').first).to_be_visible()
         show(page, 'schedule/coverage/2026-10-14' + edit)
         expect(page.locator('#schedule-view .wl-host table')).to_be_visible()
+        # Its day columns are equal until one is dragged or sized by keyboard; that width stays for the weekday.
+        days = page.locator('.wl-cover thead th:has(.wl-dh)')
+        widths = days.evaluate_all('l => l.map(x => Math.round(x.getBoundingClientRect().width))')
+        assert max(widths) - min(widths) <= 1, widths
+        days.nth(1).locator('.dt-resize').press('ArrowRight')
+        show(page, 'schedule/coverage/2026-10-14' + edit)
+        expect(days.nth(1)).to_have_attribute('style', re.compile(r'--dt-w: \d+px'))
         show(page, 'schedule/year/2026-10-14' + edit)
         expect(page.locator('#schedule-view .wl-host')).to_contain_text('October')
         show(page, 'schedule/day/2026-10-14' + edit)

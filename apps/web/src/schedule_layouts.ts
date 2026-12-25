@@ -82,7 +82,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   if(none&&v.layout!=='hours'&&v.layout!=='month'){host.replaceChildren(none);return {};}
   if(v.layout==='month'){
     const around=factsOf(b).byDay(given.sessions);
-    monthLayout(host,b,{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,usual:usualTimes(i.ctx),around:day=>around.get(day)||[]});if(none)host.append(none);return {};}
+    monthLayout(host,b,{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,usual:usualTimes(i.ctx),around:day=>around.get(day)||[]});if(none)host.append(none);return {};}
   if(v.layout==='hours'){
     // The day itself as drawn; the week's others from their summaries, which know nothing of a filter: then they say none.
     const own=factsOf(b).byDay(i.sessions),others=i.week;
@@ -110,7 +110,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     matrixLayout(host,b,{view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
       toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});return {};}
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
-  coverageLayout(host,b,{columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),
+  coverageLayout(host,b,{still:i.paper,columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),
     toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});
   return {};
 }

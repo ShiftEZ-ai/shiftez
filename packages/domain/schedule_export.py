@@ -78,6 +78,7 @@ class ScheduleExportRow:
 class CoverageIndex:
     coverage: dict[str, tuple[dict, ...]]
     findings: dict[str, tuple[dict, ...]]
+    must: frozenset[str] = frozenset()  # sessions an error names itself
 
 
 def _parse_instant(value):
@@ -135,7 +136,9 @@ def _valid_finding_shape(finding):
     end_dt = _parse_instant(end) if end is not None else None
     if (start is not None and start_dt is None) or (end is not None and end_dt is None):
         return False
-    if start_dt is not None and end_dt is not None and end_dt <= start_dt:
+    # Two duties right after each other leave a rest of no length; missing cover always lasts some time.
+    if start_dt is not None and end_dt is not None and (
+            end_dt < start_dt or end_dt == start_dt and code in _COVERAGE_CODES):
         return False
     detail = finding.get("detail")
     if detail is not None and not isinstance(detail, dict):
@@ -212,15 +215,20 @@ def _index(validation):
     coverage = {}
     for row in validation["coverage"]:
         coverage.setdefault(row["shift_id"], []).append(row)
-    findings = {}
-    for finding in finding_observations(validation):
+    findings, must = {}, set()
+    for finding in validation["findings"]:
+        # As the List reads them: by the sessions a finding names, whatever its hours (a short rest lies between two
+        # duties), and what is grouped under it goes with it.
         detail = finding.get("detail") or {}
         targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
                    if isinstance(target, str)}
+        seen = tuple(finding_observations({**validation, "findings": [finding]})) if targets else ()
         for sid in targets:
-            findings.setdefault(sid, []).append(finding)
+            findings.setdefault(sid, []).extend(seen)
+        if finding.get("severity") == "error" and finding.get("shift_id"):
+            must.add(finding["shift_id"])
     return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
-                         {sid: tuple(rows) for sid, rows in findings.items()})
+                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must))
 
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
@@ -242,23 +250,6 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
     coverage = validation.coverage.get(sid, ())
     if not coverage or not covers_shift(shift, coverage):
         return "Unknown"
-    shift_start = _parse_instant(shift.get("start"))
-    shift_end = _parse_instant(shift.get("end"))
-    if shift_start is None or shift_end is None or shift_start >= shift_end:
-        return "Unknown"
-    findings = []
-    for finding in validation.findings.get(sid, ()):
-        start, end = finding.get("start"), finding.get("end")
-        start_dt = _parse_instant(start) if start is not None else None
-        end_dt = _parse_instant(end) if end is not None else None
-        if (start is not None and start_dt is None) or (end is not None and end_dt is None):
-            return "Unknown"
-        if start_dt is not None and end_dt is not None:
-            if end_dt <= start_dt:
-                return "Unknown"
-            if not (start_dt < shift_end and shift_start < end_dt):
-                continue
-        findings.append(finding)
     # From here on the List's own projection (planner_logic.ts coverageProjection, planner_tools.ts scheduleView):
     # tests/test_export_coverage_as_list.py runs both.
     headcount = qualification = advisory = False
@@ -268,7 +259,7 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
             places = row.get("places_open") or 0
             headcount |= short > 0
             qualification |= places > short or not short and not places
-    for finding in findings:
+    for finding in validation.findings.get(sid, ()):
         code = finding.get("code")
         if code not in _COVERAGE_CODES:
             continue
@@ -278,8 +269,7 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
             headcount |= not role
         elif finding.get("severity") == "warning":
             advisory = True
-    if not headcount and not qualification and any(
-            f.get("severity") == "error" and f.get("shift_id") == sid for f in findings):
+    if not headcount and not qualification and sid in validation.must:
         return SESSION_STATE_LABELS["must"]
     labels = [label for label, on in (("Mandatory headcount gap", headcount), ("Mandatory qualification gap", qualification),
                                       ("Advisory gap", advisory)) if on]

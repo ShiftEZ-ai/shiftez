@@ -11,6 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import published_coverage, schedule_export
 from packages.domain import schedule_export as files
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .governance_support import identity
 from .test_client_app_fragments import cut
 from .test_schedule_export import csv_rows, download, issue_rota, published_source
@@ -38,27 +39,33 @@ def the_list_says(client_modules, shifts, check):
 
 def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_modules):
     start, end = "2026-10-04T08:00:00+00:00", "2026-10-04T12:00:00+00:00"
+    hours = {"its own": (start, end), "before it": ("2026-10-03T20:00:00+00:00", start), "after it": (end, "2026-10-05T04:00:00+00:00"),
+             "none": (None, None), "no length": (end, end)}
     rows = {"covered": ("covered", 1, 1, 0), "nobody needed": ("not_staffed", 0, 0, 0), "short": ("gap", 2, 1, 1),
             "role": ("gap", 1, 1, 0), "both": ("gap", 3, 2, 2)}
     found = [(code, severity) for code in ("COVERAGE_GAP", "LEAD_NOT_QUALIFIED", "SCOPED_COVERAGE_GAP", "COVERAGE_TARGET", "MIN_REST")
              for severity in ("error", "warning")]
     shifts, coverage, findings = [], [], []
-    for number, (row, first, second) in enumerate(product(rows, [None, *found], [None, *found])):
+    for number, (row, first, second, when) in enumerate(product(rows, [None, *found], [None, *found], hours)):
+        if when == "no length" and {first, second} - {None, ("MIN_REST", "error"), ("MIN_REST", "warning")}:
+            continue  # missing cover lasts some time
         sid = f"s{number}"
         status, required, available, places = rows[row]
         shifts.append({"id": sid, "start": start, "end": end, "participants": []})
         coverage.append({"shift_id": sid, "start": start, "end": end, "status": status, "required": required,
                          "available_eligible": available, "places_open": places})
-        findings += [{"code": pair[0], "severity": pair[1], "shift_id": sid, "start": start, "end": end}
+        findings += [{"code": pair[0], "severity": pair[1], "shift_id": sid, "start": hours[when][0], "end": hours[when][1]}
                      for pair in dict.fromkeys((first, second)) if pair]
     # One that names no session, and one that reaches a session through the scope it shares.
     findings.append({"code": "MAX_HOURS", "severity": "error"})
     findings.append({"code": "SCOPED_COVERAGE_GAP", "severity": "error", "detail": {"affected_shift_ids": ["s0"], "required": 2, "available": 1}})
-    by_session = {}
-    for finding in findings:
-        for sid in {finding.get("shift_id"), *(finding.get("detail") or {}).get("affected_shift_ids", ())} - {None}:
-            by_session.setdefault(sid, []).append(finding)
-    index = files.CoverageIndex({row["shift_id"]: (row,) for row in coverage}, by_session)
+    # What is grouped under a finding, in short form or naming a session of its own.
+    findings.append({"code": "MIN_REST", "severity": "warning", "shift_id": "s1", "detail": {"derived_findings": [
+        {"message": "Synthetic"}, {"code": "MIN_REST", "severity": "error", "shift_id": "s2", "person_id": None, "rule_id": None},
+        {"code": "LEAD_GAP", "severity": "error", "shift_id": "s3", "person_id": None, "rule_id": None}]}})
+    index = files.live_coverage_index({"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "coverage": coverage,
+                                       "findings": findings})
+    assert index is not None
     said = the_list_says(client_modules, shifts, {"coverage": coverage, "findings": findings})
     different = {shift["id"]: (files._coverage_value(shift, index), said[shift["id"]]) for shift in shifts
                  if files._coverage_value(shift, index) != said[shift["id"]]}
@@ -116,6 +123,23 @@ def test_somebody_in_three_sessions_at_once_leaves_the_other_sessions_their_cove
     said = in_file(h, source)
     assert said == in_list(h, client_modules, source)
     assert said.pop(apart) == "Covered" and list(said.values()) == ["Double-booked"] * 3
+
+
+@pytest.mark.parametrize("starts, ends", [("12:00", "15:00"), ("14:00", "17:00")])
+def test_too_little_rest_is_said_of_its_session_and_of_no_other(h, client_modules, starts, ends):
+    """The hours of a short rest are those between the two duties: outside both, and none at all when they follow directly."""
+    me, peer = h.seed["people"][:2]
+    h.policy({"kind": "min_rest", "hours": 11})
+    rota = h.shift(h.workspace("Synthetic older rota"), "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[peer])
+    apart = rota["shift_id"]
+    rota = h.shift(rota["workspace"], people=[me])
+    rota = h.shift(rota["workspace"], f"2026-10-04T{starts}:00+02:00", f"2026-10-04T{ends}:00+02:00", people=[me])
+    source = published_source(h, imported_publication(h, h.lifecycle(rota["workspace"], "validate")["workspace"]))
+    evaluation = h.get("coordinator", f"/api/publications/{source['id']}/coverage")["evaluation"]
+    assert [f["shift_id"] for f in evaluation["findings"] if f["code"] == "MIN_REST"] == [rota["shift_id"]]
+    said = in_file(h, source)
+    assert said == in_list(h, client_modules, source)
+    assert said[rota["shift_id"]] == "Must fix" and said[apart] == "Covered"
 
 
 def test_the_lists_check_is_used_again_and_a_refused_download_makes_none(h, rota, monkeypatch):

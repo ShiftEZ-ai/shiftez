@@ -46,7 +46,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string,host:Setting
           notify(r.ok?`${p.name} answered.`:`${p.name} did not answer${r.message?': '+r.message:'.'}`,r.ok?'success':'warning');
         },'small'),held(p)),
         opensForm(iconButton('Edit','edit',()=>edit(p),{class:'bare'})),
-        iconButton('Delete','trash',async()=>{apply(await api.deleteProfile(p));notify(p.name+' deleted.');},{class:'bare'}))]);
+        iconButton('Delete','trash',async()=>{apply(await api.deleteProfile(p));notify(p.name+' deleted.');},{class:'bare',once:true}))]);
     const calls=outcomeData(callsOutcome)||[];
     const freshness=callsUpdatedAt?`${formatDate(callsUpdatedAt,zone)} ${formatTime(callsUpdatedAt,zone)}`:'';
     const activityNodes:Node[]=[];

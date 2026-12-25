@@ -139,3 +139,24 @@ def test_staff_who_see_their_own_duties_only_learn_nothing_of_a_colleagues_night
     assert not [private for private in (night['id'], colleague, name) if private in text]
     # Where the department lets staff see each other's duties, the night is there as every other one.
     assert ('2026-10-07T18', a) in shown(h, 'staff', '2026-10-08', '2026-10-15', '&include_colleagues=true')
+
+
+@pytest.mark.parametrize('role,extra', [('coordinator', ''), ('staff', ''), ('staff', '&include_colleagues=true')])
+def test_day_summaries_say_the_same_of_the_night_before_and_after_the_replacement(h, at, role, extra):
+    """The dots of Month and Year count a duty on its first day, inside one rota and across two: on the evening the night
+    begins, and not on the morning it ends."""
+    own, colleague, _ = h.seed['people']
+    w = h.shift(h.workspace('Rota A'), *NIGHT, people=[own])['workspace']
+    a = h.publish(h.shift(w, *NIGHT, people=[colleague], service=1)['workspace'])['publication_id']
+
+    def days():
+        return {span: h.get(role, '/api/schedule/days?start={}&end={}'.format(*span) + extra)['days'] for span in (
+            ('2026-10-07', '2026-10-08'), ('2026-10-08', '2026-10-09'), ('2026-10-07', '2026-10-09'))}
+
+    ordinary = days()
+    evening, morning, both = ordinary.values()
+    assert [(day, [(entry['source'], entry['sessions']) for entry in entries]) for day, entries in evening.items()] == [
+        ('2026-10-07', [(a, 1 if (role, extra) == ('staff', '') else 2)])]
+    assert morning == {} and both == evening
+    replace(h, a, '2026-10-08', 'Rota B', ('2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', own))
+    assert days() == ordinary

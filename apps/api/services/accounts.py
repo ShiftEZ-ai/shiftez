@@ -7,24 +7,23 @@ Every change is audited (command bus, or an audit event written here for the pub
 """
 import secrets
 from datetime import timedelta
-from sqlalchemy import case, select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 from apps.api import models as m
-from apps.api.auth import (digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
+from apps.api.auth import (clear_account_delay, digest, live_session_clause, password_work, reconcile_session_limits, require_permission,
                           require_role, session_event, session_limits)
 from apps.api.session_activity import POLICY_HISTORY
 from apps.api.errors import Problem, require, unique_violation
 from apps.api.identity_store import IdentityStoreError, store_for
 from apps.api.serialization import record
-from .access import (department_identities, has_protected_explicit_role, organisation_identities,
-                     require_role_change, require_sign_in, require_unlinked_person)
+from .access import (department_identities, has_protected_explicit_role, in_department_only, organisation_identities,
+                     require_role_change, require_sign_in, require_sign_in_manager, require_unlinked_person)
 from .agent_grants import lock_agent_identity, revoke_identity_grants
 from .common import expected, history
 from .test_classification import write_classification
 
-LINK_HOURS = {"invite": 72, "reset": 24}
 LOCAL_ISSUER = "local-development"
 PENDING = "pending:"  # subject prefix until the first sign-in through the provider binds the real subject
 
@@ -57,6 +56,14 @@ def open_links(db, identity_id, purpose=None):
     return [link for link in db.scalars(query) if aware(link.expires_at) > m.now()]
 
 
+def revoke_links_on_grant(db, identity_id, department_id, role):
+    """Another department's admin may no longer reset this sign-in (managed), nor by a link made before the grant."""
+    lock_link_account(db, identity_id)
+    for link in open_links(db, identity_id):
+        if role in s.EXPLICIT_ROLES or link.purpose == "reset" and link.department_id != department_id:
+            link.revoked_at, link.revision = m.now(), link.revision + 1
+
+
 def lock_link_account(db, identity_id):
     # Link writers and acceptance share this row lock, including liveness writes.
     return db.scalar(select(m.Account).where(m.Account.identity_id == identity_id).with_for_update()
@@ -70,17 +77,24 @@ def issue_link(db, actor, identity_id, purpose, settings):
     # Future grants also protect credentials: a recovered account could wait for its access to start.
     if has_protected_explicit_role(db, identity_id, today(db, actor.department_id)):
         require_permission(actor, "access.system_roles")
+        # Developer access reaches one department: a link would hand over what the sign-in holds in another.
+        require(in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id,
+            m.RoleBinding.role.in_(s.EXPLICIT_ROLES)))), actor.department_id), "FORBIDDEN",
+            "Ask a Developer of the department where this sign-in has protected access", 403)
     account = lock_link_account(db, identity_id)
     require(account is not None, "ACCOUNT_NOT_MANAGED", "This sign-in is not managed by this app", 409)
     if purpose == "invite":
         require(account.accepted_at is None, "ALREADY_ACCEPTED",
                 "This invitation was already accepted; send a password reset link instead", 409)
+    from .organisation_settings import effective
+    chosen = effective(db, actor.organisation_id)
+    lasts = {"invite": timedelta(days=chosen.invitation_days), "reset": timedelta(hours=chosen.password_reset_hours)}
     moment = m.now()
     for old in open_links(db, identity_id, purpose):
         old.revoked_at, old.revision = moment, old.revision + 1
     token = secrets.token_urlsafe(32)
     link = m.AccountLink(department_id=actor.department_id, identity_id=identity_id, purpose=purpose,
-                         token_hash=digest(token), expires_at=moment + timedelta(hours=LINK_HOURS[purpose]),
+                         token_hash=digest(token), expires_at=moment + lasts[purpose],
                          created_by=actor.identity_id)
     db.add(link)
     db.flush()
@@ -88,12 +102,16 @@ def issue_link(db, actor, identity_id, purpose, settings):
     return {"id": link.id, "purpose": purpose, "expires_at": aware(link.expires_at).isoformat()}
 
 
-def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None):
+def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None, method=None):
     person_id = lock_agent_identity(db, identity_id)
     moment = m.now()
     scope = [m.Session.identity_id == identity_id, m.Session.revoked.is_(False)]
     if keep:
         scope.append(m.Session.id != keep)
+    if method:
+        # Sessions from before the method was recorded: an identity the provider issued signs in only through it.
+        issued = select(m.Identity.id).where(m.Identity.id == identity_id, m.Identity.issuer != LOCAL_ISSUER).exists()
+        scope.append((m.Session.auth_method == method) | (m.Session.auth_method.is_(None) & issued))
     # Count and audit live sessions as before. Fence every targeted credential against in-flight activity.
     live = set(db.scalars(select(m.Session.id).where(*scope, live_session_clause(moment, db=db))))
     ended = list(db.scalars(update(m.Session).where(*scope)
@@ -106,6 +124,8 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None)
             session_event(db, session, person_id, "auth.session_revoke",
                           actor_id=actor.identity_id if actor else identity_id, correlation_id=correlation_id)
             counted += 1
+    if method:
+        return counted  # agents and other sign-in methods keep their own access
     # A retained browser session may start a new connection after revocation. Its pending approvals end here.
     session_ids = select(m.Session.id).where(m.Session.identity_id == identity_id)
     db.execute(update(m.AgentConsent).where(m.AgentConsent.session_id.in_(session_ids),
@@ -114,14 +134,12 @@ def end_sessions(db, identity_id, keep=None, *, actor=None, correlation_id=None)
     return counted
 
 
-def managed(db, actor, identity_id, need_account=True):
-    """The identity (and account) an admin of this department may manage."""
+def managed(db, actor, identity_id, need_account=True, *, organisation_wide=True):
+    """The identity (and account) an admin of this department, or of its whole organisation, may manage."""
     identity = db.scalar(select(m.Identity).where(m.Identity.id == identity_id, organisation_identities(actor)))
     require(identity is not None, "NOT_FOUND", "Sign-in not found", 404)
     require_sign_in(identity)
-    bindings = list(db.scalars(select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == identity_id)))
-    require(all(d == actor.department_id for d in bindings), "OPERATOR_REQUIRED",
-            "Cross-department sign-in changes require the institutional operator", 403)
+    bindings = require_sign_in_manager(db, actor, identity_id, organisation_wide=organisation_wide)
     require(bindings or db.scalar(select(m.Identity.id).where(m.Identity.id == identity_id, department_identities(actor))),
             "NOT_FOUND", "Sign-in not found", 404)
     account = db.scalar(select(m.Account).where(m.Account.identity_id == identity_id))
@@ -148,8 +166,9 @@ def account_command(db, actor, command, settings):
         previous = write_classification(db, identity, value.is_test)
         if previous != value.is_test:
             identity.revision += 1
-            # An author's classification changes what everyone in this department can read.
-            db.execute(update(m.Department).where(m.Department.id == actor.department_id)
+            # An author's classification changes what everyone in their departments can read.
+            db.execute(update(m.Department).where(or_(m.Department.id == actor.department_id, m.Department.id.in_(
+                select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == identity.id))))
                        .values(catalogue_revision=m.Department.catalogue_revision + 1))
         return {"record": {**record(identity, exclude=("password_hash",)), "is_test": value.is_test},
                 "previous_is_test": previous}
@@ -157,8 +176,11 @@ def account_command(db, actor, command, settings):
     identity, account = managed(db, actor, command.target_id, need_account=kind != "account.end_sessions")
     if kind == "account.end_sessions":
         require(identity.id != actor.identity_id, "OWN_SESSIONS", "Use Sign out to end your own session", 409)
+        # Somebody who held a session may also hold a calendar link made in it.
+        links = db.execute(update(m.CalendarFeed).where(m.CalendarFeed.identity_id == identity.id,
+            m.CalendarFeed.revoked.is_(False)).values(revoked=True, revision=m.CalendarFeed.revision + 1)).rowcount
         return {"record": record(identity, exclude=("password_hash",)),
-                "ended": end_sessions(db, identity.id, actor=actor)}
+                "ended": end_sessions(db, identity.id, actor=actor), "calendar_links_ended": links}
     if kind == "account.revoke_invite":
         lock_link_account(db, identity.id)
         links = open_links(db, identity.id, "invite")
@@ -169,6 +191,8 @@ def account_command(db, actor, command, settings):
     require(not identity.disabled, "IDENTITY_DISABLED", "Enable sign-in first", 409)
     if kind == "account.resend":
         require(account.accepted_at is None, "ALREADY_ACCEPTED", "This invitation was already accepted; send a password reset link instead", 409)
+        from .organisation_settings import require_invitable
+        require_invitable(db, actor.organisation_id, account.email)
         return {"record": record(identity, exclude=("password_hash",)), "link": issue_link(db, actor, identity.id, "invite", settings)}
     if kind == "account.reset_link":
         require(account.accepted_at is not None, "NOT_ACCEPTED", "The invitation has not been accepted yet; resend it instead", 409)
@@ -181,6 +205,8 @@ def invite(db, actor, value, settings):
     for role in set(value.roles):
         require_role_change(db, actor, role, grant=True)
     users = store(settings)
+    from .organisation_settings import require_invitable
+    require_invitable(db, actor.organisation_id, value.email)
     from .independence import today
     day = today(db, actor.department_id)
     if value.person_id:
@@ -322,8 +348,8 @@ def password_problems(password, account=None, *, settings):
     """Without an account, only the rules that read no account data (the sign-in name check needs the account)."""
     lowered = password.casefold()
     problems = []
-    if len(password) < 12:
-        problems.append("Use at least 12 characters")
+    if len(password) < s.PASSWORD_LIMITS["min"]:
+        problems.append(f"Use at least {s.PASSWORD_LIMITS['min']} characters")
     if account and lowered in {account.username.casefold(), account.email.casefold(), account.email.split("@")[0].casefold()}:
         problems.append("Do not use your sign-in name or email address as the password")
     if len(set(password)) < 4:
@@ -363,6 +389,7 @@ def accept_link(db, token, password, settings, correlation_id, *, password_hash)
     account.accepted_at = account.accepted_at or moment
     account.password_changed_at, account.revision = moment, account.revision + 1
     ended = end_sessions(db, identity.id, correlation_id=correlation_id)
+    clear_account_delay(db, account.username, settings)
     audit(db, link.department_id, identity.id, "account.invite_accepted" if first else "account.password_reset",
           "Invitation accepted; password set" if first else "Password reset with a one-time link",
           correlation_id, link_id=link.id, sessions_ended=ended)

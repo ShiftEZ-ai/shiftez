@@ -104,7 +104,14 @@ def reference_replacements(source, targets, people):
         elif shift['locked'] or shift['cancelled']:
             row['why'] = 'The session is locked or cancelled'
         else:
-            best, _ = reference_check_people(work, shift, seat, people, best=True)
+            # Whoever can lead the team and supervise the trainees as the one replaced did comes first; the evaluator
+            # itself judges each of them in that role. Nobody can: the place is covered without it, and the row says so.
+            holds = {'team_lead': bool(seat.get('team_lead')),
+                     'trainee_ids': [p['id'] for p in shift['participants'] if p['supervisor_person_id'] == person_id]}
+            best = reference_check_people(work, shift, seat, people, best=True, holds=holds)[0] if any(holds.values()) else []
+            taken = {name: held for name, held in holds.items() if held} if best else {}
+            if not best:
+                best, _ = reference_check_people(work, shift, seat, people, best=True)
             if not best:
                 row['why'] = 'No one free who no rule stops'
             else:
@@ -114,12 +121,19 @@ def reference_replacements(source, targets, people):
                 supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
                 if supervisor:
                     row['supervisor_person_id'] = supervisor
-                seat.update(person_id=pick['person_id'], supervisor_person_id=supervisor, team_lead=False, fixed=False)
+                row.update(taken)
+                if any(holds.values()) and not taken:
+                    row['left'] = [name for name, held in holds.items() if held]
+                for other in shift['participants']:
+                    if other['id'] in taken.get('trainee_ids', []):
+                        other['supervisor_person_id'] = pick['person_id']
+                seat.update(person_id=pick['person_id'], supervisor_person_id=supervisor,
+                            team_lead=taken.get('team_lead', False), fixed=False)
         rows.append(row)
     return rows
 
 
-def reference_check_people(source, shift, replaced, candidates, best=False):
+def reference_check_people(source, shift, replaced, candidates, best=False, holds=None):
     from datetime import timedelta
     from zoneinfo import ZoneInfo
     from packages.domain.time import aware
@@ -249,8 +263,9 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
         own = {d[0]['id'] for d in mine}
         keep = [row for row in live if row['id'] in near or row['id'] in own or row['id'] == shift['id']]
         people = {pid} | {p['person_id'] for row in keep for p in row['participants']}
-        candidate = {**slot, 'person_id': pid, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False,
-                     'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        candidate = {**slot, 'person_id': pid, 'fixed': False, 'supervisor_person_id': None,
+                     'team_lead': bool(holds and holds['team_lead']), 'id': 'candidate-' + pid, 'shift_id': shift['id']}
+        others = [dict(p, supervisor_person_id=pid) if holds and p['id'] in holds['trainee_ids'] else p for p in kept]
         subjects = {pid} | outgoing
         # Keep ranking and reduced checks naive; named pairing belongs to the shared manual-supervision owner.
         planned = staffing.supervision_plan(ref_index, shift, kept, candidate, info, require_proposal=best,
@@ -274,7 +289,7 @@ def reference_check_people(source, shift, replaced, candidates, best=False):
                        _staffing_selection_cache={})
         # Use the complete before/after duty lists and dated facts, with no assignment or contribution index.
         base_quota = quota_baseline(subjects)
-        proposal = dict(shift, participants=kept + [candidate])
+        proposal = dict(shift, participants=others + [candidate])
         quota_source = {**{name: full[name] for name in PERSON_ROWS if name in full}, '_person_rows': full['_person_rows'],
                         'shifts': [proposal if row['id'] == shift['id'] else row for row in full['shifts']]}
         trial = evaluate({**reduced, 'shifts': [proposal if row['id'] == shift['id'] else row for row in keep]},
@@ -856,3 +871,23 @@ def test_a_50_issue_replace_ranks_once_per_preview_within_budget(replace_ranking
 def test_a_50_issue_replace_ranking_time(replace_ranking_measurement, record_property):
     *_, elapsed = replace_ranking_measurement
     check_budgets(record_property, {'ranking': (elapsed, 1)})
+
+
+def test_a_stand_in_takes_the_trainee_over_as_the_reference_does(h):
+    """The random batches reach this only by chance: a supervisor with a trainee on the session is replaced."""
+    from tests.test_manual_supervision_staffing import checked
+    _, source, _, trainee, supervisor, candidate = _supervised_world(h)
+    shift = source['shifts'][0]
+    proposal = checked(source, shift, trainee)['supervision']['proposal']
+    shift['participants'].append({**proposal, 'id': 'trainee', 'shift_id': shift['id'], 'fixed': False})
+    targets = {(shift['id'], supervisor): ['replace']}
+    grants = [g for g in source['grants'] if g['person_id'] != candidate]
+    source['grants'] = grants + [{**g, 'id': 'candidate-' + g['id'], 'person_id': candidate} for g in grants if g['person_id'] == supervisor]
+    rows = best_replacements(source, targets, {candidate})
+    assert (rows[0]['replacement_id'], rows[0]['trainee_ids']) == (candidate, ['trainee'])
+    assert reference_replacements(source, targets, {candidate}) == rows
+    # Without the right to supervise nobody takes the trainee over, and both say so.
+    source['grants'] = grants
+    rows = best_replacements(source, targets, {candidate})
+    assert 'trainee_ids' not in rows[0]
+    assert reference_replacements(source, targets, {candidate}) == rows

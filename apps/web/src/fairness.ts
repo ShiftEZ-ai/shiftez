@@ -14,7 +14,7 @@ import {levelWords} from './rule_view.js';
 import {dockPanel} from './side_panel.js';
 import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
-import {RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
+import {FAIRNESS_SESSIONS_LIMIT,RULE_CATALOGUE_V2,type Conditions,type FairnessViewSettings} from './generated.js';
 import type {Row} from './types.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {LONG_LIST} from './picker.js';
@@ -468,7 +468,7 @@ export async function drill(params:Record<string,string|string[]|null|undefined>
   catch(e){reportError(e,'Sessions unavailable. ');return;}
   dockPanel({key:'fairness-drill',title,width:620,sub:`${r.metric_value!=null?`${countUnit(r.metric_value,r.unit)} · `:''}${formatDate(r.starts_on,zone)} – ${formatDate(lastIncludedDate(r.ends_on),zone)}`,build:({body,close})=>{
     if(!r.publications.length){body.append(empty('Nothing counted','No published rota in this period counts toward this number.',null,'chart'));return;}
-    if(r.truncated)body.append(note('Showing the first 500 sessions. Narrow the period to see the rest.','warning'));
+    if(r.truncated)body.append(note(`Showing the first ${FAIRNESS_SESSIONS_LIMIT} sessions. Narrow the period to see the rest.`,'warning'));
     const key=legend('Tags');  // the TL and OT drawn on the sessions, below them
     for(const p of r.publications as Row[]){
       const open=links.publication?button('Open rota',()=>{close();links.publication!(p.publication_id);},'secondary small'):'';

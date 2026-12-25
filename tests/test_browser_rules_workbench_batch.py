@@ -11,6 +11,7 @@ from .test_browser_bulk_sheet import cell, open_sheet, stage_bar
 from .test_browser_rule_catalogue import flag, line, selection, set_numbers
 from .test_browser_rule_catalogue_v2 import v2_rule
 from .test_browser_rules_workbench import cap, view
+from .test_browser_rules_workbench_others import replaced
 from .test_rule_catalogue_api import person
 
 pytestmark = pytest.mark.browser
@@ -331,4 +332,29 @@ def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, li
         expect(propose_button(page, 3)).to_be_visible()
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_numbers_typed_while_somebody_else_changes_the_rule_are_not_sent_over_it(browser, live_server, h):
+    """The window stays open under the other person's change. What it wrote was meant for the rule as it was: the page says
+    so and keeps it to compare, and only the rule that nobody changed can be proposed."""
+    two_rules(h)
+    context, page, errors = opened(browser, live_server)
+    try:
+        tick(page, *BOTH)
+        selection(page).get_by_role('button', name='Numbers…').click()
+        window = page.get_by_role('dialog', name='Numbers')
+        window.get_by_label('Max', exact=True).fill('2')
+        replaced(h)  # the first line of Workload limit becomes 7, approved by two other people
+        expect(window).to_be_visible()
+        expect(window.get_by_label('Max', exact=True)).to_have_value('2')
+        window.get_by_role('button', name='Apply', exact=True).click()
+        rules = page.get_by_role('navigation', name='Rules', exact=True)
+        rules.get_by_role('button', name=re.compile('^Workload limit,')).click()
+        said = page.locator('#main .notice.warning').filter(has_text='Workload limit changed while you were editing')
+        expect(said).to_contain_text('Your unsent change is kept to compare; it is not in the rule.')
+        expect(page.locator('.wr-card').first).to_contain_text('7')
+        expect(propose_button(page, 1)).to_be_visible()  # Days in a row alone
+        assert errors == []
+    finally:
         context.close()

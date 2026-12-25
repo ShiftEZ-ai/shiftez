@@ -1,6 +1,7 @@
 /** The people panel under the new Schedule's grid, on the same days: who can take the chosen place, who a rule stops and
  *  why, and everyone's duties. Its answers are the server's (fill-options); it changes nothing by itself but the place
  *  chosen, and saves through the same checked edit as the session panel. */
+import {indexQuotas,quotaOver,totalText} from './planner_totals.js';
 import {alive,button,el,formatDay,labelOf,notify,plural,reportError,type Legend} from './dom.js';
 import type {Context} from './forms.js';
 import {observeSize} from './loading.js';
@@ -80,6 +81,15 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   const duties=new Map<string,Duty[]>(),mine=(pid:string)=>{let d=duties.get(pid);if(!d)duties.set(pid,d=attendance(byPerson.get(pid)||[],pid));return d;};
   const shown=new Set(days);
   const load=(pid:string):Load=>mine(pid).reduce((sum,d)=>shown.has(h.dayOf(d.s))?{duties:sum.duties+1,hours:sum.hours+d.parts.reduce((n,[a,b])=>n+(b-a)/36e5,0)}:sum,{duties:0,hours:0});
+  // Set against the person's own limit of duties, else of hours, where the rota's rules give one for these days.
+  const quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
+  const loadNode=(pid:string,work:Load)=>{
+    const near=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),own=near[0],over=near.some(x=>quotaOver(x.m!.row,x.n));
+    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row.amount);};
+    const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':`${say('duties')} ${work.duties===1&&!near.some(x=>x.k==='duties')?'duty':'duties'} · ${say('hours')} on these days${over?' · over their limit':''}`},
+      own?say(own.k):work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0',over?el('span',{class:'sr-only'},' over their limit'):null);
+    if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.m!.row.amount))));node.append(bar);}
+    return node;};
   const live=()=>hooks.live?.()||h.data,sessionNow=(id:string)=>live().shifts.find(s=>s.id===id&&!s.context);
   const sessionName=(s:Row)=>labelOf(services.get(s.service_ids?.[0]))||String(s.type_snapshot.name);
   const leave=leaveLayer(ctx,h.data,h.key,ctx.me.organisation.timezone,days,true,{});
@@ -88,7 +98,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   function row(pid:string,name:string,o:{sub:string;stopped?:boolean;at?:Row;put?:HTMLElement|null;act?:HTMLElement;adds?:(day:string)=>HTMLElement[]}):HTMLElement{
     const work=load(pid),person=people.get(pid),head=el('div',{class:'wg-ph'+(o.stopped?' stopped':''),role:'rowheader'},
       el('span',{class:'wg-pn'},el('strong',{class:'truncate'},name),el('small',{class:'truncate'},o.sub)),
-      o.act||el('span',{class:'wg-load','data-tip':`${work.duties} ${work.duties===1?'duty':'duties'} · ${shorten(work.hours)} h on these days`},work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0'));
+      o.act||loadNode(pid,work));
     const line=el('div',{class:'wg-pr'+(options.follow&&pid===followed?' followed':''),role:'row','data-bench-person':pid},head),by=new Map<string,Row[]>();
     for(const d of mine(pid)){const day=h.dayOf(d.s);if(shown.has(day))by.set(day,[...(by.get(day)||[]),d.s]);}
     for(const day of days){

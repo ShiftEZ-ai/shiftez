@@ -89,7 +89,12 @@
 .wb-schedule .sg-grid .pg-chip>svg{flex:none}
 .wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
 @container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
-  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-px);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
+  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-cell .pg-chip.wg-long{gap:0;padding-inline:var(--space-px)}.wb-schedule .sg-grid .pg-chip.wg-long>*{letter-spacing:-.03em}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
+/* Who leads the team is a dot here, as in the key: its letters have no room beside a code and a time. */
+.wb-schedule .sg-grid .pg-chip>.wk-tag.lead{width:6px;height:6px;min-width:0;padding:0;border:0;border-radius:var(--r-full);background:currentColor;font-size:0;flex:none}
+.wb-schedule .sg-grid .pg-row>.pg-hours{flex-flow:row wrap;align-content:center;justify-content:flex-end;gap:var(--space-0-5);white-space:pre}
+.wb-schedule .sg-grid .pg-hours>.pg-bar{flex:0 0 100%}
+.wg-tot.over{color:var(--warn-text);font-weight:600}
 .wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-0-5)}
 .wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
 .wg-at{font-weight:500;font-variant-numeric:tabular-nums}
@@ -132,6 +137,7 @@ button.wg-name:hover{background:var(--hover)}
 .wg-pn small{font-size:var(--text-2xs);color:var(--muted)}
 .wg-ph.stopped strong{color:var(--ink-2);font-weight:500}
 .wg-ph.stopped small{color:var(--err-text)}
+.wg-load>.pg-bar{width:100%;min-width:var(--space-8);margin-block-start:var(--space-0-5)}.wg-load.over{color:var(--warn-text)}
 .wg-load{flex:none;font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--ink-2)}
 .wg-pc{position:relative;display:flex;flex-flow:row wrap;align-content:center;align-items:center;gap:var(--pill-gap);min-height:40px;padding:var(--space-1) var(--space-1-5)}
 .wg-pc.here{background:color-mix(in srgb,var(--accent) 7%,transparent)}

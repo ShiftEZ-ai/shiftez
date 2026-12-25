@@ -173,6 +173,13 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
     draw(cell:HTMLElement,pid:string,d:string,oneLine=false){if(!mayRead)return;cells.push([cell,pid,d,oneLine]);if(items)mark(cell,pid,d,oneLine);}};
 }
 
+/** Each person's breaches of their own rules (a quota, no one session), by their causes. */
+export function personBreaches(w:WorkspaceData['workspace']):Map<string,string[]>{
+  const out=new Map<string,string[]>();
+  for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);out.set(f.person_id,[...new Set([...(out.get(f.person_id)||[]),t])]);}
+  return out;}
+export const breachTag=(key:Legend,list:string[])=>key.mark(el('span',{class:'pg-breach',role:'img','aria-label':'Rule breach: '+list.join('; '),'data-tip':list.join(' · ')},icon('alert'),'Breach'),
+  'breach',el('span',{class:'pg-breach lg-mark','aria-hidden':'true'},icon('alert'),'Breach'),'Breach of their own rule (hover for the cause)');
 /** People view: one row per person across the rota, grouped by rank, with leave, rule issues and the view's totals
  *  (Hours by default) against the person's quotas. */
 export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hooks:Pick<WeekHooks,'name'|'code'|'details'|'view'|'menu'|'onShowAll'|'leaveReady'>,filtered:boolean,range?:string[]){
@@ -189,10 +196,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   const issues=new Map<string,Row[]>();for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;issues.set(k,[...(issues.get(k)||[]),f]);}
   // A breach of the person's own rule (a quota) with its cause: said on their row in words, the cause on hover and in
   // the rules panel the row opens (findings.ts causeText).
-  const breaches=new Map<string,string[]>();
-  for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);breaches.set(f.person_id,[...new Set([...(breaches.get(f.person_id)||[]),t])]);}
-  const breachMark=(list:string[])=>key.mark(el('span',{class:'pg-breach',role:'img','aria-label':'Rule breach: '+list.join('; '),'data-tip':list.join(' · ')},icon('alert'),'Breach'),
-    'breach',el('span',{class:'pg-breach lg-mark','aria-hidden':'true'},icon('alert'),'Breach'),'Breach of their own rule (hover for the cause)');
+  const breaches=personBreaches(w),breachMark=(list:string[])=>breachTag(key,list);
   // The view's totals after the days, in its order; one whose time of day or duty type is gone is not drawn.
   const src={times:timesOfDay(ctx.me.department),types:ctx.catalogues.assignment_types||[]};
   const totals=totalsOf(weekView.totals).filter(t=>t.on&&totalName(t.key,src)),withHours=totals.some(t=>t.key==='hours');

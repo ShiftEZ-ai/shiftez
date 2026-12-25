@@ -235,7 +235,8 @@ export type LiveGrid={
   /** A chip's accessible name in a cell, as the grid names it (`n` duties of one code: "2×A"); stamps `chip` with its duty
    *  type's key entry (every mark drawn has one). */
   name:(shift:string,cell:HTMLElement,n:number,chip:HTMLElement)=>string;
-  /** Stamps a "+N" it draws with the key's entry. */more:(node:HTMLElement)=>void};
+  /** Stamps a "+N" it draws with the key's entry. */more:(node:HTMLElement)=>void;
+  /** The view's own totals at the end of a person's row, moved by so many duties and hours. */totals?:(cell:HTMLElement,duties:number,hours:number)=>void};
 /** A grid the live view animates: `live` (the codes/counts grid's map), `stamp` (Week and People × Days: draws a chip
  *  through the grid's own key; `s` null: an open place). */
 export type LiveHost=HTMLElement&{live?:LiveGrid;stamp?:(node:Element,s:string|null,p:string)=>void;
@@ -267,7 +268,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     const d=row.querySelector<HTMLElement>('.pg-hours[data-duties]');
     if(d){d.dataset.duties=String(Number(d.dataset.duties)+sign);number(d,d.dataset.duties,style,m);}
     const h=row.querySelector<HTMLElement>('.pg-hours[data-hours]');if(!h)return;
-    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);h.textContent=`${Math.round(now)} h`;
+    const now=Number(h.dataset.hours)+sign*hoursOf(c.shift(s),p);h.dataset.hours=String(now);if(g.totals){g.totals(h,sign,sign*hoursOf(c.shift(s),p));return;}h.textContent=`${Math.round(now)} h`;
     if(h.hasAttribute('aria-label'))h.setAttribute('aria-label',`${Math.round(now)} hours`);};
   // The grid's name stamps the chip as what it now shows; the stamps of what it showed before go first.
   const named=(chip:HTMLElement,s:string,p:string,cell:HTMLElement,n:number)=>{chip.dataset.session=s;chip.dataset.person=p;chip.removeAttribute('data-lg');

@@ -280,6 +280,18 @@ def test_people_by_rank_names_each_duty_and_everybody(browser, live_server, h):
         expect(chip.locator('.wb-icon')).to_be_attached()
         expect(chip.locator('.wg-at')).to_be_visible()
         expect(grid.locator('.pg-day .wk-cov').first).to_have_text(re.compile(r'^\d+/\d+$'))
+        # A row ends in the view's own totals; a name opens that person, and is selected with the modifier.
+        row = grid.locator('[data-row-person]').filter(has=page.locator('.pg-chip')).first
+        expect(row.locator('.pg-hours')).to_contain_text(re.compile(r'^\d+ · \d+.* h'))
+        name = row.locator('.pg-name strong').inner_text().split('(')[0].strip()
+        row.locator('.pg-name strong').click()
+        opened = page.get_by_role('region', name=re.compile('^' + re.escape(name)))
+        expect(opened).to_be_visible()
+        opened.get_by_role('button', name='Close', exact=False).first.click()
+        row.locator('.pg-name strong').click(modifiers=['ControlOrMeta'])
+        expect(row.locator('.pg-name')).to_have_class(re.compile('rk-selected'))
+        page.evaluate(CHANGE, {'totals': [{'key': 'weekend_days', 'on': True}]})
+        expect(grid.locator('.pg-head .pg-hours')).to_have_text('Weekend days')
         # Whoever has no duty in these days has a row too, until a search says who is shown.
         rows = grid.locator('[data-row-person]')
         assert rows.count() >= len(h.seed['people'])
@@ -302,5 +314,10 @@ def test_a_link_to_another_layout_opens_the_tab_that_has_it(browser, live_server
             expect(chosen).to_have_text(re.compile(f'^{tab}'))
             # Nothing on the tab is left unsaved.
             expect(page.locator('.wb-bar').get_by_role('button', name='Save', exact=True)).to_have_count(0)
+        # A link to a comparison, followed from another layout's tab, keeps it.
+        show(page, f"schedule/day/2026-10-14?edit={d['id']}&look=new")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}&mode=side&look=new")
+        expect(chosen).to_have_text(re.compile('^Week'))
+        expect(page).to_have_url(re.compile('mode=side'))
     finally:
         context.close()

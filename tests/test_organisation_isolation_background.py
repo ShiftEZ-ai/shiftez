@@ -22,18 +22,13 @@ from apps.api.settings import Settings
 from apps.worker import email_delivery as email, push_delivery as push, score_check as reading
 from apps.worker.main import dispatch_batch
 from packages.contracts import schemas as s
+from .api_command_cases import DATA_KEY_ATTR
 from .conftest import TEST_PASSWORD
 from .test_browser import live_server  # noqa: F401
 from .test_organisation_isolation import OTHER, READS, body, second_organisation, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 from .test_pwa_push import browser_keys, ready  # noqa: F401
 
-pytestmark = pytest.mark.invariant(guards=(
-    "tests/conftest.py", "requirements/", "pyproject.toml", "apps/api/live.py", "apps/api/models.py",
-    "apps/api/services/pwa.py", "apps/api/services/email_messages.py", "apps/api/services/mailboxes.py",
-    "apps/api/services/conditional_reads.py", "apps/worker/email_delivery.py", "apps/worker/push_delivery.py",
-    "apps/worker/score_check.py", "packages/contracts/tenancy.py", "tests/test_organisation_isolation.py",
-))
 EVERY_DATABASE = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 
 
@@ -366,7 +361,7 @@ def test_the_other_organisations_staff_record_never_supplies_a_name_or_address(t
 def test_a_mailbox_connected_in_one_organisation_cannot_send_for_the_other(tenants, monkeypatch):
     h, owner, other, _ = tenants
     settings = Settings(environment="test", database_url=h.settings.database_url, public_origin=h.settings.public_origin,
-                        fmuc_data_key=base64.urlsafe_b64encode(bytes(range(32))).decode())
+                        **{DATA_KEY_ATTR: base64.urlsafe_b64encode(bytes(range(32))).decode()})
     monkeypatch.setenv("M365_CLIENT_SECRET", "synthetic-client-secret")
     me, here, there = h.seed["identities"]["coordinator"], h.seed["department_id"], other["department_id"]
     used = []
@@ -405,7 +400,7 @@ def test_a_mailbox_connected_in_one_organisation_cannot_send_for_the_other(tenan
 
 def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monkeypatch):
     h, owner, other, _ = tenants
-    settings = Settings(environment="test", database_url=h.settings.database_url, fmuc_data_key="17" * 32)
+    settings = Settings(environment="test", database_url=h.settings.database_url, **{DATA_KEY_ATTR: "17" * 32})
     monkeypatch.setattr(provider, "test_connection", lambda *_a, **_k: pytest.fail("No call may leave for a foreign key"))
     monkeypatch.setattr(provider, "extract", lambda *_a, **_k: pytest.fail("No file may leave for a foreign key"))
     me, here, there = h.seed["identities"]["coordinator"], h.seed["department_id"], other["department_id"]

@@ -213,6 +213,9 @@ def records(db, department_id):
 
     found = {key: first(model.identity_id if model is m.RoleBinding else model.id, model.department_id == department_id)
              for key, model in ROWS.items()}
+    # An identity with a role in one department only: a colleague of both acts in the sibling's own history too.
+    found["actor"] = first(m.RoleBinding.identity_id, m.RoleBinding.department_id == department_id, m.RoleBinding.identity_id.not_in(
+        select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id != department_id)))
     own = select(m.Workspace.id).where(m.Workspace.department_id == department_id)
     found["shift_id"] = first(m.Shift.id, m.Shift.workspace_id.in_(own))
     found["group"] = first(m.PlanningGroupVersion.group_id, m.PlanningGroupVersion.department_id == department_id)

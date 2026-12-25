@@ -1190,8 +1190,8 @@ def remove_created(db, actor, cls, kind, items, reason, own=True, *, removed_ids
     removed, kept, removed_rows = 0, 0, []
     for item in items:
         row = rows.get(item["id"])
-        if row is None or getattr(row, "department_id", actor.department_id) != actor.department_id:
-            continue  # another department's record answers like one that is already gone
+        if row is None:
+            continue
         row = scoped(db, cls, row.id, actor)
         if cls in {m.Rotation, m.Programme}:
             programme_write_access(db, actor, "rotations" if cls is m.Rotation else "programmes", row)

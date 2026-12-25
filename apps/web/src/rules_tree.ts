@@ -28,7 +28,7 @@ import {exportDialog} from './schedule_export.js';
 import {rulesPackHost,type RuleScope} from './rules_pack.js';
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
-import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
+import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
   newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,
   type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
 import {lastIncludedDate} from './date_picker.js';
@@ -184,7 +184,7 @@ export interface RuleList{data:Catalogue;all:Entry[];names:Namer;canEdit:boolean
   shown:()=>Shown[];groups:(rows:Shown[])=>RuleGroup[];lines:(e:Entry)=>readonly RuleLine[];levels:(e:Entry)=>(string|null)[];older:()=>Row[];kept:()=>Row[];effect:(p:Row)=>string;openOlder:(p:Row)=>void;openKept:(p:Row)=>void;
   on:(e:Entry)=>boolean;safe:(e:Entry)=>boolean;fault:(e:Entry)=>string;unexplained:(e:Entry)=>boolean;sentence:(e:Entry)=>string;changes:(e:Entry)=>number;totalChanges:()=>number;
   issues:()=>Issue[];kindOf:(x:Issue)=>typeof KINDS[string];what:(x:Issue)=>string;choices:(x:Issue)=>IssueChoice[];acknowledge:(list:Issue[])=>void;attention:()=>number;acknowledged:()=>number;waiting:()=>number;
-  conflicts:(e:Entry)=>{sentence:string;others:Entry[]}[];turn:(e:Entry,on:boolean)=>boolean;held:(e:Entry)=>string;properties:()=>Record<string,[string,string[],string]>;/** What the search can look in, and what lines may be sorted by. */search:typeof LINE_SEARCH;lineSorts:string[];
+  conflicts:(e:Entry)=>{sentence:string;others:Entry[];/** The server's line numbers. */lines:{id:string;n:number}[]}[];turn:(e:Entry,on:boolean)=>boolean;held:(e:Entry)=>string;properties:()=>Record<string,[string,string[],string]>;/** What the search can look in, and what lines may be sorted by. */search:typeof LINE_SEARCH;lineSorts:string[];
   /** A box that ticks rules for the selection bar; the ticks are one set wherever they are made. */box:(label:string,rules:Entry[])=>HTMLElement;unselect:()=>void;/** Every rule the page lists before its search and filter, older kinds included. */total:()=>number;
   /** Today's list and its parts (the Table layout and the issue list), its counts, and the captured-rules choice. */
   body:HTMLElement;key:HTMLElement;bar:HTMLElement;count:HTMLElement;source:()=>HTMLElement|'';redraw:()=>void;/** The header's and footer's counts, after a change to a draft. */paint:()=>void}
@@ -201,7 +201,10 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const captured=data.source?.kind==='snapshot';
   const openTag=captured?undefined:o.openTag;
   const ruleView=(e:Entry)=>captured?{on:isOn(e),lines:linesOf(e)}:draftView(e);
-  const ruleChanges=(e:Entry)=>captured?0:changesOf(e);
+  // Asked for every line (its strength), so counted once per rule until a draft changes.
+  const counted=new Map<Entry,number>();let countedAt=-1;
+  const ruleChanges=(e:Entry)=>{if(captured)return 0;if(countedAt!==draftVersion()){counted.clear();countedAt=draftVersion();}
+    let n=counted.get(e);if(n===undefined)counted.set(e,n=changesOf(e));return n;};
   const appliedOf=(e:Entry)=>captured||ruleChanges(e)?undefined:e.applied_strengths;
   const store=`${STORE}.${ctx.me.identity_id}.${ctx.me.department.id}`;
   if(treeSession!==sessionKey()||treeStore!==store){state=null;viewId='';preset='';treePosition=null;applied.clear();treeSession=sessionKey();treeStore=store;}
@@ -758,7 +761,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       on:turnedOn,safe,fault:e=>{const n=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);return n?RULE_FAULT[n.effect]:'';},
       unexplained:e=>!!summaries.get(e.id)?.unexplained,sentence:e=>summaries.get(e.id)?.summary_sentence||'',changes:ruleChanges,totalChanges,
       issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),
-      conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
+      conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,lines:c.line_refs.map((n,i)=>({id:c.line_ids[i],n})),others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
       turn,held:e=>!canEdit?'':!editable(e)?ruleSelectWhy(e):turnedOn(e)?'':cannotStart(e),properties:()=>properties(s.mode!=='rules'),search:LINE_SEARCH,lineSorts:LINE_SORT_LABELS.map(([k])=>k),
       box:(label,es)=>box(label,es.filter(editable).flatMap(leaves),es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.'),unselect:()=>{selected.clear();picked.clear();bar.show(null);},
       total:()=>all.filter(current).length+olderShown(older,tree()).length+(captured||tree()?0:keptRules(ctx).length),

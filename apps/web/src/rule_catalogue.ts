@@ -72,7 +72,7 @@ export type LinesView={root:HTMLElement;refresh:(filterChanged?:boolean)=>void;i
 export interface RuleLines{ctx:Context;entry:Entry;draft:Draft;/** The draft's lines, then those a waiting proposal adds. */rows:LineRow[];day:string;editable:boolean;names:Namer;marks:RuleViewKey;
   proposed:(id:string)=>boolean;changedLine:(l:RuleLine)=>boolean;reach:(l:RuleLine)=>number|null;inherited:(id:string)=>Inherited|undefined;applied:(id:string)=>AppliedLine|undefined;
   /** What the server says each line replaces, of the draft once it is checked. */replaces:()=>Entry['line_replaces']|undefined;
-  /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
+  /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;/** A line's finding as a button that says why and opens the other line; '' without one. */check:(l:RuleLine)=>Child;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
   /** Applies a change to the draft: it is kept, checked and drawn again. */edit:(change:(d:Draft)=>void)=>void;add:(at:HTMLElement)=>void;/** A new line in the editor, already saying this. */start:(part:Partial<RuleLine>)=>void;/** Whether only lines with a finding are asked for (Show these lines). */affected:()=>boolean}
 /** The parts of an open rule's heading, each '' when this person or rule has none. */
 export interface RuleHead{entry:Entry;family:string;about:string;facts:HTMLElement;state:Child[];settings:Child;history:HTMLElement;impact:Child;review:Child;retire:Child;discard:Child;/** Proposes this rule alone, with its settings and any lead conversion. */propose:()=>Promise<void>}
@@ -159,6 +159,7 @@ function pageDraft(e:Entry):Draft{
 }
 /** Goes up with every change of any draft: a draw compares it to know that what it counted is out of date. */
 let draftEdits=0;
+export const draftVersion=()=>draftEdits;
 /** What the Rules list shows for a rule: its kept draft, else what is in force, read only (never cloned: the list reads
  *  this ~10 times per rule per draw). Anything that edits takes draftOf, which copies. */
 export function draftView(e:Entry):{on:boolean;lines:readonly RuleLine[]}{
@@ -877,10 +878,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const advice=warnings.find(w=>w.kind==='advice_only'&&!above('advice_only')||w.kind==='number_ceases');
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
-    // The new page steps through what the rule in force has to settle, so only a draft's own findings are counted here.
+    // The new page steps through what the rule in force has to settle, so only a draft's own findings are counted here;
+    // too few eligible people is no finding of a rule in force, so that is always said.
     const told=!!o.bench&&!changes();
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same&&!told?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${weaker} weaker`:'',both&&!told?`${both} both apply`:'',short&&!told?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${weaker} weaker`:'',both&&!told?`${both} both apply`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     if(!parts.length){issues.replaceChildren();if(onlyAffected){onlyAffected=false;table.refresh(true);}return;}
     const toggle=button(onlyAffected?'Show all lines':'Show these lines',()=>{onlyAffected=!onlyAffected;table.refresh(true);summary();},'',{class:'link-button'});
     const more:HTMLButtonElement|null=general.length?button('Details',()=>popover(more!,(panel)=>panel.append(el('ul',{class:'rc-diff rc-twin'},...general.map(x=>el('li',{},x.message)))),{label:'Other problems'}),'',{class:'link-button'}):null;
@@ -1016,7 +1018,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
     changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
-    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found,issues:issuesOf,pointed:()=>pointed,
+    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found,issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
     start:part=>{const line:RuleLine={...newLine(e),numbers:{},...part};pendingLines.set(e.id,line);panel.open(line.id);},affected:()=>onlyAffected},lineTable):lineTable();

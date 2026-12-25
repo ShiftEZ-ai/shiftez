@@ -59,7 +59,11 @@ export function benchOrder(list:readonly Row[]):{fits:Row[];warned:Row[];stopped
 
 const waiting=(words:string)=>el('div',{class:'wg-wait',role:'status'},el('span',{class:'spinner','aria-hidden':'true'}),words);
 
-export function peopleBench(h:BenchHost):HTMLElement{
+/** Rows drawn at a time: more than the tallest panel shows. The others follow as it is scrolled. */
+const PART=24,ROW=45;
+
+/** `top`: where the panel it replaces was scrolled to. Unset, the grid is drawn first and the people after it. */
+export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   const root=el('section',{class:'wg-bench','aria-label':'People'}),w=h.data.workspace,{ctx,days,hooks}=h;
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const rota=(hooks.rota||hooks.unfiltered||h.data.shifts) as Row[];
@@ -94,6 +98,17 @@ export function peopleBench(h:BenchHost):HTMLElement{
   const heading=(text:string,n:number)=>el('div',{class:'wg-pg',role:'row'},el('strong',{role:'rowheader'},text,' ',el('small',{},String(n))));
   const body=el('div',{class:'wg-pbody',role:'grid','aria-label':'People on the same days'}),scroller=el('div',{class:'wg-pscroll'},leave.status,body);
 
+  let more:(()=>void)|null=null;
+  /** Draws a list as far as it is scrolled, so a department of any size opens as fast; the scrollbar is the whole list's. */
+  function list(rows:(()=>HTMLElement)[],after?:HTMLElement|null){
+    let at=0;body.replaceChildren();body.setAttribute('aria-rowcount',String(rows.length));
+    const part=(n:number)=>{const next=rows.slice(at,at+=n).map(make=>make());body.append(...next);
+      const left=Math.max(0,rows.length-at);body.style.setProperty('--wg-left',left*ROW+'px');
+      if(!left){more=null;if(after)body.append(after);}};
+    more=()=>{const need=Math.ceil((scroller.scrollTop+2*scroller.clientHeight)/ROW)-at;if(need>0)part(Math.max(PART,need));};
+    part(PART+Math.ceil((top||0)/ROW));
+  }
+  scroller.addEventListener('scroll',()=>more?.(),{passive:true});
   function everyone(){
     const at=days[0],loads=new Map<string,Load>(),of=(id:string)=>{let l=loads.get(id);if(!l)loads.set(id,l=load(id));return l;};
     const ranks=new Map<string,Row[]>();
@@ -101,9 +116,9 @@ export function peopleBench(h:BenchHost):HTMLElement{
     const order=(ctx.catalogues.categories||[]).map(c=>String(c.short_code||labelOf(c))),place=(r:string)=>{const i=order.indexOf(r);return i<0?order.length:i;};
     const full=new Map((ctx.catalogues.categories||[]).map(c=>[String(c.short_code||labelOf(c)),labelOf(c)]));
     const gone=away();
-    body.replaceChildren(...(gone.size?[heading('Away but on duty',gone.size),...[...gone].map(([id,n])=>{const name=fullNameOf(people.get(id)!);
-      return row(id,name,{sub:`Away · ${plural(n,'duty','duties')} to cover`,stopped:true,act:coverButton(id,name,n)});})]:[]),...[...ranks].sort((a,b)=>place(a[0])-place(b[0])).flatMap(([rank,list])=>[heading(full.get(rank)||'No rank',list.length),
-      ...list.sort((a,b)=>of(a.id).duties-of(b.id).duties||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))]));
+    list([...(gone.size?[()=>heading('Away but on duty',gone.size),...[...gone].map(([id,n])=>()=>{const name=fullNameOf(people.get(id)!);
+      return row(id,name,{sub:`Away · ${plural(n,'duty','duties')} to cover`,stopped:true,act:coverButton(id,name,n)});})]:[]),...[...ranks].sort((a,b)=>place(a[0])-place(b[0])).flatMap(([rank,members])=>[()=>heading(full.get(rank)||'No rank',members.length),
+      ...members.sort((a,b)=>of(a.id).duties-of(b.id).duties||fullNameOf(a).localeCompare(fullNameOf(b))).map(p=>()=>row(p.id,fullNameOf(p),{sub:hooks.code(p)}))])]);
   }
   /** Who is away from a duty they still hold on these days, and how many. */
   function away():Map<string,number>{
@@ -125,12 +140,13 @@ export function peopleBench(h:BenchHost):HTMLElement{
   const chosen=place&&place.workspace===w.id?sessionNow(place.shift):undefined;
   const leaving=chosen&&place!.replace?(chosen.participants as unknown as Row[]).find(p=>p.id===place!.replace):undefined;
   if(place&&(!chosen||isClosed(chosen)||chosen.locked||place.replace&&!leaving))place=null;
+  let fillBody:(()=>void)|null=null;
   if(cover&&cover.workspace!==w.id)cover=null;
   if(cover){
     const who=people.get(cover.person),name=fullNameOf(who!);
     title.append(iconTile('users'),el('strong',{class:'truncate'},`Cover for ${name}`));
     bar.append(button('Everyone',clearPlace,'secondary small'));
-    if(!folded)planned(cover.person,name);
+    const person=cover.person;if(!folded)fillBody=()=>planned(person,name);
   }else if(chosen&&place){
     const open=openPlaces(coverOf(live()).get(chosen.id)),who=leaving?people.get(leaving.person_id):undefined,what=`${sessionName(chosen)}, ${formatDay(h.dayOf(chosen),'UTC')} ${h.time(chosen)}`;
     const name=el('button',{type:'button',class:'wg-name','aria-label':`${what}. Open the session`},iconTile(hourIcon(h.hour(chosen))),el('strong',{class:'truncate'},what));
@@ -138,10 +154,10 @@ export function peopleBench(h:BenchHost):HTMLElement{
     const more=leaving?away().get(leaving.person_id)||0:0;
     if(who&&more>1)bar.append(coverButton(who.id,fullNameOf(who),more));
     bar.append(button('Everyone',clearPlace,'secondary small'));
-    if(!folded)choose(chosen);
+    if(!folded)fillBody=()=>choose(chosen);
   }else{
     title.append(el('span',{class:'wg-name'},wbIcon('users'),el('strong',{},'People')));
-    if(!folded)everyone();
+    if(!folded)fillBody=everyone;
   }
   if(problems().length)bar.append(next);bar.append(fold);
 
@@ -199,9 +215,8 @@ export function peopleBench(h:BenchHost):HTMLElement{
       const line=(c:Row,o:{put:HTMLElement;stopped?:boolean})=>row(c.person_id,String(c.display_name||''),{sub:[o.stopped?'':rank(c),candidateLine(c)].filter(Boolean).join(' · '),stopped:o.stopped,at:shift,put:o.put});
       const rows=[...fits.map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length)]:[]),...warned.map(c=>()=>line(c,{put:put(c,result,'warn')})),
         ...(stopped.length?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...stopped.map(c=>()=>line(c,{put:stop(c),stopped:true}))];
-      body.replaceChildren(...rows.slice(0,limit).map(make=>make()));
-      if(rows.length>limit)body.append(el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+stopped.length}`,()=>{all=true;draw(result);},'ghost small')));
-      if(!final)body.append(el('div',{class:'wg-wait',role:'status'},'Still checking others…'));
+      list(rows.slice(0,limit),!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
+        :rows.length>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+stopped.length}`,()=>{all=true;draw(result);},'ghost small')):null);
     };
     if(held?.key===key){draw(held.result);body.setAttribute('aria-busy','true');}
     else body.replaceChildren(waiting('Finding who can work it…'));
@@ -220,11 +235,14 @@ export function peopleBench(h:BenchHost):HTMLElement{
   const main=h.grid,follow=()=>{const at=main.parentElement;if(!at||!scroller.isConnected)return;
     const cols=getComputedStyle(main).gridTemplateColumns;if(cols&&cols!=='none')body.style.setProperty('--wg-cols',cols);
     body.style.setProperty('--wg-width',main.offsetWidth+'px');};
-  observeSize(main,follow);
+  // First laid out: the grid is on the page, so the people can follow. A grid drawn and never shown draws none.
+  const start=()=>{const run=fillBody;fillBody=null;run?.();};
+  observeSize(main,()=>{follow();if(fillBody)setTimeout(start);});
   queueMicrotask(()=>{const at=main.parentElement;if(!at)return;let from:HTMLElement|null=null;
     const join=(a:HTMLElement,b:HTMLElement)=>a.addEventListener('scroll',()=>{if(from===a){from=null;return;}if(b.scrollLeft!==a.scrollLeft){from=b;b.scrollLeft=a.scrollLeft;}},{passive:true});
     join(at,scroller);join(scroller,at);follow();scroller.scrollLeft=at.scrollLeft;});
-  redraws.set(root,()=>{const top=scroller.scrollTop,fresh=peopleBench(h);root.replaceWith(fresh);if(!place)fresh.querySelector('.wg-pscroll')?.scrollTo({top});});
+  redraws.set(root,()=>{const was=place||cover?0:scroller.scrollTop,fresh=peopleBench(h,was);root.replaceWith(fresh);fresh.querySelector('.wg-pscroll')?.scrollTo({top:was});});
+  if(top!==undefined)start();
   return root;
 }
 /** The edge between the grid and the people panel: drag it, or ↑ ↓ while it has the focus; double-click puts it back. */

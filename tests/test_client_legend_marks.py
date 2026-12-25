@@ -426,6 +426,7 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         const draftView = sched.dayTimeline(ctx, { workspace: { id: 'w1', status: 'draft' }, shifts: draftShifts }, draftShifts, period, () => {}, hooks, () => {}, d.el('div'));
         await Promise.resolve();
         const draftLabels = draftView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const draftSaid = draftView.root.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
 
         // 2. Overlay day (Published + Draft) with Morning, Afternoon, On-call + Must fix + Team lead + Open + Changed + Closed.
         const overlayShifts = [
@@ -451,6 +452,7 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         const overlayView = sched.dayTimeline(ctx, overlayData, overlayShifts, period, () => {}, hooks, () => {}, d.el('div'));
         await Promise.resolve();
         const overlayLabels = overlayView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const overlaySaid = overlayView.root.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
 
         // 3. Time-of-day colouring where Unit A renders Afternoon before Unit B renders Morning: chronological time-of-day first, then Draft.
         wk.weekView.colourBy = 'time_of_day';
@@ -462,6 +464,7 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         const todView = sched.dayTimeline(ctx, { workspace: { id: 'w3', status: 'draft' }, shifts: todShifts }, todShifts, period, () => {}, hooks, () => {}, d.el('div'));
         await Promise.resolve();
         const todLabels = todView.root.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const todSaid = todView.root.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
         wk.weekView.colourBy = 'type';
 
         // 4. Month calendar with duty chips and published/draft state dots: duty types first, then states and day cues.
@@ -497,27 +500,21 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         });
         await Promise.resolve();
         const monthLabels = monthHost.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const monthSaid = monthHost.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
 
-        console.log(JSON.stringify({ draftLabels, overlayLabels, todLabels, monthLabels }));
+        console.log(JSON.stringify({ draftLabels, overlayLabels, todLabels, monthLabels, draftSaid, overlaySaid, todSaid, monthSaid }));
         """
     )
     assert out['draftLabels'] == [
-        ['c:t:t-m', 'Morning'],
-        ['c:t:t-a', 'Afternoon'],
-        ['c:t:t-o', 'On-call'],
         ['l:draft', 'Draft'],
     ]
     assert out['overlayLabels'] == [
-        ['c:t:t-m', 'Morning'],
-        ['c:t:t-a', 'Afternoon'],
-        ['c:t:t-o', 'On-call'],
         ['issue', 'Must fix'],
         ['tag:lead', 'Team lead'],
         ['closed', 'Session closed'],
         ['diff', 'Differs from published'],
         ['open', 'Open places'],
         ['l:draft', 'Draft'],
-        ['l:published', 'Published'],
     ]
     assert out['todLabels'] == [
         ['c:d:M', 'Morning from 06:00'],
@@ -531,10 +528,12 @@ def test_day_and_month_schedule_legends_keep_duty_entries_together_before_states
         ['s:', 'Published'],
         ['s:draft', 'Draft'],
         ['t:', 'No issues'],
-        ['start', 'Draft starts'],
         ['today', 'Today'],
-        ['weekend', 'Weekend'],
     ]
+    # What a drawn mark says in its own words (a duty beside its bar, "Draft starts 4") takes no room in the key, and is accounted for.
+    duties = ['c:t:t-a', 'c:t:t-m', 'c:t:t-o']
+    assert out['draftSaid'] == duties and out['overlaySaid'] == [*duties, 'l:published']
+    assert out['todSaid'] == [] and out['monthSaid'] == ['start', 'weekend']
 
 
 def test_people_grid_legend_keeps_time_of_day_and_duty_codes_grouped_without_interleaving(client_modules):
@@ -650,13 +649,15 @@ def test_people_grid_legend_keeps_time_of_day_and_duty_codes_grouped_without_int
         const todRoot = pp.peopleTimeline(ctx, data, shifts, hooks, false, ['2026-10-20', '2026-10-24']);
         await Promise.resolve();
         const todLabels = todRoot.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const todSaid = todRoot.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
 
         wk.weekView.colourBy = 'type';
         const typeRoot = pp.peopleTimeline(ctx, data, shifts, hooks, false, ['2026-10-20', '2026-10-24']);
         await Promise.resolve();
         const typeLabels = typeRoot.querySelectorAll('.view-legend li[data-lg-entry]').map(li => [li.dataset.lgK, li.querySelector('.lg-words').textContent]);
+        const typeSaid = typeRoot.querySelector('.view-legend').dataset.lgSaid.split(' ').filter(Boolean).map(k => k.slice(k.indexOf(':') + 1)).sort();
 
-        console.log(JSON.stringify({ todLabels, typeLabels }));
+        console.log(JSON.stringify({ todLabels, typeLabels, todSaid, typeSaid }));
         """
     )
     assert out['todLabels'] == [
@@ -664,18 +665,13 @@ def test_people_grid_legend_keeps_time_of_day_and_duty_codes_grouped_without_int
         ['c:d:A', 'Afternoon from 12:00'],
         ['t:t-a', 'Afternoon'],
         ['t:t-m', 'Morning'],
-        ['c:r:r1', 'Rank Alpha'],
-        ['c:r:r2', 'Rank Beta'],
         ['closed', 'Session closed'],
         ['ctx', 'Published, read-only'],
-        ['weekend', 'Weekend'],
     ]
     assert out['typeLabels'] == [
         ['t:t-a', 'Afternoon'],
         ['t:t-m', 'Morning'],
-        ['c:r:r1', 'Rank Alpha'],
-        ['c:r:r2', 'Rank Beta'],
         ['closed', 'Session closed'],
         ['ctx', 'Published, read-only'],
-        ['weekend', 'Weekend'],
     ]
+    assert out['todSaid'] == out['typeSaid'] == ['c:r:r1', 'c:r:r2', 'weekend']  # each rank is named on its group's heading

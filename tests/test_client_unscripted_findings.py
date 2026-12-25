@@ -96,7 +96,7 @@ def test_score_why_says_each_lost_point_and_each_person_once(client_modules):
     }
     got = _run_node(client_modules, 'score.js', """
         const parts = m.scoreWhy(a, id => id);
-        const named = [...parts[2].querySelectorAll('strong')].map(n => n.children[0].className === 'sr-only' ? 'read out' : 'seen');
+        const named = [...parts[2].querySelectorAll('strong')].filter(n => n.tagName === 'STRONG').map(n => n.children[0].className === 'sr-only' ? 'read out' : 'seen');
         console.log(JSON.stringify({ why: parts[2].textContent, people: parts[3].textContent, named }));
         """, score)
     assert '20.0' not in got['why'] and '−18.0' in got['why'] and '−12.0' in got['why']

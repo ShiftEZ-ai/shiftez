@@ -76,12 +76,13 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   if(since)(chips||tags)?.append(el('small',{class:'pc-since'},since));
   const who=chips||tags?el('div',{class:'pc-who'},chips,tags):null;
   const duties=card.today.map(d=>{const box=team(ctx,p,d);if(box)box.dataset.lgSelf='';return el('div',{class:'pc-duty'},el('p',{class:'pc-when'},el('span',{class:'mono'},formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true})),' '+dutyWords(d),box?teamHelp():null),box);});
-  const next=card.coming_up[0],coming=card.coming_up.map(d=>line(formatDay(d.start,zone),formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),dutyWords(d)));
+  const next=card.coming_up[0],said=sharedWords(card.coming_up.map(dutyWords)),
+    coming=card.coming_up.map((d,i)=>line(formatDay(d.start,zone),formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),said.own[i]));
   const leave=awayLines(card,zone).map(a=>line('',a.dates,a.label)),contacts=contactRows(ctx,p,name,card.contacts,types);
   const link=(words:string,run:()=>void)=>button(words,run,'',{class:'link-button'});
   const schedule=card.actions.includes('schedule.open')?link('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`)):null;
   const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
-  return [who,group('Today',...duties),group('Next',...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
+  return [who,group('Today',...duties),group('Next',said.shared?el('div',{class:'pc-shared'},said.shared):null,...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body')),
     group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today)),
     card.rules?group('Rules',rulesCount(card.rules.length,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null].filter((x):x is HTMLElement=>!!x);
 }
@@ -90,6 +91,11 @@ function rulesCount(n:number,tab?:(key:string)=>void):HTMLElement{
   const words=[el('b',{},String(n)),' ',el('span',{},n===1?'applies':'apply')];
   if(!n||!tab)return el('div',{class:'pc-num'},...words);
   const b=el('button',{type:'button',class:'pc-num pc-open','aria-label':`${n} ${n===1?'applies':'apply'}: open the rules`},...words);b.addEventListener('click',()=>tab('rules'));return b;
+}
+/** What several duties have in common (their type, clinic or place), said once, and what each has of its own. */
+export function sharedWords(words:string[]):{shared:string;own:string[]}{
+  const parts=words.map(w=>w.split(' · ')),same=words.length>1?parts[0].filter(x=>parts.every(p=>p.includes(x))):[];
+  return {shared:same.join(' · '),own:parts.map(p=>p.filter(x=>!same.includes(x)).join(' · '))};
 }
 /** A dated line: the day (or nothing), the time or dates in bold, what it is. */
 const line=(day:string,when:string,what:string)=>el('div',{class:'pc-line'},day?el('small',{},day):null,el('b',{class:'mono'},when),what?el('span',{},what):null);

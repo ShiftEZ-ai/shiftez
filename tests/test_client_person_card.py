@@ -67,6 +67,21 @@ def test_every_group_is_drawn_at_once_with_all_tags(client_modules):
     assert said['Rules'] == '93 apply'
 
 
+def test_next_says_what_the_duties_share_once(client_modules):
+    duty = lambda n, **more: {**CARD['today'][0], 'id': f'n{n}', 'start': f'2026-12-{n}T08:00:00Z', 'end': f'2026-12-{n}T12:00:00Z', 'services': ['Clinic 1'], **more}
+    said = lambda *duties: dict(drawn(client_modules, card(coming_up=list(duties)), LISTS))['Next']
+    alike = said(duty(28), duty(29), duty(30))
+    assert alike.startswith('Clinic duty · Clinic 1') and alike.count('Clinic duty') == alike.count('Clinic 1') == 1
+    assert all(day in alike for day in ('28 Dec', '29 Dec', '30 Dec'))
+    # Only one part differs: the rest is still said once, and each row keeps its own.
+    other = said(duty(28), duty(29, services=['Clinic 2']))
+    assert other.count('Clinic duty') == 1 and other.count('Clinic 1') == other.count('Clinic 2') == 1
+    # Nothing in common, or one duty: each says it all.
+    assert said(duty(28)).endswith('Clinic duty · Clinic 1 · Main site')
+    apart = said(duty(28), duty(29, duty_type='Night duty', services=['Clinic 2'], location='Other site'))
+    assert 'Clinic duty · Clinic 1 · Main site' in apart and 'Night duty · Clinic 2 · Other site' in apart
+
+
 @pytest.mark.parametrize('periods,said', [
     # The limit's own week, never the rota's 160 hours set against a weekly maximum.
     ([WEEK(limit(40, 48)), ROTA(limit(40, 48))], '40/ 48 hthis week'),

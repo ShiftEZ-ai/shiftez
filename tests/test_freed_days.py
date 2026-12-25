@@ -8,6 +8,7 @@ import io
 import json
 import math
 import random
+from datetime import date
 from fractions import Fraction
 
 import pytest
@@ -118,6 +119,23 @@ def test_only_days_the_line_counts_are_taken_from_a_minimum(kind, advice, expect
         assert (proration.get('kept_days'), proration.get('counted_days')) == (left or (None, None))
         if proration:
             assert QuotaProration.model_validate(proration).model_dump(mode='json')['amount'] == expected
+
+
+@pytest.mark.parametrize('each', [False, True])
+@pytest.mark.parametrize(('kind', 'period'), [(WEEK, (7, 14)), ('a quota each seven days', (4, 18)), ('a quota each seven days', (11, 25))])
+def test_a_midnight_that_the_clocks_skip_is_a_day_like_any_other(monkeypatch, kind, period, each):
+    """In Cairo, Friday 30 April 2027 begins at 01:00: inside a week, and as the last and the first day of a period."""
+    monkeypatch.setattr('tests.test_blank_dated.FIRST', date(2027, 4, 19))
+    assert on(FRIDAY) == '2027-04-30'
+    data = world([])
+    data['organisation']['timezone'] = 'Africa/Cairo'
+    data['quota_context'].update(start='2027-04-01T00:00:00+00:00', end='2027-07-01T00:00:00+00:00')
+    first = 7 if kind == WEEK else FRIDAY
+    for advice, expected in (((FRIDAY, None), 3), ((SATURDAY, None), 2), ((SUNDAY, None), 1), ((None, SUNDAY), 2), ((None, SATURDAY), 1)):
+        policy = minimum(3, advice, kind=kind, only=period)
+        if each:
+            where(policy, [clinics(CLINIC, count='each')])
+        assert amount(data, policy, first) == expected, advice
 
 
 def test_a_longer_window_counts_the_days_of_both_weeks():

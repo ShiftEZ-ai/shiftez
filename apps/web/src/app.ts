@@ -14233,7 +14233,8 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   // However a support session ends, nothing of that organisation stays on the page.
-  if(me.support){clearOfflineDuties();writeAddress('/');void showLogin(SIGNED_OUT.SUPPORT_ENDED);return;}
+  if(me.support){clearOfflineDuties();root.replaceChildren(bootScreen());writeAddress('/');
+    const ending=logout();forgetSession();void ending.then(()=>showLogin(SIGNED_OUT.SUPPORT_ENDED));return;}
   void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'||code==='FORBIDDEN'?'':recoveryAccountKey(me));});
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});

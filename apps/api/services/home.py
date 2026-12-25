@@ -428,6 +428,9 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
         add(56, "no_rank", current_people_counts(db, actor, today)['people_without_current_rank'])
     if can("admin"):
         add(57, "no_hours", count(m.Service, m.Service.active.is_(True), m.Service.calendar_id.is_(None)))
+    if can(*PERMISSIONS["support.decide"]):
+        from .support_access import waiting
+        add(14, "support_requests", waiting(db, actor))
     if can(*PERMISSIONS["feedback.triage"]):
         add(58, "feedback", count(m.FeedbackReport, m.FeedbackReport.status == "new"))
     if can("programme_lead"):

@@ -46,6 +46,7 @@ def fast_etag(db, actor, workspace, *, include_check_state=False, include_job_st
         .where(department.id == workspace.department_id)).one()
     # What is said of a rule can change with the department's day (duty_relative.rota_notices).
     validation_stamp, *parent_revisions, timezone = parent_inputs
+    parent_revisions.append(actor.support_grant_id is not None)  # it reads leave in other words
     parent_revisions.append(str(m.now().astimezone(ZoneInfo(timezone)).date()))
     if validation_stamp is None:
         # Legacy rows may lack the projection; use the writer's full validation stamp.

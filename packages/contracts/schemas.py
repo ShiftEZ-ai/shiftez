@@ -246,7 +246,7 @@ APP_ROUTE_PARTS: tuple[str, ...] = (
     "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
     "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
-    "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
+    "routes", "rules", "schedule", "setup", "support", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
 # Numeric score inputs are bounded for solver arithmetic, rather than an administrative 100-point scale.

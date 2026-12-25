@@ -943,10 +943,10 @@ def test_absence_report_serializer_uses_planning_roles_and_legacy_other_fallback
     row = SimpleNamespace(kind='absence_report', person_id='owner', private_reason='Legacy private reason',
                           details={'note': 'Legacy note'})
     department = SimpleNamespace(leave_reason_display='details')
-    operator = SimpleNamespace(person_id='other', permits=lambda *roles: 'operator' in roles)
+    operator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'operator' in roles)
     assert set(PLANNING_ROLES) == {'admin', 'coordinator', 'approver', 'programme_lead', 'auditor'}
     assert leave_wording(department, operator, row) == {}
-    coordinator = SimpleNamespace(person_id='other', permits=lambda *roles: 'coordinator' in roles)
+    coordinator = SimpleNamespace(person_id='other', support_grant_id=None, permits=lambda *roles: 'coordinator' in roles)
     assert leave_wording(department, coordinator, row) == {'absence_reason': 'Legacy private reason', 'note': 'Legacy note'}
 
 

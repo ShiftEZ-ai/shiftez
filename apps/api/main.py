@@ -60,7 +60,7 @@ from .serialization import record, job_record, json_value, progress_mapping, pro
 from . import agent_transport
 from .services import agent_oauth
 from .services.job_slots import expired_validation, reported_job_status
-from .services.leave_disclosure import disclose_leave, with_leave_wording
+from .services.leave_disclosure import disclose_leave, leave_setting, with_leave_wording
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
@@ -749,7 +749,7 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.head("/auth/session", status_code=204, response_class=Response)
     def check_session(request: Request):
         with transaction(engine) as db:
-            actor = actor_for(request, db, write=True)  # checks the current cookie pair without mutating the session
+            actor = actor_for(request, db, write=True, support_too=True)  # checks the current cookie pair without mutating the session
             return Response(status_code=204, headers={session_header: actor.session_id})
 
     @app.post("/auth/refresh", response_model=s.LoginResponse)
@@ -1050,7 +1050,8 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
-                    "department": record(department, exclude=("email_settings",)), "organisation": record(org),
+                    "department": {**record(department, exclude=("email_settings",)), "leave_reason_display": leave_setting(department, actor)},
+                    "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,

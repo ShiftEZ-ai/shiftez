@@ -8,7 +8,7 @@ department's `leave_reason_display` allows:
     details -> {type, starts_on, ends_on, note}
 and only for roles that read the department's planning findings. Staff published-duty labels use only their own
 leave type. At none, answers say "on leave or away" for every absence, except to those who record
-leave or decide on it (`general_leave_wording`). Other departments' absences still block duties, but this department's setting cannot disclose
+leave or decide on it (`general_leave_wording`), and always to support access (`leave_setting`). Other departments' absences still block duties, but this department's setting cannot disclose
 their details. Findings, scores and fingerprints are unchanged."""
 from datetime import timedelta
 from types import SimpleNamespace
@@ -77,6 +77,11 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
     return body
 
 
+def leave_setting(department, actor):
+    """The department's setting for this reader. Support access never learns why anyone is away, whatever the setting."""
+    return 'none' if department is None or actor is not None and actor.support_grant_id else department.leave_reason_display
+
+
 def general_leave_wording(department, actor):
     """Whether answers to this reader use the general words "on leave or away" for every absence."""
     return (not actor.permits(*LEAVE_DECIDERS)
@@ -136,7 +141,7 @@ def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_f
     Category-only reads use the item's covering records and disclose a label only if they all agree.
     Own-only mode supplies the linked person's leave type for published-duty labels."""
     department = current_request_parent(db, m.Department, actor.department_id)
-    mode = 'type' if own_only else department.leave_reason_display if department else 'none'
+    mode = 'type' if own_only else leave_setting(department, actor)
     if category_only and not own_only:
         mode = 'none' if mode == 'none' else 'type'
     team = not own_only and actor.permits(*PLANNING_ROLES)
@@ -246,7 +251,7 @@ def staff_overlap_labels(body):
 def overlap_labels(db, actor, body, *, disclose=True, own_only=False, opaque_fields=()):
     """Label every time-away clash without mutating stored evidence or a narrower reader's source."""
     department = current_request_parent(db, m.Department, actor.department_id)
-    mode = department.leave_reason_display if department else 'none'
+    mode = leave_setting(department, actor)
     can_disclose = bool(not own_only and actor.permits(*PLANNING_ROLES) and mode != 'none')
     flags = []
 
@@ -283,7 +288,7 @@ def leave_display_mode(department, actor, person_id, *, own=None, absence_report
         own = actor is not None and person_id == actor.person_id
     if own:
         return 'details' if absence_report else 'type'
-    return department.leave_reason_display if department and actor and actor.permits(*PLANNING_ROLES) else 'none'
+    return leave_setting(department, actor) if actor and actor.permits(*PLANNING_ROLES) else 'none'
 
 
 def bulk_overlap_labels(db, actor, body):

@@ -312,8 +312,8 @@ def test_another_organisations_admin_never_sees_the_last_accounts_access(browser
 
 
 def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(users_file, browser, live_server, h):
-    """Phone (390x844) Access & approvals: secondary header actions keep visible labels, all three tabs and their count
-    badges fit unclipped inside the tab bar, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
+    """Phone (390x844) Access & approvals: secondary header actions keep visible labels, the three tabs with a
+    count fit unclipped inside the tab bar, a fourth tab past its edge has the scroll cue, the saved-view trigger shows 'Default view' untruncated, and nothing scrolls
     the page sideways."""
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 390, 'height': 844})
     try:
@@ -342,18 +342,19 @@ def test_access_people_phone_toolbar_tabs_and_saved_view_fit_without_clipping(us
             assert metrics['height'] >= 43.5 and metrics['width'] >= 43.5, metrics
             assert metrics['right'] <= metrics['innerWidth'] + 1, metrics
 
-        # All three tabs and the third tab's count badge fit unclipped inside the tab bar and viewport.
+        # The third tab's count badge fits unclipped inside the tab bar and viewport; what is past the edge has its cue.
         tablist = page.get_by_role('tablist', name='Access & approvals')
-        expect(tablist.get_by_role('tab')).to_have_count(3)
+        expect(tablist.get_by_role('tab')).to_have_count(4)
         third_badge = tablist.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')
         expect(third_badge).to_be_visible()
         tab_metrics = tablist.evaluate("""list => {
             const lr = list.getBoundingClientRect();
             const badge = list.querySelectorAll('[role=tab]')[2].querySelector('.tab-count').getBoundingClientRect();
             return {scrollWidth: list.scrollWidth, clientWidth: list.clientWidth,
-                    listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth};
+                    listRight: lr.right, badgeRight: badge.right, innerWidth: window.innerWidth,
+                    fadeEnd: list.classList.contains('fade-end')};
         }""")
-        assert tab_metrics['scrollWidth'] <= tab_metrics['clientWidth'] + 1, tab_metrics
+        assert tab_metrics['fadeEnd'] == (tab_metrics['scrollWidth'] > tab_metrics['clientWidth'] + 1), tab_metrics
         assert tab_metrics['badgeRight'] <= tab_metrics['listRight'] + 1, tab_metrics
         assert tab_metrics['badgeRight'] <= tab_metrics['innerWidth'] + 1, tab_metrics
 
@@ -399,7 +400,7 @@ def test_access_phone_tabs_show_scroll_cue_and_reveal_role_history_with_wide_cou
         main = page.locator('#main')
         expect(main).to_have_attribute('data-loaded-tab', 'people')
         tablist = page.get_by_role('tablist', name='Access & approvals')
-        expect(tablist.get_by_role('tab')).to_have_count(3)
+        expect(tablist.get_by_role('tab')).to_have_count(4)
         history_tab = tablist.get_by_role('tab', name=re.compile('^Role history'))
         expect(history_tab.locator('.tab-count')).to_have_text('250')
         fonts_ready(page)

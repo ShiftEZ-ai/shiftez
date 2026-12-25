@@ -67,7 +67,10 @@ def test_nothing_is_readable_until_the_organisation_approves(harbour):
     assert ask(h, organisation, status=409) == "SUPPORT_OPEN"
     shown = admin.get(OURS).json()["grants"][0]
     assert (shown["id"], shown["state"], shown["mine"], shown["reason"]) == (grant["id"], "pending", False, REASON)
+    needs = lambda: {row["key"]: row["count"] for row in admin.get("/api/home").json()["attention"]}
+    assert needs()["support_requests"] == 1
     assert decide(admin, grant, "decline")["state"] == "declined"
+    assert "support_requests" not in needs()
     assert code(h.client("operator").post(f"{PATH}/{organisation}/support/{grant['id']}/open"), 409) == "SUPPORT_STATE"
     assert decide(admin, grant, status=409) == "SUPPORT_STATE"
     assert ask(h, organisation)["state"] == "pending"
@@ -85,17 +88,16 @@ def test_an_approval_opens_one_department_to_read_and_nothing_to_change(inside):
     assert code(client.get(PATH), 403) == "FORBIDDEN" and code(client.get(OURS), 403) == "FORBIDDEN"
     refused = [client.post(f"{OURS}/{grant['id']}/approve", json={"reason": REASON}),
                client.post(f"{PATH}/{organisation}/pause", json={"reason": REASON}),
-               client.post("/api/commands", json={"kind": "catalogue.create", "payload": {}}, headers={"idempotency-key": "x" * 20}),
-               client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"}),
-               client.post("/api/time/resolve", json={})]
-    assert all(row.status_code in (403, 422) for row in refused), [row.text for row in refused]
-    assert [row.json()["error"]["code"] for row in refused[:2]] == ["SUPPORT_READ_ONLY"] * 2
+               client.post("/api/commands", json={"kind": "catalogue.create", "payload": {"catalogue": "people", "value": {"display_name": "Synthetic"}, "reason": REASON}}, headers={"idempotency-key": "x" * 20}),
+               client.post("/api/feedback", json={"kind": "problem", "message": "Synthetic", "route": "#home"})]
+    assert [row.json()["error"]["code"] for row in refused] == ["SUPPORT_READ_ONLY"] * len(refused), [row.text for row in refused]
 
 
 def test_leaving_returns_to_the_operators_own_organisation(inside):
     h, organisation, admin, grant, client = inside
     assert client.post("/auth/refresh").status_code == 200
     adopt(client, None)
+    assert client.head("/auth/session").status_code == 204  # how an open page finds out that its renewed sign-in still works
     assert client.get("/api/me").json()["organisation"]["id"] == organisation
     left = client.post(OURS + "/leave")
     assert left.status_code == 200, left.text
@@ -192,6 +194,18 @@ def test_opening_does_not_extend_the_sign_in(harbour):
     with transaction(h.app.state.engine) as db:
         rows = db.scalars(select(m.Session).where(mine, m.Session.support_grant_id.is_not(None))).all()
         assert len(rows) == 1 and rows[0].created_at in began and rows[0].remember_me is False
+
+
+def test_a_pause_that_takes_no_administrator_away_is_not_refused(harbour):
+    """No password administrator exists before either, here because the users file cannot be read."""
+    h, organisation, _ = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.AuthConfiguration(id="environment", data=s.AuthSettings().model_dump(mode="json")))
+        db.execute(update(m.RoleBinding).where(m.RoleBinding.role == "admin", m.RoleBinding.department_id.in_(
+            select(m.Department.id).where(m.Department.organisation_id == h.seed["organisation_id"]))).values(revoked=True))
+    h.users.write_text("not: [a users file", encoding="utf-8")
+    post(h, f"/{organisation}/pause")
+    assert listed(h)[organisation]["paused_at"]
 
 
 def test_pausing_never_removes_the_only_administrator_whose_password_works(harbour):

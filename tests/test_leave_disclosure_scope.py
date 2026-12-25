@@ -82,7 +82,7 @@ def test_local_absence_enrichment_keeps_its_own_mode_and_never_selects_a_foreign
                          'rows': [{'person_id': h.seed['people'][0], 'findings': [{'code': 'UNAVAILABLE'}]}]}]}
     for role in (*PLANNING_ROLES, 'staff'):
         actor = SimpleNamespace(department_id=h.seed['department_id'], organisation_id=organisation_id,
-                                permits=lambda *allowed: role in allowed)
+                                support_grant_id=None, permits=lambda *allowed: role in allowed)
         with transaction(h.app.state.engine) as db:
             result = disclose_leave(db, actor, copy.deepcopy(body))
         finding = result['sessions'][0]['rows'][0]['findings'][0]

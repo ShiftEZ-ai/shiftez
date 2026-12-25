@@ -306,7 +306,7 @@ def test_wording_reads_the_department_once_and_only_when_it_is_needed(h):
         finally:
             event.remove(h.app.state.engine, 'before_cursor_execute', record)
     # Those who decide on leave, and an answer without content, need no setting at all.
-    decider, reader = (SimpleNamespace(department_id='department', person_id=None, permits=lambda *asked, role=role: role in asked)
+    decider, reader = (SimpleNamespace(department_id='department', person_id=None, support_grant_id=None, permits=lambda *asked, role=role: role in asked)
                        for role in ('coordinator', 'auditor'))
     body = {'findings': [{'code': 'UNAVAILABLE', 'classification': FACT}]}
     assert with_leave_wording(None, decider, body) is body and with_leave_wording(None, reader, []) == []
@@ -322,7 +322,7 @@ def test_one_rule_chooses_the_words_and_leaves_stored_checks_as_they_are(monkeyp
     department = SimpleNamespace(leave_reason_display=mode)
     monkeypatch.setattr(leave_disclosure, 'current_request_parent', lambda *_: department)
     actor = SimpleNamespace(department_id='department', organisation_id='organisation', person_id='reader',
-                            permits=lambda *asked: bool(set(asked) & set(roles)))
+                            support_grant_id=None, permits=lambda *asked: bool(set(asked) & set(roles)))
     stored = {'causes': [{'sentence': 'Duties during approved leave', 'action': {'scope': {'classification': FACT}},
                           'attribution': {'classification': 'shared'},
                           'evidence': [{'code': 'UNAVAILABLE', 'classification': FACT, 'leave_shift_ids': ['duty']}]}]}

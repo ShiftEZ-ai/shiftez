@@ -6,7 +6,7 @@ checks the approval on every request, refuses every change, and gives that sessi
 """
 from datetime import timedelta
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import aliased
 
 from apps.api import live, models as m
@@ -73,6 +73,13 @@ def organisation_view(db, actor):
     return {'grants': _views(db, actor, _reachable(actor))}
 
 
+def waiting(db, actor):
+    """How many requests this administrator can answer now."""
+    since = m.now() - timedelta(days=s.SUPPORT_LIMITS['pending_days'])
+    return db.scalar(select(func.count()).select_from(G).where(_reachable(actor), G.requested_by != actor.identity_id,
+        G.decided_at.is_(None), G.ended_at.is_(None), G.created_at > since)) or 0
+
+
 def _locked(db, *where):
     grant = db.scalar(select(G).where(*where).with_for_update())
     require(grant is not None, 'NOT_FOUND', 'Support request not found', 404)
@@ -117,6 +124,7 @@ def request(engine, authorise, organisation_id, value, correlation_id):
         db.add(grant)
         db.flush()
         _record(db, actor, grant, 'request', value.reason, correlation_id)
+        live.signal(db, department.id, scope='access')  # an open Home there shows it is waiting
         return {'grants': _views(db, actor, G.id == grant.id)}
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 

@@ -337,7 +337,8 @@ and a desktop window narrowed below it gets the same rule at once.
   remaining Needs you items stay desktop-only because their target screens are desktop-only: draft planning/editing
   flows (`leave_conflicts`, open amendment drafts, `returned`, `ready_to_submit`, `to_publish`, auditor `in_review`),
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
-  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
+  Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`) and Access
+  (`support_requests`). The Rota card and New
   rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
@@ -537,8 +538,8 @@ and a desktop window narrowed below it gets the same rule at once.
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
 - Support access (`support_access.ts`): the operator asks in an organisation's panel for one department, a time and a
-  reason; an administrator there answers in Access & approvals › Support access. An approved request opens a read-only
-  session with an auditor's view, under a bar at the top of every page that names the organisation, says until when, and
+  reason; an administrator there answers in Access & approvals › Support access; Home's Needs you says when one waits. An approved request opens a read-only
+  session with an auditor's view, except why anyone is away (always the general words), under a bar at the top of every page that names the organisation, says until when, and
   offers Leave. When it ends, the page goes straight to the sign-in screen and keeps nothing of that organisation. A
   session of a paused organisation can be signed out from the sign-in screen.
 - The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its

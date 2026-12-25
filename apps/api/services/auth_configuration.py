@@ -63,7 +63,7 @@ def password_eligible(db, identity, settings, *, password_verified=False):
     return config.mode == "both" and not any(v.identity_id == identity.id for v in config.institutional_bindings)
 
 
-def require_break_glass(db, settings, *, outage_affected=None):
+def has_break_glass(db, settings, *, outage_affected=None):
     """outage_affected: the sign-ins a disable or role revocation affects. Only then, an administrator whose password
     the unreadable users file cannot prove still counts with an accepted account, and never one of those sign-ins."""
     candidates = db.execute(select(m.Identity, m.RoleBinding.starts_on, m.Organisation.timezone)
@@ -77,9 +77,18 @@ def require_break_glass(db, settings, *, outage_affected=None):
             return True
         return (outage_affected is not None and identity.id not in outage_affected
                 and local_password_admin(db, identity, settings, unknown_store_counts=True))
-    require(any(start <= m.now().astimezone(ZoneInfo(zone)).date() and recovers(identity)
-                for identity, start, zone in candidates), "BREAK_GLASS_REQUIRED",
+    return any(start <= m.now().astimezone(ZoneInfo(zone)).date() and recovers(identity)
+               for identity, start, zone in candidates)
+
+
+def require_break_glass(db, settings, *, outage_affected=None):
+    require(has_break_glass(db, settings, outage_affected=outage_affected), "BREAK_GLASS_REQUIRED",
             "Keep at least one active administrator with an accepted Rota password account", 409)
+
+
+def break_glass_to_protect(db, settings):
+    """Whether a change can take away the last administrator who signs in with a password: there is one to lose now."""
+    return db.get(m.AuthConfiguration, SINGLETON) is not None and has_break_glass(db, settings)
 
 
 def protect_break_glass(db, settings, *, outage_affected=None):

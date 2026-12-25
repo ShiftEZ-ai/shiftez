@@ -177,12 +177,16 @@ def change_state(db, actor_id, organisation_id, paused, reason, correlation_id, 
 
 def set_paused(engine, authorise, organisation_id, paused, reason, settings, correlation_id):
     def operation(db, actor):
-        from .auth_configuration import protect_break_glass
+        from .auth_configuration import break_glass_to_protect, has_break_glass
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'You are signed in to this organisation, so it cannot be paused here', 409)
+        protected = paused and break_glass_to_protect(db, settings)
         organisation = change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id)
-        if paused:
-            protect_break_glass(db, settings)  # it may hold the only administrator whose password still works
+        if protected:
+            db.flush()
+            require(has_break_glass(db, settings), 'BREAK_GLASS_REQUIRED',
+                    'This organisation holds the only administrator who can sign in with a password. '
+                    'Give an administrator of another organisation a password account first, then pause it', 409)
         return _changed(db, actor, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 

@@ -42,7 +42,7 @@ import {addDays,needsClinic} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {clockRange,seriesClockEditor,type ClockCorrections} from './clock_choice.js';
-import {BASELINE_SOURCES,GAPS_SHOWN,nearestGaps} from './draft_baseline.js';
+import {BASELINE_SOURCES,GAPS_SHOWN,nearestGaps,withoutDays} from './draft_baseline.js';
 import {issueList,findingIssue} from './issue_marker.js';
 import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './planner_teams.js';
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
@@ -836,7 +836,7 @@ export function defaultNewRotaDates(
 /** New draft (or, with `base`, an amendment of a published rota). `preset`: a name and dates to start from, as Home's
  *  "Start" for one month or Schedule's viewed period (`fromView`) gives them (`ends_on` is the day after the last). */
 export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset){
-  const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
+  const [list]=await Promise.all([base?{workspaces:[],coverage_gaps:[],archived_days:[],has_more:false}:get<{workspaces:Row[];coverage_gaps:RotaCoverageGap[];archived_days?:{starts_on:string;ends_on:string}[];has_more?:boolean}>('/api/workspaces?limit=100'),ctx.ready()]);
   const previous:Row[]=[...list.workspaces];  // an older rota is added below: never to the kept reply (api.ts `kept`)
   let checkAgain=()=>{};
   formDialog(base?'Create amendment':'New rota',base?'A draft copy of the published rota. Changes reach staff only after review and publication.':'',form=>{
@@ -985,10 +985,11 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
       const covered=(x:string,y:string)=>previous.some(r=>r.starts_on<y&&r.ends_on>x);
       const before=previous.filter(r=>r.ends_on<=a).sort((x,y)=>y.ends_on.localeCompare(x.ends_on))[0];
       const after=previous.filter(r=>r.starts_on>=b).sort((x,y)=>x.starts_on.localeCompare(y.starts_on))[0];
-      const gaps:{starts_on:string;ends_on:string;suggested_name?:string}[]=[
+      // Never days an archived published rota keeps: a rota for them would be refused (archivedHolds).
+      const gaps=withoutDays<{starts_on:string;ends_on:string;suggested_name?:string}>([
         ...(before&&before.ends_on<a&&!covered(before.ends_on,a)?[{starts_on:before.ends_on,ends_on:a}]:[]),
         ...(after&&after.starts_on>b&&!covered(b,after.starts_on)?[{starts_on:b,ends_on:after.starts_on}]:[]),
-        ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))];
+        ...list.coverage_gaps.filter(g=>g.ends_on>now&&!(g.starts_on<b&&g.ends_on>a))],list.archived_days||[]);
       const notes=nearestGaps(gaps.filter((g,i)=>gaps.findIndex(x=>x.starts_on===g.starts_on&&x.ends_on===g.ends_on)===i),a,b).map(g=>{
         const n=note(`${dates(g.starts_on,g.ends_on)} ${Date.parse(g.ends_on)-Date.parse(g.starts_on)>864e5?'are':'is'} in no rota. `,'warning');
         n.append(button('Use these dates',()=>{setDateValue(start.input,g.starts_on);setDateValue(end.input,lastIncludedDate(g.ends_on));suggest(g.suggested_name);

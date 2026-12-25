@@ -1,11 +1,14 @@
 """An archived published rota keeps its days (issue 4840): nobody reads it, but its publication stays current and the
 database refuses another one on its days. A new rota there is refused when it is made; a draft that exists already is
-refused at Submit, Approve and Publish. The refusal names the archived rota, its days and the way out: restore it."""
+refused at Submit, Approve and Publish. The refusal names the archived rota, its days and the way out: restore it.
+
+Its duties also leave the checks of other rotas, on purpose (issue 2146): the Archive dialog names those rotas first."""
 import pytest
 from sqlalchemy import func, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .governance_support import identity
 
 CODE = 'ARCHIVED_ROTA_KEEPS_DAYS'
 
@@ -26,8 +29,8 @@ def archive(h, publication):
     return h.lifecycle(h.detail(publication['workspace'])['workspace'], 'archive')['workspace']
 
 
-def create(h, start, end, status=200, role='coordinator', **extra):
-    return h.command(role, 'workspace.create', {'name': 'Planned again', 'starts_on': start, 'ends_on': end, **extra},
+def create(h, start, end, status=200, role='coordinator', name='Planned again', **extra):
+    return h.command(role, 'workspace.create', {'name': name, 'starts_on': start, 'ends_on': end, **extra},
                      status=status)
 
 
@@ -179,3 +182,68 @@ def test_a_draft_on_archived_days_is_marked_in_the_list_and_on_home(h):
     assert marks() == ({'drafts': [], 'publications': [], 'archived': [pid]}, [1])
     h.lifecycle(archived, 'restore')
     assert marks() == ({'drafts': [], 'publications': [pid]}, [1])
+
+
+def readers(h, publication, role='coordinator'):
+    return h.get(role, f"/api/workspaces/{publication['workspace']['id']}/archive-effect")
+
+
+def finished(h):
+    """A rota worked until yesterday (the tests' today is 3 October), with a night on its last day."""
+    w = h.workspace('September rota', '2026-09-26', '2026-10-03')
+    return h.publish(h.shift(w, '2026-10-02T18:00:00+02:00', '2026-10-03T00:00:00+02:00')['workspace'])
+
+
+def test_archiving_a_finished_rota_takes_its_last_night_out_of_the_next_drafts_rest_until_it_is_restored(rotas):
+    h = rotas
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    publication = finished(h)
+    draft = h.shift(create(h, '2026-10-03', '2026-10-10')['workspace'], '2026-10-03T06:00:00+02:00',
+                    '2026-10-03T10:00:00+02:00')['workspace']
+
+    def short_rest():
+        w = h.detail(draft)['workspace']
+        checked = h.command('coordinator', 'workspace.validate', {'reason': 'Check again'}, w['id'], w['revision'])
+        return [f['person_id'] for f in checked['validation']['findings'] if f['code'] == 'MIN_REST']
+    assert short_rest() == [h.seed['people'][0]]
+    assert readers(h, publication) == {'rotas': [{'workspace_id': draft['id'], 'name': 'Planned again', 'status': 'draft',
+                                                  'starts_on': '2026-10-03', 'ends_on': '2026-10-10'}], 'unread': 0}
+    archived = archive(h, publication)
+    assert short_rest() == []  # what a check reads is unchanged: an archived rota is left out
+    assert readers(h, publication) == {'rotas': [], 'unread': 0}
+    h.lifecycle(archived, 'restore')
+    assert short_rest() == [h.seed['people'][0]]
+
+
+def test_the_rotas_named_are_open_or_coming_ones_that_read_these_days(rotas):
+    h = rotas
+    identity(h, 'other_coordinator', ['coordinator'])
+    publication = finished(h)
+    published(h, 'Over as well', '2026-09-10', '2026-09-17')
+    coming = published(h, 'Coming rota', '2026-10-05', '2026-10-12')
+    h.command('other_coordinator', 'workspace.create', {'name': 'Not shared', 'starts_on': '2026-10-12',
+              'ends_on': '2026-10-19', 'visibility': 'private', 'purpose': 'sandbox'})
+    far = create(h, '2026-12-01', '2026-12-08', name='Far draft')['workspace']
+    h.workspace('Change to it', '2026-09-26', '2026-10-03', base=publication['publication_id'])
+    assert [r['name'] for r in readers(h, publication)['rotas']] == ['Coming rota']
+    assert [r['name'] for r in readers(h, publication, 'other_coordinator')['rotas']] == ['Coming rota', 'Not shared']
+    # A goal over the year looks back further than the days every check reads. The draft before it keeps its own rules.
+    h.policy({'kind': 'balance_goal', 'metric': 'duties', 'aim': 'equal_share', 'period': 'year'}, severity='advisory')
+    create(h, '2026-12-08', '2026-12-15', name='Reads the year')
+    assert [r['name'] for r in readers(h, publication)['rotas']] == ['Coming rota', 'Reads the year']
+    assert readers(h, {'workspace': far}) == {'rotas': [], 'unread': 0}  # never published: nobody reads a draft's duties
+    assert coming['publication_id']
+
+
+def test_archived_days_are_listed_for_new_rota_and_the_archived_version_is_labelled(rotas):
+    h = rotas
+    over, coming = finished(h), published(h)
+    listed = lambda: h.get('coordinator', '/api/workspaces')['archived_days']
+    labels = lambda: {p['name']: p['archived'] for p in h.get('coordinator', '/api/publications')['publications']}
+    assert listed() == [] and labels() == {'September rota': False, 'October rota': False}
+    archive(h, over)
+    archived = archive(h, coming)
+    assert listed() == [{'starts_on': '2026-10-04', 'ends_on': '2026-10-11'}]  # days that are over suggest nothing
+    assert labels() == {'September rota': True, 'October rota': True}
+    h.lifecycle(archived, 'restore')
+    assert listed() == [] and labels()['October rota'] is False

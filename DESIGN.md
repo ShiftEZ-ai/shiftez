@@ -172,8 +172,9 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   Escape; it never shrinks. Use it only for actions that cannot be undone (publish, end,
   delete for good); a reversible action acts at once and offers Undo instead. One exception: **Archive** a rota takes a reason and the armed press, then offers Undo, because it changes what staff or
   reviewers see. Archive, Restore and Delete draft are one action per rota state, named only by the server's
-  `allowed_actions` (`rota_lifecycle.ts`). An archived published rota keeps its days: Archive says so before the press and
-  names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
+  `allowed_actions` (`rota_lifecycle.ts`). Archiving a published rota, finished ones too, says before the press that
+  its duties leave the checks of other rotas and names those rotas. An archived published rota keeps its days: Archive says
+  that too and names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
   (`archivedHolds`).
 - Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).

@@ -2639,7 +2639,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                     "publication_id": publications.get(r.id), "overlap": overlap.get(r.id),
                                     "suggested_name": suggested_rota_name(r.starts_on, r.ends_on),
                                     "coverage_gaps": [g for g in gaps if r.id in (g['before_workspace_id'], g['after_workspace_id'])]}
-                                   for r in rows], "total": total, "coverage_gaps": gaps, "previous_workspace_id": previous,
+                                   for r in rows], "total": total, "coverage_gaps": gaps,
+                    "archived_days": schedule.archived_days(db, actor.department_id, today), "previous_workspace_id": previous,
                     "limit": limit, "offset": offset, "has_more": offset + len(rows) < total}
 
     @app.get("/api/people-picker", response_model=s.PeoplePickerPage, response_model_exclude_none=True)
@@ -2974,6 +2975,16 @@ def create_app(settings: Settings | None = None, engine=None):
                       for p in shift["participants"]]
             return {"fresh": fresh, "checked": bool(validation), "people": people, "active_rules": len({p["id"] for p in policies}),
                     "rules_note": data.get("_rules_note")}
+
+    @app.get("/api/workspaces/{workspace_id}/archive-effect")
+    def archive_effect(workspace_id: str, request: Request):
+        """The open drafts and coming rotas whose checks stop counting this published rota's duties once it is archived."""
+        from .services import archive_effect as effect
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            return effect.readers(db, actor, scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))))
 
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
@@ -3481,18 +3492,21 @@ def create_app(settings: Settings | None = None, engine=None):
             # Only the name and report availability are read from each snapshot (megabytes for big rotas); staff see the ones they are on,
             # found through the publication_people index rather than by reading every snapshot.
             query = select(m.Publication, m.Publication.snapshot["workspace"]["name"].as_string(),
-                           m.Publication.snapshot["quota_report"].as_string().is_not(None)).where(
+                           m.Publication.snapshot["quota_report"].as_string().is_not(None),
+                           m.Workspace.archived_at.is_not(None)).join(
+                m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
                 m.Publication.department_id == actor.department_id).options(
                 defer(m.Publication.snapshot), defer(m.Publication.validation)).order_by(m.Publication.sequence.desc()).limit(100)
             if not actor.permits(*s.PERMISSIONS['publications.read_team']):
-                query = query.join(m.Workspace, m.Workspace.id == m.Publication.workspace_id).where(
+                query = query.where(
                     m.Workspace.archived_at.is_(None), m.Publication.id.in_(select(m.PublicationPerson.publication_id).where(
                     m.PublicationPerson.person_id == (actor.person_id or ""))))
             rows = list(db.execute(query))
             from .services.common import rota_names
-            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: n for p, n, _ in rows})
+            names = rota_names(db, actor.roles, actor.person_id, {p.workspace_id: n for p, n, _, _ in rows})
             return {"publications": [{**record(p, exclude=("snapshot", "validation",)), "name": names[p.workspace_id],
-                                      "has_quota_report": has_quotas} for p, n, has_quotas in rows]}
+                                      "has_quota_report": has_quotas, "archived": archived}
+                                     for p, n, has_quotas, archived in rows]}
 
     def public_projection(actor, publication, db):
         owner_workspace = db.get(m.Workspace, publication.workspace_id)

@@ -274,6 +274,15 @@ def archived_holds(db, actor, workspace):
     return rows
 
 
+def archived_days(db, department_id, today):
+    """The days from today on that archived published rotas keep, as [starts_on, ends_on) spans, oldest first."""
+    P = m.Publication
+    rows = db.execute(current_publications(db, [department_id], today, as_query=True, include_archived=True)
+                      .where(m.Workspace.archived_at.is_not(None))
+                      .with_only_columns(P.starts_on, func.coalesce(P.effective_until, P.ends_on)))
+    return [{"starts_on": a.isoformat(), "ends_on": b.isoformat()} for a, b in rows]
+
+
 def require_free_days(db, actor, workspace):
     """Refuse a rota for days an archived published rota keeps, before anybody plans, reviews or publishes it."""
     rows = archived_holds(db, actor, workspace)

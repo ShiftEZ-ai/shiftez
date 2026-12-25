@@ -3,9 +3,10 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {formButton,el,button,icon,empty,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentToday,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {formButton,el,button,icon,empty,unavailableNote,plural,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentToday,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
+import {working} from './loading.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 
@@ -64,9 +65,7 @@ const consequence=(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>)=>!lifecycl
 /** Archive or delete `w`: its reason (optional for a draft), then the armed second press. */
 export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown){
   const {label,archives}=lifecyclePresentation(w,kind);
-  // Archiving is no way to plan published days anew: the two that work are named before the press.
-  const instead=archives&&keepsDays(w)?el('div',{class:'notice info span-2',role:'note'},el('strong',{},'To plan these days again, keep it published'),
-    el('ul',{},el('li',{},'New rota › Replace from a date'),el('li',{},'Schedule tools › Change a published rota…'))):undefined;
+  const lost=archives&&w.status==='published'?archiveEffect(w):null;
   confirmAction(`${label} · ${w.name}`,consequence(w,kind),async reason=>{
     const r=await command(kind,{reason},w.id,w.revision);
     if(kind==='workspace.delete_draft'&&r==null){await done();return confirmDelete(w,done);}
@@ -74,7 +73,33 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
     notify(kind==='workspace.archive'||deleteWasRecoverable(r)?`${w.name} archived.`:`${w.name} deleted.`);
     await done();
   // Owner, 8 Nov: Archive always arms, and a baseline-backed Delete is archive-like, so every Delete arms too (Undo follows).
-  },label,instead,w.status==='draft',true);
+  },label,lost?.root,w.status==='draft',true);
+  void lost?.load();
+}
+
+/** What archiving a published rota, finished or not, takes from other rotas: its duties leave their checks. The rotas
+ *  that read it are named before the press, so the button waits for them (or for the read to fail). */
+function archiveEffect(w:Row){
+  const others=el('div',{id:`archive-effect-${w.id}`,'aria-live':'polite'});
+  const root=el('div',{class:'span-2'},el('div',{class:'notice warning',role:'note'},
+      el('strong',{},'Its duties no longer count for rest, hours and fairness in other rotas. Archive only a rota that was not worked.'),others),
+    // Archiving is no way to plan published days anew: the two that work are named.
+    keepsDays(w)?el('div',{class:'notice info',role:'note'},el('strong',{},'To plan these days again, keep it published'),
+      el('ul',{},el('li',{},'New rota › Replace from a date'),el('li',{},'Schedule tools › Change a published rota…'))):null);
+  const load=async():Promise<void>=>{
+    const submit=root.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
+    if(submit){submit.disabled=true;submit.setAttribute('aria-describedby',others.id);}
+    others.replaceChildren(working('Looking for rotas that read it…'));
+    try{
+      const {rotas,unread}=await get<{rotas:Row[];unread:number}>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`);
+      others.replaceChildren(...(rotas.length?[el('p',{},`${rotas.length===1?'This rota loses':'These rotas lose'} them:`),
+          el('ul',{'aria-label':'Rotas that lose its duties'},...rotas.map(r=>el('li',{},`${r.name} · ${statusLabel(r.status)}`)))]
+        :[el('p',{},'No open draft or coming rota reads them now.')]),
+        ...(unread?[el('p',{},`${plural(unread,'later rota')} not checked.`)]:[]));
+    }catch(e){others.replaceChildren(unavailableNote('the rotas that read it',e,{retry:load,what:'the rotas that read it',compact:true}));}
+    finally{if(submit){submit.disabled=false;submit.removeAttribute('aria-describedby');}}
+  };
+  return {root,load};
 }
 
 /** A Delete with no reply claims neither outcome: the rota read again says which (gone, archived), else Retry. */

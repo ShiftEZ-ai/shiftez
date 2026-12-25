@@ -497,6 +497,16 @@ def prepare_history_window(db, data):
     data['fairness_history_start'] = str(min([day for day in (earliest, *worked) if day], default=first))
 
 
+def history_start(data, policies, alternations):
+    """The first day of earlier published work these goals and alternation lines read (see `history`), or None."""
+    data = {**data, '_line_index_cache': {}, '_person_dates_cache': {}, '_fair_share_eligibility': {}}
+    until = f.rota_dates(data)[0] - SNAPSHOT_WINDOW_PADDING + timedelta(days=1)
+    goals = [*policies, *(() if f.legacy_semantics(data) else ranked_turns.history_probes(
+        data, [p for p in policies if f.ranked_turns(p)]))]
+    goals += [goal for p in alternations if (goal := alternation_history_goal(data, p, until))]
+    return min((start for goal in goals for start, _ in f.history_windows(data, goal, preload=True).values()), default=None)
+
+
 def add_turns(db, department_id, request, publication, snapshot, context, start, end):
     """One publication's alternation turns: a set of days for whole-day turns, a list of sessions otherwise."""
     policy, raw = request['policy'], request['raw']

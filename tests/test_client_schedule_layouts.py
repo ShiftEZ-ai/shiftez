@@ -73,7 +73,7 @@ def test_hours_fit_the_day_and_night_work_keeps_its_scale(client_modules):
 
 def test_a_value_without_its_own_icon_is_told_apart_by_its_initials(client_modules):
     words = ['Heart failure', 'Room 12', 'Kidney', 'Early day clinic north', '']
-    assert run_with_listeners(client_modules, 'schedule_layouts.js', 'input.map(m.initials)', words) == ['HF', 'R12', 'Ki', 'EDC', '']
+    assert run_with_listeners(client_modules, 'schedule_layouts.js', 'input.map(m.shortMark)', words) == ['HF', 'R12', 'Ki', 'EDC', '']
 
 
 def test_people_away_are_counted_once_a_day_and_only_when_leave_stops_duties(client_modules):

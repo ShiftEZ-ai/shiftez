@@ -32,7 +32,13 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
+/** A covered line's mark names what covers it, by its numbers: "Covered by ≤ 4". */
+export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers}` : TERMS.covered;
+
 export const TERMS = {
+  // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is). Never
+  // "Covered" alone: on the Schedule that is a session that has all its people.
+  covered: 'Covered by another line',
   leaveIncomplete: 'Leave may be incomplete for these days',
   safetyRuleProtection: 'Safety rule. '+safetyProtection,
   safetyLineProtection: 'Safety line. '+safetyProtection,

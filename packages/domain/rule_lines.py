@@ -2683,7 +2683,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
     shadowed (every number replaced for everyone today), both (equal tiers both apply), weaker (a safety line that allows
-    more than a broader one, which holds all the same; `covers`: the strictest such line for each number), duplicate,
+    more than a broader one, which holds all the same; `covers`: the strictest such line for each number and, where it is
+    shorter, its dates; `always`: for all of the line's people on every day; `today`: for how many of them today), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
     planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
@@ -2740,11 +2741,26 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
                 value, held = lines[k]['numbers'][key]['value'], weaker.setdefault(n, {}).get(key)
                 if held is None or (value < held[0] if key == 'max' else value > held[0]):
                     weaker[n][key] = value, k
+        if weaker:
+            from .rule_no_effect import Selector, without_effect
+            # Nobody's groups are known to stay as they are today, so only what holds for anybody on any day counts as proof.
+            idle, spans, who = without_effect(row, would, same_groups=frozenset()), _spans(rule, lines, row), {}
         for n, held in weaker.items():
+            # Removing the line is offered only where the rota check says the same without it, for everybody and every day.
+            idle_here = idle.get(n) if held.keys() == lines[n]['numbers'].keys() else None
+            held = {key: (lines[idle_here[key][0]]['numbers'][key]['value'], idle_here[key][0]) for key in held} if idle_here else held
+            covers, always, reach = [], True, []
+            for key, (value, k) in sorted(held.items()):
+                for x in (n, k):
+                    who.setdefault(x, Selector(lines[x].get('who')))
+                shorter = spans[k][0] > spans[n][0] or spans[k][1] < spans[n][1]
+                always = always and not shorter and who[n].inside(who[k])
+                reach.append(len(people[n] & people[k]))
+                covers.append({'number': key, 'value': value, 'line_id': ids[k],
+                               **({edge: str(day) for edge, day in zip(('starts_on', 'ends_on'), when(rule, lines[k])) if day} if shorter else {})})
             at = sorted({k for _, k in held.values()})
-            # Its other numbers may still ask for more than any broader line.
-            gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if held.keys() == lines[n]['numbers'].keys() else []
-            out.append(issue('weaker', [n, *at], {'covers': [{'number': key, 'value': value, 'line_id': ids[k]} for key, (value, k) in sorted(held.items())]},
+            gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if idle_here else []
+            out.append(issue('weaker', [n, *at], {'covers': covers, 'always': always, 'today': {'reach': reach, 'of': len(people[n])}},
                              count=len(people[n] & set().union(*(people[k] for k in at))), fixes=[_fix('acknowledge', True), *gone]))
         for k, n in duplicates(rule):
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
@@ -2798,7 +2814,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
 
 
 # Facts that move with the day or a rota, not with the rule: they never expire an acknowledgement.
-_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered'})
+_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered', 'today'})
 
 
 def fingerprint(issue, lines):

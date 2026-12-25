@@ -4094,12 +4094,14 @@ export function revealSelectedTab(strip:HTMLElement){
   syncTabStripFade(strip);
 }
 
+/** The row the tabs are in, for tabs() and for tabs that change the page itself (saved views): its arrow keys are el()'s. */
+export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div',{class:cls,role:'tablist',activation,'aria-label':label});
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
-  const id='tabs-'+(++fieldSequence),list=el('div',{class:o.cls||'rule-tabs page-tabs',role:'tablist',activation:o.activation,'aria-label':label}),body=el('div',{class:o.panelsCls||'tab-panels'});
+  const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

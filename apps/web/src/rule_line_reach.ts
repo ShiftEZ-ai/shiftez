@@ -32,7 +32,7 @@ const reachKey=(l:RuleLine)=>JSON.stringify([l.who||null,l.where||null,l.weekday
 
 /** The server's rows for one line (one per counting bucket and number) as one reach: each person once with their
  *  fullest load against a maximum, each clinic or place once (Each when any bucket counts it on its own). */
-function reachOf(rows:Row[],counted:boolean,period='today'):Reach{
+export function reachOf(rows:Row[],counted:boolean,period='today'):Reach{
   const people=new Map<string,Load>(),clinics:Reach['clinics']=new Map(),paths:Reach['paths']=new Map();
   const matched=(id:string,list:string[]|undefined)=>{let set=paths.get(id);if(!set)paths.set(id,set=new Set());for(const x of list||[])set.add(x);};
   for(const row of rows){

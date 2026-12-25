@@ -86,7 +86,7 @@ def open_update(page, w, replace=True):
     planner_tool(page, 'Update recurring sessions')
     dialog = page.get_by_role('dialog', name='Update recurring sessions', exact=True)
     if replace:
-        dialog.get_by_role('checkbox', name=re.compile('^I reviewed replacing manual changes')).check()
+        dialog.get_by_role('checkbox', name=re.compile('^Also replace sessions')).check()
     dialog.get_by_label('Change reason', exact=True).fill('Synthetic update note')
     return dialog, dialog.get_by_role('button', name='Update sessions', exact=True)
 
@@ -240,5 +240,5 @@ def test_an_update_without_the_tick_is_still_refused_over_another_planners_chang
     theirs = stored(h, w)
     save.click()
     answered(mine)
-    expect(dialog.get_by_text(re.compile('^This slice contains manual changes'))).to_be_visible()
+    expect(dialog.get_by_text(re.compile(r'^This would replace \d+ sessions?: '))).to_be_visible()
     assert stored(h, w) == theirs

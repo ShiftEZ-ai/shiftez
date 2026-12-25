@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 from pydantic import ValidationError
 
 from .conditions import EvaluationSnapshot
-from .time import LocalTimeUnresolved, aware, duration_hours, local_midnight, overlaps, union_hours
+from .time import aware, duration_hours, local_midnight, overlaps, union_hours
 from .participation import presence_intervals
 from .date_sets import DateSetRangeError
 from .recurrence import (SeriesResourceUnknown, expand_dated, inactive, occurrence_participants,
@@ -222,11 +222,7 @@ def quota_shortfalls(data):
             last = min(prefill['ends_on'], data['workspace']['ends_on'])
             if first < last:
                 def earns_credit(shift):
-                    try:
-                        got = causes.duty_capacity.extension_opportunity(policy, pid, shift, a, b)
-                    except LocalTimeUnresolved:
-                        # Resolved endpoints can still encounter an ambiguous restriction on this projected date.
-                        return False
+                    got = causes.duty_capacity.extension_opportunity(policy, pid, shift, a, b)
                     return bool(metric_credit(rule['metric'], got))
 
                 ended = causes.ended_series(policy, pid, a, b, {**prefill, 'starts_on': first, 'ends_on': last}, earns_credit)

@@ -78,8 +78,8 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
                 dialog.get_by_role('button', name='Save CSV', exact=True).click()
             names.append(saved.value.suggested_filename); held.add(saved.value.path().read_bytes())
             expect(dialog).to_have_count(0)
-            dialog, preview = open_export(page)
-            formats = dialog.get_by_role('radiogroup', name='Format', exact=True)
+            planner_tool(page, 'Export…')  # it opens on the format last used, whose preview has no pages
+            expect(dialog).to_be_visible()
             include = dialog.get_by_role('region', name='Include', exact=True)
             expect(formats.get_by_role('radio', name='Data (CSV)', exact=True)).to_be_checked()
         assert len(set(names)) == 4 and names[0] == names[4] and len(held) == 1 and names[2] == 'Schedule (draft, not published).csv', names

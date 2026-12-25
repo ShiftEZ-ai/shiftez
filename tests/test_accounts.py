@@ -362,6 +362,9 @@ def test_reset_link_sets_a_new_password_and_ends_sessions(acc, monkeypatch):
         revoked = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "auth.session_revoke",
                                                        m.AuditEvent.detail["identity_id"].as_string() == identity)).one()
         assert revoked.actor_id == identity and revoked.reason == "Session revoked"
+    # The refusal's last step drops delay rows that have run out: a sign-in that stands still for a second would lose its own.
+    moment = freeze_clock(monkeypatch)
+    monkeypatch.setattr('apps.api.auth.now', lambda: moment)
     assert sign_in(acc, "new.person", PASSWORD)[1] == 401
     with transaction(acc.app.state.engine) as db:
         deadline = aware(db.get(m.RateLimit, digest("login-delay:" + login_keys("new.person", "testclient", acc.settings)[2])).expires_at)

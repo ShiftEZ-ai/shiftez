@@ -308,7 +308,11 @@ CP-SAT search memory scales with worker count because each search worker maintai
 | 4 | ~1.49 GiB (1,530 MiB) | 3–4 GiB |
 | 8 | ~2.71 GiB (2,776 MiB) | 5–6 GiB |
 
-The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes. Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
+The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes in a department of this size.
+
+**A larger department needs more.** For about 830 sessions with one search worker, set `WORKER_MEMORY` to at least 3 GiB. A real worker with a synthetic department of 160 people and 829 sessions peaked at about 2.4 GiB (2,430 MiB) in two runs, one of them under a hard 3 GiB limit. Two runs are no guarantee; #4257 tracks the peak and this recommendation.
+
+Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
 
 ## Load Testing
 

@@ -33,14 +33,14 @@ def checked(h, w):
 
 
 @seeded
-def october(h):
+def october(h, ends='2026-10-21'):
     """A published October rota, 4–13 Oct (Alex on 4 Oct; Alex and Jordan on 12 Oct), and a checked draft 14–20 Oct
-    (Alex on 14 Oct, nobody on 15 Oct). Returns (publication id, draft)."""
+    (Alex on 14 Oct, nobody on 15 Oct), or up to the day before `ends`. Returns (publication id, draft)."""
     a, b, _ = h.seed['people']
     w = h.shift(h.workspace('October rota', '2026-10-04', '2026-10-14'), *at(4), people=[a])['workspace']
     w = h.shift(w, *at(12), people=[a, b])['workspace']
     pid = h.publish(w)['publication_id']
-    d = h.shift(h.workspace('Mid-October draft', '2026-10-14', '2026-10-21'), *at(14), people=[a])['workspace']
+    d = h.shift(h.workspace('Mid-October draft', '2026-10-14', ends), *at(14), people=[a])['workspace']
     d = h.shift(d, *at(15), people=[])['workspace']
     return pid, checked(h, d)
 

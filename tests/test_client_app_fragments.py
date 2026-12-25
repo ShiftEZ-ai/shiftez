@@ -92,7 +92,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,formButton=button;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -3164,7 +3164,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
     got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
-const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+const name=()=> 'Room A', button=label=>label, formButton=button, solverReceipt=()=>null;
 function views(quality){
   const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
     reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};

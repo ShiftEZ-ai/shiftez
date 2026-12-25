@@ -6,7 +6,7 @@ from datetime import timedelta
 import threading
 
 import pytest
-from sqlalchemy import event, func, select, update
+from sqlalchemy import event, func, select
 
 from apps.api import models as m
 from apps.api.db import bind_organisation, transaction
@@ -173,14 +173,13 @@ def test_a_pass_stops_after_its_time_and_the_next_goes_on(two, monkeypatch):
 
 def test_the_owner_hears_only_of_an_open_offer_for_a_duty_still_ahead_and_not_again(two, monkeypatch):
     engine, first, _ = two
-    told, expired, news = (first.offers(1, dead=True, expires=n) for n in (1, 2, 3))
+    told, news = (first.offers(1, dead=True, expires=n) for n in (1, 2))
+    first.offers(1, dead=True, expires=-2 * 24 * 60 - 1)  # expired a minute ago: no news of it
     with transaction(first.owner, write=True) as db:
         said = db.get(m.Job, told[0]).input_snapshot['swap_id']
         row = db.get(m.SwapRequest, said)
         db.add(m.Outbox(department_id=row.department_id, event_key=f'swap:{said}:{row.revision}:no_recipients', kind='swap', state='available_in_app',
                         payload={'swap_id': said, 'person_ids': [first.person], 'notice': 'no_recipients'}))
-        db.execute(update(m.SwapRequest).where(m.SwapRequest.id == db.get(m.Job, expired[0]).input_snapshot['swap_id'])
-                   .values(expires_at=aware(m.now()) - timedelta(minutes=1)))
         heard = db.get(m.Job, news[0]).input_snapshot['swap_id']
     assert worker.resume_refused_offers(engine) == 0
 

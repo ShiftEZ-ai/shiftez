@@ -42,6 +42,13 @@ def test_weekly_times_at_a_clock_change(day, clock, end, expected):
     ("Africa/Cairo", date(2027, 10, 28), "20:00", "23:30", "2027-10-28T20:00:00+03:00", "2027-10-28T23:30:00+02:00"),
     ("Africa/Cairo", date(2027, 10, 28), "20:00", "24:00", "2027-10-28T20:00:00+03:00", "2027-10-29T00:00:00+02:00"),
     ("Africa/Cairo", date(2027, 4, 30), "00:00", "06:00", "2027-04-30T01:00:00+03:00", "2027-04-30T06:00:00+03:00"),
+    # London: 01:00 to 02:00 is skipped in March and comes twice in October.
+    ("Europe/London", date(2026, 3, 29), "01:30", "04:00", "2026-03-29T02:00:00+01:00", "2026-03-29T04:00:00+01:00"),
+    ("Europe/London", date(2026, 10, 25), "00:30", "01:30", "2026-10-25T00:30:00+01:00", "2026-10-25T01:30:00+00:00"),
+    # The Azores skip midnight in March and go back to it in October.
+    ("Atlantic/Azores", date(2026, 3, 29), "00:00", "06:00", "2026-03-29T01:00:00+00:00", "2026-03-29T06:00:00+00:00"),
+    ("Atlantic/Azores", date(2026, 10, 24), "20:00", "24:00", "2026-10-24T20:00:00+00:00", "2026-10-25T00:00:00+00:00"),
+    ("Atlantic/Azores", date(2026, 10, 25), "00:15", "00:30", "2026-10-25T00:15:00+00:00", "2026-10-25T00:30:00-01:00"),
     # Havana repeats midnight itself: "until 24:00" ends with its own day.
     ("America/Havana", date(2025, 11, 1), "20:00", "24:00", "2025-11-01T20:00:00-04:00", "2025-11-02T00:00:00-04:00"),
 ])
@@ -74,6 +81,24 @@ def test_nobody_is_booked_in_the_second_hour_they_named(working_data, start, pla
                   "ends_on": data["workspace"]["ends_on"]}, {"person_id": person}, name="one-duty")
     result = generate(copy.deepcopy(data), 10, deterministic=True, feasibility_only=True)
     assert (result["solver_status"] in {"OPTIMAL", "FEASIBLE"}) == placed, result["solver_status"]
+
+
+@pytest.mark.parametrize("start,offered", [("01:00:00-05:00", False), ("01:30:00-05:00", True)])
+def test_nobody_is_offered_as_a_replacement_in_the_second_hour_they_named(h, start, offered):
+    """Unavailable 00:30 to 01:30: the list for a duty in the second 01:00 to 01:30 says so."""
+    from .test_staffing_suggestions import ask, row_for
+    booked, person = h.seed["people"][:2]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed["organisation_id"]).timezone = ZONE
+    h.command("coordinator", "availability_pattern.propose", {
+        "person_id": person, "weekdays": [6], "start_time": "00:30", "end_time": "01:30", "starts_on": "2027-11-07"})
+    begin = aware("2027-11-07T" + start)
+    draft = h.shift(h.workspace("Synthetic clock change", "2027-11-07", "2027-11-08"), begin.isoformat(),
+                    (begin + timedelta(minutes=20)).isoformat(), people=[booked])["workspace"]
+    session = h.detail(draft)["shifts"][0]
+    row = row_for(ask(h, draft, session, replace_assignment_id=session["participants"][0]["id"]), person)
+    assert ("UNAVAILABLE" in {f["code"] for f in row["findings"] if f["person_id"] == person}) != offered
+    assert (row["person_blockers"] == 0) == offered
 
 
 @pytest.mark.parametrize("day,clock,end,expected", [

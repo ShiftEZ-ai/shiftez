@@ -233,6 +233,7 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
         expect(link).to_be_focused()
         assert h.get('staff', '/api/calendar-feed')['active'] is True
+        expect(dialog.locator('.subscription-detail small')).to_have_text('“Duty” and times')  # what the choice shows, seen
         detail = dialog.get_by_role('radio', name='Event and date', exact=True)
         held = []
         page.route('**/api/commands', lambda route: held.append(route))

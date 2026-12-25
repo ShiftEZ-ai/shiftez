@@ -16,7 +16,7 @@ from apps.api.db import transaction
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK, pause_clock  # noqa: F401
+from .test_browser import save_settings, config_section, browser, condition, live_server, navigate, open_config, sign_in, route_fetch, wait_held, expect_loaded, toolbar, COUNT_WORK, pause_clock  # noqa: F401
 from .test_browser_kept_reads import FRAMES, live_pulse, rebuild
 from .rules_support import rules_by_family
 from .test_rule_catalogue_conflicts import tag_people
@@ -190,12 +190,10 @@ def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', route='rules')
     try:
         expect(page.locator('#main .rule-item, #main .empty-state').first).to_be_visible()  # the current page while off
-        open_config(page, 'Department settings')
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        dialog.get_by_label('Reason', exact=True).fill('Trial the catalogue')
-        dialog.get_by_role('button', name='Save', exact=True).click()
-        expect(page.get_by_text('The Rules page now shows the rule catalogue.')).to_be_visible()
+        open_config(page, 'Page display')
+        page.get_by_label('Show the Rules page as the rule catalogue', exact=True).click()
+        save_settings(page, 'Trial the catalogue')
+        expect(page.get_by_text('Display settings saved.')).to_be_visible()
         navigate(page, 'rules')
         expect(page.locator('.topbar h1')).to_have_text('Rules')
         # The seeded Fair share rule is visible; unused rule types wait under Filter and + Add rule.
@@ -207,9 +205,9 @@ def test_the_admin_setting_switches_the_rules_page(browser, live_server, h):
     assert h.get('staff', '/api/me')['department']['display_settings']['rule_catalogue'] is True
 
 
-def test_department_settings_waits_for_branding_before_mounting_rules_switch(browser, live_server, h):
-    """Issue 2580: Name and logo (and its manifest preview) settle before Department settings mounts, so late
-    branding growth never shifts the Rules switch or Session settings button out from under a click."""
+def test_name_and_logo_waits_for_its_preview_and_never_holds_other_settings(browser, live_server, h):
+    """Issue 2580: Name and logo (and its manifest preview) settle before the section mounts, so late growth never
+    shifts what is below; the other department sections do not read it at all."""
     context, page = sign_in(browser, live_server, 'admin', route='configuration')
     held_branding, held_manifest = [], []
     try:
@@ -217,42 +215,28 @@ def test_department_settings_waits_for_branding_before_mounting_rules_switch(bro
         page.route('**/api/admin/branding', lambda route: held_branding.append(route))
         page.route('**/manifest.webmanifest*', lambda route: (
             held_manifest.append(route) if route.request.resource_type == 'fetch' else route.continue_()))
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Name and logo').click()
         wait_held(page, held_branding, count=1)
         page.evaluate(FRAMES)
-        assert page.evaluate('pane => pane.isConnected', shown), 'Department settings mounted before /api/admin/branding settled'
-        assert page.get_by_label('Show the Rules page as the rule catalogue').count() == 0
-
+        assert page.evaluate('pane => pane.isConnected', shown), 'Name and logo mounted before /api/admin/branding settled'
         held_branding.pop(0).continue_()
         wait_held(page, held_manifest, count=1)
         page.evaluate(FRAMES)
-        assert page.evaluate('pane => pane.isConnected', shown), 'Department settings mounted before the app manifest settled'
-        assert page.get_by_label('Show the Rules page as the rule catalogue').count() == 0
-
+        assert page.evaluate('pane => pane.isConnected', shown), 'Name and logo mounted before the app manifest settled'
         held_manifest.pop(0).continue_()
         page.wait_for_function('pane => !pane.isConnected', arg=shown)
-        expect(page.locator('.config-pane .section-head h2').first).to_have_text('Department settings')
-        # Both Name and logo and its installed-app preview are already drawn on mount (no late vertical shift).
+        # The names and the installed-app preview are already drawn on mount (no late vertical shift).
         assert page.locator('#main .brand-settings .brand-facts').is_visible()
         assert page.locator('#main .brand-installed .icon-previews').is_visible()
 
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        dialog.get_by_label('Reason', exact=True).fill('Trial the catalogue')
-        dialog.get_by_role('button', name='Save', exact=True).click()
-        expect(page.get_by_text('The Rules page now shows the rule catalogue.')).to_be_visible()
-
-        # A failed branding read still lets Department settings open and the Rules switch work.
+        # A failed branding read stays in its own section.
         page.unroute('**/api/admin/branding')
         page.route('**/api/admin/branding', lambda route: route.fulfill(status=500, json={'error': {'message': 'Branding unavailable'}}))
-        previous = page.locator('.config-pane').first.element_handle()
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
-        page.wait_for_function('pane => !pane.isConnected', arg=previous)
+        config_section(page, 'Name and logo').click()
         expect(page.locator('#main .brand-settings [role=alert]')).to_contain_text('Couldn’t load the name and logo')
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        expect(dialog.get_by_label('Reason', exact=True)).to_be_visible()
-        dialog.get_by_role('button', name='Cancel', exact=True).click()
+        config_section(page, 'Page display').click()
+        expect(page.get_by_label('Show the Rules page as the rule catalogue', exact=True)).to_be_enabled()
+        expect(page.locator('#main [role=alert]')).to_have_count(0)
     finally:
         for route in (*held_branding, *held_manifest):
             try:
@@ -260,11 +244,10 @@ def test_department_settings_waits_for_branding_before_mounting_rules_switch(bro
             except Exception:
                 pass
         context.close()
-    assert h.get('staff', '/api/me')['department']['display_settings']['rule_catalogue'] is True
 
 
-def test_department_settings_handles_manifest_failure_and_navigation_away(browser, live_server, h):
-    """Issue 2580: a failed app manifest never blocks Department settings, and leaving while the manifest is in flight
+def test_name_and_logo_handles_manifest_failure_and_navigation_away(browser, live_server, h):
+    """Issue 2580: a failed app manifest never blocks Name and logo, and leaving while the manifest is in flight
     aborts cleanly without leaving the top progress bar stuck or clobbering the active page's unsaved-changes guard."""
     context, page = sign_in(browser, live_server, 'admin')
     held_manifest = []
@@ -273,21 +256,18 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
         page.route('**/manifest.webmanifest*', lambda route: (
             route.fulfill(status=500, json={'error': {'message': 'Manifest unavailable'}})
             if route.request.resource_type == 'fetch' else route.continue_()))
-        open_config(page, 'Department settings')
+        open_config(page, 'Name and logo')
         expect(page.locator('#main .brand-settings .brand-facts')).to_be_visible()
         expect(page.locator('#main .brand-installed .icon-previews')).to_have_count(0)
-        page.get_by_label('Show the Rules page as the rule catalogue').click()
-        dialog = page.get_by_role('dialog')
-        expect(dialog.get_by_label('Reason', exact=True)).to_be_visible()
-        dialog.get_by_role('button', name='Cancel', exact=True).click()
-        expect(dialog).to_have_count(0)
+        config_section(page, 'Page display').click()
+        expect(page.get_by_label('Show the Rules page as the rule catalogue', exact=True)).to_be_enabled()
 
         # 2. Navigating to another page while the manifest read is in flight aborts the read and clears .top-progress.
         page.unroute('**/manifest.webmanifest*')
         page.route('**/manifest.webmanifest*', lambda route: (
             held_manifest.append(route) if route.request.resource_type == 'fetch' else route.continue_()))
         navigate(page, 'configuration/setup')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Name and logo').click()
         wait_held(page, held_manifest, count=1)
         with page.expect_event('requestfailed', predicate=lambda r: '/manifest.webmanifest' in r.url and r.resource_type == 'fetch'):
             navigate(page, 'rules')
@@ -297,9 +277,9 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
 
         # 3. Switching to another Configuration section while the manifest read is in flight does not clobber leaveCheck.
         navigate(page, 'configuration/setup')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Department settings', exact=True).click()
+        config_section(page, 'Name and logo').click()
         wait_held(page, held_manifest, count=1)
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Names & codes', exact=True).click()
+        config_section(page, 'Names & codes').click()
         expect(page.locator('.config-pane .section-head h2').first).to_have_text('Names & codes')
         page.get_by_role('radiogroup', name='Show names as').get_by_text('Short code', exact=True).click()
         expect(page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save defaults', exact=True)).to_be_enabled()
@@ -308,7 +288,7 @@ def test_department_settings_handles_manifest_failure_and_navigation_away(browse
             pending.continue_()
         page.evaluate(FRAMES)
         expect(page.locator('.top-progress.on')).to_have_count(0)
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Setup guide', exact=True).click()
+        config_section(page, 'Setup guide').click()
         leave_dialog = page.get_by_role('dialog')
         expect(leave_dialog.get_by_role('button', name='Discard changes', exact=True)).to_be_visible()
         leave_dialog.get_by_role('button', name='Keep editing', exact=True).click()

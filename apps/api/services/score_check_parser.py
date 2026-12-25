@@ -262,7 +262,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
                 for col, value in enumerate(values, 1):
                     _store(prepared, 'CSV', row, col, value)
         except (UnicodeDecodeError, csv.Error) as exc:
-            raise ScoreCheckParseError('The CSV must be valid UTF-8 delimited text') from exc
+            raise ScoreCheckParseError('This CSV could not be read. In Excel, save the sheet as “CSV UTF-8” and choose it again.') from exc
     else:
         raise ScoreCheckParseError('Deterministic extraction supports CSV, TSV and XLSX files')
     if not any(prepared.sheets.values()):

@@ -56,10 +56,10 @@ def test_new_session_asks_for_a_service_instead_of_a_failed_preview(browser, liv
         expect(location).to_have_value('')
         location.select_option(index=1)
         first = dialog.get_by_label('Continuity clinic', exact=True)
-        assert first.evaluate('n => n.validationMessage') == 'Choose at least one clinic.'  # D-074: the field's own word
+        assert first.evaluate('n => n.validationMessage') == 'Choose at least one clinic'  # D-074: the field's own word
         # D-074: Save stops at the field and says why, before anything is sent.
         dialog.get_by_role('button', name='Save draft session', exact=True).click()
-        expect(dialog.get_by_text('Choose at least one clinic.', exact=True)).to_be_visible()
+        expect(dialog.locator('.field-error').filter(has_text='Choose at least one clinic')).to_be_visible()
         first.check()
         page.clock.run_for(1000)
         expect(dialog.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible(timeout=20000)
@@ -119,9 +119,9 @@ def test_team_calendar_filters_live_in_the_collection_toolbar(browser, live_serv
         filter_button.click()
         pop = page.get_by_role('dialog', name='Filter')
         filter_pick(pop, 'Person', 'Staff 01(test)')
-        expect(page.get_by_role('button', name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         filter_pick(pop, 'Consultation mode', 'Virtual')  # the last field is reachable
-        expect(page.get_by_role('button', name=re.compile(r'^Filter: .+ \(2 active\)$'))).to_be_visible()
+        expect(page.get_by_role('button', name=re.compile(r'^Filter: .+, 2 active$'))).to_be_visible()
         assert pop.evaluate('p => { const r = p.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; }')
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         expect(page.get_by_role('button', name='Filter', exact=True)).to_be_visible()

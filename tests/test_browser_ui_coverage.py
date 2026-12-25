@@ -250,7 +250,7 @@ def walk_page(page, role, key, visit, *, whole=True):
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
     if whole and key in ROLE_TABS.get(role, {}):
-        assert names == ROLE_TABS[role][key]
+        assert [re.sub(r'[ ,]+\d+$', '', n) for n in names] == ROLE_TABS[role][key]  # a tab may end in its count
     addresses = tabs.evaluate_all('nodes => nodes.map(n => n.id.slice("page-tab-".length))')
     if addresses:
         opened = tabs.and_(page.locator('[aria-selected=true]')).get_attribute('id').removeprefix('page-tab-')

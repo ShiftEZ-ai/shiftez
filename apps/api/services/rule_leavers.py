@@ -184,12 +184,35 @@ def _gone(mine, theirs, measures, people, belongs):
     return out
 
 
-def _said(found, zone, b):
+def _left_out(data, after, gone, old, a, b, budget):
+    """{group of `_gone`: [(line, people)]}: the mandatory lines that would hold these people were they not left out of them ("is not").
+    Each line is read by itself, so this names why a line does not hold them, not what the rule would do with them back in."""
+    empty, out = {key: people for key, people in gone.items() if key[2] in ('nothing', 'wish')}, {}
+    rule = after['definition']['rule']
+    for line in rule.get('lines') or [] if empty and rule.get('on', True) else ():
+        who = line.get('who') or {}
+        conditions = who.get('conditions') or []
+        kept = [item for item in conditions if item['op'] not in ('none', 'is_not')]
+        if len(kept) == len(conditions) or who.get('match', 'all') != 'all':
+            continue
+        whole = {**{k: v for k, v in line.items() if k != 'who'}, **({'who': {**who, 'conditions': kept}} if kept else {})}
+        side = _Side(data, [{**after, 'definition': {**after['definition'], 'rule': {**rule, 'lines': [whole]}}}], a, b, budget)
+        for key, people in empty.items():
+            lost = [number for number in old.all if number['must'] and (number['line'], number['key']) == key[:2]]
+            musts = [new for new in side.all if new['must'] and any(new['key'] == number['key'] and new['measure'] == number['measure'] for number in lost)]
+            found = [person for person in people if any(_meet(side.held(new, person), key[4] or old.held(number, person)) for new in musts for number in lost)]
+            if found:
+                out.setdefault(key, []).append((line['id'], len(found)))
+    return out
+
+
+def _said(found, zone, b, left_out=()):
     def day(point):
         return None if point >= b else point.astimezone(ZoneInfo(zone)).date().isoformat()
     rows = [{'line_id': line, 'number': key, 'after': after, 'people': len(people),
              'now': [{'line_id': other, 'number': number, 'level': level} for other, number, level in kept],
-             'days': [{'starts_on': day(x), 'ends_on': day(y)} for x, y in days], 'person_ids': sorted(people)}
+             'days': [{'starts_on': day(x), 'ends_on': day(y)} for x, y in days], 'person_ids': sorted(people),
+             'left_out_of': [{'line_id': other, 'people': count} for other, count in dict(left_out).get((line, key, after, kept, days), ())]}
             for (line, key, after, kept, days), people in found.items()]
     return sorted(rows, key=lambda row: (AFTER.index(row['after']), -row['people'], row['line_id'], row['number'], json.dumps(row['days'])))
 
@@ -223,10 +246,11 @@ def leavers(data, before, after, a, b):
         belongs = {person: _belongs(data, person, a, b) for person in people}
         gone = _gone(old, new, measures, people, belongs)
         come = {key: found for key, found in _gone(new, old, measures, people, belongs).items() if key[2] in ('nothing', 'wish')}
+        left_out = _left_out(data, after, gone, old, a, b, budget)
     except (ScopeContextLimit, ValueError, KeyError):
         return {'complete': False, 'leave': [], 'join': []}
     zone = data['organisation']['timezone']
-    return {'complete': True, 'leave': _said(gone, zone, b), 'join': _said(come, zone, b)}
+    return {'complete': True, 'leave': _said(gone, zone, b, left_out), 'join': _said(come, zone, b)}
 
 
 def of_proposal(db, actor, definition, replaced, ends_on=None):

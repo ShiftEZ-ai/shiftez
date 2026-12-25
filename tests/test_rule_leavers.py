@@ -163,3 +163,40 @@ def test_not_worked_out_is_never_nobody(monkeypatch):
         raise ScopeContextLimit('too many')
     monkeypatch.setattr(rule_leavers, 'scope_segments', limit)
     assert compare(rule(SENIORS), rule(EVERYONE)) == {'complete': False, 'leave': [], 'join': []}
+
+
+def left_out(found):
+    return [(row['person_ids'], [(x['line_id'], x['people']) for x in row['left_out_of']]) for row in found['leave']]
+
+
+GONE_LATER = [('a wish', [{**ANA, 'numbers': most(5, 'high')}]), ('ended', [{**ANA, 'ends_on': '2027-03-01'}]),
+              ('for somebody else', [{**ANA, 'who': people('cem')}]), ('deleted', [])]
+
+
+@pytest.mark.parametrize('later', [x[1] for x in GONE_LATER], ids=[x[0] for x in GONE_LATER])
+def test_the_line_they_were_left_out_of_is_named(later):
+    assert left_out(compare(rule(WITHOUT_ANA, ANA), rule(WITHOUT_ANA, *later))) == [(['ana'], [('seniors', 1)])]
+
+
+def test_no_warning_while_another_mandatory_line_covers_them():
+    """The line that won goes, and a line for everyone with the same number still holds Ana."""
+    assert compare(rule(EVERYONE, WITHOUT_ANA, ANA), rule(EVERYONE, WITHOUT_ANA))['leave'] == []
+
+
+def test_a_line_that_would_not_hold_them_anyway_is_not_named():
+    juniors = line('juniors', most(4), who={'match': 'all', 'conditions': [*rank(JUNIOR)['conditions'], {**people('ana')['conditions'][0], 'op': 'none'}]})
+    wish = {**WITHOUT_ANA, 'id': 'wish', 'numbers': most(3, 'high')}
+    ended = {**WITHOUT_ANA, 'id': 'ended', 'ends_on': '2026-11-01'}
+    assert left_out(compare(rule(juniors, wish, ended, ANA), rule(juniors, wish, ended))) == [(['ana'], [])]
+
+
+def test_how_many_of_them_a_line_left_out():
+    """Two people lose the line that won; only one of them had been taken out of the seniors' line, the other was never in it."""
+    both = line('both', most(5), who=people('ana', 'cem'))
+    found = compare(rule(WITHOUT_ANA, both), rule(WITHOUT_ANA))
+    assert left_out(found) == [(['ana', 'cem'], [('seniors', 1)])]
+
+
+def test_an_exclusion_by_rank_is_named_as_well():
+    others = {**EVERYONE, 'who': {'match': 'all', 'conditions': [{**rank(SENIOR)['conditions'][0], 'op': 'none'}]}}
+    assert left_out(compare(rule(others, SENIORS), rule(others))) == [(SOME, [('all', 2)])]

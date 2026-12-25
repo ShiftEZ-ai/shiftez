@@ -7691,6 +7691,11 @@ class RuleDays(Schema):
     ends_on: date | None = Field(description='Exclusive; null: from then on.')
 
 
+class RuleLeftOut(Schema):
+    line_id: ID
+    people: int = Field(ge=1)
+
+
 class RuleLeaver(Schema):
     """People for whom one mandatory number of a line stops, or begins, to hold with the proposed version."""
     line_id: ID
@@ -7701,6 +7706,7 @@ class RuleLeaver(Schema):
     person_ids: list[ID]
     now: list[RuleNumberAfter] = Field(description='The numbers that hold instead.')
     days: list[RuleDays] = Field(description='The days it stops, when the person keeps the number on others; empty: on every day it held.')
+    left_out_of: list[RuleLeftOut] = Field(description='The mandatory lines that would hold these people if they were not left out of them ("is not").')
 
 
 class RuleLeavers(Schema):

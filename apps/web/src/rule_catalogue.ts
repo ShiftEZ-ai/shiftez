@@ -869,7 +869,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     // While the check is under way or failed the bar says so; nothing here stands for "nobody".
-    leaves.replaceChildren(found&&changes()&&!found.issues.length&&!found.duplicates.length&&leaving(e,found.leavers,draft.lines,draft.settings,names)||'');
+    leaves.replaceChildren(found&&changes()&&!found.issues.length&&!found.duplicates.length&&leaving(e,found.leavers,draft.lines,draft.settings,names,id=>show(id))||'');
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
@@ -2145,13 +2145,13 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
 const LINE_GIVES_INLINE_MAX=2;
 const NUMBER_WORDS:Record<string,string>={min:'at least',max:'at most',target:'aim for'};
 /** Whom these lines take out of, or bring under, a mandatory line of the rule in force (rule_leavers.ts); null for nobody. */
-export function leaving(e:Entry,found:RuleLeavers|undefined,lines:readonly RuleLine[],settings:Settings,names:Namer):HTMLElement|null{
+export function leaving(e:Entry,found:RuleLeavers|undefined,lines:readonly RuleLine[],settings:Settings,names:Namer,open?:(id:string)=>void):HTMLElement|null{
   const words=(all:readonly RuleLine[],rule:Settings):LineWords=>{const of=(id:string)=>all.find(l=>l.id===id);return {has:id=>!!of(id),strength:levelWords,
     number:(id,key)=>{const l=of(id),n=(l?.numbers as Record<string,LineNumber>|undefined)?.[key];if(!l)return 'a line not shown here';if(key==='apply')return appliesWord(e)||'applies';
       const alone={...l,numbers:{[key]:n}} as RuleLine;return `${NUMBER_WORDS[key]||key.replace('_',' ')} ${n?.value??'—'} ${unitText(e,alone,rule)||unitWords(e,alone)}`.trim();},
     scope:id=>{const l=of(id);return l&&(l.who?.conditions?.length||l.where?.conditions?.length)?lineScopeWords(l,names,4):'';},
     whole:id=>{const l=of(id);return l?`${lineScopeWords(l,names,4)} · ${daysText(l)}`:'';}};};
-  return leaversNode(found,words(linesOf(e),settingsOf(e)),words(lines,settings));
+  return leaversNode(found,words(linesOf(e),settingsOf(e)),{...words(lines,settings),open});
 }
 /** Compact "gives way" note for the line panel, sharing `checkWords().short` and `.rc-prop-gives` with the review notice:
  *  one short sentence naming related lines as concise links (capped inline, with "+ N more" count), and full line details

@@ -8,7 +8,7 @@ import type {Finding,Row,WorkspaceData} from './types.js';
 
 export type SessionState='fix'|'open'|'improve'|'ok'|'closed'|'unchecked';
 /** The one thing to say about a session that needs someone, most urgent first. */
-export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor'}|{kind:'open';count:number}|{kind:'rule';words:string;/** It is the gap in places or skills itself, not another broken rule. */gap?:boolean};
+export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor';/** Who may work together: no gap in skills says it. */pairing?:boolean}|{kind:'open';count:number}|{kind:'rule';words:string;/** It is the gap in places or skills itself, not another broken rule. */gap?:boolean};
 export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;/** Changed since the last check (planner_logic outOfDate): never said to be fine. */old:boolean;trouble:Trouble|null;/** All of it, `trouble` first. */troubles:readonly Trouble[]}
 export interface ScheduleFacts{of(session:Row):SessionFacts;tally(sessions:readonly Row[]):StaffingTally;byDay(sessions:readonly Row[]):Map<string,Row[]>;
   /** Sessions with something that must be fixed (an open place a rule requires is a finding too). */toFix(sessions:readonly Row[]):number}
@@ -22,7 +22,7 @@ export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trou
   const booked=new Set(clashesOf(s).map(c=>String(c.person_id||'')).filter(Boolean));
   const said=(x:Finding)=>LEAD.has(x.code)||SUPERVISOR.has(x.code)||f.open>0&&OPEN_PLACE_CODES.has(x.code)||ABSENCE_CODES.includes(x.code)&&f.away.has(String(x.person_id))||x.code==='TIME_OVERLAP'&&booked.has(String(x.person_id));
   return [...people(s).filter(p=>f.away.has(String(p.person_id))).map((p):Trouble=>({kind:'away',person:String(p.person_id)})),...[...booked].map((person):Trouble=>({kind:'clash',person})),
-    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor'} as const]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
+    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor' as const,...(f.must.some(x=>SUPERVISOR.has(x.code)&&!COVERAGE_CODES.has(x.code))?{pairing:true}:{})}]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
     ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(COVERAGE_CODES.has(x.code)?{gap:true}:{})}))];
 }
 

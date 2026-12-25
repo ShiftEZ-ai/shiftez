@@ -3,10 +3,11 @@
 Independent tests provide expected outcomes. Names/labels never select behaviour.
 A supported shared duty is one shift with multiple services, not an overlap waiver.
 """
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
+from itertools import chain
 import json
 import pickle
 from datetime import date, datetime, timedelta, timezone
@@ -56,8 +57,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 75: add the published finding_key and evidence_state to every finding.
 # 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
 # 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
-# 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
-ENGINE_VERSION = "manual-core-93"
+# 94: work a rest limit does not concern no longer hides the duty it names (#4906).
+ENGINE_VERSION = "manual-core-94"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2639,6 +2640,35 @@ def workload_predecessors(selected):
             previous = current
 
 
+def answers_for_rest(between, one, two, names):
+    """Whether work between two duties that are too close speaks for them, so that a rest limit need not name the pair.
+
+    It does when each of the two is too close to that work as well, in a pair the limit names: the limit names the work
+    itself, or both duties. Work it does not concern (external, of another department, unnamed) hides nothing else.
+    This never depends on which rota is checked: focus only chooses the pairs that are shown."""
+    return names(between) or names(one) and names(two)
+
+
+def hidden_rest_gaps(rule, selected, names):
+    """Pairs too close for a rest limit that stand behind work which does not answer for them (`answers_for_rest`).
+
+    `workload_predecessors` compares each duty with the work that ends last before it. When the limit does not name that
+    work, the walk goes back from it: an unnamed duty meets the last named one, a named duty all since the last named."""
+    recent = []  # Work less than the limit's hours before the current start, by end; equal ends keep start order.
+    for current in selected:
+        while recent and duration_hours(recent[0][3], current[2]) >= rule['hours']:
+            recent.pop(0)
+        if len(recent) > 1 and not names(recent[-1]):
+            named = names(current)
+            for previous in reversed(recent[:-1]):
+                last = names(previous)
+                if last != named:
+                    yield previous, current
+                if last:
+                    break
+        insort(recent, current, key=lambda row: row[3])
+
+
 def workload_gap_blockers(selected, index, *, limit=None):
     """Optional rows that replace this source in the latest-end sweep (equal ends use the later row)."""
     end = selected[index][3]
@@ -2670,7 +2700,10 @@ def workload_gaps(data, rule, selected, focus, names=None):
     """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
     required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
-    for previous, current in workload_predecessors(selected):
+    pairs = workload_predecessors(selected)
+    if names is not None:
+        pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
+    for previous, current in pairs:
         s, _, _, b = previous
         t, _, c, _ = current
         if s['id'] not in focus and t['id'] not in focus:

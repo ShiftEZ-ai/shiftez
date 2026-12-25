@@ -3051,15 +3051,15 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // The same page already on screen: if this read fails at the server or the connection, it stays (with the stale banner).
   // Another rota's Fix list is another page.
   const draftIn=(hash:string)=>new URLSearchParams(hash.split('?')[1]).get('draft');
-  const shownBefore=!changedPage&&!keep&&draftIn(renderedHash)===draftIn(location.hash)&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
+  let shownBefore=!changedPage&&!keep&&draftIn(renderedHash)===draftIn(location.hash)&&document.querySelector('#main')?.getAttribute('data-loaded-view')===view&&document.querySelector('#main')?.getAttribute('data-loaded-tab')===(routeParts[0]||'')?[...document.querySelector('#main')!.childNodes]:[];
   // Until the new one is ready the old page stays on screen (inert), instead of a blank "Loading…": a Configuration section
   // while the next one is opened, the Fix list (SW3-A-23), and any page read again at its own address, as after a save
   // made on it. Never one held from before a change of role or rota (`earlier`).
   const sameShown=!earlier&&shownBefore.length>0&&location.hash===renderedHash;
-  const previous=changedPage||homeNow||view==='schedule'&&draftIn(renderedHash)!==draftIn(location.hash)||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited||sameShown)?[]:[...document.querySelector('#main')?.childNodes||[]];
+  let previous=changedPage||homeNow||view==='schedule'&&draftIn(renderedHash)!==draftIn(location.hash)||!(view==='configuration'||view==='schedule'&&schedSubPage()||!waited||sameShown)?[]:[...document.querySelector('#main')?.childNodes||[]];
   // A live update's redraw reads while that page stays usable, so someone may open a filter or a dialog on it meanwhile.
   // What the frame shows for it (title, actions, footer status) is kept, so the redraw can give way at the swap (below).
-  const frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
+  let frameShown=quiet&&!keep&&previous.length?{title:document.querySelector('.topbar .page-title'),actions:[...document.querySelector('.topbar .page-actions')?.childNodes||[]],
     status:[...document.querySelector('.app-footer .page-status')?.childNodes||[]]}:null;
   const keptBanner=refreshFailed&&staleBanner&&shownBefore.includes(staleBanner.node)?staleBanner.node:null;
   const keptFailed=shownBefore.find((n):n is HTMLElement=>n instanceof HTMLElement&&n.matches('.redraw-failed'))||null;
@@ -3334,6 +3334,9 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
     const givenBefore=!given&&!!document.querySelector('dialog[data-typed]');  // refused again: that window stays, and says how the save ended
     if(lost&&saving&&!givenBefore)tellSaves(true,given||undefined);  // how it ended is said when it is known, never guessed
     else if(!given&&!givenBefore&&lost&&unsaved)notify('That page is no longer available to you. Your unsaved changes were not saved.','warning');}}
+  // The page left goes with this draw: what the new page was given (its hooks above) shares this scope, and would keep it,
+  // and through its own hooks every page before it (SH-01, issue 4993).
+  finally{shownBefore=previous=[];frameShown=null;}
 }
 
 /** DL-045: a page that didn't load is named by what the person chose, short: the open tab's label, else the nav label;

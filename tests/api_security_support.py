@@ -153,6 +153,7 @@ _PREFIX_COMMAND_KINDS: frozenset[str] = frozenset({
     "table_view.create",
     "table_view.delete",
     "table_view.set_default",
+    "table_view.set_tabs",
     "table_view.update",
     "trainee_note.create",
     "trainee_note.delete",

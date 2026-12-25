@@ -399,6 +399,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return availability_patterns.end(db, actor, command)
     if kind == "table_view.set_default":
         return table_views.set_default(db, actor, command)
+    if kind == "table_view.set_tabs":
+        return table_views.set_tabs(db, actor, command)
     if kind in {"table_view.create", "table_view.update", "table_view.delete"}:
         return table_views.view_command(db, actor, command)
     if kind == "agent_grant.revoke":

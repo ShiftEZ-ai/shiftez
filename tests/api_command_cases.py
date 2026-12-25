@@ -711,6 +711,12 @@ def _(h, kind):
     return Change('staff', {**choice, 'view_id': second['id']}, saved)
 
 
+@case('table_view.set_tabs')
+def _(h, kind):
+    # The order is the sender's own list of names: one that is no view of theirs is shown to nobody and refused to nobody.
+    return Change('staff', {'table_key': 'people', 'tabs': {'order': ['week', 'month'], 'style': 'icon'}})
+
+
 # ---- Rules: proposals, activation, retirement and the catalogue ----
 
 def proposal(h, hours=12, role='coordinator'):

@@ -288,7 +288,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
-    "/api/settings/history": GetSpec(ADMIN | INST_ADMIN | OPERATOR),
+    # An installation administrator saves only what the two organisations share here, so has no history to read.
+    "/api/settings/history": GetSpec(ADMIN | OPERATOR),
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),

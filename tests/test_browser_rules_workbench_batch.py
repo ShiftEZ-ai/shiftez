@@ -5,12 +5,12 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate  # noqa: F401
+from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_bulk_changes import switch_account
 from .test_browser_bulk_sheet import cell, open_sheet, stage_bar
 from .test_browser_rule_catalogue import flag, line, selection, set_numbers
 from .test_browser_rule_catalogue_v2 import v2_rule
-from .test_browser_rules_workbench import cap, opened, view
+from .test_browser_rules_workbench import cap, view
 from .test_rule_catalogue_api import person
 
 pytestmark = pytest.mark.browser
@@ -36,6 +36,22 @@ def proposed(h, key):
     """The maximum of each line that waits for approval; None: nothing waits."""
     waiting = entry(h, key)['proposed']
     return waiting and [row['numbers']['max']['value'] for row in waiting['definition']['rule']['lines']]
+
+
+def opened(browser, live_server):  # noqa: F811
+    """The new page as somebody meets it who takes a moment: the rule it opens on has been checked."""
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    with page.expect_response(lambda reply: reply.url.endswith('/check')):
+        navigate(page, 'rules')
+    expect(page.locator('#main .wr')).to_be_visible()
+    drawn(page)
+    return context, page, errors
+
+
+def drawn(page):
+    page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
 
 
 def tick(page, *names):
@@ -82,7 +98,7 @@ def test_a_batch_set_to_advisory_names_the_safety_limit_that_stays_mandatory(bro
     flag(h, legacy=False)
     v2_rule(h, 'duty_spacing', [line({'min': {'value': 11, 'level': 'mandatory'}})])
     v2_rule(h, 'days_in_a_row', [most(6)])
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         tick(page, 'Rest between duties', 'Days in a row')
         set_numbers(page, level='Advisory')
@@ -92,7 +108,7 @@ def test_a_batch_set_to_advisory_names_the_safety_limit_that_stays_mandatory(bro
         expect(dialog).to_contain_text('Days in a row')
         expect(dialog).not_to_contain_text('Rest between duties')
         dialog.get_by_role('button', name='Propose', exact=True).click()
-        expect(toast(page, 'Proposed 1 rule (Days in a row)')).to_be_visible()
+        expect(page.get_by_role('button', name='Days in a row, waiting for approval, 1 line', exact=True)).to_be_visible()
         assert entry(h, 'duty_spacing')['proposed'] is None
         [changed] = entry(h, 'days_in_a_row')['proposed']['definition']['rule']['lines']
         assert changed['numbers']['max']['value'] == 6 and changed['numbers']['max']['level'] != 'mandatory'
@@ -104,7 +120,7 @@ def test_a_batch_set_to_advisory_names_the_safety_limit_that_stays_mandatory(bro
 @pytest.mark.parametrize('undone', [False, True])
 def test_after_a_stop_only_what_is_left_is_sent(browser, live_server, h, undone):
     two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         lower_both(page)
         dialog = open_proposal(page)
@@ -136,7 +152,7 @@ def test_after_a_stop_only_what_is_left_is_sent(browser, live_server, h, undone)
 
 def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
     two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         lower_both(page)
         dialog = open_proposal(page)
@@ -159,7 +175,7 @@ def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
 
 def test_a_refused_rule_does_not_hold_back_the_others(browser, live_server, h):
     days = two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         lower_both(page)
         dialog = open_proposal(page)
@@ -186,7 +202,7 @@ def test_a_refused_rule_does_not_hold_back_the_others(browser, live_server, h):
 
 def test_a_batch_of_unsent_changes_never_reaches_the_next_account(browser, live_server, h):
     two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     page.on('dialog', lambda d: d.accept())
     try:
         lower_both(page)
@@ -211,7 +227,7 @@ def test_a_batch_of_unsent_changes_never_reaches_the_next_account(browser, live_
 def test_the_bulk_editor_waits_for_unsent_changes_of_the_same_rule(browser, live_server, h):
     flag(h, legacy=False)
     v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}}, note='Sheet line')])
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         tick(page, 'Days in a row')
         set_numbers(page, max=5)
@@ -237,7 +253,7 @@ def test_the_bulk_editor_waits_for_unsent_changes_of_the_same_rule(browser, live
 
 def test_undo_of_a_proposed_batch_says_its_changes_are_unsent_again(browser, live_server, h):
     two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         lower_both(page)
         open_proposal(page).get_by_role('button', name='Propose', exact=True).click()
@@ -252,7 +268,7 @@ def test_undo_of_a_proposed_batch_says_its_changes_are_unsent_again(browser, liv
 
 def test_a_tick_that_a_search_hides_is_left_out_until_it_shows_again(browser, live_server, h):
     two_rules(h)
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         tick(page, *BOTH)
         search = page.get_by_label('Search rules, people, clinics and tags', exact=True)
@@ -273,7 +289,7 @@ def test_a_tick_that_a_search_hides_is_left_out_until_it_shows_again(browser, li
 def test_shift_click_ticks_every_line_between(browser, live_server, h):
     flag(h, legacy=False)
     v2_rule(h, 'workload_limit', [cap(5), *(cap(4, weekdays=[day]) for day in (1, 2, 3, 4))])
-    context, page, errors = opened(browser, live_server, 'coordinator', 'rules')
+    context, page, errors = opened(browser, live_server)
     try:
         view(page, 'Table')
         page.get_by_role('button', name='Workload limit lines', exact=True).click()
@@ -288,4 +304,31 @@ def test_shift_click_ticks_every_line_between(browser, live_server, h):
         assert [lines.nth(n).is_checked() for n in range(5)] == [False, True, False, False, False]
         assert errors == []
     finally:
+        context.close()
+
+
+def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, live_server, h):
+    """The page opens on a rule and has it checked. Whoever is quicker than that answer keeps what they typed."""
+    two_rules(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    held = []
+    page.route('**/api/rules/catalogue/*/check', held.append)
+    try:
+        with page.expect_request(lambda asked: asked.url.endswith('/check')):
+            navigate(page, 'rules')
+        expect(page.locator('#main .wr')).to_be_visible()
+        tick(page, *BOTH)
+        selection(page).get_by_role('button', name='Numbers…').click()
+        window = page.get_by_role('dialog', name='Numbers')
+        window.get_by_label('Max', exact=True).fill('2')
+        with page.expect_response(lambda reply: reply.url.endswith('/check')):
+            for route in held:
+                route.continue_()
+        drawn(page)
+        expect(window).to_be_visible()
+        expect(window.get_by_label('Max', exact=True)).to_have_value('2')
+        window.get_by_role('button', name='Apply', exact=True).click()
+        expect(propose_button(page, 3)).to_be_visible()
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
         context.close()

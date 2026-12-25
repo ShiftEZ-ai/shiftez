@@ -263,3 +263,37 @@ def test_department_scale_workload_bounds_duty_applicability(scale_harness, monk
         and 'proration' in row and 0 < row['amount'] < row['proration']['configured_amount']
         for row in rota['quotas'])
     assert 0 < calls <= 2_000, f'{calls} duty applicability checks for one person with 1,000 department rules'
+
+
+def test_workload_resolves_department_rules_once_for_every_period(scale_harness, monkeypatch):
+    from apps.api.services import person_workload
+    from packages.domain import conditions
+
+    h = scale_harness('h')
+    w = read_department(h, quota=True)
+    person = h.seed['people'][0]
+    resolved, indexed, offered = [], [], []
+    active, index, offers = person_workload.active_rules, conditions.source_index, person_workload.offered_context
+
+    def counted_rules(policies, *args, context=None, **kwargs):
+        rules = active(policies, *args, context=context, **kwargs)
+        # Every period reads this one list, so resolving it again must change nothing.
+        assert active(rules, context={**context, 'policies': rules}) == rules
+        resolved.append(rules)
+        return rules
+
+    def counted_index(policies, cache=None):
+        assert cache is not None, 'An unshared index is rebuilt from every rule for each line it is asked about'
+        indexed.append(id(policies))
+        return index(policies, cache)
+
+    def counted_offers(data):
+        offered.append(data)
+        return offers(data)
+
+    monkeypatch.setattr(person_workload, 'active_rules', counted_rules)
+    monkeypatch.setattr(conditions, 'source_index', counted_index)
+    monkeypatch.setattr(person_workload, 'offered_context', counted_offers)
+    result = h.get('coordinator', endpoint(person, workspace_id=w['id']))
+    assert len(result['periods']) == 4 and any(row['limits'] for row in result['periods'])
+    assert len(resolved) <= 3 and len(offered) <= 2

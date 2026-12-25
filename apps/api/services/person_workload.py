@@ -6,6 +6,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -13,7 +14,7 @@ from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
 from packages.contracts.schemas import ConsecutiveWeekends
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
-from packages.domain.fairness import local_day, offered_amounts
+from packages.domain.fairness import local_day, offered_amounts, offered_context
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
 from packages.domain.reports import workload
@@ -167,7 +168,8 @@ def _period_data(data, first, last):
 
 def _applies_during(data, policy, person_id, a, b):
     zone = data['organisation']['timezone']
-    sources = [policy, *selector_sources(data['policies'], scope_tree(policy['definition']['scope']))]
+    sources = [policy, *selector_sources(data['policies'], scope_tree(policy['definition']['scope']),
+                                         data.get('_line_index_cache'))]
     points = sorted(set(change_points(data, person_id, a, b)) | {
         point for source in sources for field in ('starts_on', 'ends_on') if source.get(field)
         if a < (point := local_midnight(date.fromisoformat(source[field]), zone)) < b})
@@ -176,7 +178,7 @@ def _applies_during(data, policy, person_id, a, b):
                for lo, hi in zip(points, points[1:] + [b]))
 
 
-def _totals(data, person_id, first, last):
+def _totals(data, person_id, first, last, offers=None):
     zone = data['organisation']['timezone']
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     snapshot = {'shifts': data['shifts'], 'people': data['people'], 'workspace': data['workspace'],
@@ -200,13 +202,13 @@ def _totals(data, person_id, first, last):
             'reserved_hours': row.get('reserved_hours', 0), 'session_units': round(units, 4),
             'overtime_duties': row.get('planned_overtime_assignments', 0),
             'overtime_hours': row.get('planned_overtime_hours', 0),
-            'overtime_offered_hours': offered_amounts(data, first, last, people=[person_id]).get(person_id, 0.0),
+            'overtime_offered_hours': offered_amounts(data, first, last, people=[person_id], context=offers).get(person_id, 0.0),
             'lead_turns': row.get('lead_turns', 0),
             'nights': None}
 
 
 def _weekends(data, person_id, first, last):
-    data = {**data, 'policies': active_rules(data['policies'], context=data)}
+    """Worked weekends for each weekend shape the resolved active rules in `data` count for this person."""
     zone = data['organisation']['timezone']
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     definitions = set()
@@ -255,8 +257,8 @@ def _limit_usage(data, policy, person_id, entries, a, b):
 
 
 def _limits(data, person_id, first, last):
-    """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period."""
-    data = {**data, 'policies': active_rules(data['policies'], context=data)}
+    """Show the actual canonical limit windows; never scale a weekly ceiling to the displayed period.
+    `data` holds the active rules, already resolved."""
     zone, result = data['organisation']['timezone'], []
     a, b = local_midnight(first, zone), local_midnight(last, zone)
     entries = [(s, p, aware(p['start']), aware(p['end'])) for s in data['shifts'] if not inactive(s)
@@ -297,7 +299,8 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         require(actor.permits(*READERS), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
         chosen = scoped(db, m.Workspace, workspace_id, actor)
         require(chosen.status in {'draft', 'submitted', 'approved'}, 'VALUE_INVALID', 'Choose a current planning rota')
-    base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace)
+    base = current_publications(db, [actor.department_id], light=True, as_query=True).add_columns(m.Workspace).options(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
     base = base.order_by(None).order_by(m.Publication.starts_on.desc()).limit(1)
     context = db.execute(base.where(m.Publication.starts_on <= on,
                                    func.coalesce(m.Publication.effective_until, m.Publication.ends_on) > on)).first()
@@ -324,10 +327,11 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                        for p in data['policies']) if q is not None]
     bounds = [(local_midnight(first - timedelta(days=32), organisation.timezone),
                local_midnight(last + timedelta(days=32), organisation.timezone))]
+    active = active_rules(current_policies, context={**data, 'policies': current_policies})
     for key, start, end in periods:
         if chosen and key == 'this_rota':
             continue
-        for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end)):
+        for policy in applicable_policies(_period_data({**data, 'policies': current_policies}, start, end), active=active):
             try:
                 bounds.append(quota_context_bounds(policy, organisation.timezone))
             except ValueError:
@@ -336,7 +340,8 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    publications = current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
+    publications = list(db.scalars(current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone),
+                                                        as_query=True).options(defer(m.Publication.validation))))
     for pub in publications:
         if chosen and pub.id == chosen.base_publication_id:
             continue
@@ -364,22 +369,30 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                                      for pub in publications if not chosen or pub.id != chosen.base_publication_id]})
     data.update(_person_rows=index_person_rows(data), _person_dates_cache={},
                 _scope_interval_cache={}, _line_index_cache={})
+    # Resolving reads facts and bindings, never a period's dates: once for the department's rules, once for the rota's.
+    resolved = {}
+    for name, policies in (('department', current_policies), ('rota', data['policies'])):
+        if name == 'rota' and policies is current_policies:
+            resolved[name] = resolved['department']
+            continue
+        rules = active_rules(policies, context={**data, 'policies': policies})
+        resolved[name] = rules, offered_context({**data, 'policies': rules})
     result = []
     for key, first, last in periods:
         period_data = _period_data(data, first, last)
         if key != 'this_rota':
-            period_data['policies'] = current_policies
             period_data['workspace']['target_overrides'] = []
-        period_data['policies'] = active_rules(period_data['policies'], context=period_data)
+        period_data['policies'], offers = resolved['rota' if key == 'this_rota' else 'department']
         if chosen and key == 'this_rota':
             # The response exposes rule fingerprints on quota rows but no snapshot fingerprint.
             draft = domain_snapshot(db, chosen, own_shifts=own_shifts, include_fairness=False,
                                     include_objectives=False, include_manifest=False)
             quota = evaluate({**draft, 'quota_subjects': {person_id}}, quota_only=True, explain_findings=False)['quota_report']
         else:
+            period_data['_quota_policies'] = applicable_policies(period_data, active=period_data['policies'])
             quota = evaluate_quotas(period_data, lambda *args, **kwargs: None, ancestor_ids, exception_for)
         result.append({'key': key, 'starts_on': first.isoformat(), 'ends_on': last.isoformat(),
-                       'totals': _totals(period_data, person_id, first, last),
+                       'totals': _totals(period_data, person_id, first, last, offers),
                        'weekends': _weekends(period_data, person_id, first, last),
                        'quotas': project_report(quota, person_id)['rows'] if quota else [],
                        'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})

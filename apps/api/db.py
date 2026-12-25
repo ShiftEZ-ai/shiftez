@@ -1631,8 +1631,11 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
                             + (f"SELECT set_config('statement_timeout', '{int(read_statement_timeout_ms)}ms', false); "
                                if read_statement_timeout_ms else "")
                             + f"SET idle_in_transaction_session_timeout = '{int(settings.db_idle_tx_timeout_minutes)}min'; "
+                            # Compiling a query costs far more here than it saves: a page of the audit log spent four
+                            # fifths of its time in the compiler. Every read is short, so none is compiled.
+                            + "SET jit = off; "
                             # The statement limit now in force, in milliseconds: the server's own when zero leaves it.
-                            "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
+                            + "SELECT setting FROM pg_settings WHERE name = 'statement_timeout'").encode()
 
         @event.listens_for(engine, "connect")
         def postgres_timeouts(connection, record):

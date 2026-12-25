@@ -426,3 +426,27 @@ def test_a_swap_prepared_without_the_limits_meets_them_when_another_change_is_pu
         take(h, h.detail(now["workspace_id"])["workspace"], "approve")
     if swap == "expired before":
         assert now["id"] == row["id"] and now["effective_status"] == "expired"
+
+
+def test_a_running_swap_prepared_without_the_limits_gets_a_change_that_can_be_approved(both, monkeypatch):  # noqa: F811
+    """Agreed under an earlier release, its offer still open. No reminder is sent for an approval that nobody can give."""
+    h = both  # noqa: F811
+    publication, _ = published(h)
+    with monkeypatch.context() as earlier:
+        agreed_by_an_earlier_release(earlier)
+        earlier.setattr(rota_adjustments, "inherited_adjustments", lambda publication, field: [])
+        earlier.setattr(rota_adjustments, "lost_adjustments", lambda workspace, publication: [])
+        row = agreed(h, publication, MONDAY, "staff_three", None, "give")
+        prepared = transition(h, row, "prepare", "coordinator")["workspace"]
+        until(h, prepared, "approve")
+    audience_ready(h)
+    told = {role: len(notices(h, role)) for role in ("staff", "staff_three", "approver")}
+    assert watched(h) == 1
+    audience_ready(h)
+    assert watched(h) == 0
+    now = newest(h, row["id"])
+    assert now["status"] == "reviewing" and now["workspace_id"] != prepared["id"] and now["publication_id"] == publication
+    assert {role: len(notices(h, role)) for role in told} == told
+    w = take(h, h.detail(now["workspace_id"])["workspace"], "approve")["workspace"]
+    take(h, w, "publish")
+    assert h.get("staff", "/api/swaps/" + now["id"])["swap"]["status"] == "published"

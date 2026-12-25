@@ -54,6 +54,8 @@ ALREADY_DONE = "Another change of the rota already did what was agreed. Nothing 
 PARTLY_DONE = "Another change of the rota already gave one of its two duties to the other person."
 DUTIES_APART = "Its two duties are now in two different rotas."
 DUTY_UNAVAILABLE = "A duty in it is closed or locked."
+DUTY_BEGUN = "A duty in it has begun."
+NOT_POSSIBLE = "It is no longer possible in the published rota."
 PERSON_UNAVAILABLE = "One of the two people can no longer take part in swaps."
 ONE_NOT_FREE = "One of the two people is not free at that time."
 NOT_A_PAIR = "The trainee and the supervisor on one of its duties may not be paired."
@@ -293,9 +295,13 @@ def first_start_clause():
 def waits_clause():
     """Agreed swaps that wait for their approval past the offer's deadline. The agreement records it, so that one which had
     already expired when this began does not come back to life unseen (renew)."""
-    S, E = m.SwapRequest, m.SwapEvent
-    return and_(S.status.in_(AGREED_STATES), select(E.id).where(
-        E.swap_id == S.id, E.detail["waits_for_approval"].as_boolean().is_(True)).correlate(S).exists())
+    S = m.SwapRequest
+    return and_(S.status.in_(AGREED_STATES), _records_waiting(S.id).correlate(S).exists())
+
+
+def _records_waiting(swap_id):
+    E = m.SwapEvent
+    return select(E.id).where(E.swap_id == swap_id, E.detail["waits_for_approval"].as_boolean().is_(True))
 
 
 def waits(db, row, cache=None):
@@ -303,7 +309,8 @@ def waits(db, row, cache=None):
         return False
     if cache is not None:
         return row.id in cache["waiting"]
-    return db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.id == row.id, waits_clause())) is not None
+    # A copy that is not saved yet (carry_on, undo) has no record of its own: what the swap it goes on from says, holds.
+    return db.scalar(_records_waiting(row.id or row.reopened_from_id).limit(1)) is not None
 
 
 def live_until(db, row, cache=None):
@@ -893,7 +900,9 @@ def continued_offers(db, row):
     starts anew, as its colleagues heard in between that the offer was taken; one that came before anybody heard does not."""
     while row.reopened_from_id:
         earlier = db.get(m.SwapRequest, row.reopened_from_id)
-        if earlier.publication_id == row.publication_id and not db.scalar(select(m.Outbox.id).where(
+        # On the same version without an Undo: its change was made anew (prepare_again).
+        if earlier.publication_id == row.publication_id and db.scalar(select(m.SwapEvent.id).where(
+                m.SwapEvent.swap_id == earlier.id, m.SwapEvent.action == "undo").limit(1)) and not db.scalar(select(m.Outbox.id).where(
                 m.Outbox.state == "superseded",
                 m.Outbox.event_key.in_([f"swap:{earlier.id}:2:{step}" for step in ("accept", "counteroffer", "withdraw", "reject")]))):
             return
@@ -1007,6 +1016,23 @@ def successor(row, publication, same):
         counteroffered_at=row.counteroffered_at, confirmed_at=row.confirmed_at, reopened_from_id=row.id)
 
 
+def cannot_be_approved(db, row):
+    """Whether the prepared change of this swap is refused for good, whoever approves it: the rota it was made from has
+    changed since, or it lacks what was approved for that rota (validate_publication)."""
+    if row.status != "reviewing":
+        return False
+    from .rota_adjustments import lost_adjustments
+    publication = db.get(m.Publication, row.publication_id)
+    return (row.expected_content_hash != expected_content(db, publication, row)
+            or bool(lost_adjustments(db.get(m.Workspace, row.workspace_id), publication)))
+
+
+def prepare_again(db, row):
+    """The same swap on the same version of the rota, with a change made anew from the days still in force."""
+    carry_on(db, row, db.get(m.Publication, row.publication_id),
+             {a: a for a in (row.first_assignment_id, row.second_assignment_id) if a})
+
+
 def carry_on(db, row, publication, same, reason=None):
     """A swap between two named people after a publication: on at the same step while both duties and both people are as
     they were, else ended for `reason`. The rules are checked by a job, outside the publication (settle_agreed)."""
@@ -1018,12 +1044,13 @@ def carry_on(db, row, publication, same, reason=None):
             if again.recipient_id is None and not available_staff(db, again.recipient_person_id, again.department_id):
                 reason = PERSON_UNAVAILABLE
         except Problem as exc:
-            reason = PERSON_UNAVAILABLE if exc.code == "SWAP_ACCESS_REVOKED" else DUTY_UNAVAILABLE
+            reason = {"SWAP_ACCESS_REVOKED": PERSON_UNAVAILABLE, "SWAP_ASSIGNMENT_UNAVAILABLE": DUTY_UNAVAILABLE,
+                      "SWAP_ALREADY_STARTED": DUTY_BEGUN}.get(exc.code, NOT_POSSIBLE)
     if reason is not None:
         end_swap(db, row, reason)
         return
     row.status, row.revision = "withdrawn", row.revision + 1
-    archive_amendment(db, row, "Automatic archive: a new version of the rota was published and the swap goes on there")
+    archive_amendment(db, row, "Automatic archive: the published rota changed and the swap goes on with a change made anew")
     db.add(again)
     actor = system_actor(db, row.department_id)
     event(db, actor, again, "reopened", CONTINUED, notify=False)
@@ -1141,15 +1168,29 @@ def watched_step(db, row):
         return "end"
     # The department's lead times for a duty that needs somebody's action.
     leads = [timedelta(hours=hours) for hours in db.get(m.Department, row.department_id).cover_alert_lead_hours]
+    if being_checked(db, row):
+        return None  # its change is prepared in a moment (settle_agreed): then it is clear whose step is next
     if not waits(db, row):
-        return "record" if aware(row.expires_at) > now else "renew" if renewable(db, row, begins, max(leads)) else None
+        if aware(row.expires_at) > now:
+            return "prepare_again" if cannot_be_approved(db, row) else "record"
+        return "renew" if renewable(db, row, begins, max(leads)) else None
     # One reminder, at the longest lead time the agreement was in time for.
     lead = max((lead for lead in leads if aware(row.confirmed_at) + lead < begins), default=None)
     if lead is None or begins > now + lead or effective_status(db, row) not in AGREED_STATES:
         return None
     keys = [f"swap:{ident}:{said}" for ident in (row.id, *(earlier.id for earlier in continued_offers(db, row)))
             for said in ("approval_due", "still_waits")]
-    return None if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.in_(keys)).limit(1)) else "remind"
+    if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.in_(keys)).limit(1)):
+        return None
+    # Never a reminder for an approval that nobody can give.
+    return "prepare_again" if cannot_be_approved(db, row) else "remind"
+
+
+def being_checked(db, row):
+    J = m.Job
+    return row.status == "accepted" and db.scalar(select(J.id).where(
+        J.department_id == row.department_id, J.kind == "swap_audience", J.status.in_(("queued", "running")),
+        J.input_snapshot["swap_id"].as_string() == row.id).limit(1)) is not None
 
 
 def watch_agreed(db, swap_id):
@@ -1163,6 +1204,8 @@ def watch_agreed(db, swap_id):
         if db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.id == row.id, undecided())) is None:
             return None
         end_undecided(db, row)
+    elif step == "prepare_again":
+        prepare_again(db, row)
     elif step in {"record", "renew"}:
         actor = system_actor(db, row.department_id)
         db.add(m.SwapEvent(swap_id=row.id, actor_id=actor.identity_id, action="still_waits", pair_hash=pair_hash(row),

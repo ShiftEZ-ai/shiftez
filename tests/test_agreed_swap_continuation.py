@@ -888,3 +888,128 @@ def test_a_paused_organisation_is_left_alone_until_it_runs_again(h, monkeypatch)
     assert watched(h) == 0
     pause(None)
     assert watched(h) == 1
+
+
+def november(h, *days):  # noqa: F811
+    """A rota from 1 to 15 November with one duty for each (day, person)."""
+    w = fast_workspace(h, start='2026-11-01', end='2026-11-15')
+    return fast_publish(h, november_duties(h, w, *days))['publication_id']
+
+
+def november_duties(h, w, *days):  # noqa: F811
+    for day, who in days:
+        w = fast_shift(h, w, f'2026-11-{day:02}T08:00:00+01:00', f'2026-11-{day:02}T12:00:00+01:00', people=[h.seed['people'][who]])['workspace']
+    return w
+
+
+def november_rota_from(h, publication, start, *days):  # noqa: F811
+    w = h.command('coordinator', 'workspace.create', {'name': 'Synthetic new rota', 'starts_on': f'2026-11-{start:02}', 'ends_on': '2026-11-15',
+                                                      'replaces_publication_id': publication})['workspace']
+    return fast_publish(h, november_duties(h, w, *days))['publication_id']
+
+
+def agreed_in_november(h, kind):  # noqa: F811
+    """The first person's 3rd for the second one's 5th, or given to them, in review. The third person has the 10th."""
+    _base_source_pair(h)
+    publication = november(h, (3, 0), (5, 1), (10, 2))
+    first, second = (shift['participants'][0]['id'] for shift in sorted(published_shifts(h, publication), key=lambda s: s['start'])[:2])
+    row = agree(h, publication, first, second, kind)
+    assert row['status'] == 'reviewing'
+    audience_ready(h)
+    return publication, row
+
+
+def approved_and_published(h, row, kind):  # noqa: F811
+    """What proves that a swap goes on: its approver approves it and the two duties change hands."""
+    swap = newest(h, row['id'])
+    assert swap['status'] == swap['effective_status'] == 'reviewing'
+    assert [ended_notices(h, role) for role in READERS] == [[], [], []]
+    approve(h, swap)
+    done = h.get('staff', '/api/swaps/' + swap['id'])['swap']
+    assert done['status'] == 'published'
+    owners = {shift['start'][:10]: shift['participants'][0]['person_id'] for shift in published_shifts(h, done['result_publication_id'])}
+    people = h.seed['people']
+    assert (owners['2026-11-03'], owners['2026-11-05']) == (people[1], people[0] if kind == 'exchange' else people[1])
+
+
+@pytest.mark.parametrize('kind', ['exchange', 'give'])
+@pytest.mark.parametrize('other', ['one change', 'two in a row', 'new rota before', 'new rota after', 'new rota after, in time'])
+def test_after_the_reply_deadline_an_agreed_swap_still_survives_another_publication(both, monkeypatch, other, kind):  # noqa: F811
+    """The copy for the new version is asked before it is saved: what the swap it comes from records must count for it."""
+    h = both  # noqa: F811
+    publication, row = agreed_in_november(h, kind)
+    if other != 'new rota after, in time':
+        later = expiry(h, row['id']) + timedelta(hours=1)
+        freeze_clock(monkeypatch, lambda: later)
+    if other == 'new rota before':
+        november_rota_from(h, publication, 2, (3, 0), (5, 1), (10, 2))
+    elif other.startswith('new rota after'):
+        november_rota_from(h, publication, 8, (10, 2))
+    else:
+        for taker in (0, 2)[:2 if other == 'two in a row' else 1]:
+            publication = change_published_by_a_person(h, publication, third_duty(h, publication), person_id=h.seed['people'][taker])
+    audience_ready(h)
+    approved_and_published(h, row, kind)
+
+
+def test_a_new_rota_after_the_duties_that_leaves_too_little_rest_ends_the_swap(both):  # noqa: F811
+    """The first person would get the 5th, and has the 6th in the new rota."""
+    h = both  # noqa: F811
+    publication, row = agreed_in_november(h, 'exchange')
+    h.policy({'kind': 'min_rest', 'hours': 24})
+    november_rota_from(h, publication, 6, (6, 0))
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert 'too little rest' in notice['message']
+
+
+def test_a_declined_swap_comes_back_by_undo_after_the_reply_deadline(both, monkeypatch):  # noqa: F811
+    h = both  # noqa: F811
+    swap_automation(h, prepare=False, publish=True)
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    later = expiry(h, row['id']) + timedelta(hours=1)
+    freeze_clock(monkeypatch, lambda: later)
+    declined = transition(h, row, 'reject', 'coordinator')['swap']
+    again = transition(h, declined, 'undo', 'coordinator')['swap']
+    assert again['status'] == again['effective_status'] == 'accepted'
+    prepared = transition(h, again, 'prepare', 'coordinator')['swap']
+    h.lifecycle(h.detail(prepared['workspace_id'])['workspace'], 'submit')
+    approve(h, prepared)
+    assert h.get('staff', '/api/swaps/' + again['id'])['swap']['status'] == 'published'
+
+
+@pytest.mark.parametrize('code,reason', [('SWAP_ACCESS_REVOKED', swaps.PERSON_UNAVAILABLE), ('SWAP_ASSIGNMENT_UNAVAILABLE', swaps.DUTY_UNAVAILABLE),
+                                         ('SWAP_ALREADY_STARTED', swaps.DUTY_BEGUN), ('SWAP_STALE', swaps.NOT_POSSIBLE)])
+def test_a_swap_that_cannot_go_on_says_the_true_reason(h, monkeypatch, code, reason):  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+
+    def refused(*_args):
+        raise Problem(409, code, 'Synthetic refusal')
+    with monkeypatch.context() as gate, transaction(h.app.state.engine, write=True) as db:
+        gate.setattr(swaps, 'assert_live', refused)
+        swaps.prepare_again(db, db.get(m.SwapRequest, row['id']))
+    audience_ready(h)
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert reason in notice['message']
+
+
+def test_no_reminder_while_the_change_is_still_being_prepared(h, monkeypatch):  # noqa: F811
+    """Another change is published close to the duty: whose step is next is known only after the check."""
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    soon = begins(h, first, second) - timedelta(hours=20)
+    freeze_clock(monkeypatch, lambda: soon)
+    unrelated_change(h, publication)
+    assert watched(h) == 0
+    audience_ready(h)
+    assert watched(h) == 1 and newest(h, row['id'])['status'] == 'reviewing'
+    assert [item['title'] for item in notices(h, 'approver') if 'still waits' in item['title']] == ['Swap still waits for approval']
+    assert [item for item in notices(h, 'coordinator') if 'still waits' in item['title']] == []

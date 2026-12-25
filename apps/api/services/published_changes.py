@@ -1268,8 +1268,13 @@ def continue_swaps(db, actor, previous, publication):
     rows = list(db.scalars(on_previous.where(S.status.in_(swaps.OPEN_STATES), swaps.live_until_clause() > m.now())))
     duties = {row.id: [a for a in (row.first_assignment_id, row.second_assignment_id) if a] for row in rows}
     if previous.current:
-        # A still-in-force earlier slice needs no replacement.
-        rows = [row for row in rows if not all(swaps.in_force(db, previous, db.get(m.Assignment, a)) for a in duties[row.id])]
+        # A new rota took over later days. A swap of the days still in force stays, but a change prepared for it holds the
+        # other days as well and could never be approved.
+        kept = [row for row in rows if all(swaps.in_force(db, previous, db.get(m.Assignment, a)) for a in duties[row.id])]
+        for row in kept:
+            if row.status == 'reviewing':
+                swaps.prepare_again(db, row)
+        rows = [row for row in rows if row not in kept]
     if not rows:
         return
     same, ended = followed_duties(previous, publication, {a for row in rows for a in duties[row.id]})

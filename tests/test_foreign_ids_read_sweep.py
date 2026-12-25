@@ -181,6 +181,7 @@ ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "service_id": m.Service, "
         "history": m.DefinitionHistory, "audit_event": m.AuditEvent, "actor": m.RoleBinding, "content_id": m.DepartmentContent}
 SIBLING = "sec_sweep_sibling_"
 GROUPS = 4
+WORDS = {"catalogue_id", "kind", "day"}  # path parameters that name a word of the product or a date, not a record
 # Nobody in this world can read these even with their own record; the same lookup is open in the route named.
 CLOSED = {("/api/fairness/distribution", "workspace_id"): "Read only for a goal's id: /api/fairness/goals",
           ("/api/fairness/sessions", "workspace_id"): "Read only for a workload goal's id: /api/fairness/distribution's workspace lookup",
@@ -213,9 +214,9 @@ def records(db, department_id):
 
     found = {key: first(model.identity_id if model is m.RoleBinding else model.id, model.department_id == department_id)
              for key, model in ROWS.items()}
-    # An identity with a role in one department only: a colleague of both acts in the sibling's own history too.
+    # Somebody who never acted elsewhere: the operator, who set up the sibling department, is rightly in its own history.
     found["actor"] = first(m.RoleBinding.identity_id, m.RoleBinding.department_id == department_id, m.RoleBinding.identity_id.not_in(
-        select(m.RoleBinding.identity_id).where(m.RoleBinding.department_id != department_id)))
+        select(m.AuditEvent.actor_id).where(m.AuditEvent.department_id != department_id)))
     own = select(m.Workspace.id).where(m.Workspace.department_id == department_id)
     found["shift_id"] = first(m.Shift.id, m.Shift.workspace_id.in_(own))
     found["group"] = first(m.PlanningGroupVersion.group_id, m.PlanningGroupVersion.department_id == department_id)
@@ -253,7 +254,7 @@ def scopes(tenants):  # noqa: F811
 
         def assignment(*where):
             return db.scalar(select(m.Assignment.id).join(m.Shift, m.Shift.id == m.Assignment.shift_id).where(*where).limit(1))
-        shared = {"catalogue_id": "duties_per_period", "kind": "services"}
+        shared = {"catalogue_id": "duties_per_period", "kind": "services", "day": START}
         made = {prefix: {"catalogue_rule": rule["id"], "rule_line": rule["definition"]["rule"]["lines"][0]["id"],
                          "clear_workspace": clear[prefix], "baseline": latest(db, clear[prefix]).id}
                     for prefix, rule in rules.items()}
@@ -274,7 +275,7 @@ def probes(app):
     """(path, parameter, the kinds of record in the path, the kind that is foreign, how the parameter writes its id)."""
     for template in sorted(registered(app)):
         kinds = {name: GET_EXPECTATIONS[template].path_id_map.get(name, name) for name in re.findall(r"{(\w+)}", template)}
-        for name in kinds.keys() - {"catalogue_id", "kind"}:  # words of the product, not records
+        for name in kinds.keys() - WORDS:
             yield template, name, kinds, kinds[name], None
         for (path, name), kind in QUERY.items():
             if path == template:
@@ -323,7 +324,7 @@ def test_a_foreign_id_reads_like_an_unknown_one(scopes, group):
                     if foreign != unknown:
                         problems.append(f"{prefix}{role} {where}: {foreign[:2]} for a foreign id, {unknown[:2]} for an unknown one"
                                         + (", with another body" if foreign[:2] == unknown[:2] else ""))
-                    if told := sorted(key for key, value in ids[theirs].items() if key not in ("catalogue_id", "kind", "draft_day") and value in foreign[2]):
+                    if told := sorted(key for key, value in ids[theirs].items() if key not in WORDS | {"draft_day"} and value in foreign[2]):
                         problems.append(f"{prefix}{role} {where}: the answer names their {told}")
                     if foreign[0] >= 500:
                         problems.append(f"{prefix}{role} {where}: {foreign[:2]}")

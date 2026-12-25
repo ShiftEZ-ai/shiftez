@@ -1406,7 +1406,7 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine, write=True) as db:
             actor = actor_for(request, db)
             require_role(actor, 'admin', 'coordinator')
-            mailboxes.prune(db, settings)
+            mailboxes.prune(db, settings, [actor.department_id])
             return mailboxes.status(db, actor, settings)
 
     @app.get('/api/email/microsoft/callback')

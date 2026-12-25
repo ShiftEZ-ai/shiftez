@@ -395,6 +395,19 @@ def test_a_mailbox_connected_in_one_organisation_cannot_send_for_the_other(tenan
         with pytest.raises(Problem):
             mailboxes.access_token(db, me, there, settings)
         assert list(db.scalars(select(m.MailboxConnection.department_id))) == [here]
+
+    def left():
+        with transaction(owner) as db:
+            return list(db.scalars(select(m.MailboxConnection.department_id)))
+    # Neither the other organisation's mailbox page nor its changes of access clean up here; this organisation's do.
+    assert h.client(OTHER + "coordinator").get("/api/email/microsoft").status_code == 200
+    revoke = {"reason": "Synthetic review"}
+    for prefix, department_id, expected in ((OTHER, there, [here]), ("", here, [])):
+        with transaction(owner) as db:
+            role = db.scalar(select(m.RoleBinding).where(m.RoleBinding.department_id == department_id,
+                m.RoleBinding.identity_id == h.seed["identities"][prefix + "staff"], m.RoleBinding.role == "staff"))
+        h.command(prefix + "admin", "role.revoke", revoke, role.id, role.revision)
+        assert left() == expected
     assert used == ["synthetic-refresh"]
 
 

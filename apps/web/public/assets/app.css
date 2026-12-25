@@ -5498,7 +5498,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
   .rt-issues tbody td{padding-top:var(--space-1);padding-bottom:var(--space-1);border-bottom:0}
   /* Hundreds of findings: one out of view is laid out when it is scrolled to, and holds the height it last had (rules_tree.ts
      issueHeights), else a usual one. It stays in the page for search, the keyboard and a screen reader. */
-  .rt-issues tr.rt-issue{padding:var(--space-1) 0;content-visibility:auto;contain-intrinsic-block-size:auto 440px}
+  .rt-issues tr.rt-issue{padding:var(--space-1) 0;content-visibility:auto;contain-intrinsic-block-size:auto calc(var(--rt-issue-height,450px) - 2*var(--space-1) - 1px)}
   .rt-issues .rt-ilines,.rt-issues .rt-iline{min-width:0}
   .rt-issues .rt-ilines-side{grid-template-columns:minmax(0,1fr)}
   .rt-issues .rt-iline{grid-template-columns:4ch minmax(0,1fr);row-gap:var(--space-1)}

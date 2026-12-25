@@ -7,7 +7,7 @@ import {mayDecide} from './independence.js';
 import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
-import {savingMark,failedMark,conflict} from './loading.js';
+import {savingMark,failedMark,conflict,observeSize} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
@@ -67,8 +67,7 @@ let printWatch:AbortController|null=null;
 /** How tall each finding was last, by its id: a finding out of view is not laid out (app.css .rt-issue), and the room held
  *  for it in the next draw is this, so the list does not move under the reader. */
 const issueHeights=new Map<string,number>();
-const issueSizes=typeof ResizeObserver==='undefined'?null:new ResizeObserver((seen,sizes)=>{for(const x of seen){const row=x.target as HTMLElement;
-  if(!row.isConnected)sizes.unobserve(row);else if(x.contentRect.height)issueHeights.set(row.dataset.issue!,x.contentRect.height);}});
+const keepIssueHeight=(row:HTMLElement)=>{const {height}=row.getBoundingClientRect();if(height)issueHeights.set(row.dataset.issue!,height);};
 /** Page renderers prepare detached content; native coordinates are restored only after the page is mounted. */
 export function restoreRulesScroll(root:HTMLElement){
   if(treeSession!==sessionKey()||!treePosition)return;
@@ -998,8 +997,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         a?el('div',{class:'rt-ack-detail'},el('div',{},`Acknowledged · ${a.by||'Someone'} · ${formatDate(a.at)}`),a.note?el('small',{class:'muted'},a.note):'',
           canEdit?button('Take back',()=>void ack([x],false),'',{class:'link-button','aria-label':`Take back the acknowledgement of ${KINDS[shownKind(x)]?.label} in ${e?.name}`}):'')
         :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'')));
-    const height=issueHeights.get(x.id);if(height)row.style.setProperty('contain-intrinsic-block-size',`auto ${height}px`);
-    issueSizes?.observe(row);return row;
+    const height=issueHeights.get(x.id);if(height)row.style.setProperty('--rt-issue-height',`${height}px`);
+    observeSize(row,()=>{},()=>keepIssueHeight(row));return row;
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){

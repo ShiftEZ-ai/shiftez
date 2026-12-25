@@ -173,7 +173,7 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   delete for good); a reversible action acts at once and offers Undo instead. One exception: **Archive** a rota takes a reason and the armed press, then offers Undo, because it changes what staff or
   reviewers see. Archive, Restore and Delete draft are one action per rota state, named only by the server's
   `allowed_actions` (`rota_lifecycle.ts`).
-- Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
+- Geist / Geist Mono type (until they load, "Geist Fallback" and "Geist Mono Fallback" stand in: a font of the device at the same widths and line height, so nothing moves), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a
   number of their own. Bottom bars share one stack: the selection bar sits at the bottom, and another bottom bar (the rule

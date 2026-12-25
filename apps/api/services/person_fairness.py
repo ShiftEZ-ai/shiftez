@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -15,6 +16,8 @@ from .person_record import require_person
 from apps.api.services.common import neutral_rota_name
 
 TREND_LIMIT = 12
+# The stored check of a whole rota: megabytes that a person's standing never reads.
+UNREAD = (defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))
 
 
 def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=None):
@@ -24,16 +27,17 @@ def standing(db, actor, person_id, workspace_id=None, starts_on=None, ends_on=No
     first_trend, last_trend = fairness.period(starts_on, ends_on)
     if workspace_id:
         require(fairness.sees_everyone(actor), 'FORBIDDEN', 'Drafts are visible to planners only', 403)
-        workspace = scoped(db, m.Workspace, workspace_id, actor)
+        workspace = scoped(db, m.Workspace, workspace_id, actor, options=UNREAD)
     else:
         from .schedule import current_publications
-        latest = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
+        latest = db.scalar(current_publications(db, [actor.department_id], as_query=True)
+                           .with_only_columns(m.Publication.workspace_id).order_by(None)
                            .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc()).limit(1))
-        workspace = db.get(m.Workspace, latest.workspace_id) if latest else None
+        workspace = db.get(m.Workspace, latest, options=UNREAD) if latest else None
     if workspace is None:
         return {'person_id': person_id, 'peers_visible': peers, 'workspace': None, 'goals': []}
     # As on the fairness dashboard, standing uses today's active goals; publication trends retain their recorded aims.
-    data = domain_snapshot(db, workspace, current_goals=True)
+    data = domain_snapshot(db, workspace, current_goals=True, include_manifest=False)
     from packages.domain.validation import index_person_rows
     data['_person_rows'] = index_person_rows(data)
     data['_policy_applies_cache'] = {}

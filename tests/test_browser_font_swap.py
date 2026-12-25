@@ -29,10 +29,10 @@ def screens(page, w):
     navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")
     pick_view(page, 'Week')
     yield 'grid', page.locator('#schedule-view').first
-    page.locator('#main').get_by_role('button', name='Add session', exact=True).first.click()
-    form = page.locator('form:visible').first
+    page.get_by_role('button', name='Add session', exact=True).first.click()
+    form = page.get_by_role('region', name='Add session', exact=True)
     form.wait_for()
-    yield 'form', form
+    yield 'form', form.locator('form')
     navigate(page, 'rules')
     yield 'rules', page.locator('#main')
 

@@ -1371,12 +1371,31 @@ def selector_dependencies(policies, tree, cache=None):
     return result
 
 
-def selector_scopes(policies, scopes, cache=None):
-    """Include the scopes that supply applicability or strength through internal selectors."""
+def _sources_of_person(sources, person_id, cache):
+    """The sources that can hold for this person: a line that names only other people never does. Hundreds of own lines
+    stand behind one line for everyone, so who names whom is read once per list."""
+    known = cache.get(('sources_by_person', id(sources))) if cache is not None else None
+    if known is None or known[0] is not sources:
+        from .validation import named_people
+        anyone, by_person = [], {}
+        for position, source in enumerate(sources):
+            named = named_people(source['definition']['scope'])
+            for row in [anyone] if named is None else [by_person.setdefault(p, []) for p in named]:
+                row.append((position, source))
+        known = sources, anyone, by_person
+        if cache is not None:
+            cache[('sources_by_person', id(sources))] = known
+    _, anyone, by_person = known
+    return [source for _, source in sorted([*anyone, *by_person.get(person_id, ())], key=lambda row: row[0])]
+
+
+def selector_scopes(policies, scopes, cache=None, *, person_id=None):
+    """Include the scopes that supply applicability or strength through internal selectors; for one person, theirs only."""
     scopes = list(scopes)
     seen = {id(scope) for scope in scopes}
     for scope in scopes:
-        for source in selector_sources(policies, scope.get('conditions'), cache):
+        sources = selector_sources(policies, scope.get('conditions'), cache)
+        for source in sources if person_id is None or not sources else _sources_of_person(sources, person_id, cache):
             referred = source['definition']['scope']
             if id(referred) not in seen:
                 seen.add(id(referred))
@@ -2013,7 +2032,7 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
     from .validation import ancestor_ids, person_rows, within_dates
-    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'))
+    scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id)
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
     date_selections, date_conditions, skill_presence = set(), [], False
 

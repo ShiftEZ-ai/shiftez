@@ -8,7 +8,7 @@ from itertools import pairwise
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
-from packages.domain.conditions import OUTRANKED, active_rules
+from packages.domain.conditions import OUTRANKED, active_rules, selector_scopes
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as basic
 from packages.domain.rule_map import adjusted_rules
@@ -221,3 +221,18 @@ def test_the_schedulers_keep_to_the_maximum_of_everyone_after_an_own_line(schedu
     result = schedule(rota(policy, AFTER, placed=False), 10, deterministic=True)
     assert len(result['additions']) == 5  # 40 of the 56 open hours
     assert result['validation']['valid']
+
+
+def test_a_person_is_read_against_their_own_line_among_many():
+    """Three hundred own lines stand behind the line for everyone; each person's check reads theirs, not all of them."""
+    names = [f'own-{n}' for n in range(300)]
+    people = [uid(f'p{n}') for n in range(300)]
+    copies = active_rules([rule(line('all', MAX_BESIDE_MINIMUM), *(own(name, (None, 7), person) for name, person in zip(names, people)))])
+    broad = next(c['definition']['scope'] for c in copies if c['template_line']['id'] == uid('all'))
+    cache = {}
+    assert len(selector_scopes(copies, [broad], cache)) == 301
+    for person in (people[0], people[150], people[299]):
+        first, theirs = selector_scopes(copies, [broad], cache, person_id=person)
+        assert first is broad and theirs in selector_scopes(copies, [broad], cache)
+        assert (theirs.get('person_id') or theirs['person_ids'][0]) == person
+    assert selector_scopes(copies, [broad], cache, person_id=uid('nobody')) == [broad]

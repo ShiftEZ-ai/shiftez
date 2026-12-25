@@ -1551,7 +1551,7 @@ def named_people(line):
 
 
 def unconditional_people(line):
-    """Only an unconditional person list replaces that person's entire quota block."""
+    """Only an unconditional person list can replace a broader quota for that person for good (`_replaced_throughout`)."""
     who = line.get('who') or {}
     while len(who.get('conditions') or []) == 1 and 'conditions' in who['conditions'][0]:
         who = who['conditions'][0]

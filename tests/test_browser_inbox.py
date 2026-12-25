@@ -390,7 +390,7 @@ def test_a_long_message_can_be_read_whole_before_it_is_acknowledged(browser, liv
         expect(must.get_by_role('button', name='I acknowledge: To acknowledge', exact=True)).to_be_visible()
         assert not any(must.locator('.note-msg, .note-duties li').nth(i).evaluate(cut) for i in range(3))
         expect(must.locator('.note-more')).to_be_hidden()
-        more = plain.get_by_role('button', name='Show the whole message: To read', exact=True)
+        more = plain.locator('.note-more')
         if width < 720:
             message, acknowledge = (must.locator(c).bounding_box() for c in ('.note-main', '.note-acknowledge'))
             assert acknowledge['y'] >= message['y'] + message['height']  # under what it acknowledges
@@ -398,9 +398,11 @@ def test_a_long_message_can_be_read_whole_before_it_is_acknowledged(browser, liv
             expect(plain.locator('.note-more')).to_be_hidden()
         else:
             assert plain.locator('.note-msg').evaluate(cut)
+            expect(more).to_have_accessible_name('More: To read')
             more.focus()
             page.keyboard.press('Enter')
             expect(more).to_have_attribute('aria-expanded', 'true')
+            expect(more).to_have_accessible_name('Show less: To read')
             assert not plain.locator('.note-msg').evaluate(cut)
         if shots := os.environ.get('SHOTS'):
             page.locator('.inbox-panel').screenshot(path=f'{shots}/after-{width}-{scheme}.png')

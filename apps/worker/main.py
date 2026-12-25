@@ -27,6 +27,7 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
+from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
                          bind_organisation, is_transient_database_error, make_engine, retry_write, transaction)
@@ -59,7 +60,7 @@ from packages.domain.time import aware
 from packages.domain.solver_resume import paused_cycle_collection
 from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
-from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS
+from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
 from .failure_logging import failure_code, job_exception_fields
 
@@ -1227,6 +1228,36 @@ def pause_recovery(engine, job_id, attempt, exc, *, recovering_worker=None):
                                               'error_code': failure_code(exc), **job_exception_fields(exc)})
     if recovering_worker is not None:
         end_lease(engine, job_id, attempt)
+    note_recovery_wait(engine, job_id, attempt, pause, exc)
+
+
+def note_recovery_wait(engine, job_id, attempt, pause, exc):
+    """Tell the page of the run and Operations. If this fails, only their words are missing: the recovery goes on.
+
+    Every writer replaces the whole metadata, so it is read under the lock of the row it is written to. Whoever holds that
+    lock, a person who cancels or another worker, goes first: then there is nothing to wait for and nothing to say."""
+    code = failure_code(exc)
+    cause = ('no_answer' if code in {'DATABASE_UNAVAILABLE', DatabaseWriteTimeout().code}
+             else 'refused' if isinstance(exc, SQLAlchemyError) else 'fault')
+
+    def note(db):
+        row = db.execute(select(m.Job.read_metadata, m.Job.department_id).where(
+            m.Job.id == job_id, m.Job.status == 'running', m.Job.attempts == attempt).with_for_update(skip_locked=True)).first()
+        if row is None or not isinstance(row.read_metadata, Mapping):
+            return  # locked, cancelled or taken meanwhile; or damaged, and then what is left of it is not touched
+        now = m.now()
+        earlier = recovery_wait(row.read_metadata.get(RECOVERY_WAIT), status='running', attempts=attempt)
+        entry = RecoveryWait(attempt=attempt, tries=earlier.tries + 1 if earlier else 1, cause=cause, code=code[:120],
+                             since=earlier.since if earlier else now, next_try_at=now + timedelta(seconds=pause))
+        db.execute(update(m.Job).where(m.Job.id == job_id).values(
+            read_metadata={**row.read_metadata, RECOVERY_WAIT: entry.model_dump(mode='json')}, revision=m.Job.revision + 1)
+            .execution_options(synchronize_session=False))
+        live.signal(db, live.job_topic(row.department_id, job_id), scope='jobs', id=job_id)
+
+    try:
+        retry_write(engine, note, serialize=False, deadline=time.monotonic() + 2)
+    except Exception as failed:
+        log.warning('job_recovery_note_failed', extra={'job_id': job_id, 'error_code': failure_code(failed)})
 
 
 def end_lease(engine, job_id, attempt):

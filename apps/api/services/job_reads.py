@@ -364,6 +364,7 @@ def legacy_run_context(db, job):
 def status_metadata(db, job_id, *, version=None):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
+    from .recovery_wait import KEY as RECOVERY_WAIT
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
              ('solver_status',), ('score',), ('score_completed',), ('search_elapsed_seconds',), ('search_stop',),
@@ -413,7 +414,7 @@ def status_metadata(db, job_id, *, version=None):
         metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
         result_state_column(db),
-        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts
+        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.read_metadata[RECOVERY_WAIT]
         ).where(m.Job.id == job_id)
     if version is not None:
         query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
@@ -424,7 +425,7 @@ def status_metadata(db, job_id, *, version=None):
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     offset = len(inputs) + len(paths)
     (engine_type, manifest_type, saved, token, *launch_values, fingerprint_type, metadata_fingerprint,
-     column_fingerprint, snapshot_type, state, kind, status, revision, attempts) = values[offset:]
+     column_fingerprint, snapshot_type, state, kind, status, revision, attempts, waiting) = values[offset:]
     metadata_missing = snapshot_type != 'object'
     if engine_type == 'null':
         snapshot['generation_engine'] = None
@@ -473,7 +474,8 @@ def status_metadata(db, job_id, *, version=None):
             'result': job_result_metadata(result, include_error_detail=True) if result else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
-            'input_fingerprint': fingerprint}
+            'input_fingerprint': fingerprint,
+            RECOVERY_WAIT: waiting}
 
 
 def complete_validation_delta(db, job, workspace, *, actor=None):

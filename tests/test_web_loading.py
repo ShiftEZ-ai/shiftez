@@ -100,7 +100,7 @@ def test_start_up_clock_matches_the_shared_clock(client_modules, tmp_path):
               "const ms=[0,999,1000,18000,59999,60000,754000,3600000,3725000];"
               f"const startup={json.dumps(startup)};"
               "const boot=runInNewContext(startup+'\\nms.map(loadingClock)',"
-              "{ms,document:{querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
+              "{ms,fetch:()=>new Promise(()=>{}),document:{querySelector:()=>null,addEventListener(){},documentElement:{classList:{add(){}}}},setTimeout(){}});"
               "console.log(JSON.stringify({boot,shared:ms.map(m.clock),limit:m.timedOutWords()}));")
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert run.returncode == 0, run.stderr
@@ -154,7 +154,7 @@ class N{constructor(tag){this.tag=tag;this.children=[];this.attrs={};this.datase
   append(...c){for(const x of c){if(typeof x!=='string')x.parent=this;this.children.push(x);}}prepend(...c){for(const x of c.reverse()){if(typeof x!=='string')x.parent=this;this.children.unshift(x);}}
   remove(){const p=this.parent;if(p)p.children.splice(p.children.indexOf(this),1);}addEventListener(){}
   all(){return this.children.flatMap(c=>typeof c==='string'?[]:[c,...c.all()]);}}
-globalThis.document={createElement:t=>new N(t),body:new N('body')};
+globalThis.document={createElement:t=>new N(t),querySelectorAll:()=>[],body:new N('body')};  // no window is open
 const visible=n=>n.classList.contains('sr-only')?'':n.text+n.children.map(c=>typeof c==='string'?c:visible(c)).join('');
 """
 

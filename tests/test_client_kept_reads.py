@@ -6,6 +6,8 @@ and test_client_timeline_reads.py."""
 import json
 import subprocess
 
+from packages.contracts.schemas import WEB_KEPT_READS
+
 from .test_client_autoschedule_live import GLOBALS, node
 
 
@@ -200,3 +202,38 @@ def test_any_live_change_stops_every_kept_reply_answering_a_page_opening(client_
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got == {'first': [1, 1], 'kept': [1, 1], 'people': [2, 2], 'conditional': '"/api/catalogues"',
                    'keptAgain': [2, 2], 'unnamed': [3, 3], 'inFlight': 5, 'data': {'p': '/api/catalogues'}}
+
+
+def test_a_slow_reply_is_as_old_as_its_question(client_modules):
+    """A page asks for a rota, someone else changes it, and only then does the answer from before the change arrive. That
+    reply is as old as its question: opening the page again shows it and asks the server once more, and the page is told
+    it changed. Dated by its arrival it passed for fresh, and the change stayed hidden until the next live update."""
+    fresh_ms = WEB_KEPT_READS['fresh_ms']
+    got = node(client_modules, 'api.js', f"const fresh_ms = {fresh_ms};" + """
+        const path = '/api/workspaces/w1?view=schedule';
+        let now = 1_000_000, sessions = 1, asks = 0, hold = null;
+        Date.now = () => now;
+        globalThis.fetch = async () => {
+            asks++;
+            const body = JSON.stringify({sessions});  // what the server knows when it is asked
+            if (hold) await hold;
+            return new Response(body);
+        };
+        const open = async () => {let shown, told = false;
+            await m.keptReads(async () => {shown = (await m.get(path)).sessions;}, () => {told = true;});
+            for (let i = 0; i < 20; i++) await new Promise(r => setTimeout(r));
+            return {shown, told, asks};};
+        const out = {}; let release;
+        hold = new Promise(r => {release = r;});
+        const slow = m.get(path);
+        sessions = 2;
+        now += fresh_ms;
+        hold = null; release(); await slow;
+        out.late = await open();
+        out.again = await open();  // just checked: shown without asking
+        now += fresh_ms - 1;
+        out.young = await open();
+        console.log(JSON.stringify(out));
+    """)
+    assert got == {'late': {'shown': 1, 'told': True, 'asks': 2}, 'again': {'shown': 2, 'told': False, 'asks': 2},
+                   'young': {'shown': 2, 'told': False, 'asks': 2}}

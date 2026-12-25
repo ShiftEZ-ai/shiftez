@@ -214,6 +214,22 @@ def test_the_line_in_force_keeps_its_hints_wherever_a_copy_stands(h, case):
     assert asked == 5 * len(lines)
 
 
+def test_a_copy_of_another_strength_lends_it_to_no_other_line(h):
+    """A strength left blank is a broader line's. A copy that is a must must not make it one: it would win over the limit of everyone."""
+    a, week = h.seed['people'][0], {'max_duties': {'window': 'week'}}
+
+    def limit(value, level, who=None):
+        return line(numbers={'max': {'value': value, 'level': level}}, settings=week, **({'who': who} if who else {}))
+    lines = [limit(6, 'mandatory'), limit(4, 'medium', rank(h.seed['category'])), limit(5, None, person(a))]
+    alone = check(h, 'workload_limit', lines)
+    assert all(row['line_id'] != lines[0]['id'] for row in alone['overlaps'])  # advice, as its rank's: the must of everyone stays
+    copy_of = {**limit(4, 'mandatory', rank(h.seed['category']))}
+    for at in (0, 2, 3):
+        found = check(h, 'workload_limit', [*lines[:at], copy_of, *lines[at:]])
+        assert len(found['duplicates']) == 1 and found['issues'] == []
+        assert by_id(found) == by_id(alone), at
+
+
 def test_a_larger_weekly_maximum_wins_in_a_mixed_safety_rule(h):
     p = h.seed['people'][0]
     anchor = line(numbers=most(5), settings={'max_duties': {'window': 'week'}})

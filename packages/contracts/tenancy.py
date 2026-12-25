@@ -386,6 +386,7 @@ CACHES = {
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     "worker/main:_BENCHMARK_JOBS": scoped("jobs"),
+    "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
     "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),

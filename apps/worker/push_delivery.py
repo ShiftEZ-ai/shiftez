@@ -24,6 +24,7 @@ from apps.api.services import pwa_transport as transport
 from apps.api.services.organisation_pause import not_paused
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from . import organisation_faults
 
 log = logging.getLogger('rota.worker')
 COVER_CHECK_UNAVAILABLE = 'PUSH_COVER_CHECK_UNAVAILABLE'
@@ -131,7 +132,7 @@ def _free_slots(db, config):
     return max(0, config.max_inflight - sum(active_by_department.values())), active_by_department
 
 
-def next_batch(db):
+def next_batch(db, resting=()):
     """The due pushes of the next batch by organisation. Departments take turns, whichever organisation they are in."""
     config = pwa.system(db)[0]
     slots = _free_slots(db, config)[0] if config.enabled else 0
@@ -142,8 +143,9 @@ def next_batch(db):
     for event_id, organisation_id in db.execute(select(m.Outbox.id, m.Department.organisation_id).join(
             m.PushDelivery, m.PushDelivery.outbox_id == m.Outbox.id).join(
             m.Department, m.Department.id == m.Outbox.department_id).outerjoin(
-            m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(*_due())
-            .order_by(turn, m.Outbox.next_attempt_at, m.Outbox.id).limit(min(slots, config.batch_size))):
+            m.PushTransportLease, m.PushTransportLease.outbox_id == m.Outbox.id).where(
+            *_due(), m.Department.organisation_id.not_in(resting)).order_by(
+            turn, m.Outbox.next_attempt_at, m.Outbox.id).limit(min(slots, config.batch_size))):
         batch.setdefault(organisation_id, []).append(event_id)
     return batch
 
@@ -363,17 +365,19 @@ def _send(engine, settings, claim):
 def claim_pending(engine, settings):
     """Claim the next batch, each organisation's part in a transaction of its own that names it."""
     with transaction(engine) as db:
-        batch = next_batch(db)
+        batch = next_batch(db, organisation_faults.resting(engine, 'pushes'))
     claims = []
     for organisation_id, event_ids in batch.items():
         try:
             claims += retry_write(organisation_engine(engine, organisation_id), lambda db: claim_batch(db, settings, event_ids))
         except Exception as exc:
+            log.warning('push_claim_failed', extra={'organisation_id': organisation_id, 'error_code': type(exc).__name__})
+            if not organisation_faults.database_fault(exc):
+                organisation_faults.rest(engine, 'pushes', organisation_id)
+                continue
             if not claims:
                 raise
-            # What is claimed must be sent: a timed duty alert is not claimed twice. The rest waits for the next pass.
-            log.warning('push_claim_failed', extra={'error_code': type(exc).__name__})
-            break
+            break  # what is claimed must be sent: a timed duty alert is not claimed twice
     return claims
 
 

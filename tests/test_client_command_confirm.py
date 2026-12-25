@@ -194,9 +194,11 @@ console.log(JSON.stringify({code:r.code,early,failed,saved:!!retry.ok,confirmed:
 
 
 def test_the_unconfirmed_words_name_a_rota_only_for_a_rota_command(client_modules):
-    got = run(client_modules, "(n)=>'ok'", "console.log(JSON.stringify([m.unconfirmedWords('shift.update'),m.unconfirmedWords('person.update')]));")
+    got = run(client_modules, "(n)=>'ok'", "console.log(JSON.stringify([m.unconfirmedWords('shift.update'),m.unconfirmedWords('person.update'),"
+              "m.unconfirmedWords('workspace.validate')]));")
     assert got == ['Couldn’t confirm whether it saved. Check the rota before trying again.',
-                   'Couldn’t confirm whether it saved. Check it before trying again.']
+                   'Couldn’t confirm whether it saved. Check it before trying again.',
+                   'No clear answer came back. The rota was not changed.']  # a check saves nothing: never "saved"
 
 
 def test_a_hanging_assign_is_abandoned_at_the_timeout_then_confirmed_with_the_same_key(client_modules):

@@ -386,7 +386,7 @@ type Source=PublishedScheduleSource|DraftScheduleSource;
 export type DayEntry={
   source:string;sessions:number;open?:number;places_needed?:number;places_filled?:number;
   places_open?:number;places_open_mandatory?:number;places_open_advisory?:number;
-  errors:number;warnings:number;issue:string|null;duties?:Row[];
+  errors:number;warnings:number;/** Sessions with something that must be fixed. */sessions_to_fix?:number;/** People on, past the places needed when more are. */people_on?:number;issue:string|null;duties?:Row[];
 };
 export type DayTone=''|'warn'|'err'|'unchecked';
 /** Single backend open-place value for a day entry (with mandatory/advisory split). */

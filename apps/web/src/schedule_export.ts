@@ -320,7 +320,7 @@ export function pageKey(legends:readonly HTMLElement[],pageBody:HTMLElement,drop
 }
 
 // ---- Pages ----
-const PAGED='.wk-grid,.people-grid,.sd-tl,.sd-year,table';
+const PAGED='.wk-grid,.people-grid,.sd-tl,.sd-year,.wl-hours-body,.wl-year,table';
 type Unit={owners:HTMLElement[];top:number;bottom:number;kind:'head'|'group'|'row'};
 /** The view's rows as they are drawn: grids whose rows are boxes, `display:contents` rows or bare cells side by side
  *  (one row per line), and table rows. Column headers and group headers are told apart. */
@@ -330,7 +330,7 @@ function unitsOf(c:HTMLElement):Unit[]{
     const leaves=getComputedStyle(o).display==='contents'?[...o.children]:[o];
     const rects=leaves.map(l=>l.getBoundingClientRect()).filter(r=>r.height>0);if(!rects.length)continue;
     const top=Math.min(...rects.map(r=>r.top)),bottom=Math.max(...rects.map(r=>r.bottom));
-    const kind=o.matches('.wk-head,.pg-head,.wk-corner,.sd-axis,thead>tr')?'head':o.matches('.mo-wk,.wk-group,.pg-group')?'group':'row';
+    const kind=o.matches('.wk-head,.pg-head,.wk-corner,.sd-axis,.wl-axis,thead>tr')?'head':o.matches('.mo-wk,.wk-group,.pg-group,.wl-cover-head')?'group':'row';
     const last=out.at(-1);
     if(last&&Math.abs(last.top-top)<1){last.owners.push(o);last.bottom=Math.max(last.bottom,bottom);}
     else out.push({owners:[o],top,bottom,kind});

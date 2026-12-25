@@ -1,0 +1,48 @@
+/** Everyone on a session, as every layout but the grid draws them: supervision teams kept together, the team lead and
+ *  overtime marked, someone away struck through, and what is still open as a dashed place. */
+import {el,icon,plural,LEGEND_ORDER} from './dom.js';
+import {personPill} from './person_pill.js';
+import {teamGroups} from './planner_teams.js';
+import {teamView,teamProblem} from './team_view.js';
+import {factsOf,markYou,type DraftMarks,type LayoutBoard,type Marked} from './schedule_layout.js';
+import type {Row} from './types.js';
+
+export interface PeopleOptions{/** Inside a picture nobody can press (print, a read-only copy). */still?:boolean;/** A narrow bar: an open place is its number alone (its name still says it). */narrow?:boolean;teams?:boolean;limit?:number}
+/** Two drafts: a person only one of them has. */
+export function draftMark(key:LayoutBoard['legend'],marks:DraftMarks,m:Marked,person:string,n:Element){
+  const cls=m.joined?.has(person)?'wl-joined':m.people.has(person)?'wl-differs':'';if(!cls)return;
+  n.classList.add(cls);key.mark(n,cls,el('span',{class:`pchip ${cls} lg-mark`,'aria-hidden':'true'},'Name'),cls==='wl-joined'?marks.there:marks.here,LEGEND_ORDER.layer);}
+export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElement[]{
+  const f=factsOf(b).of(s),key=b.legend,roster=s.participants as Row[],m=b.marks?.by.get(String(s.id)),hue=b.tint(s),clashes=new Set(((s.double_booking_conflicts||[]) as Row[]).filter(c=>String(c.code)==='TIME_OVERLAP').map(c=>String(c.person_id)));
+  const pill=(p:Row)=>{
+    const id=String(p.person_id),away=f.away.has(id),bad=clashes.has(id)||f.must.some(x=>x.person_id===id&&!away),full=b.fullName(id),label=b.name(id);
+    const base=o.still?undefined:el('button',{type:'button','data-details':'person:'+id});
+    base?.addEventListener('click',e=>{e.stopPropagation();b.open('person',id);});
+    const tags=[p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null];
+    const n=personPill({label,full,person:id,hue,base,extra:tags});
+    // In words too: a strike-through or a red edge is never the only sign.
+    const said=[id===b.ctx.me.person_id?'you':'',p.team_lead?'team lead':'',p.overtime?'overtime':'',away?'away':'',clashes.has(id)?'in two places':bad?'breaks a rule':'',m?.joined?.has(id)?b.marks!.there.toLowerCase():m?.people.has(id)?b.marks!.here.toLowerCase():''].filter(Boolean);
+    if(base)base.setAttribute('aria-label',[label===full?full:`${label}, ${full}`,...said].join(', '));
+    if(away){n.classList.add('absent');key.mark(n,'absent',el('span',{class:'pchip absent lg-mark','aria-hidden':'true'},'Name'),'Away: leave or rotation',LEGEND_ORDER.mark);}
+    else if(bad){n.classList.add('wl-breaks');key.mark(n,'breaks',el('span',{class:'pchip wl-breaks lg-mark','aria-hidden':'true'},'Name'),'Breaks a rule or in two places',LEGEND_ORDER.mark);}
+    if(id===b.ctx.me.person_id)markYou(key,n);
+    if(m)draftMark(key,b.marks!,m,id,n);
+    return n;};
+  const out:HTMLElement[]=[];
+  if(o.teams===false)out.push(...roster.map(pill));
+  else for(const team of teamGroups(roster)){
+    const problem=teamProblem(team,roster,id=>f.must.filter(x=>x.person_id===id).map(x=>({...x})));
+    out.push(team.length>1||problem?teamView(team,{density:'row',layout:'box',nameOf:b.name,fullName:b.fullName,member:e=>pill(e.p),problem,key,hue,limit:o.limit,more:()=>b.open('session',String(s.id))}):pill(team[0].p));
+  }
+  if(!s.context&&f.state!=='closed'){
+    const gap=(words:string,label:string)=>{const n=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':label}),class:'wl-gap'+(f.state==='fix'?' must':'')},icon('plus'),words);
+      if(!o.still)n.addEventListener('click',e=>{e.stopPropagation();if(b.fill)b.fill(s);else b.open('session',String(s.id));});
+      return key.mark(n,'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state);};
+    // One gap is said once: a missing lead is one of the open places, a missing supervisor its own only while no place is open.
+    const lead=f.must.some(x=>x.code==='LEAD_GAP'||x.code==='LEAD_NOT_QUALIFIED'),open=f.open-Number(lead);
+    if(open>0)out.push(gap(o.narrow?String(open):`${open} open`,`${plural(open,'open place')}, choose who`));
+    if(lead)out.push(gap('Team lead','Team lead to choose'));
+    else if(!f.open&&f.must.some(x=>x.code==='SUPERVISION_GAP'))out.push(gap('Supervisor','Supervisor to choose'));
+  }
+  return out;
+}

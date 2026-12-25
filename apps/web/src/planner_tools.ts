@@ -11,7 +11,8 @@ import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
 import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
-import {dataTable} from './table_view.js';
+import {dataTable,type Column} from './table_view.js';
+import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
@@ -232,10 +233,11 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
 
 /** Two rotas side by side: scores, score parts and the sessions that differ. Neither rota changes. The Schedule's
  *  Side by side mode draws it in place; `other` is the rota compared with (picked here too). */
-export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void){
+export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void,
+  /** Drawn between the picker and the differences: the two rotas themselves, told which one is compared. */drawn?:{host:HTMLElement;show:(id:string)=>unknown}){
   {
     let workspaceOffset=0,differenceOffset=0;
-    const directory=el('div',{}),result=el('div',{});body.append(directory,result);
+    const directory=el('div',{}),result=el('div',{});body.append(directory,drawn?.host||'',result);
     const choose=async()=>{
       const page=await get<{workspaces:Row[];total:number;has_more:boolean}>(`/api/workspaces?limit=50&offset=${workspaceOffset}`);
       const others=page.workspaces.filter(w=>w.id!==data.workspace.id);
@@ -244,7 +246,7 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
       const before=others.find(w=>w.id===other)||others.filter(w=>w.starts_on<=data.workspace.starts_on).sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)))[0]||others[0];
       const picker=select('Compare with',others.map(w=>({value:w.id,label:`${w.name} · ${w.status}`})),before?.id||'');
       const compare=async(reset=false)=>{
-        if(reset)differenceOffset=0;if(!picker.input.value)return;
+        if(reset)differenceOffset=0;if(!picker.input.value)return;if(reset)drawn?.show(picker.input.value);
         const value=await get<Row>(`/api/workspaces/${data.workspace.id}/compare?other_id=${picker.input.value}&limit=50&offset=${differenceOffset}`);
         const paged=value.has_more||differenceOffset>0;
         result.replaceChildren(sectionHead(`${value.before.name} → ${value.after.name}`,`${value.counts.added} added · ${value.counts.removed} removed · ${value.counts.changed} changed · ${value.unchanged} unchanged`),
@@ -269,6 +271,15 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
     };
     void choose().catch(error=>directory.replaceChildren(note((error as Error).message,'error',error)));
   }
+}
+
+/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
+function listNumbers(data:WorkspaceData):Column<Row>[]{
+  const cover=coverOf(data),checked=!!data.workspace.validation,tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+  const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
+  const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
+  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
+    {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
 }
 
 /** One view engine: a layout (calendar grid, people, coverage or list) over one range of days. Month and week are the same grid. */
@@ -357,6 +368,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
         {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
         {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
+        ...(workbenchOn('schedule')?listNumbers(data):[]),
       ],
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.

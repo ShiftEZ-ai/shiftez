@@ -10,6 +10,7 @@ from datetime import date, timedelta
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition
+from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.validation import evaluate
@@ -292,3 +293,25 @@ def test_without_a_fixed_window_a_blank_reads_like_the_same_line_written_out(nam
         assert blank == written, (days, change, one, two, three)
         broken += bool(written)
     assert broken > 10 or name == 'duties a day'
+
+
+@pytest.mark.parametrize('kind', ['a quota each calendar week', 'a limit a week'])
+@pytest.mark.parametrize('missing', ['nothing', 'numbers', 'the number', 'the number of the line above'])
+def test_an_incomplete_descriptor_stops_nothing_and_is_never_read_as_no_limit(kind, missing):
+    """The check reads a line's strength from a descriptor of it. One that names no number keeps the line an
+    ordinary number, never "No limit", and a line above without its number counts as a must."""
+    data = world([7, 8, 9, 10, 11])
+    data['policies'] = [rule(kind, DATED)]
+    copies = active_rules(data['policies'], context=data)
+    sources = copy.deepcopy(copies[0]['_catalogue_sources'])
+    rank, person = (next(source for source in sources.values() if source['line'] == n) for n in (1, 2))
+    if missing == 'numbers':
+        del person['numbers']
+    elif missing == 'the number':
+        person['numbers'] = {}
+    elif missing == 'the number of the line above':
+        del rank['numbers']
+    policies = [{**row, '_catalogue_sources': sources} for row in copies]  # the schedulers take none: they describe the stored rule themselves
+    found = {f['detail']['line'] for f in evaluate({**copy.deepcopy(data), 'policies': policies})['findings'] if f['severity'] == 'error'}
+    above = missing == 'the number of the line above'  # then the person's 4 is a must and replaces everyone's 2
+    assert found == ({2} if above else {0})

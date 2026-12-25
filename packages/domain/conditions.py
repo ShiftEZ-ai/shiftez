@@ -1362,6 +1362,11 @@ def selector_scopes(policies, scopes, cache=None):
     return scopes
 
 
+def _number_of(source, number):
+    """A line's number as its source descriptor holds it, or None where an incomplete descriptor names none."""
+    return (source.get('numbers') or {}).get(number)
+
+
 def _inherited_level(data, value, person, a, b, *, shift=None):
     from .recurrence import usual_assignee_ids
     from .rule_lines import LEVELS, strength_of
@@ -1374,7 +1379,9 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     if setting is None:
         return False  # an incomplete source pool never grants an arbitrary inherited level
     # "No limit" frees no more than it stands for: it is read at each duty. A number is one strength in its window.
-    unlimited = number != 'apply' and mine['numbers'][number].get('value') is None
+    # A descriptor without the number says nothing of "No limit": it is read as a number.
+    held = _number_of(mine, number)
+    unlimited = number != 'apply' and held is not None and held.get('value') is None
     block = None if unlimited else window or setting.get('block')
     # Nonquota strengths follow this duty's clinic/department-specific skills. A quota still resolves one strongest
     # person/window level, rather than multiplying its budget for each clinic or duty type.
@@ -1416,7 +1423,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
         matched = [s for s in sources if valid_dates(s, lo, hi, zone)
                     and scope_matches_throughout(data, s['definition']['scope'], person, duty, lo, hi)]
         nearest = max((s['tier'] for s in matched), default=0)
-        resolved = max((strength_of(s['numbers'][number]) for s in matched if s['tier'] == nearest),
+        resolved = max((strength_of(_number_of(s, number) or {}) for s in matched if s['tier'] == nearest),
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved

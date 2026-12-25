@@ -425,13 +425,94 @@ def test_equipment_of_the_night_is_not_free_an_hour_too_early(h, zone, saturday,
         assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
-def test_the_resource_report_counts_the_whole_night(london):  # noqa: F811
-    from packages.domain.resources import resource_report
+def published_night(h, saturday, minutes=True):
+    """A published night with staffing and equipment in minutes, or without any, for the person who signs in as staff."""
+    from .test_resources_calendars import pool
+    needs = [{'resource_pool_id': pool(h)['id'], 'units': 1, 'from_minute': 0, 'to_minute': 720}] if minutes else []
+    typ, _ = nights(h, resources=needs, requirements=[row(0, 660, 1), row(660, 720, 1)] if minutes else [{'minimum': 0}])
+    person = h.get('staff', '/api/me')['person_id']
+    start, end = night('Europe/London', saturday)
+    w = h.workspace(start='2027-10-25', end='2027-11-15')
+    w = h.shift(w, start.isoformat(), end.isoformat(), people=[person], typ=typ['id'], seed_restricted=True)['workspace']
+    return h.publish(w)['publication_id'], w['id'], person
+
+
+def without_time_zone(mapper, connection, publication):
+    publication.snapshot = {key: value for key, value in publication.snapshot.items() if key != 'timezone'}
+
+
+@pytest.mark.parametrize('saturday,minutes,stored_zone,hours', [
+    (AUTUMN['Europe/London'], True, True, [13]), (date(2027, 11, 6), True, True, [12]), (AUTUMN['Europe/London'], False, True, []),
+    (AUTUMN['Europe/London'], True, False, [13])])
+def test_the_report_of_a_published_rota_counts_its_equipment(london, saturday, minutes, stored_zone, hours):  # noqa: F811
+    """A stored publication has its zone at the top, an older one has none: then the organisation's zone counts."""
+    from sqlalchemy import event
     h = london
-    night_typ, _ = equipment(h, 'Europe/London', 720)
-    w = h.shift(h.workspace(start='2027-10-25', end='2027-11-08'), START, END, people=[], typ=night_typ['id'])['workspace']
-    line, = resource_report(h.snapshot(w))['rows']
-    assert (line['unit_hours'], line['peak_required_units']) == (13, 1)
+    if not stored_zone:
+        event.listen(m.Publication, 'before_insert', without_time_zone)
+    try:
+        publication, _, person = published_night(h, saturday, minutes)
+    finally:
+        if not stored_zone:
+            event.remove(m.Publication, 'before_insert', without_time_zone)
+    with transaction(h.app.state.engine) as db:
+        assert ('timezone' in db.get(m.Publication, publication).snapshot) == stored_zone
+    path = f'/api/reports/{publication}'
+    report = h.get('coordinator', path)
+    assert [line['unit_hours'] for line in report['resources']['rows']] == hours and report['timezone'] == 'Europe/London'
+    assert [line['scheduled_hours'] for line in report['rows']] == [13 if saturday == AUTUMN['Europe/London'] else 12]
+    for form, named in (('csv', person), ('assignments', 'Night')):
+        export = h.client('coordinator').get(path, params={'format': form})
+        assert export.status_code == 200 and named in export.text, export.text
+
+
+def test_every_page_and_export_of_a_published_night_with_minutes_opens(london, monkeypatch):  # noqa: F811
+    """Each of them hands the conversion a time zone, whatever shape of the rota it reads."""
+    from packages.contracts import schemas
+    from packages.domain import resources, validation
+    h = london
+    publication, workspace, person = published_night(h, AUTUMN['Europe/London'])
+    feed = h.command('staff', 'calendar_feed.create', {})['path']
+    zones = []
+    for module in (resources, validation):
+        monkeypatch.setattr(module, 'duty_minutes', lambda rows, start, end, zone, maximum: (
+            zones.append(zone), duty_minutes(rows, start, end, zone, maximum))[1])
+    period = {'start': '2027-10-25', 'end': '2027-11-08'}
+    span = {'starts_on': '2027-10-01', 'ends_on': '2027-12-01'}
+    one, mine = f'/api/publications/{publication}', f'/api/people/{person}'
+    pages = [('/api/publications', {}), (one, {}), (one + '/coverage', {}), (one + '/changes', {}), (one + '/pending-changes', {}),
+             ('/api/schedule/days', period), ('/api/schedule/sessions', period), ('/api/schedule/overlaps', span), ('/api/calendar', period),
+             ('/api/timeline', period), ('/api/home', {}), ('/api/home/rotas', period), ('/api/fairness/goals', span),
+             ('/api/fairness/exposure', span), ('/api/fairness/distribution', span),
+             (f'/api/workspaces/{workspace}', {}), (f'/api/workspaces/{workspace}/summary', {}),
+             (mine + '/timeline', period), (mine + '/card', {}), (mine + '/score', {}), (mine + '/fairness', span), (mine + '/workload', {}),
+             *((f'/api/reports/{publication}', params) for params in (
+                 {}, {'grouping': 'week'}, {'grouping': 'month'}, {'format': 'csv'}, {'format': 'assignments'}, {'format': 'ics', 'person_id': person},
+                 {'format': 'print', 'layout': 'day', 'on': '2027-10-30'}, {'format': 'print', 'layout': 'week', 'on': '2027-10-30'},
+                 {'format': 'print', 'layout': 'month', 'on': '2027-10-30'}, {'format': 'diagnostics_csv'}, {'format': 'diagnostics_xlsx'},
+                 {'format': 'diagnostics_html'}))]
+    monkeypatch.setattr('apps.api.main.asset_url', lambda *_: '/assets/print.css')
+    refused = [(path, params, reply.status_code, reply.text[:200]) for path, params in pages
+               if (reply := h.client('coordinator').get(path, params=params)).status_code != 200]
+    source = h.get('coordinator', one)['publication']
+    for form in ({'format': 'csv', 'grouping': 'day'}, {'format': 'xlsx'}):
+        reply = h.client('coordinator').post(schemas.SCHEDULE_EXPORT_PATH, json={**form, 'include_findings': True, 'source': {
+            'kind': 'published', 'id': publication, 'sequence': source['sequence'], 'current': source['current'],
+            'in_force_until': source['effective_until'] or source['ends_on']}})
+        refused += [] if reply.status_code == 200 else [(form, reply.status_code, reply.text[:200])]
+    calendar = h.client('staff').get(feed)
+    assert calendar.status_code == 200 and '20271030T190000Z' in calendar.text and '20271031T080000Z' in calendar.text
+    assert not refused and set(zones) == {'Europe/London'}
+
+
+def test_minutes_without_a_time_zone_are_an_error():
+    """A publication's snapshot has no "organisation": read as a draft it must fail, not keep the stored minutes."""
+    shift, rows = {'start': START, 'end': END}, [row(0, 660, 1), row(660, 720, 2)]
+    for data in ({'timezone': 'Europe/London'}, {'organisation': None}, {'organisation': {}}):
+        with pytest.raises(ValueError, match='time zone'):
+            on_its_date(data, shift, {'requirements': rows})
+        whole = {'requirements': [row(0, None, 1)]}  # the same in every zone
+        assert on_its_date(data, shift, whole) is whole
 
 
 @pytest.mark.parametrize('last,dates', [(1430, ['2027-10-24']), (1380, ['2027-10-24', '2027-10-31'])])

@@ -3456,6 +3456,9 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        if not data.get('timezone'):  # an older publication
+            from .services.schedule import zone_of
+            data['timezone'] = zone_of(db, publication.department_id)
         from .services.former_staff import with_current_labels
         data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules
@@ -3739,7 +3742,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 result = workload(projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
-                result["resources"] = resource_report(projection)
+                result["resources"] = resource_report(projection, projection['timezone'])
             result.update({"publication_id": pub.id, "publication_sequence": pub.sequence, "filters": {"person_id": person_id}, "current": pub.current})
             if not own_only and not person_id and issued_score is not None:
                 result["schedule_score"] = issued_score

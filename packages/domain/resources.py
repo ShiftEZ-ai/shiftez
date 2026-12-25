@@ -246,14 +246,14 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
                                               "capacity": pool["capacity"]})
 
 
-def resource_report(snapshot):
-    """Frozen configured reservations, never inventory availability or consumption."""
+def resource_report(snapshot, zone):
+    """Frozen configured reservations in the publication's time zone, never inventory availability or consumption."""
     pools = snapshot.get("resource_pools", {})
     rows = {}
     for shift in snapshot["shifts"]:
         if inactive(shift):
             continue
-        for demand, start, _, end in resource_intervals(shift, shift["type_snapshot"]["definition"], snapshot["organisation"]["timezone"]):
+        for demand, start, _, end in resource_intervals(shift, shift["type_snapshot"]["definition"], zone):
             if start >= end:
                 continue
             pid = demand["resource_pool_id"]

@@ -246,6 +246,8 @@ def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, ma
     `maximum_minutes` is the maximum of the definition that holds these rows."""
     if all(row.get('to_minute') is None and not row.get('from_minute') for row in rows):
         return rows
+    if not zone:
+        raise ValueError('Minutes of a duty need the time zone they are read in')
     repeated = repeated_time(start, end, zone)
     if not repeated:
         return rows

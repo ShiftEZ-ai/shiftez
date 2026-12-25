@@ -2126,8 +2126,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
     if current_openings and not operational and workspace.status == 'approved':
         # The publish check: what it uses is what the publication keeps.
-        from .publication_rules import checked_sources
-        result['_checked_rules'] = checked_sources(result, captured=mixed_draft)
+        from .publication_rules import checked_sources, moved_lists
+        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists)}
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
@@ -2146,6 +2146,11 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if todays_lists is not None:
         from .workspace_baselines import bind_todays_lists
         bind_todays_lists(result, todays_lists)
+    if workspace.status in ('published', 'superseded') and not current_scheduling:
+        from .publication_rules import bind_checked_lists
+        kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
+        bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
+                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)), operational=operational)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2911,6 +2916,8 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    if lists := (data.get('_checked_rules') or {}).get('lists'):
+        result['fairness_qualification']['checked_lists'] = lists
     # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
     result['fairness_qualification']['cover'] = json_value(_publication_cover(

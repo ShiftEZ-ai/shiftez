@@ -28,7 +28,6 @@ import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
 import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {eventList,myEvents} from './events.js';
 import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {whenPressEnds} from './dom.js';  // a button held down keeps its place
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
@@ -1100,7 +1099,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 /** Department events this person is asked to: drawn only once there are some, like the notices. */
 function eventsCard(ctx:Context,today:string){
   const node:HTMLElement=card('events','Events',async()=>{
-    const rows=await myEvents(today);node.hidden=!rows.length;
+    const {eventList,myEvents}=await import('./events.js'),rows=await myEvents(today);node.hidden=!rows.length;
     return rows.length?eventList(ctx,rows,ctx.me.organisation.timezone):[];
   });
   node.hidden=true;

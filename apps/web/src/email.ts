@@ -1,16 +1,17 @@
 /** The email of one announcement or event date: who it reaches, what was sent, and the draft to send by hand. */
-import {el,badge,button,note,plural,ruleFacts,showDialog,table,unavailableNote,type BadgeTone,type Child} from './dom.js';
+import {el,badge,button,note,plural,ruleFacts,table,unavailableNote,type BadgeTone,type Child} from './dom.js';
 import {download,get,readOutcome} from './api.js';
 import {SENDER_WORDS} from './email_choice.js';
 import {skeleton} from './loading.js';
+import {dockPanel} from './side_panel.js';
 import {renderPager} from './table_view.js';
 import type {EmailContact,EmailDeliveryRow,EmailPreview} from './generated.js';
 
 const STATE_WORDS:Record<EmailDeliveryRow['state'],[string,BadgeTone]>={queued:['Waiting','info'],sent:['Sent','ok'],failed:['Failed','err'],draft:['Not sent · use the draft','warn']};
 const DELIVERY_PAGE=50;
 /** Who one announcement or event date is emailed to, who has no address, what was sent, and the draft to send by hand. */
-export function emailDialog(kind:'content'|'events',id:string,title:string){
-  showDialog(`Email: ${title}`,'',body=>{
+export function emailPanel(kind:'content'|'events',id:string,title:string){
+  dockPanel({key:'email',title:`Email: ${title}`,width:600,build:({body})=>{
     let page=1,turn=0;
     const load=async()=>{
       const mine=++turn,read=await readOutcome(()=>get<EmailPreview>(`/api/${kind}/${encodeURIComponent(id)}/email-preview?page=${page}&page_size=${DELIVERY_PAGE}`,{fresh:true}),()=>false);
@@ -30,5 +31,5 @@ export function emailDialog(kind:'content'|'events',id:string,title:string){
         el('div',{class:'form-footer'},button('Download draft',()=>download(p.draft_url),'secondary')));
     };
     body.append(skeleton('table','Loading the email…'));void load();
-  });
+  }});
 }

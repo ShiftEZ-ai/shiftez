@@ -8,8 +8,7 @@ import {audienceFields,peopleChoices,type Context} from './forms.js';
 import {createLabel,emptyLineOf,helpOf,kindLabel} from './config_kinds.js';
 import {dateValue,lastDayIncluded,setDateValue} from './date_picker.js';
 import {dataTable,type RowAction} from './table_view.js';
-import {countWords,receiptsDialog} from './receipts.js';
-import {emailDialog} from './email.js';
+import {countWords,receiptsPanel} from './receipts.js';
 import {emailChoice} from './email_choice.js';
 import {EVENT_OCCURRENCE_RANGE_MAX_DAYS,type EventInput,type EventOccurrenceList,type EventOccurrenceRow,type EventTypeInput,type SeriesDefinition} from './generated.js';
 import type {Row} from './types.js';
@@ -91,13 +90,13 @@ export async function eventsPage(target:HTMLElement,ctx:Context,zone:string,toda
       {key:'reached',label:'Answers and reads',text:o=>countWords(o.counts||{},{answers:!!dataOf(o).type.rsvp}).join(' · '),cell:o=>countWords(o.counts||{},{answers:!!dataOf(o).type.rsvp}).join(' · ')},
       {key:'status',label:'Status',text:status,facet:status,cell:o=>badge(status(o),o.cancelled?'neutral':status(o)==='Now'?'info':status(o)==='Planned'?'ok':'neutral')}],
     defaults:{sort:['when','asc']},
-    rowButtons:o=>[formButton('Who',()=>receiptsDialog({title:dataOf(o).heading,path:`/api/events/${encodeURIComponent(o.id)}/receipts`,zone,answers:!!dataOf(o).type.rsvp,
+    rowButtons:o=>[formButton('Who',()=>receiptsPanel({title:dataOf(o).heading,path:`/api/events/${encodeURIComponent(o.id)}/receipts`,zone,answers:!!dataOf(o).type.rsvp,
       acknowledge:dataOf(o).type.attendance==='must_acknowledge'}),'secondary small',{'aria-label':`Who: ${dataOf(o).heading}, ${eventWhen(o,zone)}`})],
     rowActions:o=>{
       const actions:RowAction[]=[],open=Date.parse(o.start)>Date.now();
       if(open)actions.push({label:'Edit this date',icon:'edit',form:true,run:()=>eventForm(ctx,zone,today,types(),reload,{occurrence:o})});
       actions.push({label:'Edit the whole event',icon:'edit',form:true,run:async()=>{const {record}=await get<{record:Row}>(`/api/events/definitions/${encodeURIComponent(o.event_id)}`,{fresh:true});eventForm(ctx,zone,today,types(),reload,{definition:record});}});
-      actions.push({label:'Email and draft',icon:'send',form:true,run:()=>emailDialog('events',o.id,dataOf(o).heading)});
+      actions.push({label:'Email and draft',icon:'send',form:true,run:async()=>(await import('./email.js')).emailPanel('events',o.id,dataOf(o).heading)});
       if(open)actions.push({label:o.cancelled?'Restore this date':'Cancel this date',icon:o.cancelled?'undo':'close',form:true,danger:!o.cancelled,run:()=>cancelForm(o,zone,reload)});
       actions.push({label:'Cancel or restore the whole event',icon:'close',form:true,danger:true,run:async()=>{const {record}=await get<{record:Row}>(`/api/events/definitions/${encodeURIComponent(o.event_id)}`,{fresh:true});cancelWhole(record,reload);}});
       return actions;}});

@@ -101,7 +101,7 @@ def test_announcement_email_choice_receipts_reminder_and_draft(browser, live_ser
         assert saved['also_email'] is True
 
         line.get_by_role('button', name=re.compile('^Who')).click()
-        who = page.get_by_role('dialog', name='Synthetic notice')
+        who = page.get_by_role('region', name='Synthetic notice')
         expect(who.get_by_role('status').first).to_contain_text('read')
         who.get_by_role('button', name=re.compile('^Remind the other')).click()
         expect(page.get_by_text(re.compile(r'Reminder sent to \d')).first).to_be_visible()
@@ -109,7 +109,7 @@ def test_announcement_email_choice_receipts_reminder_and_draft(browser, live_ser
 
         line.locator('[aria-haspopup=menu]').first.click()
         page.get_by_role('menuitem', name='Email and draft').click()
-        email = page.get_by_role('dialog', name='Email: Synthetic notice')
+        email = page.get_by_role('region', name='Email: Synthetic notice')
         expect(email.get_by_text('The department address')).to_be_visible()
         with page.expect_download() as downloaded:
             email.get_by_role('button', name='Download draft').click()

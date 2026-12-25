@@ -121,7 +121,7 @@ def test_staff_answer_on_home_and_the_coordinator_sees_it(browser, live_server, 
     try:
         navigate(page, 'configuration/events')
         page.get_by_role('button', name='Who: Synthetic meeting').click()
-        dialog = page.get_by_role('dialog', name='Synthetic meeting')
+        dialog = page.get_by_role('region', name='Synthetic meeting')
         expect(dialog.get_by_role('status').first).to_contain_text('1 going')
         expect(dialog.get_by_role('cell', name='Going', exact=True)).to_be_visible()
     finally:

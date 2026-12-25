@@ -21,7 +21,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   // Places & services
   locations:{label:'Locations',finds:'clinic room ward site',singular:'location',group:'Places & services',needs:['location_types'],purpose:'Where sessions happen: clinics, rooms, wards or remote.'},
   location_types:{label:'Location types',singular:'location type',group:'Places & services',colour:'auto',purpose:'Kinds of place (clinic room, ward) so duty types and rules can name them.'},
-  closures:{label:'Closures',finds:'close shut location clinic ward holiday refurbishment',singular:'closure',create:'Close a location',group:'Places & services',settings:true,line:'When a location is shut and takes no sessions.',purpose:'When a location is shut, such as for building work. A rota check flags sessions there at those times.'},
+  closures:{label:'Closures',finds:'close shut location clinic ward holiday refurbishment',singular:'closure',create:'Close a location',group:'Places & services',settings:true,purpose:'When a location is shut, such as for building work. A rota check flags sessions there at those times.'},
   services:{label:'Services',finds:'clinic specialty',singular:'service',group:'Places & services',colour:'own',purpose:'The care you provide; staffed duties need a service, and eligibility says who may work each one.'},
   resource_pools:{label:'Resource pools',finds:'equipment room capacity',singular:'resource pool',group:'Places & services',line:'Rooms or equipment that sessions share.',purpose:'Shared rooms or equipment that sessions draw on; without one nothing is capped.'},
   // People
@@ -40,7 +40,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   changes:{label:'Approvals & bulk changes',finds:'governance safety limits',address:'approvals-and-bulk-changes',group:'Planning',settings:true},
   // Messages & alerts
   department_content:{get label(){return TERMS.announcements;},singular:'announcement',address:'announcements',group:'Messages & alerts',purpose:'Shown under Notices on Home.'},
-  events:{label:'Events',finds:'teaching meeting conference rsvp attendance',singular:'event',group:'Messages & alerts',settings:true,line:'Teaching and meetings, with who is going.',purpose:'Teaching, meetings and other department events: when and where they are, who they are for, who read them and who is going.'},
+  events:{label:'Events',finds:'teaching meeting conference rsvp attendance',singular:'event',group:'Messages & alerts',settings:true,purpose:'Teaching, meetings and other department events: when and where they are, who they are for, who read them and who is going.'},
   event_types:{label:'Event types',singular:'event type',address:'event-types',group:'Messages & alerts',colour:'own',purpose:'Kinds of department event, such as teaching or meetings: their usual time, who they are for and whether they take people off duties.'},
   notifications:{label:'Notifications',finds:'push alerts phone email lock screen',group:'Messages & alerts',settings:true},
   email:{label:'Email',finds:'mail smtp microsoft outlook mailbox sender',group:'Messages & alerts',settings:true},

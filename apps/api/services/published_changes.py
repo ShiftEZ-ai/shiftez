@@ -6,7 +6,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, cast, func, or_, select
+from sqlalchemy import Text, and_, cast, func, or_, select
+from sqlalchemy.orm import aliased
 
 from apps.api import input_changes, models as m
 from apps.api.auth import department_roles, require_role
@@ -1270,6 +1271,84 @@ def continue_swaps(db, actor, previous, publication):
         else:
             outbox(db, actor, f'swap:{row.id}:{row.revision}:rota_changed', 'swap',
                 {'swap_id': row.id, 'person_ids': [row.proposer_person_id], 'notice': 'rota_changed'})
+
+
+def _ended_earlier():
+    """Swaps both people had taken part in that an earlier release left open on a version replaced before their deadline.
+    This release closes them when it publishes (continue_swaps), so nothing else is stored like this."""
+    S, P, D, later = m.SwapRequest, m.Publication, m.Department, aliased(m.Publication)
+    return (select(S).join(P, P.id == S.publication_id).join(D, D.id == S.department_id)
+            .where(S.status.in_(('counteroffered', *swaps.AGREED_STATES)), P.current.is_(False), swaps.first_start_clause() > m.now(),
+                   select(later.id).where(later.supersedes_id == P.id, later.created_at < S.expires_at).correlate(P, S).exists()))
+
+
+def organisations_with_ended_earlier(db):
+    D = m.Department
+    return list(db.scalars(_ended_earlier().with_only_columns(D.organisation_id, maintain_column_froms=True).distinct()
+                           .order_by(D.organisation_id)))
+
+
+def _ended_earlier_key(department_id, person_id):
+    # Unique in the outbox: one such notice for each person, whichever worker comes first and however often one starts.
+    return f'swap-ended-earlier:{department_id}:{person_id}'
+
+
+def _current_version(db, publication_id):
+    """The version of the rota that is published now, following the amendments of this one."""
+    P = m.Publication
+    while (row := db.execute(select(P.id, P.current).where(P.id == publication_id)).first()) is not None and not row.current:
+        publication_id = db.scalar(select(P.id).where(P.supersedes_id == row.id))
+    publication = db.get(P, row.id) if row is not None else None
+    return publication if publication is not None and schedule.is_current(db, publication) else None
+
+
+def ended_earlier(db, organisation_id):
+    """(department, person) -> the swaps an earlier release ended without a word when another change was published, where
+    offering them again makes sense: every duty is still ahead on the current rota and still its person's, both people may
+    take part, and none of the duties was offered or swapped since. Reads only: no stored swap changes."""
+    S, A = m.SwapRequest, m.Assignment
+    found, by_version = defaultdict(list), defaultdict(list)
+    for row in db.scalars(_ended_earlier().where(m.Department.organisation_id == organisation_id).order_by(S.created_at, S.seq)):
+        by_version[row.publication_id].append(row)
+    for publication_id, rows in by_version.items():
+        current = _current_version(db, publication_id)
+        if current is None:
+            continue
+        same, _ = followed_duties(db.get(m.Publication, publication_id), current,
+                                  {a for row in rows for a in (row.first_assignment_id, row.second_assignment_id) if a})
+        for row in rows:
+            old = [db.get(A, a) for a in (row.first_assignment_id, row.second_assignment_id) if a]
+            if not all(a.id in same and swaps.in_force(db, current, db.get(A, same[a.id])) for a in old):
+                continue
+            if not (swaps.staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
+                    and swaps.staff_identity(db, row.recipient_id, row.recipient_person_id, row.department_id)):
+                continue
+            # By person and start, as each version of the rota has its own assignments.
+            if db.scalar(select(S.id).join(A, or_(A.id == S.first_assignment_id, A.id == S.second_assignment_id)).where(
+                    S.department_id == row.department_id, S.id != row.id, S.created_at >= row.created_at,
+                    or_(*(and_(A.person_id == a.person_id, A.start == a.start) for a in old))).limit(1)):
+                continue
+            for person_id in (row.proposer_person_id, row.recipient_person_id):
+                # Each reader's own duty; whoever was to take a give-away has none in it.
+                duty = swaps.summary(current, same[next((a for a in old if a.person_id == person_id), old[0]).id])
+                found[row.department_id, person_id].append({
+                    'publication_id': current.id, 'shift_id': db.get(A, duty['assignment_id']).shift_id,
+                    'begins': min(aware(a.start) for a in old).isoformat(),
+                    'duty': {key: duty[key] for key in ('type', 'location', 'start', 'end')}})
+    return {key: sorted(entries, key=lambda entry: entry['duty']['start']) for key, entries in found.items()
+            if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == _ended_earlier_key(*key))) is None}
+
+
+def tell_ended_earlier(db, department_id, person_id, entries):
+    """One notice for this person about all of them, once. The writer's lock orders two workers, and the key is unique."""
+    key = _ended_earlier_key(department_id, person_id)
+    if db.scalar(select(m.Outbox.id).where(m.Outbox.event_key == key)) is not None:
+        return False
+    outbox(db, swaps.system_actor(db, department_id), key, 'swap', {'person_ids': [person_id], 'notice': 'ended_earlier',
+        'duties': [entry['duty'] for entry in entries], 'duty_start': max(entry['begins'] for entry in entries),
+        # The link follows this duty to the version that is current when it is opened.
+        'publication_id': entries[0]['publication_id'], 'shift_id': entries[0]['shift_id']})
+    return True
 
 
 def report_settings(db, actor):

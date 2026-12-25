@@ -18,6 +18,8 @@ import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
+import {withLimits} from './planner_totals.js';
+import type {QuotaRow} from './quotas.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -768,7 +770,7 @@ export const setSessionOpener=(open:(shift:Row)=>boolean)=>{sessionOpener=open;}
 /** Pair exact/range minimum+maximum quota rows from the same policy, window and line into one fact chip. */
 export function quotaFactChips(rows:readonly Row[]):[string,string][]{
   const groups=new Map<string,Row[]>();
-  for(const r of rows){
+  for(const r of withLimits(rows as unknown as readonly QuotaRow[]) as unknown as Row[]){
     const k=[r.policy_id||'',r.policy_name||'',r.starts_on||'',r.ends_on||'',r.metric||'',r.line_id??r.line??'',JSON.stringify(r.count_bucket??null)].join('|');
     const list=groups.get(k);if(list)list.push(r);else groups.set(k,[r]);
   }

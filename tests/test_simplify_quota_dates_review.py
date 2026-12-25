@@ -67,8 +67,10 @@ def test_approved_listed_quota_rows_keep_independent_dates_and_settings(h, same_
     # Compare complete primitive rule bodies with separately approved native facts.
     native = [copy for fact in snapshot['scheduling_facts'] if fact['status'] == 'active'
               for copy in expand(fact_policy(fact), outrank=False)]
-    assert sorted((copy['definition']['rule'] for copy in copies), key=lambda rule: rule['amount']) == sorted(
-        (copy['definition']['rule'] for copy in native), key=lambda rule: rule['amount'])
+    def number(rule):  # a maximum over a run of days is read as a limit (issue 4633)
+        return rule['amount'] if rule['kind'] == 'block_quota' else rule['maximum']
+    assert sorted((copy['definition']['rule'] for copy in copies), key=number) == sorted(
+        (copy['definition']['rule'] for copy in native), key=number)
     model = canonical_full_model(snapshot)
     assert model['ready'], model
 

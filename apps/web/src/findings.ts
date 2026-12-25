@@ -185,7 +185,10 @@ function counted(f:Row):string{
   // A count over a period that was not prorated: the server's own "3 of 4" (quotas.py display), never worked out here.
   if(typeof d.display==='string'&&d.display)return d.display;
   const n=d.actual??d.days??d.weekends;
-  return d.maximum!=null&&n!=null?`would be ${num(n)}${COUNTED[f.code]?' '+COUNTED[f.code]:''} (max ${num(d.maximum)})`:'';
+  // What the planner cannot see in this rota: work elsewhere (its amount only) and a day of 25 or 23 hours.
+  const unit=COUNTED[f.code]||'',context=[d.elsewhere?`${num(d.elsewhere)} ${unit==='h'?'h of it':'of them'} outside this department’s rota`:'',
+    d.clock_change?`the clocks change, one day has ${num(24+Number(d.clock_change))} h`:''].filter(Boolean).join('; ');
+  return d.maximum!=null&&n!=null?`would be ${num(n)}${unit?' '+unit:''} (max ${num(d.maximum)}${context?`; ${context}`:''})`:'';
 }
 // shortcut: a window edge is a local midnight; the UTC day of +12 h is that local day for offsets −12…+12 h (no zone needed).
 const localDay=(iso:string)=>new Date(Date.parse(iso)+43200000).toISOString().slice(0,10);

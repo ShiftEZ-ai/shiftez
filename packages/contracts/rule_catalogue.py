@@ -274,6 +274,29 @@ def slot_for_number(entry, key, rule, line, keys):
                                      s['kind'] in (rule.get('settings') or {}), -slots.index(s)))
 
 
+def maximum_as_limit(quota, value):
+    """(kind, settings) of a quota's maximum read as the limit it is when nothing stands beside it, or None: only a quota can
+    count it. `quota`: its settings; `value`: the maximum (None: "no maximum", which replaces a broader one all the same).
+
+    One maximum has one meaning (issue 4633): any 24 real hours for each day of a rolling period, and all of a person's work,
+    in other departments and recorded outside the rota too. One day keeps the calendar day: beside a minimum "per day" was
+    always stored like a rolling period of one day, so nobody can tell which was meant."""
+    kind, most = {'duties': ('max_duties', 500), 'scheduled_hours': ('max_hours', 744)}.get(quota.get('metric'), (None, None))
+    alignment, days = quota.get('window_alignment') or 'rolling', quota.get('window_days')
+    window = ('week' if alignment == 'calendar_week' and not days else None if alignment != 'rolling' or not days or days > 31
+              else 'day' if days == 1 else 'rolling')
+    overtime = quota.get('overtime') or 'include'
+    if (kind is None or window is None or overtime == 'only' or value is not None and value > most
+            or any(quota.get(only) for only in ('assignment_type_ids', 'participation', 'prorate_partial_windows', 'prorate_department_days',
+                                                'proration_bounds', 'workload_mode', 'exclude_fixed_schedule'))):
+        return None
+    return kind, {'window': window, 'window_days': days if window == 'rolling' else 7, 'include_overtime': overtime == 'include',
+                  **({'group_by': 'all'} if kind == 'max_duties' else {})}
+
+
+LIMIT_FIELDS = {'max_duties': 'maximum', 'max_hours': 'hours'}
+
+
 def exact_line_issue(entry, settings, line):
     """Why a line's exact regular workload is ambiguous (None: not exact, or one amount as both mandatory bounds).
 

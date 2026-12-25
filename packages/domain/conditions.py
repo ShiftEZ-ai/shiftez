@@ -2197,7 +2197,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
         if p['definition']['rule']['kind'] == 'catalogue':
             out.extend(expand(catalogue_source_policy(p, versioned)))
             continue
-        for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
+        for copy in map(_quota_maximum, source_edits(_copies(p, replaced_by, line_field, line_rule))):
             definition = copy['definition']
             stored = definition.get('severity', 'mandatory')
             severity = effective_severity(definition['rule']['kind'], stored,
@@ -2226,6 +2226,23 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 'rule': {**definition['rule'], '_current_safety_scope': True}}}
         resolved.append(policy)
     return resolved
+
+
+def _quota_maximum(copy):
+    """An older quota's maximum as the limit it is alone (packages/contracts/rule_catalogue.py maximum_as_limit)."""
+    from packages.contracts.rule_catalogue import LIMIT_FIELDS, maximum_as_limit
+    definition = copy['definition']
+    rule = definition['rule']
+    if rule['kind'] != 'block_quota' or rule.get('comparison') != 'maximum' or rule.get('target_amount') is not None or copy.get('_apply_quality'):
+        return copy
+    if not (limit := maximum_as_limit(rule, rule.get('amount'))):
+        return copy
+    from .rule_lines import _earlier, _later
+    kind, settings = limit
+    copy = {k: v for k, v in copy.items() if k != '_quota_full_window'}
+    amount = rule['amount']
+    return {**copy, 'kind': kind, 'starts_on': _later(copy.get('starts_on'), rule.get('starts_on')), 'ends_on': _earlier(copy.get('ends_on'), rule.get('ends_on')),
+            'definition': {**definition, 'rule': {'kind': kind, LIMIT_FIELDS[kind]: int(amount) if float(amount).is_integer() else amount, **settings}}}
 
 
 def _is_range(rule):

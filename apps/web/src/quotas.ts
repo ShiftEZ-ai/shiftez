@@ -3,6 +3,7 @@ import {prorated,prorationCalculation} from './findings.js';
 import type {QuotaProration} from './generated.js';
 import {dataTable} from './table_view.js';
 import {lastIncludedDate} from './date_picker.js';
+import {withLimits} from './planner_totals.js';
 
 export interface QuotaRow {
   policy_id:string; policy_revision:number; policy_name:string; person_id:string; display_name:string;
@@ -12,6 +13,8 @@ export interface QuotaRow {
   proration?:QuotaProration|null;
   difference:number; status:string; severity:string; overtime:string;
   /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
+  /** The maximum beside this minimum or target: a limit of its own, here to be shown (withLimits). */
+  limit?:{amount:number;status:string;severity:string;strength:string};
 }
 export interface QuotaReport {metric_version:string; timezone:string; basis:string; complete:boolean; rows:QuotaRow[]; empty_policy_ids?:string[]}
 export const quotaUnits:Record<string,string>={duties:'Duties',session_units:'Session units',scheduled_hours:'Planned presence hours',reserved_hours:'Reserved hours',workload_credit:'Workload credits',training_credit:'Planned educational credits',lead_turns:'Team lead turns',weekends:'Weekends worked'};
@@ -34,7 +37,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
     const remaining=r.comparison==='maximum'?'available':'needed';
     return `${calc(r)} · ${p.commitments} outside this draft · ${p.remaining} ${remaining}`;
   };
-  const rows=report.rows.map((r,i)=>({...r,key:String(i)}));
+  const rows=withLimits(report.rows).map((r,i)=>({...r,key:String(i)}));
   panel.append(dataTable<QuotaRow&{key:string}>({id,noun:['commitment','commitments'],rows,rowId:r=>r.key,searchLabel:'Search commitments',searchPlaceholder:'Person or rule',
     columns:[
       {key:'person',label:'Person',search:'related',text:r=>r.display_name,cell:r=>r.display_name},

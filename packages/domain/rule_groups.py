@@ -23,6 +23,7 @@ from collections import Counter, defaultdict
 from datetime import date
 
 from packages.contracts import schemas
+from packages.contracts.rule_catalogue import maximum_as_limit
 from packages.contracts.schemas import (LINE_KINDS, LINE_SETTINGS, PER_PERSON_FIELD, PER_PERSON_KINDS, RULE_GROUP_PROBLEMS,
                                         PolicyDefinition, PolicyInput, line_field)
 from .conditions import INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, _requirements, absolute_values, active_rules, effective_severity, has_each, has_session_lines, level_selector, source_index
@@ -323,7 +324,7 @@ def _series(pool, ctx):
                 continue
             rule = dict(run[0]['definition']['rule'])
             if rule['kind'] == 'block_quota':
-                repeat = _repeat_lines([[_span(p) for p in run]], ctx['week_start'])
+                repeat = _repeat_lines([[_span(p) for p in run]], ctx['week_start'], weeks=not _limit_by_the_week(rule))
                 if not repeat:
                     continue
                 rule.update(starts_on=str(run[0]['starts_on']), ends_on=str(run[-1]['ends_on']), **repeat['rule'])
@@ -449,9 +450,16 @@ def _alignment(rule, week_start, exceptions=False):
     if rule['window_alignment'] != 'rolling' or rule['window_days'] or exceptions:
         return rule['window_alignment'], rule['window_days']
     s, e = _day(rule['starts_on']), _day(rule['ends_on'])
-    if not rule['prorate_department_days'] and s.weekday() == week_start and (e - s).days == 7:
+    if not rule['prorate_department_days'] and s.weekday() == week_start and (e - s).days == 7 and not _limit_by_the_week(rule):
         return 'calendar_week', None
     return 'rolling', None
+
+
+def _limit_by_the_week(rule):
+    """Whether a quota's maximum would count as a limit in calendar weeks (rule_catalogue.maximum_as_limit): all of a person's
+    work, where its own blocks count this department's rota. Its blocks repeat every seven days instead."""
+    return (rule['comparison'] in ('maximum', 'range')
+            and maximum_as_limit({**rule, 'window_alignment': 'calendar_week', 'window_days': None}, None) is not None)
 
 
 def _ranks(scope):
@@ -624,7 +632,7 @@ def _joined(members, vary, ctx):
         found = _offers(found)
     spans = [(line, _union(blocks) if kind in DAY_LOCAL else blocks) for line, blocks in found.values()]
     plain = quota and rule['window_alignment'] == 'rolling' and not rule['window_days']
-    repeat = _repeat_lines([b for _, b in spans], ctx['week_start']) if plain and not payload['definition']['exception_allowed'] else None
+    repeat = _repeat_lines([b for _, b in spans], ctx['week_start'], weeks=not _limit_by_the_week(rule)) if plain and not payload['definition']['exception_allowed'] else None
     if repeat:
         rule.update(repeat['rule'])
         spans = [(line, runs) for (line, _), runs in zip(spans, repeat['runs'])]
@@ -703,16 +711,16 @@ def _runs(blocks):
     return out
 
 
-def _repeat_lines(block_lists, week_start):
+def _repeat_lines(block_lists, week_start, weeks=True):
     """One repeating window (each week, month or N days) that turns every list of blocks into whole runs, when some
-    run has two or more blocks: {rule: window settings, runs: per list, the (start, end) of each run}."""
+    run has two or more blocks (`weeks`: calendar weeks among them): {rule: window settings, runs: per list, the (start, end) of each run}."""
     runs = [_runs(blocks) for blocks in block_lists]
     if not any(len(run) > 1 for rs in runs for run in rs):
         return None
     lengths = {(_day(e) - _day(s)).days for rs in runs for run in rs for s, e in run}
     for alignment in ALIGNMENTS:
         days = max(lengths) if alignment == 'fixed' else None
-        if all(_repeat(run, alignment, days, week_start) for rs in runs for run in rs):
+        if (weeks or alignment != 'calendar_week') and all(_repeat(run, alignment, days, week_start) for rs in runs for run in rs):
             return {'rule': {'window_alignment': alignment, 'window_days': days},
                     'runs': [[(run[0][0], run[-1][1]) for run in rs] for rs in runs]}
     return None

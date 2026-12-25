@@ -136,3 +136,18 @@ def test_a_totals_accessible_name(client_modules):
     assert run(client_modules, "[t.totalLabel('Hours','hours',12.4),t.totalLabel('Hours','hours',41.6,40,true),"
                "t.totalLabel('Hours','hours',40,40,false),t.totalLabel('Duties','duties',3,4)]") == [
         'Hours: 12 h', 'Hours: 42 h of 40 · over target', 'Hours: 40 h of 40', 'Duties: 3 of 4']
+
+
+def test_a_maximum_beside_a_minimum_is_the_number_a_total_shows(client_modules):
+    """The server's row of the minimum carries the limit beside it: "12 / 48 h", never "12 / 20 h",
+    and beside a target the maximum comes first, as it always did."""
+    limit = {'amount': 48, 'status': 'met', 'severity': 'mandatory', 'strength': 'medium'}
+    rows = [quota(comparison='minimum', amount=20, status='below_minimum', difference=-8, limit=limit),
+            quota(person_id='p2', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'status': 'above_maximum'}),
+            quota(person_id='p3', comparison='target', amount=30, actual=50, status='above_target', difference=20, limit={**limit, 'status': 'excepted'})]
+    got = run(client_modules, """(()=>{const lookup=t.indexQuotas(i.rows,i.days,i.rows[0]);
+      return {totals:['p1','p2','p3'].map(p=>{const q=lookup(p,'hours').row;return [t.totalText('hours',q.actual,q.amount),t.quotaOver(q)];}),
+        rows:t.withLimits(i.rows.slice(0,2)).map(r=>[r.comparison,r.amount,r.difference,r.status,'limit' in r])};})()""", {'rows': rows, 'days': DAYS})
+    assert got['totals'] == [['12 / 48 h', False], ['50 / 48 h', True], ['50 / 48 h', False]]
+    assert got['rows'] == [['minimum', 20, -8, 'below_minimum', False], ['maximum', 48, -36, 'met', False],
+                           ['maximum', 48, 2, 'above_maximum', False], ['target', 30, 20, 'above_target', False]]

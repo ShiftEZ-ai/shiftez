@@ -485,7 +485,8 @@ def test_a_bound_quota_line_stored_past_its_authoring_bounds_is_never_read(edite
     from packages.domain.quotas import applicable_policies
     from pydantic import ValidationError
     repeat = wide == 'window'
-    shape = {'window_days': 28, 'repeat': True} if repeat else {}
+    # Only a quota can count one way of taking part; a plain maximum over 28 days is a limit (issue 4633).
+    shape = {'window_days': 28, 'repeat': True, 'participation': ['staff']} if repeat else {}
     dates = {} if repeat else {'starts_on': '2026-09-06', 'ends_on': '2026-10-04'}
     source = rule('Block', quota('2026-08-23', '2026-11-01', 6, 'maximum', 'duties', **shape),
                   per_person=[{'person_id': PERSON['Kopofiku'], 'amount': 2, **dates},

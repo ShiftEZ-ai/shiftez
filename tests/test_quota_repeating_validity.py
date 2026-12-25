@@ -45,7 +45,8 @@ def test_open_fixed_windows_remain_active_after_the_previous_hidden_end():
 ])
 def test_open_windows_load_complete_intersecting_periods(alignment, days, expected):
     last = '2028-01-10' if alignment != 'rolling' else '2028-01-04'
-    assert bounds(rule(window_alignment=alignment, window_days=days), '2028-01-03', last) == expected
+    # Only a quota can count one way of taking part; the same maximum of all duties is a limit, without quota periods.
+    assert bounds(rule(window_alignment=alignment, window_days=days, participation=['staff']), '2028-01-03', last) == expected
 
 
 def test_explicit_repeat_end_and_policy_validity_still_stop_the_obligation():

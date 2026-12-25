@@ -44,6 +44,11 @@ export function totalCount(key:string,duties:readonly {shift:Row;p:Row}[],zone:s
   if(key.startsWith('type:'))return live.filter(x=>x.shift.assignment_type_id===key.slice(5)).length;
   return live.length;}
 
+/** The report's rows with a row for each maximum that stands beside a minimum or a target (QuotaRow.limit). */
+export const withLimits=(rows:readonly QuotaRow[]):QuotaRow[]=>rows.flatMap(({limit,...r})=>{
+  if(!limit)return[r];
+  const most:QuotaRow={...r,...limit,comparison:'maximum',difference:Math.round((r.actual-limit.amount)*1e4)/1e4,proration:null,target_calculation:undefined};
+  return r.comparison==='minimum'?[r,most]:[most,r];});
 const HOURS=new Set(['reserved_hours','scheduled_hours']);
 /** The total a quota row measures: Hours, Session units, Duties, or one duty type's duties ('' for any other quota). */
 export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
@@ -59,7 +64,7 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   const first=days[0],until=addDays(days[days.length-1],1);
   const inside=rota.starts_on<=first&&until<=rota.ends_on;
   let rotaPeriod='';
-  for(const row of rows){
+  for(const row of withLimits(rows)){
     const exact=row.starts_on===first&&row.ends_on===until;
     if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
     const key=quotaMeasure(row);if(!key)continue;

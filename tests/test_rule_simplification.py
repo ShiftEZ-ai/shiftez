@@ -143,7 +143,8 @@ def test_every_production_family_becomes_one_rule_that_checks_the_same(overtime_
     assert {r.get('programme_id') for r in target['per_person']} == {None, PROGRAMME['Visiting rotation']} or \
         {r.get('programme_id') for r in target['per_person']} == {PROGRAMME['Residency'], PROGRAMME['Visiting rotation']}
     ceiling = made['Residents weekly UCC ceiling']['payload']
-    assert ceiling['definition']['rule']['window_alignment'] == 'calendar_week' and not ceiling['definition']['per_person']
+    # Blocks of seven days: over a calendar week the maximum would also count work elsewhere, which these blocks do not (issue 4633).
+    assert (ceiling['definition']['rule']['window_alignment'], ceiling['definition']['rule']['window_days']) == ('fixed', 7) and not ceiling['definition']['per_person']
     assert (ceiling['starts_on'], ceiling['ends_on']) == ('2026-08-23', '2027-01-03')
     assert made['Internship weekly urgent-care requirement']['payload']['definition']['rule']['window_alignment'] == 'calendar_week'
     assert made['Residents protected academic day']['shape'] == 'series'

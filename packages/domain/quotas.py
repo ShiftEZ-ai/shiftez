@@ -15,6 +15,7 @@ import math
 from typing import get_args
 from zoneinfo import ZoneInfo
 from pydantic import ValidationError
+from packages.contracts.rule_catalogue import LIMIT_FIELDS
 from packages.contracts.schemas import (DEFAULT_QUOTA_PRORATION_BASIS, ParticipationKind, TypeDefinition,
                                         WEEKEND_START_DEFAULT, WEEKEND_DAYS_DEFAULT, WHOLE_COUNT_METRICS, _canonical_tree,
                                         line_rule)
@@ -287,9 +288,67 @@ def mandatory_minimum(policy):
     return policy['definition']['severity'] == 'mandatory' and policy['definition']['rule']['comparison'] == 'minimum'
 
 
+def _line_of(policy):
+    return policy['id'], (policy.get('template_line') or {}).get('id')
+
+
+def _limits_beside(active, quotas):
+    """{id of a quota: [limits]}: the maximum that counts as a limit (rule_catalogue.maximum_as_limit) beside a line's minimum,
+    or beside its target when it has no minimum: its own line's and the broader lines'. For display only (`_shown_limit`)."""
+    limits = defaultdict(list)
+    for policy in active:
+        if policy['definition']['rule']['kind'] in LIMIT_FIELDS:
+            limits[_line_of(policy)].append(policy)
+    if not limits:
+        return {}
+    minima = {_line_of(q) for q in quotas if q['definition']['rule']['comparison'] == 'minimum'}
+    out = {}
+    for q in quotas:
+        comparison = q['definition']['rule']['comparison']
+        if comparison == 'minimum' or comparison == 'target' and _line_of(q) not in minima:
+            if held := [p for line in (_line_of(q)[1], *q.get('_limit_lines', ())) for p in limits.get((q['id'], line), ())]:
+                out[id(q)] = held
+    return out
+
+
+def _shown_limit(data, policy, pid, actual, a, b, exception_for, budget):
+    """The strictest maximum this person has beside a minimum or a target, for the page alone: the check, the score and the
+    schedulers read the limit itself, never this field."""
+    held = [p for p in policy['_limits_beside'] if duty_witness(data, p['definition']['scope'], pid, a, b, p['department_id'], budget=budget)]
+    if not held:
+        return {}
+
+    def most(limit):
+        rule = limit['definition']['rule']
+        return rule[LIMIT_FIELDS[rule['kind']]]
+    limit = min(held, key=lambda p: (p['definition']['severity'] != 'mandatory', most(p)))
+    over = actual > most(limit) + 1e-9
+    return {'limit': {'amount': most(limit), 'severity': limit['definition']['severity'], 'strength': limit['definition'].get('strength', 'medium'),
+                      'status': 'met' if not over else 'excepted' if exception_for(data, limit, pid, a, b) else 'above_maximum'}}
+
+
+def shown_rows(rows):
+    """A report's rows as a page or a file shows them: a row of its own for each maximum beside a minimum or a target, after
+    the minimum and before the target as in a line (mirrored by apps/web/src/planner_totals.ts withLimits)."""
+    out = []
+    for row in rows:
+        limit = row.get('limit')
+        if not limit:
+            out.append(row)
+            continue
+        own = {k: v for k, v in row.items() if k != 'limit'}
+        most = {**{k: v for k, v in own.items() if k not in ('proration', 'target_calculation', 'quota_bound')}, **limit,
+                'comparison': 'maximum', 'difference': round(row['actual'] - limit['amount'], 4), 'display': f"{row['actual']:g} of {limit['amount']:g}"}
+        out += [own, most] if row['comparison'] == 'minimum' else [most, own]
+    return out
+
+
 def applicable_policies(data):
     w = data["workspace"]
-    policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data))
+    active = active_rules(data.get("policies", []), context=data)
+    policies = workspace_quotas(w, active)
+    if beside := _limits_beside(active, policies):
+        policies = [{**p, '_limits_beside': beside[id(p)]} if id(p) in beside else p for p in policies]
     result = []
     for policy in counting_views(data, policies):
         rule = policy['definition']['rule']
@@ -1679,6 +1738,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     quality_measurements[quality_key] = {**quality, 'metric': metric, 'worst_deficit': deficit,
                         'worst_row': {key: row.get(key) for key in
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
+            if '_limits_beside' in policy and not include_evaluation_policy:
+                row.update(_shown_limit(data, policy, pid, actual, a, b, exception_for, subject_context_budget))
             if include_evaluation_policy:
                 row['_evaluation_policy'] = policy
             report["rows"].append(row)
@@ -1809,6 +1870,7 @@ def project_report(report, person_id=None):
 
 def quota_csv(report, publication_id, sequence):
     from .reports import CsvWriter
+    report = {**report, 'rows': shown_rows(report['rows'])}
     writer = CsvWriter()
     columns = ["policy_id", "policy_revision", "policy_name", "person_id", "display_name", "starts_on", "ends_on",
                "metric", "comparison", "amount", "actual", "difference", "status", "severity", "overtime",

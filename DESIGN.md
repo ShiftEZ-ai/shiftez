@@ -578,7 +578,10 @@ and a desktop window narrowed below it gets the same rule at once.
   description; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
-  one short sentence and at most one next action, never a hand-written muted "No …" line.
+  one short sentence and at most one next action, never a hand-written muted "No …" line. A Configuration or Programmes
+  list with nothing in it shows its title and that one action; what the kind is for is behind the "?" beside the section's
+  name, as above a full list. A line stays only where the name does not say what it is (`line` in `config_kinds.ts`:
+  Resource pools, Scheduling groups, Contact types, Tags, Attachments) or for what the kind changes (`effect`).
 - A read that failed is never an empty state: "No … yet" is only what an answered read says. A read the server
   refuses (403) says "Not available for your role." as information, with no Retry; any other failure is an error with
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).

@@ -9,7 +9,7 @@ from .export_layout_support import days, people, run, schedule, session
 
 WHO, PERIOD = people(4), days('2026-12-07', 2)
 KEPT = schedule([session(0, PERIOD[0], ['p000', 'p001'])], WHO, PERIOD)
-LEFT = {'names': ['Clinic A'], 'sessions': ['s0', 's1'], 'people': ['p000', 'p001', 'p002'], 'rows': None}
+LEFT = {'names': ['Clinic A'], 'on': True, 'sessions': ['s0', 's1'], 'people': ['p000', 'p001', 'p002'], 'rows': None}
 SOURCE = {'title': 'Week', 'department': 'Dept', 'period': '7–8 Dec 2026', 'status': 'Published', 'draft': False, 'by': 'Me', 'filters': ['Service: Clinic A']}
 
 
@@ -41,10 +41,31 @@ def test_the_line_counts_the_people_left_out_then_the_sessions(client_modules):
 def test_rows_of_people_count_those_with_no_duty_too(client_modules):
     """A hidden rank with nobody on duty has no session to be missed by: its people are missing all the same."""
     rows = {'drawn': ['p000', 'p001'], 'all': ['p000', 'p001', 'p003']}
-    src = {'filters': ['Rank: without Registrar'], 'schedule': KEPT, 'left': {'names': ['1 group hidden'], 'sessions': ['s0'], 'people': ['p000', 'p001'], 'rows': rows}}
+    src = {'filters': ['Rank: without Registrar'], 'schedule': KEPT, 'left': {'names': ['1 group hidden'], 'on': True, 'sessions': ['s0'], 'people': ['p000', 'p001'], 'rows': rows}}
     assert words(client_modules, src) == '1 group hidden · 2 of 3 people'
     # A layout chosen for the export draws the sessions, so only who is on them counts.
     assert words(client_modules, {**src, 'layout': {}}) == ''
+
+
+def test_sessions_on_no_part_of_the_sheet_are_counted_where_nothing_shows_it(client_modules):
+    """Hours and weekdays a view hides: a night the hours leave out, and a day no heading of the sheet tells of."""
+    night = {'of': '07:00–19:00', 'sessions': ['s1', 's2']}
+    off = {'told': False, 'sessions': [{'id': 's3', 'day': '2026-12-13'}, {'id': 's4', 'day': '2026-12-12'}, {'id': 's5', 'day': '2026-12-19'}]}
+    src = {'filters': [], 'schedule': KEPT, 'left': {**LEFT, 'names': [], 'on': False, 'hours': night}}
+    assert words(client_modules, src) == '2 sessions outside 07:00–19:00'
+    assert words(client_modules, {'filters': ['Service: Clinic A'], 'schedule': KEPT, 'left': {**LEFT, 'hours': night}}) == 'Clinic A · 2 of 3 people · 2 sessions outside 07:00–19:00'
+    # Who works only in those hours is not said to be filtered out.
+    rows = {'drawn': ['p000'], 'all': ['p000', 'p001']}
+    alone = {**src, 'schedule': schedule([session(0, PERIOD[0], ['p000']), session(1, PERIOD[0], ['p001'], '20:00')], WHO, PERIOD),
+             'left': {**LEFT, 'sessions': ['s0', 's1'], 'rows': rows, 'hours': {**night, 'sessions': ['s1']}}}
+    assert words(client_modules, alone) == '1 session outside 07:00–19:00'
+    days_off = {**src, 'left': {**src['left'], 'hours': None, 'days': off}}
+    assert words(client_modules, days_off) == '3 sessions on Sat, Sun'
+    assert words(client_modules, {**days_off, 'left': {**days_off['left'], 'days': {**off, 'told': True}}}) == ''
+    # A chosen layout draws every hour; its days are told by its own headings, which bars have on a sheet and not as data.
+    code = """return ['services', 'calendar', 'people', 'bars', 'list'].map(k => [false, true].map(data => filteredWords([{...input, layout: layout(k), left: {...input.left, hours: {of: '07:00–19:00', sessions: ['s1']}}}], false, data)));"""
+    said = '3 sessions on Sat, Sun'
+    assert run(client_modules, code, days_off, filteredWords='export_filtered') == [['', ''], ['', ''], ['', ''], ['', said], [said, said]]
 
 
 def test_the_view_names_what_it_hides_and_a_published_sheet_nothing_about_a_person(client_modules):

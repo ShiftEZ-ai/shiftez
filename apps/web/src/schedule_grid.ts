@@ -44,8 +44,9 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const sub=group&&axes.subgroup!=='none'&&![axes.rows,axes.columns,group].includes(axes.subgroup)?axes.subgroup:null;
   const byPerson=[axes.rows,axes.columns,group,sub].some(k=>!!k&&personDim(k));
   // Published sessions around or under a draft show as grey context chips; they are never counted (the draft's are).
-  const shown=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id))
-    &&(!window||clock(s.end)>window.start&&clock(s.start)<window.end));
+  const kept=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id))),
+    shown=window?kept.filter(s=>clock(s.end)>window.start&&clock(s.start)<window.end):kept;
+  weekView.outside=window?kept.filter(s=>!s.context&&!shown.includes(s)).map(s=>String(s.id)):null;
   const look=weekView.forPrint||counts&&axes.rows!=='person'&&axes.columns!=='day'?null:weekView.look,table=look?.table;
   // Search in people rows: whom it finds, with or without a duty (as People × Days).
   const q=axes.rows==='person'?(axes.find||'').trim().toLowerCase():'',hits=q?new Set(ctx.catalogues.people.filter(p=>findsPerson(p,q,hooks.code)).map(p=>p.id)):null;

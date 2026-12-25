@@ -1309,7 +1309,7 @@ export const withLayout=(srcs:ExportSource[],layout:Layout|null,several=false):E
  *  parts has one header. */
 export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|null{
   const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!),include);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
-  return rows.length?csvText(filteredColumn(rows,filteredWords(srcs))):null;
+  return rows.length?csvText(filteredColumn(rows,filteredWords(srcs,false,true))):null;
 }
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
 function settleWeb(root:HTMLElement,s:Print):boolean{
@@ -1329,7 +1329,7 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy),draft:x.draft});yield;}
   const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
   return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only,s.include)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
-    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:[filteredWords(srcs,inc('filters'))].filter(Boolean),printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
+    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:[filteredWords(srcs.map(x=>({...x,layout:x.layout||x.schedule&&x.viewLayout})),inc('filters'))].filter(Boolean),printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
 /** Its name goes with *Status*; an old or missing check, and published cover that is not of today, is said whatever is

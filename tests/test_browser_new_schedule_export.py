@@ -403,3 +403,39 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_does_not_tell(browser, live_server, h):
+    """A Day tab from 7 to 12 leaves an afternoon out: its page says so, and the data, which has it, does not. A List without
+    one weekday says how many sessions that takes away; a Week, whose headings lack the day, does not."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_published_changes import published
+    from .test_browser_schedule import settled, watch
+    from .test_browser_schedule_export import open_export
+    day, later = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    away = later.weekday()
+    cases = (({'layout': 'hours', 'range': 'day', 'window': {'start': '07:00', 'end': '12:00'}}, '1 session outside 07:00–12:00', ''),
+             ({'layout': 'hours', 'range': 'day', 'window': {'start': '07:00', 'end': '14:00'}}, '', ''),
+             ({'layout': 'list', 'range': '2weeks', 'weekdays': [d for d in range(7) if d != away]}, *[f'1 session on {later:%a}'] * 2),
+             ({'layout': 'grid', 'range': '2weeks', 'weekdays': [d for d in range(7) if d != away]}, '', f'1 session on {later:%a}'))
+    try:
+        show_new(page, f'schedule/week/{day.isoformat()}?edit=none&look=new')
+        for part, sheet, data in cases:
+            page.evaluate(CHANGE, {'window': None, 'weekdays': None, **part})
+            settled(page)
+            dialog, preview = open_export(page)
+            if sheet:
+                expect(preview.locator('.export-filters').first).to_have_text('Filtered: ' + sheet)
+            else:
+                expect(preview.locator('.export-filters')).to_have_count(0)
+            rows = [r.split(',')[-1] for r in as_data(dialog, 'As in the list').inner_text().split('\n') if r]
+            assert (rows[0] == 'Filtered', rows[1] == data) == (bool(data), bool(data)), (part, rows)
+            dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
+            expect(preview.locator('.export-page').first).to_be_visible()
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()

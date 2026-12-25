@@ -17,7 +17,7 @@ import math
 from functools import lru_cache, reduce
 
 from .conditions import (_month_shift, _source_points, change_points, conditions_match, counting_key, counting_views,
-                         freeze_key, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
+                         freeze_key, published_places, safety_scope_inputs, scope_tree, selector_sources, scope_matches_throughout)
 from . import leadership
 from .time import aware, duration_hours, local_midnight, local_stamp, parse_date, zone_info
 from .score_normalization import goal_cost, share_satisfaction
@@ -961,7 +961,7 @@ def eligible_people(data, policy, people):
     shifts = focused
     historical = data.get('_fair_share_history_shifts', []) if policy is not None else []
     shifts = [(shift, data) for shift in shifts] + [
-        (shift, {**data, 'locations': shift.get('_fair_share_locations', data.get('locations', {})),
+        (shift, {**data, **published_places(data, shift.get('_fair_share_locations')),
                  '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}})
         for shift in historical]
     history = (data.get('fairness_history') or {}).get(goal_identity(policy), {}) if policy else {}

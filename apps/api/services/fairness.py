@@ -29,7 +29,7 @@ from packages.contracts import schemas as s
 from packages.domain import fairness as f
 from packages.domain import leadership
 from packages.domain import ranked_turns
-from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, tag_scope, with_tags
+from packages.domain.conditions import PERSON_SCOPE_KEYS, SESSION_FIELDS, conditions_match, published_places, tag_scope, with_tags
 from packages.domain.patterns import alternation_history_goal, alternation_history_key, duty_alternation_policies
 from packages.domain.rota_summary import normalized_check
 from packages.domain.rule_lines import bound_policies
@@ -402,7 +402,7 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
         shared_leads = (lead_turn_pairs(snapshot) if metric == 'lead_turns' else None)
         # Match old duties against their publication's frozen place ancestry, with publication-local caches.
         context = (prepared_context if prepared_context is not None else
-                   {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
+                   {**data, **published_places(data, snapshot.get('locations')),
                     '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
         closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
         for shift in snapshot['shifts']:
@@ -542,7 +542,7 @@ def history(db, data, policies, alternations=None):
         snapshot = in_force_snapshot(db, publication)
         qualifications = snapshot.get('fairness_qualification') or {}
         context = {**data, **{key: qualifications[key] for key in FAIRNESS_QUALIFICATION_KEYS if key in qualifications},
-            'locations': snapshot.get('locations', data.get('locations', {})),
+            **published_places(data, snapshot.get('locations')),
             'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
             '_line_index_cache': {}, '_person_dates_cache': {}, '_policy_applies_cache': {},
             '_scope_interval_cache': {}, '_bucket_keys_cache': {}, '_fair_share_eligibility': {},
@@ -682,7 +682,7 @@ def _legacy_history(db, data, policies):
                  if modern and bounds else None)
     closure_policies = active_absence_closure_policies(data)
     data['_fair_share_history_shifts'] = [
-        {**shift, '_fair_share_locations': snapshot.get('locations', data.get('locations', {}))}
+        {**shift, '_fair_share_locations': snapshot.get('locations')}
         for _, snapshot in snapshots or [] for shift in snapshot['shifts']
         if counts_in_workload_targets(data, shift, policies=closure_policies)]
     requests, distributions = [], []
@@ -799,7 +799,7 @@ def _legacy_history(db, data, policies):
         for policy, requested in distributions:
             totals = defaultdict(lambda: {'total': 0.0, 'selected': 0.0})
             for _, snapshot in published:
-                context = {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
+                context = {**data, **published_places(data, snapshot.get('locations')),
                            'organisation': {**data['organisation'], 'timezone': snapshot.get('timezone') or data['organisation']['timezone']},
                            '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
                 entries = []
@@ -1592,7 +1592,7 @@ def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairin
     for pub, _ in counted:
         snap, rows = in_force_snapshot(db, pub), []
         zone = snap['timezone']
-        context = {**goal_data, 'locations': snap.get('locations', goal_data['locations']),
+        context = {**goal_data, **published_places(goal_data, snap.get('locations')),
                    '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}} if goal is not None else None
         closure_policies = active_absence_closure_policies(context if context is not None else goal_data)
         for shift in snap['shifts'] if days[pub.id] else []:

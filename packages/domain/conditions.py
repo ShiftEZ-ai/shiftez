@@ -461,6 +461,14 @@ def safety_scope_inputs(data, selector):
     return view
 
 
+def published_places(data, places):
+    """Read a publication's duties in the places it was issued with, also where a limit reads today's lists."""
+    if places is None:
+        return {'locations': data.get('locations', {})}
+    current = data.get('_current_safety_scope_inputs')
+    return {'locations': places, **({'_current_safety_scope_inputs': {**current, 'locations': places}} if current else {})}
+
+
 def with_tags(data, *, explain=False):
     """Tags read as their members at this moment (data['tags']: {id: {name, members: {kind: [ids]}}}), in place: each
     person holds the names of their tags as `tags`, and every tag a rule names (in a line, a flat list or one of the

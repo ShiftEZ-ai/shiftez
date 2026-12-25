@@ -268,6 +268,7 @@ def test_fairness_goal_cards_name_their_group(browser, live_server, h, width, th
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_refused_undo_is_one_message_with_try_again(browser, live_server, h):
     """G-04: Session saved · Undo, then the Undo is refused because a check ran at the same moment (STALE_INPUTS,
     recoverable): one message says nothing changed, with Try again; no review-stage words on a draft, no "Not saved"

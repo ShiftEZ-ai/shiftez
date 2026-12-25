@@ -398,6 +398,8 @@ def branding_editor(h):
 def pytest_generate_tests(metafunc):
     if 'score_check_enabled' in metafunc.fixturenames:
         metafunc.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+    if metafunc.definition.get_closest_marker('both_looks'):
+        metafunc.parametrize('schedule_look', ['default', 'earlier'], ids=['default_look', 'earlier_look'])
 
 
 _INTEGRATION_FIXTURES = {

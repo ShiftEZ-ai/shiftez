@@ -436,6 +436,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         context.close()
 
 
+@pytest.mark.both_looks
 def test_approve_publish_and_second_tab_isolation(browser, live_server, h):
     """Approve (submitted rota) and Publish (approved rota) stay held across Search redraws with honest
     saving wording (never 'Waits for the rota check'), block mouse & keyboard, and a second tab stays isolated."""
@@ -634,6 +635,7 @@ def test_merge_with_its_panel_closed_holds_submit_with_cancel_beside_it(browser,
         context.close()
 
 
+@pytest.mark.both_looks
 def test_undo_and_redo_under_way_hold_submit(browser, live_server, h):
     """The top bar's Undo and its message's Redo, each with a held reply: Submit waits for them and sends nothing."""
     w = h.shift(h.workspace('Synthetic rota'))['workspace']

@@ -11,6 +11,8 @@ import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
 import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
+/** What the tab bar's parts measure, and the width it last had. */
+let parts:{key:string;tabs:number[];gap:number;more:number;beside:number;sure:boolean}|null=null,lastRoom=0;
 const tryTo=(run:()=>Promise<unknown>)=>void run();
 /** The tabs. Taken away with the node: it stops listening once it leaves the page. */
 export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLElement{
@@ -36,10 +38,21 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
     list.replaceChildren(...store.tabs.map(tabOf));
     const error=store.error;failed.replaceChildren(...(error?[wbIcon('triangle-alert',14),'Saved views unavailable',wbButton('Retry',null,()=>tryTo(()=>store.refresh()),{kind:'link'})]:[]));failed.hidden=!error;
     if(had)list.querySelector<HTMLElement>(`[data-tab="${CSS.escape(had)}"]`)?.focus();fit();};
-  /** Tabs with no room are in All views: from the end, never the open one. */
-  function fit(){const tabs=[...list.children] as HTMLElement[];for(const t of tabs)t.hidden=false;more.hidden=true;
-    const room=()=>list.scrollWidth<=list.clientWidth+1;if(room()&&!store.hiddenTabs.length)return;
-    more.hidden=false;for(const t of [...tabs].reverse()){if(room())break;if(t.getAttribute('aria-selected')!=='true')t.hidden=true;}}
+  /** Tabs with no room are in All views: from the end, never the open one. The page draws this bar again with each
+   *  change, so what its parts measure is kept for as long as the same tabs are shown. */
+  function fit(room=lastRoom){const tabs=[...list.children] as HTMLElement[];
+    const key=[...tabs.map(t=>`${t.dataset.tab}|${t.getAttribute('aria-selected')}|${t.textContent}|${t.className}`),failed.hidden,failed.textContent].join('\n');
+    if(parts?.key!==key){
+      if(!bar.isConnected)return;
+      for(const t of tabs)t.hidden=false;more.hidden=false;
+      const wide=(n:Element)=>n.getBoundingClientRect().width,step=(a?:Element,b?:Element)=>a&&b?Math.max(0,b.getBoundingClientRect().left-a.getBoundingClientRect().right):0;
+      const outer=step(list,more),beside=([...bar.children] as HTMLElement[]).filter(n=>n!==list&&n!==more&&!n.hidden);
+      parts={key,tabs:tabs.map(wide),gap:step(tabs[0],tabs[1]),more:wide(more)+outer,beside:beside.reduce((n,x)=>n+wide(x)+outer,0),sure:document.fonts?.status!=='loading'};room=wide(bar);}
+    if(!room)return;lastRoom=room;
+    const {gap}=parts!,free=room-parts!.beside;let used=parts!.tabs.reduce((n,w)=>n+w+gap,-gap);
+    more.hidden=used<=free&&!store.hiddenTabs.length;const left=more.hidden?free:free-parts!.more;
+    for(let i=tabs.length-1;i>=0;i--){const shut=used>left&&tabs[i].getAttribute('aria-selected')!=='true';tabs[i].hidden=shut;if(shut)used-=parts!.tabs[i]+gap;}
+    if(!parts!.sure)parts=null;}
   const openTab=()=>list.querySelector<HTMLElement>('[aria-selected=true]')!;
 
   function allViews(){tryTo(()=>store.look());
@@ -81,7 +94,7 @@ export function viewTabs(store:ViewStore<any>,o:{planner?:boolean}={}):HTMLEleme
       if(naming){naming=false;queueMicrotask(()=>name.select());}};
     draw();},{label:'View'});}
   const off=store.on(what=>{if(!bar.isConnected&&seen){off();stop();return;}if(what==='tabs')draw();else if(store.dirty!==was)draw();was=store.dirty;});
-  let was=store.dirty,seen=false;const stop=observeSize(list,()=>{seen=true;fit();});
+  let was=store.dirty,seen=false;const stop=observeSize(bar,(_bar,size)=>{seen=true;fit(size.width);});
   draw();return bar;
 }
 /** Everything that hides something, off. */

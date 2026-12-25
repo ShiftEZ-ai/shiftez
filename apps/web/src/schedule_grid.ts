@@ -174,6 +174,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const t=e.target as Element,m=t.closest<HTMLElement>('.sg-more'),c=t.closest<HTMLElement>('[data-session]');
     if(m&&more.has(m)){const {units:list,title}=more.get(m)!;popover(m,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},title),el('small',{},plural(list.length,'session'))),
       el('ul',{class:'tl-day'},...list.map(u=>el('li',{},chip(u),el('span',{class:'grow'},u.s.type_snapshot.name),el('span',{class:'muted mono'},`${formatTime(u.s.start,zone)}–${formatTime(u.s.end,zone)}`))))),{label:title,placement:'below'});return;}
+    const o=t.closest<HTMLElement>('.pg-open'),day=o?.closest<HTMLElement>('[data-day]')?.dataset.day;if(o&&day){listOpen(o,day);return;}
     const s=c&&sessions.get(c.dataset.session||'');if(s)openSession(s);
   });
   // Leave and wishes (the view's property, D80) on a person's day cells: people rows by day only.
@@ -243,14 +244,15 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     return shut;};
   // The places still open each day, above the people: a count opens its sessions (as People's row says, today's look).
   const openCells=new Map<string,HTMLElement>(),openOf=new Map<string,number>();
+  const openOn=(day:string)=>shown.filter(s=>!s.context&&dayOf(s)===day&&openOf.get(s.id));
+  const listOpen=(b:HTMLElement,day:string)=>popover(b,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},'Open places'),el('small',{},formatDate(day,'UTC'))),
+    el('ul',{class:'tl-day'},...openOn(day).map(s=>el('li',{},el('button',{type:'button',class:'link-button grow','data-session':s.id},`${s.type_snapshot.name} · ${labelOf((ctx.catalogues.services||[]).find(x=>x.id===s.service_ids?.[0]))||shiftPlace(ctx,s)}`),
+      el('span',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),el('b',{},'+'+openOf.get(s.id)))))),{label:'Open places, '+formatDate(day,'UTC'),placement:'below'});
   const drawOpen=(day:string)=>{
     const node=openCells.get(day);if(!node)return;
-    const own=shown.filter(s=>!s.context&&dayOf(s)===day&&openOf.get(s.id)),n=own.reduce((sum,s)=>sum+openOf.get(s.id)!,0);
+    const own=openOn(day),n=own.reduce((sum,s)=>sum+openOf.get(s.id)!,0);
     if(!n){node.replaceChildren();node.setAttribute('aria-label',`${formatDate(day,'UTC')}: no open places`);return;}
     const b=el('button',{type:'button',class:'pg-chip pg-open','data-open':n,'aria-label':`${formatDate(day,'UTC')}: ${plural(n,'open place')}`},el('b',{},'+'+n));
-    b.addEventListener('click',e=>{e.stopPropagation();popover(b,panel=>panel.append(el('div',{class:'popover-head'},el('strong',{},'Open places'),el('small',{},formatDate(day,'UTC'))),
-      el('ul',{class:'tl-day'},...own.map(s=>{const go=el('button',{type:'button',class:'link-button grow'},`${s.type_snapshot.name} · ${labelOf((ctx.catalogues.services||[]).find(x=>x.id===s.service_ids?.[0]))||shiftPlace(ctx,s)}`);go.addEventListener('click',()=>openSession(s));
-        return el('li',{},go,el('span',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`),el('b',{},'+'+openOf.get(s.id)));}))),{label:'Open places, '+formatDate(day,'UTC'),placement:'below'});});
     markOpen(key,b,el('span',{class:'pg-chip pg-open lg-mark','aria-hidden':'true'},el('b',{},'+1')));
     node.replaceChildren(b);node.setAttribute('aria-label',b.getAttribute('aria-label')!);};
   if(table&&axes.rows==='person'&&time&&axes.columns==='day'&&!counts){
@@ -261,14 +263,16 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       for(const c of columns)drawOpen(c.key);}}
   // The live auto-schedule view (below) finds a row by its group and key; its last cell carries what it adds up.
   const rowAt=new Map<string,HTMLElement>();
+  // Before the row's own listener, which selects it.
+  const openPerson=(e:MouseEvent|KeyboardEvent)=>{
+    const t=e.target as Element,pid=t.closest('.pg-name')&&!t.closest('button')?t.closest<HTMLElement>('[data-row-person]')?.dataset.rowPerson:'';
+    if(!pid||addsToSelection(e)||e instanceof KeyboardEvent&&e.key!=='Enter')return;
+    e.preventDefault();e.stopPropagation();openDetails({kind:'person',id:pid},{siblings:[...new Set([...grid.querySelectorAll<HTMLElement>(':scope>[data-row-person]')].map(r=>r.dataset.rowPerson!))]});};
+  if(table){grid.addEventListener('click',openPerson,true);grid.addEventListener('keydown',openPerson,true);}
   /** A person's name opens their details, and with Ctrl, Shift or Select joins the selection; their breach of a rule of their own is said on it. */
   const asPerson=(line:Line,node:HTMLElement)=>{
     const p=table&&line.pid?people.get(line.pid):null;if(!p)return node;
     const list=breaches?.get(p.id);if(list)node.append(breachTag(key,list));
-    const open=(e:MouseEvent|KeyboardEvent)=>{
-      if(addsToSelection(e)||(e.target as Element).closest('button')||e instanceof KeyboardEvent&&e.key!=='Enter')return;
-      e.preventDefault();e.stopImmediatePropagation();openDetails({kind:'person',id:p.id},{siblings:[...new Set([...grid.querySelectorAll<HTMLElement>(':scope>[data-row-person]')].map(r=>r.dataset.rowPerson!))]});};
-    node.addEventListener('click',open);node.addEventListener('keydown',open);
     return attachMenu(tag(node,{kind:'person',person:p.id,label:fullNameOf(p),sub:hooks.code(p),days,shifts:sessionsOf(line.units).map(s=>String(s.id))},{pin:true}),hooks.menu,{person_id:p.id,day:days[0]},'Actions for '+fullNameOf(p));};
   const lineRow=(line:Line,id:string)=>{
     const by=new Map<string,Unit[]>();for(const u of line.units)for(const k of colsOf(u))by.set(k,[...(by.get(k)||[]),u]);

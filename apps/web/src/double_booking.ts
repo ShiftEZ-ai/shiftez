@@ -130,8 +130,10 @@ export function timingProblems(p:Pick<SeriesOverlapPreview,'unresolved_times'|'i
 
 /** The recurring-session form's live check: as people, days, times, dates or the place change, the server previews the
  *  draft pattern (side-effect free) and every clash is listed with its fix. Saving with clashes left needs the tick;
- *  `ack()` is then the payload field the server checks. `exclude` adds a date to the form's excluded dates. */
-export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unknown>,exclude:(day:string)=>void,occurrences:(p?:SeriesOverlapPreview)=>void){
+ *  `ack()` is then the payload field the server checks. `exclude` adds a date to the form's excluded dates.
+ *  `newer` takes the refusal of an outdated version: true when the form now stands on the newer one. */
+export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unknown>,exclude:(day:string)=>void,occurrences:(p?:SeriesOverlapPreview)=>void,
+  newer:(e:unknown)=>Promise<boolean>=async()=>false){
   const out=el('div',{'aria-live':'polite'});
   const tick=check('Save with these double bookings',false,'Each stays a must fix on the rota until one of its sessions is closed.');
   const box=el('section',{class:'span-2 form-section clash-check'},el('h3',{},'Double bookings'),out,tick.wrap);
@@ -159,7 +161,9 @@ export function liveClashCheck(form:HTMLFormElement,read:()=>Record<string,unkno
       if(next.length||r.conflict_token!==token)tick.input.checked=false;
       if(problems.length&&!next.length)form.dispatchEvent(new Event('configuration-inputs-changed'));
       problems=next;captured=body;token=r.conflict_token;conflicts=r.conflicts;if(!same)draw();}
-    catch(e){if(mine===turn){occurrences();captured='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(note(`Double bookings could not be checked: ${(e as Error).message}`,'warning'),button('Check again',refresh,'secondary small'));}}
+    catch(e){
+      if(mine===turn&&await newer(e).catch(()=>false)){if(mine===turn)await run();return;}
+      if(mine===turn){occurrences();captured='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(note(`Double bookings could not be checked: ${(e as Error).message}`,'warning'),button('Check again',refresh,'secondary small'));}}
   }
   const pending=()=>{occurrences();turn++;captured='';drawn=false;tick.wrap.hidden=true;out.replaceChildren(working('Checking double bookings…'));};
   const soon=()=>{if(captured&&captured!==JSON.stringify(read()))pending();

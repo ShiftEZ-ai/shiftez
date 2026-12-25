@@ -8,7 +8,7 @@ import {dataTable,openFiltered,tableFilters,tableSearch,type Column,type FilterS
 import {conditionBuilder} from './conditions.js';
 import {CONDITION_FIELD_DEFINITIONS} from './generated.js';
 import {registry,nounOf,bulkContext,knownName,markRows,ruleHasDraft,markProposing,bulkWork,lineSelection,LAST_DAY,actingList,switchesOff,commandConfirmation,combineConfirmations,bulkChangeConfirmation,bulkBodyConfirmation,SWITCH_OFF_CONFIRMATION,type FieldSpec,type ActionSpec,type SelectionValue,type CommandConfirmation} from './bulk.js';
-import {recordText,isStructured} from './record_text.js';
+import {recordText,isStructured,writtenOut,bothWritten} from './record_text.js';
 import {countingWindowEditor,settingWords} from './rule_catalogue.js';
 import {BULK_DEFAULTS,BULK_COLLECTIONS,REASON_LIMITS} from './generated.js';
 import {DEFAULT_LEGACY_CONTACT_LABELS,legacyContactLabel} from './contacts.js';
@@ -78,7 +78,10 @@ function valueText(collection:string,key:string,v:unknown):string{
   if(/^\d{4}-\d{2}-\d{2}T/.test(s))return departmentDateTime(s);
   return s;
 }
-export const bulkWords={label:bulkFieldLabel,value:valueText};
+/** A field's name and its value in words, a list of structures written out in full; `both`: two versions, to be compared. */
+export const bulkWords={label:bulkFieldLabel,value:(collection:string,key:string,v:unknown)=>v&&typeof v==='object'&&isStructured(key,v)?writtenOut(key,v,knownName):valueText(collection,key,v),
+  both:(collection:string,key:string,mine:unknown,theirs:unknown):[string,string]=>[mine,theirs].some(v=>v&&typeof v==='object'&&isStructured(key,v))?bothWritten(key,mine,theirs,knownName)
+    :[valueText(collection,key,mine),valueText(collection,key,theirs)]};
 /** "Last day 30 Nov 2026 → 31 Dec 2026 · Tags #a → #a, #b" (only what changes). */
 const changeText=(collection:string,r:Row)=>Object.keys({...r.before,...r.after}).map(k=>[fieldLabel(collection,k),valueText(collection,k,r.before?.[k]),valueText(collection,k,r.after?.[k])]).filter(([,a,b])=>a!==b);
 const META=/^(id|revision|department_id|schema_version|object_revision|.*_by|.*_at)$/;

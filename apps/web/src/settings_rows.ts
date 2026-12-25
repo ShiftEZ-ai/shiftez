@@ -6,6 +6,11 @@ import {COVER_ALERT_LEAD_TIMES} from './generated.js';
 import {defOf,same,type SettingDef,type Values} from './settings_defs.js';
 import type {Change} from './settings_changes.js';
 import {hoursShort} from './settings_visuals.js';
+import type {Pair,Side} from './two_editors.js';
+
+export interface Typed{start:Values;now:Values;/** The words for each entry, for a setting that is gone when it is put back. */said:Record<string,[label:string,entry:string]>}
+/** `asks`: what both changed. `lost`: a sentence for each entry that has no place any more. */
+export interface PutBack{asks:Pair[];lost:string[]}
 
 type Input=HTMLInputElement|HTMLSelectElement;
 export interface SettingControl{node:HTMLElement;
@@ -125,7 +130,7 @@ function row(key:string,d:SettingDef,c:SettingControl,o:RowOptions){
   const was=fallback===undefined||o.shown?null:el('p',{class:'set-default',hidden:true},`Default: ${c.say(fallback)} `,o.locked?null:back);
   c.node.classList.add('set-control');if(says[0])c.named.after(says[0]);
   const node=el('div',{class:'set-row'+(c.wide?' set-wide':''),'data-setting':key},el('div',{class:'set-text'},name,more?helpButton(`About ${d.label}`,d.more!,'set-help'):null,says[1],more,says[2],o.link||null),el('div',{class:'set-side'},c.node,was));
-  return {key,d,c,node,fallback,sync:(edited:boolean)=>{node.classList.toggle('edited',edited);if(more){more.hidden=!edited;if(says[1])says[1].hidden=edited;}if(was)was.hidden=same(c.read(),fallback);}};
+  return {key,d,c,node,fallback,locked:!!o.locked,sync:(edited:boolean)=>{node.classList.toggle('edited',edited);if(more){more.hidden=!edited;if(says[1])says[1].hidden=edited;}if(was)was.hidden=same(c.read(),fallback);}};
 }
 /** A section's rows in groups. `values()` is `saved` with what the rows hold now; `changes()` names each difference.
  *  `leads`: under a group's heading, what its settings lead to. A page with tabs places each tab's groups (`panel`). */
@@ -145,6 +150,29 @@ export function settingRows(kind:string,saved:Values,entries:readonly SettingEnt
   const sync=()=>{for(const r of rows)r.sync(edited(r));};sync();
   return {panel,sync,
     values:():Values=>({...saved,...Object.fromEntries(rows.filter(edited).map(r=>[r.key,r.c.read()]))}),
+    /** What was typed, and what each setting held before. */
+    typed:():Typed=>{const mine=rows.filter(edited);return {start,now:Object.fromEntries(mine.map(r=>[r.key,r.c.read()])),said:Object.fromEntries(mine.map(r=>[r.key,[r.d.label,r.c.say(r.c.read())]]))};},
+    /** Puts back what was typed before a newer version was read. What both changed keeps the newer value and is asked
+     *  about; an entry whose setting or choice is gone is named, never dropped without a word. */
+    putBack:(k:Typed):PutBack=>{
+      const lost=Object.keys(k.now).filter(key=>!rows.some(r=>r.key===key)).map(key=>`“${k.said[key][0]}” is no longer here; your entry “${k.said[key][1]}” was not saved.`);
+      const mine=new Map<string,unknown>();  // what this person's version of each setting is
+      for(const {key,c,d,locked} of rows){
+        const theirs=c.read(),value=k.now[key],entry=k.said[key]?.[1];mine.set(key,theirs);
+        if(!(key in k.now)){if(key in k.start)mine.set(key,k.start[key]);continue;}
+        if(same(theirs,value))continue;
+        if(locked){lost.push(`“${d.label}” can no longer be changed here; your entry “${entry}” was not saved.`);continue;}
+        // Tried on the control: a list whose choice was removed meanwhile cannot hold it.
+        c.write(value);const held=same(c.read(),value);c.write(theirs);
+        if(held)mine.set(key,value);else lost.push(`“${d.label}” no longer offers your entry “${entry}”; it was not saved.`);}
+      const subject=({d,key}:typeof rows[number])=>d.joins||d.with||key,asks:Pair[]=[];
+      for(const name of new Set(rows.map(subject))){
+        const part=rows.filter(r=>subject(r)===name).map(r=>({r,theirs:r.c.read(),mine:mine.get(r.key)})).filter(x=>!same(x.theirs,x.mine));
+        if(!part.some(x=>x.r.key in k.now))continue;  // only the other person changed it
+        const put=(side:Side)=>{for(const x of part)x.r.c.write(x[side]);};
+        if(part.every(x=>same(x.theirs,k.start[x.r.key])))put('mine');
+        else asks.push({lines:part.map(x=>({label:x.r.d.label,mine:k.said[x.r.key]?.[1]??x.r.c.say(x.mine),theirs:x.r.c.say(x.theirs)})),pick:put});}
+      return {asks,lost};},
     changes:():Change[]=>rows.filter(edited).map(r=>({label:r.d.label,was:r.c.say(start[r.key]),now:r.c.say(r.c.read())})),
     /** Puts every setting that has one back to its default; nothing is saved. */
     reset:()=>{for(const r of rows)if(r.fallback!==undefined&&!same(r.c.read(),r.fallback))r.c.write(r.fallback);},

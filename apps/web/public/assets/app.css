@@ -7635,4 +7635,25 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :focus-visible:not(#main):not(.config-pane),:where(input,select,textarea):focus{outline:2px solid Highlight!important;outline-offset:2px}
   :is([aria-current=page],[aria-current=step],.nav button.active,.config-nav .button.active,.tabs .button.active,.rule-tabs [role=tab][aria-selected=true],.sheet-tabs [role=tab][aria-selected=true],.pv-tab[aria-selected=true],.segmented>button:is([aria-checked=true],[aria-pressed=true],[aria-current=page]),.step-link.current):focus-visible{border:1px dashed CanvasText;outline:2px solid Highlight!important;outline-offset:2px}
 }
+/* Two people edited one record (two_editors.ts): the changed fields, one's own value beside the other's. */
+.two-editors{display:flex;flex-direction:column;gap:var(--space-2)}
+.two-editors[hidden]{display:none}
+.two-editors:not([hidden])+.settings-rows{margin-top:var(--space-4)}
+.two-editors>.notice.notice{margin:0}
+.two-editors-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:var(--text-sm)}
+.two-editors-table :is(th,td){padding:var(--space-1-5) var(--space-2);border-bottom:1px solid var(--line);text-align:start;vertical-align:top;overflow-wrap:anywhere}
+.two-editors-table thead th{color:var(--muted);font-weight:600}
+.two-editors-table td label{display:flex;gap:var(--space-2);align-items:flex-start;padding:var(--space-1) var(--space-2);border:1px solid var(--line);border-radius:var(--r-sm);cursor:pointer}
+.two-editors-table td label:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.two-editors-table input{flex:none;margin:calc(var(--space-1) - var(--space-px)) 0 0;accent-color:var(--accent)}
+.two-editors-line{display:block;white-space:pre-line}
+.two-editors-table th:first-child{width:28%}
+@media(max-width:600px){
+  .two-editors-table,.two-editors-table tbody{display:block}
+  .two-editors-table thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .two-editors-table tbody tr{display:grid;grid-template-columns:1fr 1fr;border-bottom:1px solid var(--line)}
+  .two-editors-table tbody :is(th,td){width:auto;border:0;padding:var(--space-1)}
+  .two-editors-table tbody th:first-child{grid-column:1/-1;width:auto}
+  .two-editors-table td::before{content:attr(data-side);display:block;margin-bottom:var(--space-0-5);color:var(--muted);font-size:var(--text-xs)}
+}
 }

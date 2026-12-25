@@ -9,6 +9,7 @@ export interface SettingDef{label:string;
   /** Always shown: about eight words, only where a wrong choice would surprise someone. */line?:string;
   /** The whole meaning: behind the "?", in the control's description, and on screen while the setting is changed. */more?:string;
   /** Shown inside this other setting's row: one subject, one row. */joins?:string;
+  /** Means something only together with this other setting: two versions of them are one question (settings_rows.ts putBack). */with?:string;
   /** Other words people use for it: searched, never shown. */words?:string;
   /** Said beside the control ("days"). */unit?:string;
   /** Its heading on the page; settings that follow one another with the same group share it. */group?:string;
@@ -53,15 +54,15 @@ export const SETTINGS={
     swap_open_offer_cap:{label:'Open swap offers per person',unit:'offers',group:'What staff may offer',words:'limit maximum how many trade',fallback:START.swap_open_offer_cap,
       more:'Offers waiting for a reply, agreed or in review count until they close.'},
     swap_review_route_id:{label:'Who approves swaps',group:'Approval',words:'approver review route sign off trade'},
-    swap_auto_prepare:{label:'Prepare automatically when both agree',group:'Approval',words:'swap automatic submit',fallback:START.swap_auto_prepare,
+    swap_auto_prepare:{label:'Prepare automatically when both agree',with:'swap_review_route_id',group:'Approval',words:'swap automatic submit',fallback:START.swap_auto_prepare,
       more:'Submits the rota change for approval as soon as both people agree. If it cannot be prepared, a coordinator is asked to.'},
-    swap_auto_publish:{label:'Publish automatically after final approval',group:'Approval',words:'swap automatic release',fallback:START.swap_auto_publish,
+    swap_auto_publish:{label:'Publish automatically after final approval',with:'swap_review_route_id',group:'Approval',words:'swap automatic release',fallback:START.swap_auto_publish,
       more:'Only for swap amendments. Off, a coordinator publishes the approved change.'},
   },
   changes:{
     policy_retire_approvals_required:{label:'Approvals to retire or restore a rule',unit:'approvals',group:'Rules',words:'governance safety delete remove rule sign off second person',fallback:START.policy_retire_approvals_required,line:'Safety rules always need two people.',more:SAFETY_RETIREMENT_NOTICE},
     bulk_max_items:bulk('bulk_max_items','items','limit many records at once'),
-    bulk_direct_max:bulk('bulk_direct_max','items','review panel without asking'),
+    bulk_direct_max:{...bulk('bulk_direct_max','items','review panel without asking'),with:'bulk_max_items'},
     bulk_staged_days:bulk('bulk_staged_days','days','expire saved for later'),
     rate_bulk_preview_per_minute:bulk('rate_bulk_preview_per_minute','previews','rate limit'),
   },
@@ -70,7 +71,7 @@ export const SETTINGS={
       more:'For announcements that start on a later day, in the scheduling timezone.'},
     announcement_auto_reminder_days:{label:'Remind people who have not read after',unit:'days',group:TERMS.announcements,words:'announcement notice unread chase nudge automatic reminder acknowledge',
       more:'Leave empty for no automatic reminders.'},
-    announcement_reminder_interval_hours:{label:'Wait between reminders',unit:'hours',group:TERMS.announcements,words:'announcement how often again hours between reminders',fallback:START.announcement_reminder_interval_hours,
+    announcement_reminder_interval_hours:{label:'Wait between reminders',with:'announcement_auto_reminder_days',unit:'hours',group:TERMS.announcements,words:'announcement how often again hours between reminders',fallback:START.announcement_reminder_interval_hours,
       more:'Also spaces reminders sent by hand.'},
     event_horizon_days:{label:'Show repeat events ahead',unit:'days',group:'Events',words:'event horizon teaching meeting how far future',fallback:START.event_horizon_days,
       more:'Repeat events appear this many days ahead. The window advances daily.'},
@@ -107,7 +108,7 @@ export const SETTINGS={
     on_conflict:{label:STOP.on_conflict.title,group:G.change,tab:'decides',words:'clash impossible infeasible broken rule stop continue'},
     search_minutes:run(TIME.search_minutes,G.time,'decides','minutes duration how long run timing'),
     stop_without_improvement_seconds:run(TIME.stop_without_improvement_seconds,G.time,'decides','early finish plateau timing',{line:'0 uses the whole time.'}),
-    max_search_minutes:run(TIME.max_search_minutes,G.time,'decides','limit ceiling longest minutes timing'),
+    max_search_minutes:run(TIME.max_search_minutes,G.time,'decides','limit ceiling longest minutes timing',{with:'search_minutes'}),
     fairness_plateau_seconds:run(TIME.fairness_plateau_seconds,G.stop,'advanced','fair share plateau timing'),
     target_gap_percent:run(STOP.target_gap_percent,G.stop,'advanced','gap optimal best possible early timing'),
     target_score:run(STOP.target_score,G.stop,'advanced','good enough early timing'),

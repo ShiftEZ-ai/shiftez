@@ -126,6 +126,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                            and row['severity'] == 'mandatory'
                            and row['amount'] > 0
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
+        own = [] if '_counted_scope' in policy else None  # its own duties, where this maximum and another replace each other
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
@@ -153,6 +154,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if contribution is None:
                 continue
             definition, metric = shift['type_snapshot']['definition'], row['metric']
+            if own is not None and contribution['decides']:
+                own.append(x)
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
             if metric != 'weekends' or contribution['weekends']:
                 session_ids.add(shift['id'])
@@ -215,6 +218,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     context_hours.append((lo, hi))
                 if target_group:
                     priority_terms.append((weight, present, [(key, x) for x, key in covering]))
+        if own is not None and not own:
+            if scored:
+                score_items.append((score_weight, 0, 1))
+                if score_strengths is not None:
+                    score_strengths.append(score_strength)
+            continue
+        holds = None
+        if own is not None:
+            holds = model.new_bool_var('quota_has_own_duty')
+            model.add_max_equality(holds, own)
         scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms))
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
@@ -267,6 +280,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             bound = max(upper, context_actual) if row['comparison'] == 'maximum' else upper
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
                 policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
+            if holds is not None:
+                constraint.only_enforce_if(holds)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
@@ -283,7 +298,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                         overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                     strict_minima.add(constraint.index)
             if row['comparison'] in {'maximum', 'target'}:
-                model.add(actual - deviation <= upper)
+                limit = model.add(actual - deviation <= upper)
+                if holds is not None:
+                    limit.only_enforce_if(holds)
             units = {'unit': scale} if diagnostic_minimum else {}
             penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
@@ -293,6 +310,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
             desired, bound = int(target * scale) // divisor, max(maximum, int(target * scale)) // divisor
             deviation = model.new_int_var(0, bound, 'quota_score_deviation')
+            if holds is not None:
+                counted = model.new_int_var(0, bound, 'quota_counted')
+                model.add(counted == quantity).only_enforce_if(holds)
+                model.add(counted == 0).only_enforce_if(holds.Not())
+                quantity = counted
             differences = quota_loss_terms(row['comparison'], quantity - desired)
             if len(differences) == 2:
                 model.add_abs_equality(deviation, differences[1])

@@ -525,6 +525,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.rule_map import session_side
     from packages.domain.time import aware, local_midnight, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
@@ -624,7 +625,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
             continue
         winners = [o["id"] for o in policies if o["id"] in winners]
         line, (extra, words) = base.get("template_line"), night(base)
-        why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
+        replaced = "Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners)
+        if any("_counted_scope" in c for c in mine) and any(session_side(o["definition"]) for o in policies if o["id"] in winners):
+            replaced += ". In a period or run of days that also has other work, this limit still holds and counts this work"
+        why = words + (replaced if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))

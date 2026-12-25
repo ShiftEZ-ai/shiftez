@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from packages.contracts.schemas import PolicyDefinition, RANKED_TURNS, safety_direction, safety_rule
 from .rule_serialization import stored_definition
-from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
+from .conditions import COUNT_BUCKET, OVERRIDDEN, OWN_LINE, PERSON_FIELDS, _bucket_descriptor, absolute_values, active_rules, bucket_atoms, bucket_count, change_points, effective_severity, has_session_lines, replaced_people, scope_tree, selector_sources, scope_applies, scope_has_duty_witness, scope_matches_throughout, scope_segments
 from .time import aware, local_midnight, parse_date, zone_info
 from .recurrence import inactive, usual_assignee_ids
 from .validation import ALL_DAYS, NOT_PERSON_RULES, ancestor_ids, category_scope_ids, every_day_all_day, index_person_rows, named_people, person_active_end, person_scope_ids, policy_applies, restricted_intervals, scope_intervals, session_scope, within_dates
@@ -1147,7 +1147,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     """
     from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, path_reader, rule_holds
     from .quotas import evaluate_quotas
-    from .validation import exception_for, workload_actual, workload_selected, workload_windows
+    from .validation import deciding, exception_for, gives_number, workload_actual, workload_selected, workload_windows
     from .time import overlaps
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
@@ -1248,6 +1248,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             dated = _duty_dated(view, scope, pool)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
+            of_person = replaced_people(view, scope) if '_counted_scope' in copy else scope  # a rule for a clinic takes work, not people
 
             def people_between(first, last):
                 found = {}
@@ -1265,11 +1266,11 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     cuts = [first, *(point for point in dates[pid] if first < point < end), end]
                     for lo, hi in zip(cuts, cuts[1:]):
                         if any(within_dates(member, lo, hi, zone) for member in present[pid]):
-                            contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
+                            contexts = (_scope_duty_contexts(view, [of_person], pid, lo, hi, copy['department_id'])
                                         if dated or pid in clinic_people else [(lo, hi, None)])
                             for start, end, duty in contexts:
                                 duty = one_session(duty)
-                                if scope_matches_throughout(view, scope, pid, duty, start, end):
+                                if scope_matches_throughout(view, of_person, pid, duty, start, end):
                                     if display_tree:
                                         paths.update(paths_of(display_key, display_bucket, pid, id(duty), start, end,
                                                               holds=lambda: rule_holds(view, pid, duty, start, end)))
@@ -1306,9 +1307,11 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
+                    decide = deciding(view, copy, pid, duties.get(pid, ()))
                     windows = {window for _, _, lo, hi in selected for window in workload_windows(lo, hi, rule, zone, data['organisation'].get('week_start', 0))
                                if overlaps(a, b, *window)}
-                    if not windows:
+                    worked, windows = bool(windows), {window for window in windows if gives_number(rule, decide, *window)}
+                    if not worked:
                         windows = workload_windows(a, b, rule, zone, data['organisation'].get('week_start', 0))
                     for lo, hi in sorted(windows):
                         for group, actual in workload_actual(rule, selected, lo, hi, zone):
@@ -1487,7 +1490,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, deciding, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1510,15 +1513,16 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                          'next_shift_id': observation['current']['id'],
                          **({'status': 'unresolved'} if observation['unknown_location'] else {})})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
+    decide = deciding(data, policy, pid, entries)
     if rule['kind'] == 'max_consecutive_days':
         observations = [(run[0], run[-1] + timedelta(days=1), consecutive_day_count(rule, len(run), ordinary))
-                        for run, ordinary in workload_day_observations(selected, zone)]
+                        for run, ordinary in workload_day_observations(selected, zone, decide)]
     else:
         targets = {s['id'] for s, p, lo, hi in entries if s['id'] in focus
-                   and policy_applies(data, policy, pid, s, lo, hi)
+                   and (decide is not None or policy_applies(data, policy, pid, s, lo, hi))
                    and (rule.get('include_overtime', True) or not p['overtime'])}
         observations = []
-        for run in workload_weekend_runs(data, policy, pid, selected, targets):
+        for run in workload_weekend_runs(data, policy, pid, selected, targets, decide):
             window = run[-(rule['maximum'] + 1):]
             if any(focused for _, _, focused in window) and (
                     not rule['overtime_only'] or any(overtime for _, overtime, _ in window)):

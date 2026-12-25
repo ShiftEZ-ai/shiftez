@@ -23,9 +23,9 @@ from .recurrence import active_absence_closure_policies, counts_in_workload_targ
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         freeze_key, has_session_lines, own_hours, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
-                         quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+                         quota_target_scope, replaced_people, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -127,7 +127,9 @@ def dated(policy, **window):
     return {**policy, 'definition': {**policy['definition'], 'rule': rule,
             'scope': bind_level_window(policy['definition']['scope'], rule['starts_on'], rule['ends_on'])},
             **({'_count_scope': bind_level_window(policy['_count_scope'], rule['starts_on'], rule['ends_on'])}
-               if '_count_scope' in policy else {})}
+               if '_count_scope' in policy else {}),
+            **({'_counted_scope': bind_level_window(policy['_counted_scope'], rule['starts_on'], rule['ends_on'])}
+               if '_counted_scope' in policy else {})}
 
 
 def quota_loss_terms(comparison, difference):
@@ -236,7 +238,7 @@ def _counting_conditions(tree, person):
 def quota_bound(policy, person=None):
     """Identify an expanded quota's counting obligation independently of its citation and measured load."""
     rule = policy['definition']['rule']
-    scope = policy.get('_count_scope', policy['definition']['scope'])
+    scope = policy.get('_counted_scope', policy.get('_count_scope', policy['definition']['scope']))
     # A finding already binds its person. A broad and a named line can count exactly the same duties for them.
     flat_scope = {key: sorted(value) if isinstance(value, list) else value
                   for key, value in scope.items() if key not in {'conditions', 'person_id', 'person_ids'}}
@@ -904,7 +906,8 @@ def _explicit_days(data, policy, pid, cache, budget):
     stop = min(last, rule['ends_on'], policy.get('ends_on') or last)
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
-    scope = quota_day_scope(policy['definition']['scope'])
+    scope = policy['definition']['scope']
+    scope = quota_day_scope(replaced_people(data, scope) if '_counted_scope' in policy else scope)
     spans = planned_spans(data, start, stop)
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}
     session_key = (
@@ -1184,7 +1187,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     callers cannot accidentally treat malformed source data as zero contribution.
     """
     ancestor_ids = _val().ancestor_ids
-    rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    rule, scope = policy['definition']['rule'], _val().counted_scope(policy)
+    period = a, b
     # An explicit per-bound policy counts every bound like a legacy minimum: this rota's days, plus published work and
     # the context draft across the window, so both bounds of an exact line measure the same period.
     explicit = explicit_proration(rule)
@@ -1232,7 +1236,10 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
     # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
     at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
     readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
-    if not any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings):
+
+    def holds(scope):
+        return any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings)
+    if not holds(scope):
         return None
     try:
         presence = presence_intervals(p)
@@ -1251,8 +1258,23 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
                if rule['metric'] in {'workload_credit', 'training_credit'} else 0)
     weekends = (presence_weekends(windows, data['organisation']['timezone'], rule)
                 if rule['metric'] == 'weekends' else ())
+
+    def decides():
+        """Where one maximum replaces another, both count all the work, and this one holds once some of it is its own."""
+        begun = {'duties': duty, 'lead_turns': duty, 'session_units': units, 'weekends': weekends}.get(rule['metric'], True)
+        if not begun or not _applies_flat(data, policy, shift) or not _val().within_dates(policy, *period, data['organisation']['timezone']):
+            return False
+        own = [(max(a, lo), min(b, hi)) for lo, hi in own_hours(data, policy, pid, shift, start, end, rotation_at=start) if overlaps(a, b, lo, hi)]
+        return bool(presence_weekends(own, data['organisation']['timezone'], rule) if rule['metric'] == 'weekends' else own)
     return {'duty': duty, 'session_units': units, 'intervals': intervals,
-            'presence': windows, 'credits': credits, 'weekends': weekends}
+            'presence': windows, 'credits': credits, 'weekends': weekends,
+            'decides': '_counted_scope' not in policy or decides()}
+
+
+def _applies_flat(data, policy, shift):
+    scope = policy['definition']['scope']
+    return ((not scope.get('service_id') or scope['service_id'] in shift['service_ids'])
+            and (not scope.get('location_id') or scope['location_id'] in _val().ancestor_ids(data, shift['location_id'])))
 
 
 def _contributions(data, policy, pid, pairs, members, a, b):
@@ -1261,6 +1283,7 @@ def _contributions(data, policy, pid, pairs, members, a, b):
     intervals, credits, duties, invalid = [], 0.0, set(), False
     session_units, weekends = {}, set()
     attributions = []
+    decided = '_counted_scope' not in policy
     for shift, p in pairs:
         try:
             contribution = quota_contribution(data, policy, pid, shift, p, members, a, b)
@@ -1269,6 +1292,7 @@ def _contributions(data, policy, pid, pairs, members, a, b):
             continue
         if contribution is None:
             continue
+        decided = decided or contribution['decides']
         if contribution['duty']:
             duties.add((shift['id'], p['id']))
         session_units[(shift['id'], p['id'])] = contribution['session_units']
@@ -1287,6 +1311,8 @@ def _contributions(data, policy, pid, pairs, members, a, b):
             piece = round(union_hours(contribution['intervals']), 4)
         if piece > 0:
             attributions.append((shift['start'], shift['id'], p['id'], piece))
+    if not decided:  # none of the work is this maximum's own: another one has the whole period
+        return [], 0.0, set(), invalid, {}, set(), ()
     contributing = tuple(
         {'shift_id': sid, 'assignment_id': aid, 'contribution': value}
         for _, sid, aid, value in sorted(attributions)
@@ -1529,6 +1555,12 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         # Cache individual witnesses across assignment-only trials. A bounded check can stop mid-audience;
         # only the people whose checks finished can be reused by a later report.
+        people_scope = scope
+        if '_counted_scope' in policy:
+            kept = proration_cache.get(('people', id(scope)))
+            if kept is None or kept[0] is not scope:
+                kept = proration_cache['people', id(scope)] = scope, replaced_people(data, scope)
+            people_scope = kept[1]
         cache_key = (id(scope), rule["starts_on"], rule["ends_on"])
         known = proration_cache.get(cache_key)
         if known is not None and known[0] is scope:
@@ -1552,8 +1584,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         try:
             for pid in sorted(audience):
                 if pid not in witnesses:
-                    witnesses[pid] = bool(scope_intervals(data, scope, pid, a, b)) and duty_witness(
-                        data, scope, pid, a, b, dept, budget=subject_context_budget)
+                    witnesses[pid] = bool(scope_intervals(data, people_scope, pid, a, b)) and duty_witness(
+                        data, people_scope, pid, a, b, dept, budget=subject_context_budget)
         except ScopeContextLimit:
             unresolved('QUOTA_SCOPE_LIMIT', 'Clinic-scoped quota conditions exceed the bounded scope check; '
                        'narrow the rule scope or separately reconcile this quota before claiming compliance', policy)

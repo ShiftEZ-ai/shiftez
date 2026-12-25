@@ -11,7 +11,7 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         occurrence_participants, stored_series_definition, template_bookings,
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, local_midnight,
+from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, duration_refusal, local_midnight,
                                   local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
@@ -2002,8 +2002,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, value.attributes)
-    require(within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes, zone),
+            "DURATION_LIMIT", duration_refusal(typ.name, value.start, value.end, definition.maximum_duration_minutes, zone))
     require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
     reason = getattr(value, 'override_reason', None)

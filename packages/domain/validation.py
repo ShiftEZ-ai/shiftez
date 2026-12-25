@@ -15,7 +15,7 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, parse_date, union_hours, zone_info
+from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, parse_date, union_hours, within_duty_duration_limit, zone_info
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -1974,7 +1974,7 @@ def validate_session_setup(data, shift, shifts, definition, add):
         add('CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a shorter duty type instead', sid)
     if in_focus and definition.get('session_unit_basis', 'fixed') != 'fixed':
         add('FIXED_SESSION_UNITS_REQUIRED', 'Update this duty type to count session units per complete assignment', sid)
-    if duration_hours(start, end) * 60 > maximum_duration_minutes(definition):
+    if not within_duty_duration_limit(start, end, maximum_duration_minutes(definition), zone):
         add("DURATION_LIMIT", "Session exceeds the assignment type's maximum duration", sid)
     if attribute_issue := attribute_finding(authored, shift["attributes"],
                                             cache=data.get('_line_index_cache'), canonical=typ["definition"]):

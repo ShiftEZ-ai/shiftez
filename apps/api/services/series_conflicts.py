@@ -16,7 +16,7 @@ from packages.domain.recurrence import (MAX_PREVIEW_DAYS, expand_dated, occurren
                                        series_edit_defaults, stored_series_definition)
 from packages.domain.validation import maximum_duration_minutes
 from packages.domain.time import (LocalTimeUnresolved, aware, configured_wall_duration,
-                                  local_midnight, local_minute_instants, local_stamp)
+                                  local_midnight, local_minute_instants, local_stamp, within_duty_duration_limit)
 from .common import scoped, expected
 from .leave_disclosure import overlap_labels
 from .schedule import LIVE, current_publications, in_force_clause
@@ -171,7 +171,8 @@ def possible_peer_intervals(definition, day, type_definition, organisation_zone)
 
     wall = configured_wall_duration(type_definition)
     wall_zone = ZoneInfo(organisation_zone)
-    limit = timedelta(minutes=maximum_duration_minutes(type_definition))
+    maximum = maximum_duration_minutes(type_definition)
+    limit = timedelta(minutes=maximum)
     ends = defaultdict(list)
     for end in sorted(choices(endpoints[1])):
         key = end.astimezone(wall_zone).replace(tzinfo=None) if wall is not None else None
@@ -179,7 +180,10 @@ def possible_peer_intervals(definition, day, type_definition, organisation_zone)
     for start in choices(endpoints[0]):
         key = start.astimezone(wall_zone).replace(tzinfo=None) + wall if wall is not None else None
         candidates = ends.get(key, ())
+        # A clock that goes back during the duty lets its real length pass the limit by that hour.
         offset = bisect_right(candidates, start + limit)
+        while offset < len(candidates) and within_duty_duration_limit(start, candidates[offset], maximum, organisation_zone):
+            offset += 1
         if offset and candidates[offset - 1] > start:
             # For this start, all shorter permitted intervals are contained in this one.
             yield start, candidates[offset - 1]

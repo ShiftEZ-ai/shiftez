@@ -451,7 +451,7 @@ def test_series_reports_duration_crossing_a_fold_between_ordinary_endpoints(h):
     assert autumn in {shift['occurrence_on'] for shift in before}
     with transaction(h.app.state.engine, write=True) as db:
         duty_type = db.get(m.AssignmentType, typ['id'])
-        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 120}
+        duty_type.definition = {**duty_type.definition, 'maximum_duration_minutes': 119}
 
     expected = {'2027-10-31', '2027-11-14'}
     for overrides in ({}, {autumn: {'start': '2027-11-07T04:30:00Z'}}):

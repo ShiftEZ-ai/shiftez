@@ -394,7 +394,7 @@ def test_session_editor_tabs_suggest_staff_history_and_live_impact(browser, live
         open_session(page, shift["type_snapshot"]["name"])
         page.get_by_role("button", name="Edit session", exact=True).click()
         sheet = page.get_by_role("region", name="Edit session and participants")
-        expect(sheet.get_by_text("Not saved yet: review what this changes", exact=False)).to_be_visible(timeout=20000)  # live, no button press
+        expect(sheet.get_by_text("Not saved yet.", exact=False)).to_be_visible(timeout=20000)  # live, no button press
         sheet.get_by_role("tab", name="History").click()
         expect(sheet.get_by_text("Session created", exact=True).first).to_be_visible()
         sheet.get_by_role("tab", name="Checks").click()

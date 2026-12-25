@@ -312,9 +312,9 @@ const propose=()=>checkBeforeProposing([{e,body:draft}],()=>{retried=propose();}
 assert.equal(await propose(),null); // A proposal needs a fresh check even after a successful one.
 const toast=document.querySelector('.toast');
 assert.equal(lostEffect.code,'READ_UNAVAILABLE');
-assert.doesNotMatch(lostEffect.message,/save may have committed/i);
+assert.doesNotMatch(lostEffect.message,/may have been saved/i);
 assert.match(toast.textContent,/Nothing was proposed.*Connection lost/);
-assert.doesNotMatch(toast.textContent,/save may have committed/i);
+assert.doesNotMatch(toast.textContent,/may have been saved/i);
 drop='';
 toast.querySelector('.toast-action').click();
 assert.deepEqual(await retried,[checked]);
@@ -322,7 +322,7 @@ assert.deepEqual(sent.map(([endpoint])=>endpoint),['effect','check','effect','ch
 assert.deepEqual(sent[0],sent[2]);assert.deepEqual(sent[1],sent[3]);assert.deepEqual(sent[3],sent[4]);
 drop='commands';
 await assert.rejects(api.request('/api/commands',{method:'POST',body:JSON.stringify({kind:'rule.propose'})}),
-  {code:'NETWORK_UNCERTAIN',message:/save may have committed/i});
+  {code:'NETWORK_UNCERTAIN',message:/may have been saved/i});
 """)
 
 
@@ -372,7 +372,7 @@ await settle();
 const dialog=document.querySelector('dialog'),date=named(dialog,'Effective from');
 answer=()=>{throw new TypeError('No response');};
 change(date,'2026-11-01');await settle();
-assert.doesNotMatch(dialog.textContent,/save may have committed/i);
+assert.doesNotMatch(dialog.textContent,/may have been saved/i);
 answer=()=>json({duplicates:[],issues:[],lines:[],legacy_lead_conversion:null});
 await retry(dialog,'the conversion preview');
 earlier.send(fail());await settle();

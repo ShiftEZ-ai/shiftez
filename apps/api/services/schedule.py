@@ -23,9 +23,10 @@ def own_rota():
 
 
 def planned_rotas(department_id, today):
-    """What makes a rota one the department is planning: shared, not discarded, not published and not over yet."""
+    """What makes a rota one the department is planning: shared, not discarded, not published and not over yet. The changes
+    of a published rota count too (no `own_rota`): what is found in them, or runs out on their days, is said before they are sent."""
     from .workspace_access import shared_clause
-    return (shared_clause(), own_rota(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
+    return (shared_clause(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
             m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today)
 DAY = timedelta(days=1)
 

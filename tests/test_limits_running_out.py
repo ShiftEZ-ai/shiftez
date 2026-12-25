@@ -186,6 +186,25 @@ def test_every_notice_leads_to_a_listed_limit(h, today, wrong_year):  # noqa: F8
     assert not published.get('rule_notices')
 
 
+def test_changes_of_a_published_rota_are_told_before_they_are_sent(h, today, wrong_year):  # noqa: F811
+    """They are made on a working copy, which no list offers as a rota; what runs out on its days is said all the same."""
+    _, _, rotas = wrong_year
+    today('2026-11-20')
+    with transaction(h.app.state.engine, write=True) as db:
+        for ident in rotas.values():
+            db.get(m.Workspace, ident).archived_at = m.now()
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    rota = h.workspace(name='Issued', start='2027-01-08', end='2027-01-24')
+    pub = h.publish(h.shift(rota, start='2027-01-12T08:00:00+02:00', end='2027-01-12T12:00:00+02:00')['workspace'])['publication_id']
+
+    def ending():
+        return [one['kind'] for one in h.get('coordinator', '/api/rules/catalogue?version=2')['attention'] if one['kind'] == 'ending']
+    assert ending() == []
+    copy = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Look at a replacement'}, pub)['workspace']['id']
+    assert ending() == ['ending']
+    assert [one['effect'] for one in h.get('coordinator', f'/api/workspaces/{copy}/fix-list')['rule_notices']] == ['runs_out']
+
+
 def test_the_fix_list_kept_by_a_browser_is_read_again_on_the_day_it_runs_out(h, monkeypatch, today, wrong_year):  # noqa: F811
     _, _, rotas = wrong_year
     url, said_at = f'/api/workspaces/{rotas["after"]}/fix-list', {}

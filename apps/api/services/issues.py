@@ -158,6 +158,7 @@ def best_replacements(source, targets, people):
             holds = seat_duties(shift, seat)
             able = takes_over(index, shift, seat, holds, people) if any(holds.values()) else set()
             best = check_people(work, shift, seat, able, best=True, index=index, holds=holds)[0] if able else []
+            taken = bool(best)  # only this check judged them with the lead and the trainees too
             if not best:
                 best, _ = check_people(work, shift, seat, people, best=True, index=index)
             if not best:
@@ -169,7 +170,6 @@ def best_replacements(source, targets, people):
                 supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
                 if supervisor:
                     row['supervisor_person_id'] = supervisor
-                taken = pick['person_id'] in able
                 if taken:
                     row.update({k: v for k, v in holds.items() if v})
                 elif any(holds.values()):
@@ -181,6 +181,16 @@ def best_replacements(source, targets, people):
                 move_seat(index, shift, seat, pick['person_id'], supervisor, team_lead=taken and holds['team_lead'])
         rows.append(row)
     return rows
+
+
+def seat_supervisors(rows):
+    """Who supervises each assignment `rows` change, in the plan's own order: a later row decides over an earlier one.
+    The trainees of someone replaced go with the place when the plan says so; one replaced after that keeps their own."""
+    out = {}
+    for row in rows:
+        out[row['assignment_id']] = row.get('supervisor_person_id')
+        out.update(dict.fromkeys(row.get('trainee_ids', ()), row['replacement_id']))
+    return out
 
 
 def preview(db, actor, value: s.IssuePreviewInput) -> dict:
@@ -228,17 +238,17 @@ def batch(db, actor, command):
                        for row in db.scalars(select(m.Assignment).where(m.Assignment.id.in_(chunk),
                                                                       m.Assignment.shift_id.in_(rows)))}
         planning.prime_shift_batch(db, actor, {}, ((m.Person, {r['replacement_id'] for r in chosen_rows}),))
+        supervisors = seat_supervisors(chosen_rows)
         for r in chosen_rows:
             seat = assignments.get(r['assignment_id'])
             require(seat is not None and seat.shift_id == r['shift_id'] and seat.person_id == r['person_id'],
                     'NOT_FOUND', 'Assignment not found', 404)
-            seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], r.get('supervisor_person_id'), bool(r.get('team_lead')), False
+            seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], supervisors[r['assignment_id']], bool(r.get('team_lead')), False
             for key, field in planning.assignment_source(actor, 'manual').items():
                 setattr(seat, key, field)
             seat.revision += 1
             touched.add(r['shift_id'])
-        # The trainees of someone replaced go with the place when the plan says so.
-        moved = {trainee: r['replacement_id'] for r in chosen_rows for trainee in r.get('trainee_ids', ())}
+        moved = {trainee: person for trainee, person in supervisors.items() if trainee not in assignments}
         for chunk in planning.chunks(sorted(moved)):
             for trainee in db.scalars(select(m.Assignment).where(m.Assignment.id.in_(chunk), m.Assignment.shift_id.in_(rows))):
                 trainee.supervisor_person_id = moved[trainee.id]

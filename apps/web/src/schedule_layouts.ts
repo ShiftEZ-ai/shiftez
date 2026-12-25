@@ -109,13 +109,15 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     for(const s of i.sessions){const k=columnOf(s),l=put.get(k);if(l)l.push(s);else put.set(k,[s]);}
     const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null};};
     boardLayout(host,b,{compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
+  // A group is kept by its name, as the Week and People grids keep it: closed in one, it can be opened in the other.
+  const toggle=(k:string)=>i.change(x=>{const name=dims.name(v.group as WbDim,k),had=x.flipped.includes(k)||x.flipped.includes(name);x.flipped=had?x.flipped.filter(f=>f!==k&&f!==name):[...x.flipped,name];},{showing:true});
   if(v.layout==='grid'){
     const day=(d:string):MatrixColumn=>({key:d,day:d,head:'',label:d,weekend:isWeekend(d),today:d===i.today});
     const time=isTime(by as string)||by==='day',dim=time?null:by as WbDim;
     matrixLayout(host,b,{view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
-      toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});return {};}
+      toggle});return {};}
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
   coverageLayout(host,b,{still:i.paper,columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),
-    toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});
+    toggle});
   return {};
 }

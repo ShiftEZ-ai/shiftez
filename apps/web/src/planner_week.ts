@@ -320,7 +320,10 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
   const sessionFindings=o.checks!==false&&o.validation?((o.validation.findings||[]) as Row[]).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
-    box.append(note(coverageText(coverageProjection(covRows,sessionFindings,o.fresh!==false)),'info'));
+    // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
+    const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false);
+    if(cover.known)box.append(note(coverageText(cover),'info'));
+    else if(o.fresh!==false)box.append(note('The last check does not say if this session has enough people.','info'));
   }
   const supCount=Math.max(Number(shift.supervisor_count)||0,...covRows.map(r=>Number(r.supervisor_count)||0));
   const trnCount=Math.max(Number(shift.trainee_count)||0,...covRows.map(r=>Number(r.trainee_count)||0));
@@ -864,8 +867,8 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     return ruleCache.get(key)!;
   }
   function openPanel(next:Omit<Panel,'workspace'>,here=false){
-    // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a lead, an issue, a search).
-    if(!here&&next.kind==='fill'&&next.shift&&!next.issue&&!next.more&&!next.q&&(next.replace||openPlaces(coverOf(held()).get(next.shift)))&&weekView.look?.fill(w.id,next.shift,next.replace))return;
+    // The new Schedule fills an open place in its people panel; the session panel keeps the rest (a tab, a lead, an issue, a search).
+    if(!here&&next.kind==='fill'&&next.shift&&!next.tab&&!next.issue&&!next.more&&!next.q&&(next.replace||openPlaces(coverOf(held()).get(next.shift)))&&weekView.look?.fill(w.id,next.shift,next.replace))return;
     const active=document.activeElement,from=active instanceof HTMLElement&&active!==document.body&&!active.closest('.wk-panel')?focusKey(active):'';
     const show=()=>{panel={workspace:w.id,...next};redrawCurrent?.(from,true);};leave(()=>{claimSlot();if(hooks.onPanel)hooks.onPanel(show);else show();});}
   /** `byPerson` with the focus on nothing: it goes back to what opened the panel, else to the session it showed, else to the grid. */

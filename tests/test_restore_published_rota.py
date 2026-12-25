@@ -331,3 +331,68 @@ def test_only_who_may_restore_sees_what_would_come_into_conflict(h):
     archived = archive(h, with_night(h))
     effect(h, archived, 'staff', status=403)
     effect(h, archived, 'approver', status=403)
+
+
+def duties(h, name, start, end, *rows):
+    """A published rota of one person: (day, from, to, type)."""
+    w = h.workspace(name, start, end)
+    for day, a, b, *typ in rows:
+        w = h.shift(w, f'2026-{day}T{a}:00+02:00', f'2026-{day}T{b}:00+02:00', typ=typ[0] if typ else None)['workspace']
+    return h.publish(w)
+
+
+def not_worked(h, publication):
+    w = h.detail(publication['workspace'])['workspace']
+    return h.command('coordinator', 'workspace.archive', {'reason': 'Only a trial', 'worked': False}, w['id'], w['revision'])['workspace']
+
+
+WEEK = [pytest.param({'kind': 'max_hours', 'hours': 20, 'window': 'week'}, 'MAX_HOURS', id='hours'),
+        pytest.param({'kind': 'max_consecutive_days', 'maximum': 5}, 'CONSECUTIVE_DAYS', id='days')]
+RUNNING = [(day, '08:00', '12:00') for day in ('09-30', '10-01', '10-02', '10-03', '10-04')]  # it is 3 October, 09:00
+
+
+@pytest.mark.parametrize('earlier_one', [False, True], ids=['running rota restored', 'earlier rota restored'])
+@pytest.mark.parametrize('rule, code', WEEK)
+def test_a_limit_broken_by_duties_still_to_come_is_never_over(rotas, rule, code, earlier_one):  # noqa: F811
+    """The check hangs a limit on the first duty in the rota, which has long ended: what counts is what is still to come."""
+    h = rotas
+    h.policy(rule)
+    if earlier_one:  # the later duties are in the other rota
+        archived = not_worked(h, duties(h, 'Earlier rota', '2026-09-28', '2026-09-30', ('09-29', '08:00', '12:00')))
+        duties(h, 'Running rota', '2026-09-30', '2026-10-11', *RUNNING)
+    else:
+        archived = archive(h, duties(h, 'Running rota', '2026-09-30', '2026-10-11', *RUNNING))
+        duties(h, 'Earlier rota', '2026-09-28', '2026-09-30', ('09-29', '08:00', '12:00'))
+    [row] = effect(h, archived)['conflicts']
+    assert row['code'] == code and row['kind'] in ('solve', 'reason')
+    # Named are the duties that can still be changed: the running one and the next.
+    assert [(d['start'][:10], d['rota']) for d in row['duties']] == [('2026-10-03', 'Running rota'), ('2026-10-04', 'Running rota')]
+    assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
+    assert h.detail(archived)['workspace']['archived_at']
+
+
+@pytest.mark.parametrize('rule, code', WEEK)
+def test_a_limit_broken_by_worked_duties_alone_is_over_while_its_week_still_runs(rotas, rule, code):  # noqa: F811
+    h = rotas
+    other = h.configure('assignment_types', {'name': 'Other duty', 'starts_on': '2020-01-01',
+        'definition': {'requirements': [{'minimum': 1, 'maximum': 1}]}})['record']['id']
+    h.policy(rule, {'assignment_type_ids': [h.seed['type']]})
+    worked = [*RUNNING[:3], ('10-03', '04:00', '08:00')]
+    # Tomorrow's duty is of a type this limit does not count.
+    archived = not_worked(h, duties(h, 'Running rota', '2026-09-30', '2026-10-11', *worked, ('10-04', '08:00', '12:00', other)))
+    duties(h, 'Earlier rota', '2026-09-28', '2026-09-30', ('09-28', '08:00', '12:00'), ('09-29', '08:00', '12:00'))
+    assert {(c['code'], c['kind']) for c in effect(h, archived)['conflicts']} == {(code, 'over')}
+    assert restore(h, archived)['workspace']['archived_at'] is None
+
+
+def test_a_limit_added_meanwhile_leaves_the_rota_as_published_and_a_safety_rule_does_not(rotas):  # noqa: F811
+    """A published rota keeps the limits it was published with; only safety rules reach it later. Restored, it is the same."""
+    h = rotas
+    archived = archive(h, duties(h, 'October rota', '2026-10-04', '2026-10-11', ('10-05', '08:00', '12:00'), ('10-06', '08:00', '12:00')))
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 1})
+    found = effect(h, archived)
+    assert (found['unchanged'], found['conflicts'], found['advice']) == (False, [], [])
+    archived = archive(h, restore(h, archived))
+    h.policy({'kind': 'max_consecutive_duty_days', 'assignment_type_ids': [h.seed['type']], 'maximum': 1})
+    assert {(c['code'], c['kind']) for c in effect(h, archived)['conflicts']} == {('CONSECUTIVE_DUTY_DAYS', 'solve')}
+    assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'

@@ -18,7 +18,7 @@ from apps.api.snapshots import SNAPSHOT_WINDOW_PADDING, domain_snapshot, snapsho
 from packages.domain.duty_runs import context_padding
 from packages.domain.fairness import balance_goals
 from packages.domain.patterns import duty_alternation_policies
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware
 from . import schedule
 from .common import UNDO_GRACE_SECONDS, neutral_rota_name, outbox, rota_names
 from .fairness import history_start
@@ -40,17 +40,13 @@ def first_day_read(db, workspace):
     return min(first, history) if history else first
 
 
-def cut(db, department_id):
-    """The first day that is withdrawn when a rota is archived now, and its first moment."""
-    zone = schedule.zone_of(db, department_id)
-    day = m.now().astimezone(ZoneInfo(zone)).date() + schedule.DAY
-    return day, local_midnight(day, zone)
-
-
 def extent(db, workspace):
-    """How many duties of this published rota were worked until today, how many are to come, and for how many people."""
+    """How many duties of this published rota have begun, how many are to come, and for how many people.
+
+    A duty belongs to the people until it begins: tonight's is still to come, and whoever has it is told. One that is
+    running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""
     A, S = m.Assignment, m.Shift
-    _, moment = cut(db, workspace.department_id)
+    moment = m.now()
     rows = db.execute(select(A.person_id, S.start).join(S, S.id == A.shift_id).where(
         S.workspace_id == workspace.id, S.cancelled.is_(False))).all()
     coming = [pid for pid, start in rows if aware(start) >= moment]
@@ -93,9 +89,8 @@ def tell_withdrawn(db, actor, workspace):
     publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
     if publication is None:
         return False
-    _, moment = cut(db, workspace.department_id)
     snapshot = schedule.in_force_snapshot(db, publication)
-    coming = [row for row in snapshot['shifts'] if aware(row['start']) >= moment]
+    coming = [row for row in snapshot['shifts'] if aware(row['start']) >= aware(workspace.archived_at)]
     changes = personal_shift_changes(coming, [], snapshot, snapshot)
     return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
         'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
@@ -119,7 +114,7 @@ def unanswered(db, actor):
     asked = [p for p in schedule.worked_publications(db, [actor.department_id], light=True)]
     if not asked:
         return []
-    today = cut(db, actor.department_id)[0] - schedule.DAY
+    today = m.now().astimezone(ZoneInfo(schedule.zone_of(db, actor.department_id))).date()
     rows = {w.id: w for w in db.scalars(select(W).options(defer(W.validation), defer(W.review_snapshot)).where(
         W.id.in_([p.workspace_id for p in asked]), W.archive_state['worked'].as_boolean().is_(None)))}
     starts = list(db.scalars(select(W.starts_on).where(W.department_id == actor.department_id, W.archived_at.is_(None),

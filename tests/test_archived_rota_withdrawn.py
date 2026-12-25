@@ -32,11 +32,11 @@ def inbox(h, role='staff'):
 
 
 def two_people(h):
-    """The staff member (A) with a duty today and one to come, and B with one to come."""
+    """The staff member (A) with a duty running now and one to come, and B with one to come."""
     a = h.get('staff', '/api/me')['person_id']
     b = next(p for p in h.seed['people'] if p != a)
     identity(h, 'staff_b', ['staff'], person=b)
-    w = rota(h, 'October rota', '10-03', '10-10', (3, '18:00', '24:00'))
+    w = rota(h, 'October rota', '10-03', '10-10', (3, '08:00', '10:00'))  # running: it is 09:00
     w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a])['workspace']
     w = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[b])['workspace']
     return a, b, h.publish(w)['workspace']
@@ -57,7 +57,31 @@ def test_each_person_hears_once_which_duties_are_withdrawn(rotas):  # noqa: F811
         assert len(mine) == known + 1
         title, message = mine[0]
         assert title == 'Your duties in October rota changed' and day in message and 'Now: No duty' in message
-    assert not any('03 Oct' in message for _, message in inbox(h)[:1])  # today's duty stands
+    assert not any('03 Oct' in message for _, message in inbox(h)[:1])  # the running duty was worked
+
+
+def test_whoever_has_a_duty_tonight_hears_of_the_archive_and_of_the_way_back(rotas):  # noqa: F811
+    """The day of the archive stays with the archived rota, but a duty that has not begun is off all the same."""
+    h = rotas
+    w = h.publish(rota(h, 'October rota', '10-01', '10-10', (3, '08:00', '10:00'), (3, '18:00', '24:00')))
+    old, w = w['publication_id'], w['workspace']
+    deliver(h)
+    known = len(inbox(h))
+    found = h.get('coordinator', f"/api/workspaces/{w['id']}/archive-effect")
+    assert (found['worked'], found['coming'], found['people']) == (1, 1, 1)
+    archive(h, w)
+    deliver(h)
+    title, message = inbox(h)[0]
+    assert len(inbox(h)) == known + 1 and title == 'Your duties in October rota changed'
+    assert '18:00' in message and '08:00' not in message and 'Now: No duty' in message
+    # Changed before it comes back: tonight's duty is news again, the running one is not.
+    draft = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-10-10',
+                      'replaces_publication_id': old})['workspace']
+    done = h.publish(h.detail(draft)['workspace'])
+    with transaction(h.app.state.engine) as db:
+        told = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + done['publication_id'])).payload['person_changes']
+    [change] = told.values()
+    assert change['removed'] == [] and [aware(d['start']).hour for d in change['added']] == [16]  # 18:00 here
 
 
 def test_a_waiting_notice_of_an_archived_rota_is_not_sent(rotas):  # noqa: F811
@@ -85,12 +109,12 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
     from .clock_support import freeze_clock
     h = rotas
     a, b, w = two_people(h)
-    # C is on the rota too, with today's duty only: nothing of theirs is withdrawn.
+    # C is on the rota too, with a duty that is running only: nothing of theirs is withdrawn.
     c = next(p for p in h.seed['people'] if p not in (a, b))
     identity(h, 'staff_c', ['staff'], person=c)
     change = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10',
                        'base_publication_id': publication_of(h, w)})['workspace']
-    w = h.publish(h.shift(change, '2026-10-03T14:00:00+02:00', '2026-10-03T16:00:00+02:00', people=[c])['workspace'])['workspace']
+    w = h.publish(h.shift(change, '2026-10-03T08:30:00+02:00', '2026-10-03T16:00:00+02:00', people=[c])['workspace'])['workspace']
     deliver(h)
     known = {role: len(inbox(h, role)) for role in ('staff', 'staff_b', 'staff_c')}
     archived = archive(h, w)

@@ -6,6 +6,7 @@ may excuse needs one, and a second person: only somebody who could approve their
 else is solved first, in the other rota or in a draft that takes this one's place (`schedule.takes_over`) and is checked,
 approved and published like any other. Nothing here writes, except the audit of the reasons."""
 import json
+from functools import cache, partial
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
@@ -16,14 +17,18 @@ from apps.api.errors import Problem
 from apps.api.snapshots import SNAPSHOT_WINDOW_PADDING, domain_snapshot, snapshot_hash
 from packages.contracts.schemas import NEVER_OVERRIDDEN
 from packages.domain.assignment_override import assignment_reason_allowed
+from packages.domain.conditions import active_rules, counting_views, reported_rule_id
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.rota_summary import fix_list_context, normalized_check
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware, local_midnight, overlaps
+from packages.domain.validation import workload_selected
 from . import archive_effect, independence, reviews, schedule
 from .common import neutral_rota_name
 from .planning_preparation import command_compute
 
+# Limits that count duties in a window: the check hangs them on the person's first duty in the rota, whichever breaks them.
+COUNTED = frozenset({'MAX_HOURS', 'MAX_DUTIES', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'})
 REASONED = 'Restored with a reason'  # Stands in for the reasons while the rest of the rota is judged as excused.
 
 
@@ -56,8 +61,33 @@ def split(data, findings):
 def sessions_of(finding):
     detail = finding.get('detail') or {}
     overlap = detail.get('overlap') or {}
-    return {sid for sid in (finding.get('shift_id'), overlap.get('shift_id'), overlap.get('other_shift_id'),
-                            detail.get('previous_shift_id'), detail.get('next_shift_id')) if sid}
+    more = [part.get('detail', {}).get('overlap') or {} for part in detail.get('derived_findings') or []]
+    return {sid for sid in (finding.get('shift_id'), detail.get('previous_shift_id'), detail.get('next_shift_id'),
+                            detail.get('from_shift_id'), detail.get('to_shift_id'),
+                            *(row.get(key) for row in (overlap, *more) for key in ('shift_id', 'other_shift_id'))) if sid}
+
+
+def in_window(data, finding, sessions, rules):
+    """The person's duties that a limit counts in its window, or None for a finding about the very duties it names.
+
+    Which duties a scoped limit counts is the check's own answer (`workload_selected`); for any other rule over a window
+    every duty of the person in it counts, so nothing passes as over that could still be changed."""
+    pid, named = finding.get('person_id'), sessions_of(finding) & sessions.keys()
+    if not (pid and finding.get('start') and finding.get('end')):
+        return None
+    start, end = aware(finding['start']), aware(finding['end'])
+    if finding['code'] not in COUNTED and (len(named) > 1 or any(
+            aware(sessions[sid]['start']) <= start and end <= aware(sessions[sid]['end']) for sid in named)):
+        return None
+    entries = sorted(((s, p, aware(p['start']), aware(p['end'])) for s in sessions.values() for p in s['participants']
+                      if p['person_id'] == pid), key=lambda row: (row[2], row[3], row[0]['id']))
+    if finding['code'] in COUNTED:
+        detail = finding.get('detail') or {}
+        rules = [p for p in rules() if reported_rule_id(p) == finding.get('rule_id')
+                 and all((p.get('template_line') or {}).get(k) == detail.get(k) for k in ('line', 'slot'))]
+        if views := counting_views({**data, 'policies': rules}, rules):
+            entries = [row for view in views for row in workload_selected(data, view, pid, entries)[0]]
+    return {s['id'] for s, _, a, b in entries if s['id'] in sessions and overlaps(start, end, a, b)}
 
 
 def words(finding):
@@ -123,7 +153,7 @@ def neighbour_findings(db, workspace, neighbour):
 def effect(db, actor, workspace, publication):
     """The conflicts of restoring `workspace`, one row per person and duties, and the drafts that will be checked again.
 
-    `kind`: `solve` (Restore waits), `reason` (it needs one), `over` (every duty concerned has ended: shown only).
+    `kind`: `solve` (Restore waits), `reason` (it needs one), `over` (nothing in it can be changed any more: shown only).
     `alone`: whether this person's reason is enough (`reviews.approves_alone`). `advice`: advisory, shown only."""
     now = m.now()
     today = now.astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
@@ -141,42 +171,59 @@ def effect(db, actor, workspace, publication):
         if other.workspace_id != workspace.id:
             row = db.get(m.Workspace, other.workspace_id, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
             checks.append(neighbour_findings(db, workspace, row))
-    names, rows = {}, {}
+    names, found, known_sessions = {}, {}, {}
     order = {'solve': 0, 'reason': 1, 'advice': 2, 'over': 3}
     for solve, reasoned, advised, data in checks:
         sessions = {row['id']: row for row in data['shifts']}
+        known_sessions.update(sessions)
+        rules = cache(partial(active_rules, data['policies'], context=data))
         for finding, kind in [*((f, 'solve') for f in solve), *((f, 'reason') for f in reasoned),
                               *((f, 'advice') for f in advised)]:
-            ids = sorted(sessions_of(finding) & sessions.keys(), key=lambda sid: (sessions[sid]['start'], sid))
-            key = snapshot_hash([finding['code'], finding.get('person_id'), ids, str(finding.get('start')) if not ids else None])
-            ends = [aware(sessions[sid]['end']) for sid in ids] or [aware(finding['end'])] * bool(finding.get('end'))
-            if ends and max(ends) <= now:
-                if kind == 'advice':
-                    continue
-                kind = 'over'
-            # Both rotas report one double booking; the stricter answer holds.
-            if key in rows and order[rows[key]['kind']] <= order[kind]:
+            ids = sessions_of(finding) & sessions.keys()
+            counted = in_window(data, finding, sessions, rules)
+            closed = bool(finding.get('end')) and aware(finding['end']) <= now
+            if counted is None:
+                over = all(aware(sessions[sid]['end']) <= now for sid in ids) if ids else closed
+            else:
+                # Over with its window, or when nothing that counts in it can be changed any more. What can is named.
+                left = {sid for sid in counted if aware(sessions[sid]['end']) > now}
+                over = closed or bool(counted) and not left
+                ids = (counted if over else left) or ids
+            if over and kind == 'advice':
                 continue
-            duties = []
-            for sid in ids:
-                row = sessions[sid]
-                wid = row['workspace_id']
-                if wid not in names:
-                    owner = db.get(m.Workspace, wid)
-                    names[wid] = neutral_rota_name(owner.name) if owner.department_id == workspace.department_id else None
-                if names[wid] is None:
-                    duties.append({'outside': True})  # Another department's: no name, time or rota.
-                    continue
-                duties.append({'shift_id': sid, 'name': row['type_snapshot']['name'], 'start': row['start'], 'end': row['end'],
-                               'workspace_id': wid, 'rota': names[wid], 'restored': wid == workspace.id})
+            kind = 'over' if over else kind
+            about = (finding['code'], finding.get('person_id'), finding.get('rule_id') if counted is not None else None,
+                     None if counted is not None else tuple(sorted(ids)) or str(finding.get('start')))
+            # Both rotas report one double booking, and one limit is broken in several windows: the stricter answer holds.
+            seen = found.get(about)
+            if seen and order[seen['kind']] < order[kind]:
+                continue
+            if seen and seen['kind'] == kind:
+                seen['ids'] |= ids
+                continue
             person = data['people'].get(finding.get('person_id')) or {}
-            rows[key] = {'key': key, 'kind': kind, 'code': finding['code'], 'what': words(finding),
-                         'person_id': finding.get('person_id'), 'person': person.get('display_name'), 'duties': duties,
-                         'rule_id': finding.get('rule_id')}
-    found = sorted(rows.values(), key=lambda row: (
-        order[row['kind']], next((d['start'] for d in row['duties'] if 'start' in d), ''), row['key']))
-    return {**known, 'unchanged': False, 'conflicts': [row for row in found if row['kind'] != 'advice'],
-            'advice': [row for row in found if row['kind'] == 'advice']}
+            found[about] = {'kind': kind, 'ids': set(ids), 'since': str(finding.get('start')), 'code': finding['code'],
+                            'what': words(finding), 'person_id': finding.get('person_id'),
+                            'person': person.get('display_name'), 'rule_id': finding.get('rule_id')}
+
+    def duty(sid):
+        row = known_sessions[sid]
+        wid = row['workspace_id']
+        if wid not in names:
+            owner = db.get(m.Workspace, wid)
+            names[wid] = neutral_rota_name(owner.name) if owner.department_id == workspace.department_id else None
+        if names[wid] is None:
+            return {'outside': True}  # Another department's: no name, time or rota.
+        return {'shift_id': sid, 'name': row['type_snapshot']['name'], 'start': row['start'], 'end': row['end'],
+                'workspace_id': wid, 'rota': names[wid], 'restored': wid == workspace.id}
+    rows = []
+    for about, row in found.items():
+        ids, since = sorted(row.pop('ids'), key=lambda sid: (known_sessions[sid]['start'], sid)), row.pop('since')
+        # A reason belongs to these duties: with another one the row is a new one and asks again.
+        rows.append({'key': snapshot_hash([*about[:3], ids, None if ids else since]), **row, 'duties': [duty(sid) for sid in ids]})
+    rows.sort(key=lambda row: (order[row['kind']], next((d['start'] for d in row['duties'] if 'start' in d), ''), row['key']))
+    return {**known, 'unchanged': False, 'conflicts': [row for row in rows if row['kind'] != 'advice'],
+            'advice': [row for row in rows if row['kind'] == 'advice']}
 
 
 def require_solved(db, actor, workspace, publication, reasons):

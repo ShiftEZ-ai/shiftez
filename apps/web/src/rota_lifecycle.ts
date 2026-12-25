@@ -82,13 +82,13 @@ function confirmLifecycle(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done
 }
 const duties=(n:number)=>plural(n,'duty','duties');
 
-/** What archiving a published rota does. Duties until today were worked and go on counting for their people, unless the
+/** What archiving a published rota does. Duties that have begun were worked and go on counting for their people, unless the
  *  coordinator says that nobody worked them; later ones are withdrawn and their people told (services/archive_effect.py). */
 function archiveEffect(w:Row,x:ArchiveEffect){
   const name='worked-'+w.id,choice=(value:string,title:string,text:string,on:boolean)=>{
     const input=el('input',{type:'radio',name,value}) as HTMLInputElement;input.checked=on;
     return {input,row:el('label',{class:'sd-option'},input,el('span',{class:'sd-option-body'},el('strong',{},title),el('span',{},text)))};};
-  const yes=choice('yes','These duties were worked',`${duties(x.worked)} until today go on counting for rest, hours and fairness.`,true);
+  const yes=choice('yes','These duties were worked',`${duties(x.worked)} until now go on counting for rest, hours and fairness.`,true);
   const no=choice('no','This rota was not worked','A test, for example. None of its duties counts for anybody.',false);
   const lost=el('div',{'aria-live':'polite'});
   // The rotas that read it are named where something stops counting.
@@ -99,7 +99,7 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   draw();
   const root=el('div',{class:'span-2'},
     x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${plural(x.people,'person is','people are')} told.`)):null,
-    x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until today'),yes.row,no.row):null,
+    x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until now'),yes.row,no.row):null,
     lost);
   return {root,worked:()=>!no.input.checked};
 }
@@ -156,7 +156,9 @@ function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string
     el('span',{class:'issue-text'},el('strong',{},[c.person,c.what].filter(Boolean).join(' · ')),...c.duties.map(d=>el('small',{},duty(d))),...more));
   const part=(title:string,rows:HTMLElement[])=>rows.length?[el('section',{class:'span-2','aria-label':title},el('h3',{},title),el('ul',{class:'rc-issues'},...rows))]:[];
   const reasons=new Map<string,HTMLTextAreaElement>();
-  const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':second?'It would be in force again at once. A second person has to approve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Its people are told.':''}`,form=>{
+  const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':second?'It would be in force again at once. A second person has to approve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Whoever was told of the withdrawal is told.':''}`,form=>{
+    // A published rota keeps the limits it was published with; only safety rules reach it later (restore_check.own_findings).
+    form.append(note('Checked with today’s people, leave and safety rules. Other limits stay as published.','info'));
     // What comes back is said with its dates: a publication that was shortened never grows again.
     if(effect.taken)form.append(note(`Only ${dayRange(effect.starts_on!,lastIncludedDate(effect.ends_on!))} comes back. “${effect.taken.name}” has the days from ${formatDate(effect.taken.from)}.`,'info'));
     form.append(...part('Must be solved first',solve.map(c=>row(c,...later(c)))),

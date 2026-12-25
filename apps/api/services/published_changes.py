@@ -1028,7 +1028,8 @@ def worked_before(db, publication):
     """The first moment of an archived publication that people had not worked, or had been told is withdrawn."""
     held = db.get(m.Workspace, publication.workspace_id)
     zone = schedule.zone_of(db, publication.department_id)
-    return local_midnight(schedule.kept_until(publication, held.archived_at, zone, (held.archive_state or {}).get('worked')), zone)
+    kept = local_midnight(schedule.kept_until(publication, held.archived_at, zone, (held.archive_state or {}).get('worked')), zone)
+    return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
 def _taken_over_changes(db, publication):

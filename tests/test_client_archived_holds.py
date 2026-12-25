@@ -75,7 +75,7 @@ def dialog(client_modules, w, reply=READERS, choose=False):
 
 def test_worked_duties_go_on_counting_unless_the_coordinator_says_otherwise(client_modules):
     got = dialog(client_modules, rota(ends_on='2020-02-01'))
-    assert '3 duties until today go on counting for rest, hours and fairness.' in got['text'] and 'still to come' not in got['text']
+    assert '3 duties until now go on counting for rest, hours and fairness.' in got['text'] and 'still to come' not in got['text']
     assert 'No longer counted in' not in got['text']  # nothing stops counting
     assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
     said = dialog(client_modules, rota(ends_on='2020-02-01'), choose=True)
@@ -164,7 +164,8 @@ def test_a_conflict_that_must_be_solved_names_both_duties_and_the_way_out(client
     got = restoring(client_modules, {'key': 'k', 'kind': 'solve', 'person': 'Staff 01', 'what': '6 h of rest, 11 h needed', 'duties': [NIGHT, DAY]})
     assert got['open'] and got['off'] and got['reasons'] == 0
     for words in ('Must be solved first', 'Staff 01 · 6 h of rest, 11 h needed', 'Night', 'this rota', 'Day', 'Next rota',
-                  'or change this rota first', 'Will be checked again: Draft beside it.'):
+                  'or change this rota first', 'Will be checked again: Draft beside it.',
+                  'Checked with today’s people, leave and safety rules. Other limits stay as published.'):
         assert words in got['text'], words
     # The draft that comes back in its place, never a press that restores it with the conflict.
     assert got['sent'] == [['workspace.create', {'name': 'October rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',

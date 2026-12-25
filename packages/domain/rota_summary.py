@@ -201,9 +201,17 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             parents[i] = parents[parents[i]]
             i = parents[i]
         return i
+    found_sources, who_keys, no_source = {}, {}, {}
     def source_for(row):
         detail = row.get('detail') or {}
-        return sources.get(json.dumps([row.get('rule_id'), detail.get('line'), detail.get('slot')]), {})
+        key = row.get('rule_id'), detail.get('line'), detail.get('slot')
+        if key not in found_sources:
+            found_sources[key] = sources.get(json.dumps(list(key)), no_source)
+        return found_sources[key]
+    def who_key(source):
+        if id(source) not in who_keys:
+            who_keys[id(source)] = json.dumps(source.get('who'), sort_keys=True)
+        return who_keys[id(source)]
     def catalogue_for(row):
         return source_for(row).get('catalogue_id')
     def leave_classification(row):
@@ -219,19 +227,25 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     def diagnosis(rows):
         reasons = [(row.get('cause') or {}).get('code', 'unfilled') for row in rows if row['code'] in COVERAGE_CODES]
         return min(reasons, key=lambda code: (reason_order.get(code, 4), code)) if reasons else 'unfilled'
-    observations, safety, coverage, seen = [], [], set(), {}
+    observations, safety, coverage, seen, finding_keys = [], [], set(), {}, {}
+    def keys_for(i):
+        if i not in finding_keys:
+            finding_keys[i] = issue_key(findings[i]), public_finding_key(findings[i])
+        return finding_keys[i]
     for i, finding in enumerate(findings):
         rows = list(finding_observations({'findings': [finding]}))
         observations.append(rows)
         safety.append(any(is_safety(row) for row in rows))
+        if not any(row['code'] in COVERAGE_CODES for row in rows):
+            continue
+        reason, signature = diagnosis(rows), coverage_signature(rows, source_for, COVERAGE_CODES, who_key)
         for row in rows:
             if row['code'] not in COVERAGE_CODES:
                 continue
             coverage.add(i)
             for sid in (row.get('detail') or {}).get('affected_shift_ids') or [row.get('shift_id')]:
                 if sid:
-                    key = (sid, diagnosis(rows), row['code'] == 'OPEN_EXTRA_COVER', catalogue_for(row) == 'companion_cover',
-                           coverage_signature(rows, source_for, COVERAGE_CODES))
+                    key = sid, reason, row['code'] == 'OPEN_EXTRA_COVER', catalogue_for(row) == 'companion_cover', signature
                     if key in seen:
                         parents[root(i)] = root(seen[key])
                     seen[key] = i
@@ -249,7 +263,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         # generic cause instead of a misleading catalogue-specific sentence.
         catalogue_id = next(iter(catalogues)) if len(catalogues) == 1 else None
         identity = ('coverage', level, reason, any(safety[i] for i in indices), catalogue_id,
-                    coverage_signature(rows, source_for, COVERAGE_CODES))
+                    coverage_signature(rows, source_for, COVERAGE_CODES, who_key))
         identities.update({i: identity for i in indices})
     groups = {}
     for i, finding in enumerate(findings):
@@ -360,9 +374,11 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
     accepted = {a['key']: a for a in accepted_issues if isinstance(a, dict)}
     assignment_limits = (check.get('fix_list_state') or {}).get('assignment_limits', {})
     causes = []
+    period = human_date_range(*[str(context['workspace'][key]) for key in ('starts_on', 'ends_on')]) if all(
+        context.get('workspace', {}).get(key) for key in ('starts_on', 'ends_on')) else 'the checked dates'
     for identity, (indices, adjust_unavailable_reason) in groups.items():
         family, level = identity[:2]
-        keys = sorted({issue_key(findings[i]) for i in indices})
+        keys = sorted({keys_for(i)[0] for i in indices})
         evidence, lines, who, pids, sids, starts, ends, rule_names, templates = [], {}, {}, set(), set(), [], [], set(), []
         closure_messages = []
         prefills = {}
@@ -373,9 +389,9 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
             for observation in observations[i]:
                 detail = {k: v for k, v in (observation.get('detail') or {}).items() if k != 'derived_findings'}
                 rid, line, slot = observation.get('rule_id'), detail.get('line'), detail.get('slot')
-                source = sources.get(json.dumps([rid, line, slot]), {})
+                source = source_for(observation)
                 if source.get('who'):
-                    who[json.dumps(source['who'], sort_keys=True)] = source['who']
+                    who[who_key(source)] = source['who']
                 if source.get('name'):
                     rule_names.add(source['name'])
                 # Saved check context retains evidence; current catalogue templates own its presentation.
@@ -484,8 +500,6 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     closure_messages.append(reason)
                 if observation['code'] in COVERAGE_CODES and cause:
                     services = ', '.join(sorted({name for session in session_evidence for name in session['service_names']})) or 'these sessions'
-                    period = human_date_range(*[str(context['workspace'][key]) for key in ('starts_on', 'ends_on')]) if all(
-                        context.get('workspace', {}).get(key) for key in ('starts_on', 'ends_on')) else 'the checked dates'
                     reason = {'empty_population': f'Nobody matches this rule’s programme or group during {period}.',
                         'no_eligible_people': (f'No eligible companion meets {source.get("name") or "the companion requirement"} for {services} during {period}.'
                             if source.get('catalogue_id') == 'companion_cover' else
@@ -503,7 +517,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
                     'shift_ids': sorted(evidence_ids),
                     'sessions': session_evidence, 'rule_name': source.get('name') or observation.get('message'),
                     'message': observation.get('message'), 'reason': reason,
-                    'issue_key': issue_key(findings[i]), 'finding_key': public_finding_key(findings[i]), 'person_name': names.get(observation.get('person_id')),
+                    'issue_key': keys_for(i)[0], 'finding_key': keys_for(i)[1], 'person_name': names.get(observation.get('person_id')),
                     'rule_kind': source.get('kind'), 'catalogue_id': source.get('catalogue_id'),
                     'detail': detail, 'cause': observation.get('cause'),
                     'explanation': explanation})
@@ -585,7 +599,7 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         cid = hashlib.sha256(json.dumps([context.get('workspace', {}).get('id'), identity], sort_keys=True).encode()).hexdigest()[:24]
         # Saved acknowledgements hold this hash, made when each row named its issue key `finding_key`.
         hashed = [{**{k: v for k, v in row.items() if k != 'issue_key'}, 'finding_key': row['issue_key']} for row in evidence]
-        evidence_hash = hashlib.sha256(json.dumps(sorted(hashed, key=lambda row: json.dumps(row, sort_keys=True)), sort_keys=True).encode()).hexdigest()
+        evidence_hash = hashlib.sha256(f"[{', '.join(sorted(json.dumps(row, sort_keys=True) for row in hashed))}]".encode()).hexdigest()
         matches = [accepted.get(key, {}) for key in keys]
         # Quota and overlapping absence evidence can describe the same leave duty.
         checks = len(leave_duties) or len(indices)
@@ -1215,6 +1229,11 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
                            pairing_credit=sup['pairing_credit'])
             if sup['supervisors']:
                 session['supervisors'] = sup['supervisors']
+    # The full summary has already built the tasks that the compact counts identify.
+    blocking_tasks = sum(task['severity'] == 'error' for task in tasks)
+    counts = repair_counts(findings) if compact else {
+        'total_tasks': len(tasks), 'blocking_tasks': blocking_tasks,
+        'advisory_tasks': len(tasks) - blocking_tasks, 'observations': len(observations)}
     issues = {'blocking': check.get('error_count', 0), 'advisory': check.get('warning_count', 0)}
     issues['blocking_without_open_places'] = blocking_without_open_places(findings, deficits, legacy_open)
     score = check.get('score') if sessions else None
@@ -1229,14 +1248,15 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
             'sessions_with_gaps': sum(s['has_gap'] for s in sessions.values()),
             'other_gaps': sum(s['other_gaps'] for s in sessions.values()),
             'sessions_with_open_extra_cover': sum(s['extra_cover_places_open'] > 0 for s in sessions.values()),
-            'issues': issues, 'score': score, 'session_count': len(sessions), 'repair_counts': repair_counts(findings),
+            'issues': issues, 'score': score, 'session_count': len(sessions), 'repair_counts': counts,
             **({} if compact else {'sessions': list(sessions.values()), 'findings': issue_refs,
                 'observations': observations, 'repair_tasks': tasks, 'cause_groups': cause_groups(cause_refs)})}
     if note := population_note(check):
         result['population_note'] = note
     # Issued-layer pills count stored findings; draft Fix lists count repair causes.
     extra = [f for f in findings if f['code'] == 'OPEN_EXTRA_COVER' and f['severity'] == 'warning']
-    result['fix_list'] = fix_list(check, result, accepted_issues)
+    # A compact summary leaves its sessions out; the Fix list still reads their current locks.
+    result['fix_list'] = fix_list(check, {**result, 'sessions': list(sessions.values())}, accepted_issues)
     # SX-13: the issued layer's footer says causes as the rota's Fix list does ("5 could improve"), not stored checks.
     result['issued_counts'] = {'sessions_with_gaps': result['sessions_with_gaps'],
         'blocking': issues['blocking'], 'advisory': issues['advisory'] - len(extra),

@@ -8,7 +8,7 @@ import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {upcoming,type DutyCalendar} from './agenda.js';
-import {restNode,weekOf,weeksModel,weeksView,WEEKS} from './home_weeks.js';
+import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
@@ -24,7 +24,7 @@ import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requ
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
 import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
-import {sessionPlace} from './schedule_item.js';
+import {dutyPlaceWords} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
@@ -721,8 +721,8 @@ function todayCard(ctx:Context,today:string,hooks:HomeHooks){
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;
 
-/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS. */
-export const dutyPlace=(e:Row)=>sessionPlace(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
+/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS (dutyPlaceWords). */
+export const dutyPlace=(e:Row)=>dutyPlaceWords(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
  *  planners get My next duties. With the room for it (`wide`) Coming up is four weeks on a calendar, else a list: the same
@@ -781,9 +781,10 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
 /** The weeks ahead at a glance: one read of the reader's own calendar, and the published rotas they are on (what is known). */
 async function readWeeks(ctx:Context,today:string):Promise<Node[]>{
   const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
-  const [calendar,{publications}]=await Promise.all([
-    get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start,end:addDays(start,WEEKS*7),person_id:ctx.me.person_id!})),get<{publications:Row[]}>('/api/publications')]);
-  const own=calendar.events.filter(e=>e.person_id===ctx.me.person_id);
+  const read=(from:string)=>get<DutyCalendar>('/api/calendar?'+new URLSearchParams({start:from,end:addDays(from,READ_DAYS),person_id:ctx.me.person_id!}));
+  const [calendar,after,{publications}]=await Promise.all([read(start),read(addDays(start,READ_DAYS)),get<{publications:Row[]}>('/api/publications')]);
+  // One that runs over the seam between the two reads is in both.
+  const own=[...new Map([...calendar.events,...after.events].filter(e=>e.person_id===ctx.me.person_id).map(e=>[JSON.stringify([e.kind,e.source_id,e.id]),e])).values()];
   const open=(e:Row)=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`);
   // The same actions a row's ⋯ has, read when pressed (a duty may have started since); with none left it opens in the Schedule.
   return weeksView(weeksModel(own,publications,today,zone,ctx.me.organisation.week_start,dutyPlace),zone,(e,b)=>void canOffer().then(ok=>{

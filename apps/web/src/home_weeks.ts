@@ -1,5 +1,5 @@
-/* Staff Home › Coming up on a desktop: the reader's own duties and time away over four weeks on a small calendar, from one read of their own
- * calendar and the published rotas they are on. `weeksModel` has no DOM (tests/test_client_home_weeks.py). A day no
+/* Staff Home › Coming up on a desktop: the reader's own duties and time away over this week and the four after it on a small calendar,
+ * from their own calendar and the published rotas they are on. `weeksModel` has no DOM (tests/test_client_home_weeks.py). A day no
  * published rota covers for them is marked as unknown, never shown as free. */
 import {el,icon,opens,emptyLine,legend,formatDay,formatTime,plural,toLocal,type Child} from './dom.js';
 import {shownName} from './person_label.js';
@@ -8,28 +8,31 @@ import type {DutyTurnaround} from './generated.js';
 import {TIGHT_TURNAROUND_HOURS} from './agenda.js';
 import type {Row} from './types.js';
 
-/** The server reads at most 31 days of a calendar at once: four whole weeks fit whatever day today is. */
-export const WEEKS=4;
+/** This week and the four after it: a week that is nearly over never takes the place of one that comes. */
+export const WEEKS=5;
+/** The server reads at most 31 days of a calendar at once; the second read goes on past the last week, to the next duty after it. */
+export const READ_DAYS=31;
 export interface WeekItem {kind:'duty'|'away';event:Row;/** "08:00–13:00", "20:00 →" on the first day of a night, "→ 08:00" on its last; '' for a whole day away. */time:string;label:string;/** A later day of the same duty. */cont:boolean}
 export interface WeekDay {day:string;today:boolean;past:boolean;known:boolean;items:WeekItem[]}
-export interface WeeksModel {days:WeekDay[];duties:number;/** The last day some published rota covers for this person ('' = none in view). */until:string}
+export interface WeeksModel {days:WeekDay[];duties:number;/** The last day some published rota covers for this person ('' = none in view). */until:string;/** The first duty after the last week shown, as far as it was read. */later:Row|null}
 
 /** First day of the week `day` is in; `start`: the organisation's first weekday, Monday 0. */
 export const weekOf=(day:string,start=6)=>addDays(day,-((new Date(day+'T12:00:00Z').getUTCDay()-(start+1)%7+7)%7));
 
 export function weeksModel(events:Row[],publications:Row[],today:string,zone:string,weekStart:number,place:(e:Row)=>string):WeeksModel{
   const first=weekOf(today,weekStart),days=Array.from({length:WEEKS*7},(_,i)=>addDays(first,i)),current=publications.filter(p=>p.current);
-  const local=(iso:string)=>toLocal(iso,zone),out=new Map(days.map(day=>[day,[] as WeekItem[]]));let duties=0;
+  const local=(iso:string)=>toLocal(iso,zone),out=new Map(days.map(day=>[day,[] as WeekItem[]]));let duties=0,later:Row|null=null;
   for(const e of events.slice().sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))){
     const duty=e.kind==='duty';if(e.cancelled||!duty&&(e.counts_as_unavailable===false||e.kind==='rotation'))continue;
     const from=local(e.start).slice(0,10),to=local(new Date(Date.parse(e.end)-1).toISOString()).slice(0,10),whole=local(e.start).slice(11)==='00:00'&&local(e.end).slice(11)==='00:00';
     if(duty&&from>=today&&out.has(from))duties++;
+    if(duty&&from>days.at(-1)!)later??=e;
     for(let d=from<first?first:from;d<=to&&out.has(d);d=addDays(d,1)){
       const time=!duty&&whole?'':from===to?`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`:d===from?`${formatTime(e.start,zone)} →`:d===to?`→ ${formatTime(e.end,zone)}`:'';
       out.get(d)!.push({kind:duty?'duty':'away',event:e,time,label:duty?place(e):String(e.leave_type_name||'Away'),cont:d!==from});}
   }
   const covers=(day:string)=>current.some(p=>p.starts_on<=day&&day<p.ends_on),known=days.filter(covers);
-  return {days:days.map(day=>({day,today:day===today,past:day<today,known:covers(day),items:out.get(day)!})),duties,until:known.at(-1)||''};
+  return {days:days.map(day=>({day,today:day===today,past:day<today,known:covers(day),items:out.get(day)!})),duties,until:known.at(-1)||'',later};
 }
 
 /** The rest around one duty, in a few words: what a person asks is how long they are off, and whether it is short. */
@@ -48,8 +51,10 @@ export function restNode(t:DutyTurnaround|null|undefined,which:'before'|'after',
 
 /** The calendar itself. `press`: a duty's button, on any of its days; `acts`: whether that opens its menu (else the Schedule). */
 export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLElement)=>void,acts:(e:Row)=>boolean):Child[]{
-  if(!m.days.some(d=>d.items.length))return [emptyLine(m.until?'You have no duties coming up.':'No published rota includes you yet.',null,'home-none')];
+  if(!m.later&&!m.days.some(d=>d.items.length))return [emptyLine(m.until?'You have no duties coming up.':'No published rota includes you yet.',null,'home-none')];
   const key=legend('Key');
+  const laterButton=(e:Row)=>{const when=formatDay(e.start,zone),b=el('button',{type:'button',class:'link-button','aria-label':`${when}. ${acts(e)?'Actions':'Open in Schedule'}`},when);
+    b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
   const short=(day:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{timeZone:'UTC',...o}).format(new Date(day+'T12:00:00Z'));
   const item=(d:WeekDay,x:WeekItem)=>{const e=x.event,what=[x.time,x.label].filter(Boolean).join(' ');
     if(x.kind==='away')return el('span',{class:'hw-item away'},x.time?el('span',{class:'hw-time'},x.time):null,el('span',{class:'hw-label'},x.label));
@@ -61,6 +66,7 @@ export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLEleme
         'data-tip':[x.time,x.label,e.label,rest?.text].filter(Boolean).join(' · ')},
       el('span',{class:'hw-time'},x.time),el('span',{class:'hw-label'},x.label),...tags,...notes.map(n=>el('span',{class:'hw-note'},icon('clock'),n)));
     b.addEventListener('click',()=>press(e,b));return acts(e)?opens(b,'menu'):b;};
+  const later=m.later?el('p',{class:'hw-later'},el('span',{class:'muted'},'Next after this: '),laterButton(m.later)):null;
   const rows=Array.from({length:WEEKS},(_,w)=>m.days.slice(w*7,w*7+7));
   const cell=(d:WeekDay,i:number,w:number)=>{const unknown=!d.known&&!d.items.length&&!d.past;
     const td=el('td',{class:['hw-day',d.today?'today':'',d.past?'past':'',unknown?'unknown':''].filter(Boolean).join(' ')},
@@ -70,5 +76,5 @@ export function weeksView(m:WeeksModel,zone:string,press:(e:Row,button:HTMLEleme
   return [
     el('table',{class:'hw'},el('caption',{class:'sr-only'},`${plural(m.duties,'duty','duties')} coming up, and time away, week by week`),
       el('thead',{},el('tr',{},...rows[0].map(d=>el('th',{scope:'col'},el('span',{'aria-hidden':'true'},short(d.day,{weekday:'short'})),el('span',{class:'sr-only'},short(d.day,{weekday:'long'})))))),
-      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>cell(d,i,w)))))),key.root];
+      el('tbody',{},...rows.map((week,w)=>el('tr',{},...week.map((d,i)=>cell(d,i,w)))))),later,key.root];
 }

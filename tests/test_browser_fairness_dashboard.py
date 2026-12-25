@@ -116,6 +116,10 @@ def section(page, key):
     s = page.locator(f'[data-section={key}]')
     expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
     expect(s).not_to_have_attribute('aria-busy', 'true', timeout=60_000)
+    fold = s.locator('.fx-fold[aria-expanded=false]')  # a part of Look closer is one row until it is opened
+    if fold.count():
+        fold.click()
+        expect(s.locator('.fx-fold')).to_have_attribute('aria-expanded', 'true')
     return s
 
 
@@ -986,6 +990,52 @@ def test_schedule_score_shows_an_amended_publication_without_plotting_a_score(br
         row = score.get_by_role('table').get_by_role('row').filter(has_text=name)
         expect(row).to_contain_text('No whole-rota score')
         expect(row.get_by_role('button', name=name, exact=True)).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_look_closer_is_folded_with_its_answers_and_holds_one_standard(browser, live_server, h):
+    """Every part below the answer is one row until it is opened, and stays as its reader left it. Duties per person compares
+    with the goal above it, not with a second standard; the general guide is a choice."""
+    published_month(h)
+    report = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+    [duties] = [g for g in report['goals'] if g['metric'] == 'duties']
+    outside = sum(p['status'] != 'within' for p in duties['people'])
+    context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness', viewport={'width': 1440, 'height': 900})
+    try:
+        october(page)
+        drawn = lambda: expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
+        drawn()
+        parts = page.locator('.fx-section:has(.fx-fold)')
+        expect(parts).to_have_count(4)
+        for part in parts.all():
+            expect(part.locator('.fx-fold')).to_have_attribute('aria-expanded', 'false')
+            expect(part.locator('.fx-answer')).to_have_text(re.compile(r'\S'))
+            assert part.bounding_box()['height'] < 64
+        expect(page.locator('.fx-dist')).to_be_hidden()
+        expect(page.locator('[data-section=distribution] .fx-answer')).to_contain_text(
+            f"{outside} of {len(duties['people'])} outside" if outside else 'Everyone is within')
+        opener = page.get_by_role('button', name='Duties per person', exact=True)
+        opener.click()
+        dist = section(page, 'distribution')
+        for person in duties['people']:
+            row = dist.locator('.fx-drow').filter(has=page.locator('.fx-name', has_text=person['name']))
+            expect(row.locator('.fx-val')).to_have_text(f"{person['actual']:g}")
+            expect(row.locator('.fx-expv')).to_have_text(f"{round(person['expected'], 1):g}")
+        pick = dist.get_by_label('Compare with', exact=True)
+        expect(pick).to_have_value(duties['goal_id'])
+        pick.select_option(label='General guide (not a goal)')
+        expect(section(page, 'distribution').locator('.view-legend')).to_contain_text('General guide (not a goal’s)')
+        page.reload()  # what was opened stays open, the rest stays folded
+        october(page)
+        drawn()
+        expect(opener).to_have_attribute('aria-expanded', 'true')
+        expect(page.locator('.fx-fold[aria-expanded=false]')).to_have_count(3)
+        opener.click()
+        expect(page.locator('.fx-dist')).to_be_hidden()
+        page.get_by_label('Find a person', exact=True).fill(duties['people'][0]['name'])  # opens the list they are in
+        expect(page.locator('.fx-dist .fx-drow')).to_have_count(1)
+        expect(page.locator('.fx-dist')).to_be_visible()
     finally:
         context.close()
 

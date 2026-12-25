@@ -354,7 +354,7 @@ def test_a_live_update_never_hides_who_staff_are_with(browser, live_server, h, a
         assert not [f for f in page.evaluate('window.placeFrames') if f['loading'] or f['moved'] is None]
 
 
-def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live_server, h):
+def test_staff_see_the_weeks_ahead_and_what_is_not_published(browser, live_server, h):
     """The desktop's room holds the reader's own weeks: their duties open on the Schedule, and a day no published rota
     covers for them is marked and said, never left looking free. A phone keeps to the next duties."""
     populated(h)
@@ -362,7 +362,7 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
     day = local_today()
     with home(browser, live_server, 'staff') as page:
         weeks = page.get_by_role('region', name='Coming up', exact=True)
-        expect(weeks.locator('tbody td')).to_have_count(28)
+        expect(weeks.locator('tbody td')).to_have_count(35)  # this week and the four after it
         expect(weeks.locator('td.today')).to_have_count(1)
         expect(weeks.locator('td.today .hw-date')).to_contain_text(re.compile(rf'^Today\s*{day.day}\b'))
         # Three duties still to come or today; the leave that does not count as time away is not drawn.
@@ -370,13 +370,17 @@ def test_staff_see_their_next_four_weeks_and_what_is_not_published(browser, live
         expect(weeks.locator('.hw-item.away')).to_have_count(0)
         last = weeks.locator('tbody td').last
         shown_until = datetime.fromisoformat(published['ends_on']).date()
-        if shown_until < day + timedelta(days=15):  # the last week is past what is published
+        if shown_until < day + timedelta(days=22):  # the last week is past what is published
             expect(last).to_have_class(re.compile(r'\bunknown\b'))
             expect(last).to_contain_text('Not published for you')
             expect(weeks.locator('.view-legend')).to_contain_text('Not published for you')
         for width in (1440, 1100):
             page.set_viewport_size({'width': width, 'height': 1000})
             assert page.evaluate(CUT) == [], width
+            # The weeks stand right under the next duty, and Needs you beside both: no empty field between them.
+            hero, card, needs = (page.locator(f'#main {s}').bounding_box() for s in ('.home-hero', '.home-weeks', '.home-needs'))
+            assert 0 < card['y'] - hero['y'] - hero['height'] <= 24 and abs(card['x'] - hero['x']) <= 1, (width, hero, card)
+            assert needs['x'] >= hero['x'] + hero['width'] and abs(needs['y'] - hero['y']) <= 1, (width, hero, needs)
         weeks.get_by_role('button', name=re.compile(r'08:00–12:00')).last.click()
         page.get_by_role('menu', name=re.compile('^Actions for ')).get_by_role('menuitem', name='Open in Schedule').click()
         expect(page).to_have_url(re.compile(rf'#schedule/day/{(day + timedelta(days=1)).isoformat()}\?'))
@@ -392,12 +396,12 @@ def test_grey_in_the_four_weeks_means_past_wherever_the_pointer_is(browser, live
         const s = getComputedStyle(td); return [td.classList.contains('past'), s.backgroundColor, s.backgroundImage]; })"""
     with home(browser, live_server, 'staff') as page:
         weeks = page.locator('#main .hw')
-        expect(weeks.locator('tbody tr')).to_have_count(4)
+        expect(weeks.locator('tbody tr')).to_have_count(5)
         page.mouse.move(720, 8)  # the top bar: the left edge would open the sidebar over the calendar
         rest = weeks.evaluate(grounds)
         past = {colour for gone, colour, _ in rest if gone}
         assert len(past) <= 1 and not past & {colour for gone, colour, _ in rest if not gone}, rest
-        for week in range(4):
+        for week in range(5):
             weeks.locator('tbody tr').nth(week).locator('.hw-date').first.hover()
             assert weeks.locator('tbody tr').nth(week).evaluate("n => n.matches(':hover')")
             assert weeks.evaluate(grounds) == rest, week
@@ -405,12 +409,12 @@ def test_grey_in_the_four_weeks_means_past_wherever_the_pointer_is(browser, live
 
 def test_the_weeks_fail_and_retry_without_taking_the_next_duty(browser, live_server, h):
     populated(h)
-    # Only this card reads four whole weeks of the calendar.
+    # Only this card reads 31 days of the calendar here: the next duty is within the first fourteen.
     four = re.compile(r'/api/calendar\?')
 
     def weeks_only(route):
         q = dict(p.split('=') for p in route.request.url.split('?')[1].split('&'))
-        if (datetime.fromisoformat(q['end'][:10]) - datetime.fromisoformat(q['start'][:10])).days == 28:
+        if (datetime.fromisoformat(q['end'][:10]) - datetime.fromisoformat(q['start'][:10])).days == 31:
             return unavailable(route)
         return route.fallback()
     with home(browser, live_server, 'staff', DESKTOP, (four, weeks_only)) as page:
@@ -419,7 +423,7 @@ def test_the_weeks_fail_and_retry_without_taking_the_next_duty(browser, live_ser
         expect(page.locator('#main .home-hero-place strong')).to_be_visible()
         page.unroute(four)
         weeks.get_by_role('button', name='Retry loading coming up', exact=True).click()
-        expect(weeks.locator('tbody td')).to_have_count(28)
+        expect(weeks.locator('tbody td')).to_have_count(35)
 
 
 def test_only_short_rest_is_put_in_words(browser, live_server, h):

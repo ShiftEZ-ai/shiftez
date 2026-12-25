@@ -1,4 +1,4 @@
-"""Staff Home › Your next four weeks (the real compiled home_weeks.ts in Node): the reader's own duties and time away on
+"""Staff Home › Coming up (the real compiled home_weeks.ts in Node): the reader's own duties and time away on
 their own days, and a day no published rota covers for them is unknown, never free. Synthetic data only."""
 import json
 import subprocess
@@ -34,9 +34,9 @@ def event(start, end, **extra):
     return {'kind': 'duty', 'start': start, 'end': end, 'place': 'Ward A', **extra}
 
 
-def test_four_whole_weeks_start_on_the_organisations_first_day(client_modules):
+def test_this_week_and_the_four_after_it_start_on_the_organisations_first_day(client_modules):
     got, _ = model(client_modules, [], [])
-    assert len(got['days']) == 28 and got['days'][0]['day'] == '2026-12-21' and got['days'][-1]['day'] == '2027-01-17'
+    assert len(got['days']) == 35 and got['days'][0]['day'] == '2026-12-21' and got['days'][-1]['day'] == '2027-01-24'
     sunday, _ = model(client_modules, [], [], week_start=6)
     assert sunday['days'][0]['day'] == '2026-12-20'
 
@@ -47,6 +47,16 @@ def test_a_day_no_published_rota_covers_is_unknown_never_free(client_modules):
     assert got['until'] == '2027-01-03' and got['duties'] == 0
     nothing, _ = model(client_modules, [], [])
     assert nothing['until'] == '' and not any(d['known'] for d in nothing['days'])
+
+
+def test_the_first_duty_after_the_weeks_shown_is_named_and_time_away_is_not(client_modules):
+    late = [event('2027-02-09T08:00:00+01:00', '2027-02-09T13:00:00+01:00', id='second'), event('2027-01-26T08:00:00+01:00', '2027-01-26T13:00:00+01:00', id='first'),
+            {'kind': 'leave', 'start': '2027-01-25T00:00:00+01:00', 'end': '2027-01-26T00:00:00+01:00', 'leave_type_name': 'Annual leave'},
+            event('2027-01-24T08:00:00+01:00', '2027-01-24T13:00:00+01:00', id='last day')]
+    got, days = model(client_modules, late, [rota('2026-12-01', '2027-02-28')])
+    assert got['later']['id'] == 'first' and got['duties'] == 1 and days['2027-01-24']['items']
+    assert model(client_modules, late[3:], [])[0]['later'] is None
+    assert model(client_modules, [{**late[1], 'cancelled': True}], [])[0]['later'] is None
 
 
 def test_a_night_shows_on_both_days_and_counts_once(client_modules):

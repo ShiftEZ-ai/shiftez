@@ -158,6 +158,8 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         october(page)
         page.get_by_label('Measure', exact=True).select_option(label='Trainee sessions supervised')
         dist = section(page, 'distribution')
+        dist.get_by_label('Compare with', exact=True).select_option(label='General guide (not a goal)')
+        dist = section(page, 'distribution')
         expect(dist).to_contain_text('Trainee sessions supervised per person')
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', 'Shared by days each person is available')
         expect(dist).to_contain_text('General guide (not a goal’s)')
@@ -226,10 +228,8 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
         said = {row.locator('.truncate').inner_text(): row.locator('.fx-val, small').first.inner_text().split(' ')[0] for row in listed.all()}
         assert said == {name: f"{p['actual']:g}" for name, p in shares.items() if p['status'] != 'within'}
         dist = section(page, 'distribution')
-        expect(dist.locator('.view-legend')).to_contain_text('General guide (not a goal’s)')
         pick = dist.get_by_label('Compare with', exact=True)
-        pick.select_option(pick.locator('option', has_text='Trainee sessions supervised').get_attribute('value'))
-        dist = section(page, 'distribution')
+        expect(pick.locator('option:checked')).to_contain_text('Trainee sessions supervised')  # the goal above, without asking
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Shared by sessions each person can supervise'))
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Each group on its own'))
         expect(dist).to_contain_text('Expected band (the goal’s leeway)')

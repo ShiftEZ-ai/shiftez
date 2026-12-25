@@ -4085,6 +4085,14 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-section{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .fx-section[aria-busy=true]{min-height:120px}
+/* A part of Look closer: one row with its answer until its heading, a button, opens it (no arrow: DESIGN › Disclosure). */
+.fx-section.folded{position:relative;min-height:0;padding-block:var(--space-3)}.fx-section.folded:hover:has(.fx-fold){background:var(--hover)}
+.fx-section.folded>:not(.fx-head),.fx-section.folded>.fx-head>:is(.field,.fx-head-tools,small){display:none}
+.fx-fold{min-height:24px;padding:0;border:0;background:none;color:var(--accent-text);font:inherit;text-align:start;cursor:pointer}.fx-fold:hover{text-decoration:underline}
+.fx-section.folded .fx-fold::after{content:'';position:absolute;inset:0;border-radius:inherit}.fx-section.folded .fx-title>[data-help]{position:relative;z-index:1}
+.fx-head:has(.fx-fold){align-items:center}
+.fx-section:not(.folded):has(>.empty-state)>.fx-head .fx-answer{display:none}  /* opened, the empty part says it itself */
+@media(max-width:720px){.fx-fold{min-height:44px}.fx-section.folded{padding-block:var(--space-1)}}
 .fx-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-1) var(--space-3);min-width:0}
 .fx-head h2{margin:0;font-size:var(--text-md);font-weight:650}
 .fx-title{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0}
@@ -4379,8 +4387,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
 /* The day strip needs its width: with Today on the page the side cards stand beside it from 1160 px, below it before. */
 @container work (max-width:1160px){.home-grid:has(.home-today){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-today) .home-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start}}
-@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* a doctor's Home: the next duty, and what needs them beside it; Coming up runs across under both */
-@container work (min-width:1001px){.home-grid:has(.home-hero[data-none]){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}}
+@container work (min-width:1001px){.home-grid:has(>.home-weeks){grid-template-rows:auto 1fr}.home-grid>.home-weeks{grid-area:2/1}.home-grid:has(>.home-weeks)>.home-side{grid-area:1/2/span 2}
+  .home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}.home-grid:has(>.home-weeks):not(:has(>.home-main>.panel:not([hidden])))>.home-weeks{grid-row:1/span 2}}  /* a doctor's Home: the next duty with the weeks right under it, and what needs them beside both */
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
 .home-main>.panel,.home-side>.panel{margin:0;overflow-x:clip}  /* whatever a card holds, it never widens the page */
 .home-card{padding:var(--space-3-5) var(--space-4)}
@@ -4517,8 +4525,8 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}
 .nested-card .swap-turnaround{margin-top:var(--space-1)}
 .swap-turnaround-slot:empty{display:none}
-/* Your next four weeks (home_weeks.ts): a small calendar of the reader's own duties and time away. */
-.home-grid>.home-weeks{grid-column:1/-1;margin:0}
+/* Coming up on a desktop (home_weeks.ts): a small calendar of the reader's own duties and time away. */
+.home-grid>.home-weeks{margin:0;min-width:0}.hw-later{margin:var(--space-2-5) 0 0;font-size:var(--text-sm)}
 .hw-key{width:16px;height:12px;border:1px solid var(--line-2);border-radius:var(--radius-2xs)}
 .home-weeks .view-legend{margin-top:var(--space-2-5)}
 .hw{width:100%;table-layout:fixed;border-collapse:collapse}
@@ -7729,8 +7737,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .nav-group-label{color:CanvasText;opacity:1}
   .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-0-5) var(--space-1-5);margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
   :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-2-5) var(--space-1-5);border-bottom:0}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle,.fx-fold){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle,.fx-fold)[aria-expanded=false]{border-bottom:1px solid CanvasText}
   .gt-count{border:1px solid ButtonText;color:ButtonText}
 
   /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */

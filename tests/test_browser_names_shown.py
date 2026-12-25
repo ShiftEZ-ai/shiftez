@@ -27,7 +27,8 @@ def test_fairness_rows_bars_and_key_are_named_by_what_they_show(browser, live_se
     context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness', viewport={'width': 1440, 'height': 900})
     try:
         october(page)
-        section(page, 'distribution')
+        for part in ('distribution', 'people', 'trends', 'exposure'):
+            section(page, part)
         named(page, '.fx-page .fx-section', 'fx-load', 'fx-drow', 'lg-act', 'fx-bar-col')
         group_by(page, 'Rank')
         expect(section(page, 'distribution').locator('.fx-grow').first).to_be_visible()

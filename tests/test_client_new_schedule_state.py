@@ -8,12 +8,12 @@ SETUP = """
 const {PageView}=await import(M.wb_page),V=await import(M.wb_view),{shutGroups}=await import(M.wb_schedule);
 const full=x=>V.withDefaults(V.scheduleDefaults(),x);
 function open(tabs,locked=''){
-  const views=Object.fromEntries(Object.entries(tabs).map(([k,x])=>[k,full(x)])),heard=[];let on=Object.keys(tabs)[0],state={},drawn=0;
-  const store={get view(){return views[on];},get meta(){return {id:on,builtin:true};},on:f=>{heard.push(f);},find:is=>Object.keys(views).find(k=>is(views[k]))||'',
+  const views=Object.fromEntries(Object.entries(tabs).map(([k,x])=>[k,full(x)])),heard=[];let on=Object.keys(tabs)[0],gone='',state={},id='',drawn=0;
+  const store={get view(){return views[on];},get meta(){return {id:on,builtin:!on.startsWith('own'),gone:on===gone};},on:f=>{heard.push(f);},find:is=>Object.keys(views).find(k=>is(views[k]))||'',
     open(id){if(!views[id]||id===on)return;on=id;heard.forEach(f=>f('view'));},async reach(id){views[id]??=full({layout:'people',rows:'person',group:'rank'});this.open(id);},
     change(edit,o={}){const next=structuredClone(views[on]);edit(next);if(V.canonical(next)===V.canonical(views[on]))return true;if(locked===on&&!o.showing)return false;views[on]=next;heard.forEach(f=>f('view'));return true;}};
-  const page=new PageView(store,{read:()=>structuredClone(state),show:d=>{state=structuredClone(d);}},()=>{drawn++;});
-  return {page,store,views,state:edit=>{edit(state.planner);},at:()=>on,drawn:()=>drawn};}
+  const page=new PageView(store,{read:()=>structuredClone(state),show:(d,i)=>{state=structuredClone(d);id=i;},opened:i=>{id=i;}},()=>{drawn++;});
+  return {page,store,views,state:edit=>{edit(state.planner);},at:()=>on,id:()=>id,forget(){id='';},drop(tab){gone=tab;},drawn:()=>drawn};}
 const person=p=>{p.filters={person_ids:['p1']};p.search='';},ids=v=>v.filter?.conditions.map(c=>[c.field,...c.values].join(':'))||[];
 """
 
@@ -78,3 +78,15 @@ def test_the_list_starts_ungrouped_and_keeps_its_own_group_and_sorts(client_modu
       const mine=saved(full({layout:'list',group:'rank',then:'status',sort:[{key:'people',dir:'desc'},{key:'time',dir:'asc'}]}));
       console.log(JSON.stringify([old.group,old.sort,turned.group,mine.group,mine.then,mine.sort.map(s=>s.key)]));""")
     assert out == ['none', [], 'none', 'rank', 'status', ['people', 'time']]
+
+
+def test_the_page_knows_which_of_two_equal_views_is_open(client_modules):
+    """Its address, a copied link and the print settings are the open view's; a tab that came with the product has no id."""
+    out = run(client_modules, """
+      const x=open({week:{},ownA:{},ownB:{},ownMonth:{layout:'month',range:'month'}});x.page.settle(true);const ids=[x.id()];
+      for(const tab of ['ownA','ownB','ownMonth','ownA','week']){x.store.open(tab);x.page.settle();ids.push(x.id());}
+      // The page lets go of the id for a day or a layout it goes to: on the same view it is that view again.
+      x.store.open('ownB');x.page.settle();x.forget();x.page.settle();ids.push(x.id());
+      x.drop('ownB');x.page.settle();ids.push(x.id());  // deleted by somebody else
+      console.log(JSON.stringify(ids));""")
+    assert out == ['', 'ownA', 'ownB', 'ownMonth', 'ownA', '', 'ownB', '']

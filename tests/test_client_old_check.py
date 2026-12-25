@@ -138,8 +138,7 @@ READS_ITSELF = {
     'planner_week.ts': {'sortedFindingSignatures(fresh.findings)': "one candidate's findings, just asked for", 'return workspace.validation.findings as Row[]': 'read from the server for the save, never drawn', 'latestW.validation.findings as Row[]': 'read from the server for the save, never drawn'},
     'app.ts': {"v?.scope!=='command_changes'": 'only a complete, current check', 'const short:Partial<SessionSummary>[]': "the footer's counts, which say they are from the last check",
                'errorRows=(v.findings as Row[])': "the footer's counts, which say they are from the last check", 'const advisory=(v.findings as Row[])': "the footer's counts, which say they are from the last check",
-               'r.validation?.findings||[]': 'an auto-schedule proposal', 'r.validation?.coverage||[]': 'an auto-schedule proposal', 'result.validation?.findings||[]': 'an auto-schedule proposal',
-               'changeGroups(r,(data?.workspace.validation?.findings': 'a proposal compared with the check it was made on', 'draftFindings=(rota?.workspace.validation?.findings': 'a proposal compared with the check it was made on'},
+               'r.validation?.findings||[]': 'an auto-schedule proposal', 'r.validation?.coverage||[]': 'an auto-schedule proposal', 'result.validation?.findings||[]': 'an auto-schedule proposal'},
 }
 
 

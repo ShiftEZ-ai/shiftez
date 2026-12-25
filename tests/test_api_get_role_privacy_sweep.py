@@ -47,7 +47,7 @@ PUB_ALL = PUB_TEAM | {"staff"}
 STAFF_IMP = roles("coordinator", "credentialer")
 COORD_APPROVER = roles("coordinator", "approver")
 TEAM_STAFF = SWAP_ROLES = roles("coordinator", "approver", "staff")
-FEEDBACK_READERS = AUDIT_READ | {"staff"}
+FEEDBACK_READERS = AUDITOR | OPERATOR | {"staff"}
 
 # Who may read what the first two people keep private: nobody else may find it in any answer. "staff" is the first person.
 # This department shows leave details to those who read its planning findings (apps/api/services/leave_disclosure.py).
@@ -283,6 +283,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/staff-imports": GetSpec(STAFF_IMP),
     "/api/staff-imports/template.csv": GetSpec(STAFF_IMP),
     "/api/staff-imports/{batch_id}": GetSpec(STAFF_IMP, path_id_map={"batch_id": "staff_import_batch_id"}, object_scoped=True),
+    "/api/settings/history": GetSpec(ADMIN | INST_ADMIN | OPERATOR),
     "/api/swaps": GetSpec(SWAP_ROLES),
     "/api/swaps/options": GetSpec(frozenset({"staff"}), denied_codes={"admin": "STAFF_BINDING_REQUIRED"}),
     "/api/swaps/{swap_id}": GetSpec(SWAP_ROLES, object_scoped=True),
@@ -311,6 +312,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/score-review": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/days/{day}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/rules": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
@@ -318,7 +320,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
 
 
 def _resolve_path(template: str, world, spec: GetSpec) -> str:
-    values = dict(world.ids)
+    values = {'day': START, **world.ids}
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)

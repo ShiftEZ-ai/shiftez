@@ -1,4 +1,4 @@
-import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural} from './dom.js';
+import {avatar,el,field,select,check,button,note,table,toLocal,formatTime,labelOf,plural,announce} from './dom.js';
 import {dateValue} from './date_picker.js';
 import {fullNameOf} from './person_label.js';
 import {collectionToolbar} from './table_view.js';
@@ -32,7 +32,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     // The options are a collection: the shared toolbar's live search, then "Show 10 more" (the server pages them, as
     // each one is checked with the validator). Changing the proposed values asks for a new calculation; changing the
     // search restarts a pending or finished one, and each page belongs to the search that produced its first page.
-    const output=el('div',{'aria-live':'polite'});let query='',pageQuery='',opts:SearchOptions|undefined,pageOpts:SearchOptions|undefined,epoch=0,active=false,shown:Row[]=[],last:Row|null=null;
+    const output=el('div');let query='',pageQuery='',opts:SearchOptions|undefined,pageOpts:SearchOptions|undefined,epoch=0,active=false,shown:Row[]=[],last:Row|null=null;
     const bar=collectionToolbar({label:'Staffing options',key:'staffing-options',search:{value:'',label:'Find staff by name',placeholder:'Find staff by name',wait:300,
       onInput:q=>{query=q.slice(0,80);},apply:()=>{if(active&&(query!==pageQuery||!sameSearch(opts,pageOpts)))void load(true);},
       // A person's own name only (the server refuses related scopes here): Contains or Exact text.
@@ -69,7 +69,7 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
     }
     async function load(fresh:boolean){
       // `query` is the box's text as typed (only the read waits for a pause), so a fresh calculation uses all of it.
-      const started=++epoch;if(fresh){pageQuery=query;pageOpts=normalSearch(opts);active=true;shown=[];last=null;output.replaceChildren(note('Evaluating named options. No assignments are saved.'));}
+      const started=++epoch;if(fresh){pageQuery=query;pageOpts=normalSearch(opts);active=true;shown=[];last=null;output.replaceChildren(note('Evaluating named options. No assignments are saved.'));announce('Evaluating named options',true);}
       try{
         const value:StaffingSuggestionsInput={workspace_id:data.workspace.id,shift_id:shift.id,expected_revision:data.workspace.revision,
           search:pageQuery,...(pageOpts?{search_options:pageOpts}:{}),offset:shown.length,limit:PAGE};
@@ -79,7 +79,8 @@ export function staffingDialog(ctx:Context,data:WorkspaceData,shift:Row){
         }else value.replace_assignment_id=mode.input.value;
         const result=await request<Row>('/api/planner/staffing-suggestions',{method:'POST',body:JSON.stringify(value)});
         if(started!==epoch)return;
-        shown=[...shown,...result.candidates];last=result;draw(result);
+        // Only the count is said, never the whole list.
+        shown=[...shown,...result.candidates];last=result;draw(result);announce(`${shown.length} of ${plural(result.total,'person','people')} checked`,true);
       }catch(error){if(started===epoch)output.replaceChildren(note((error as Error).message,'error',error),button('Try again',()=>load(true),'secondary small'));}
     }
     body.append(mode.wrap,addition,bar.root,button('Calculate staffing options',()=>load(true),'primary'),output);invalidate();

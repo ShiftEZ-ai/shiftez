@@ -45,7 +45,7 @@ N.prototype.dispatchEvent = function (ev) {{
   return !ev.defaultPrevented;
 }};
 const ui = await import({json.dumps((client_modules / 'dom.js').as_uri())});
-const {{ el, button, icon, menuItem, opens, armed, segmented, withIcon, note, formatDate, formatTime }} = ui;
+const {{ el, button, icon, menuItem, opens, armed, segmented, withIcon, note, whenPressEnds, formatDate, formatTime }} = ui;
 const skeleton = (_k, text) => el('div', {{ class: 'loading' }}, text || '');
 const DETAILS = [
   {{ value: 'generic', label: 'Generic' }},

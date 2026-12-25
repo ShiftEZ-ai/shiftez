@@ -7,7 +7,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import config_section, browser, live_server, navigate, open_rota, reads_settled, sign_in, wait_held, wait_until  # noqa: F401
+from .test_browser import (browser, config_section, live_server, navigate, open_rota, pause_clock, reads_settled,  # noqa: F401
+                           reads_settled_in_press, sign_in, step_clock, wait_held, wait_until)
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
@@ -83,15 +84,17 @@ def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, li
         reading = '**/api/policies/capabilities' if first == 'review' else f"**/api/workspaces/{w['id']}/score-review*"
         page.route(reading, lambda route: held.append(route))
         if first == 'review':
-            page.clock.install()
+            # The page's clock stands from here and moves by hand only. What Home still had in hand is done before the page
+            # is left: a live update (it waits 300 ms) would draw the next page a second time, straight over its outline.
+            pause_clock(page)
+            reads_settled_in_press(page)
         page.evaluate("id => { location.hash = `configuration/auto_schedule?tab=score&draft=${id}`; }", w['id'])
         if first == 'review':
-            # Once its skeleton has shown, a page waits a moment more before it is drawn: with the clock held there, the
-            # review is read while the page is still off screen.
-            wait_held(page, held)
-            page.clock.pause_at(page.evaluate('new Date(Date.now() + 1000).toISOString()'))
-            # Only an outline that has shown (300 ms, loading.ts settle) holds the page back; a younger one gives way at once.
-            wait_until(page, lambda: page.evaluate(OUTLINE_AGE) >= 300, 'the waiting page never showed its outline')
+            # Once its skeleton has shown (300 ms), a page stays off screen until that has stood 400 ms (loading.ts settle):
+            # with the clock held in between, the review is read while the page is still off screen.
+            wait_until(page, lambda: held or step_clock(page), 'the request was never intercepted')
+            page.clock.fast_forward(400)
+            assert 300 <= page.evaluate(OUTLINE_AGE) < 700
             with page.expect_response(lambda r: '/score-review' in r.url) as lines_read, \
                     page.expect_response(lambda r: '/api/rules/catalogue' in r.url) as rules_read:
                 held.pop().continue_()
@@ -153,16 +156,17 @@ def test_score_settings_history_restores_an_earlier_version(browser, live_server
         navigate(page, 'configuration/auto_schedule')
         page.get_by_role('tab', name='Main choices').click()
         page.get_by_role('button', name='History', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Score settings history')
-        versions = h.get('admin', '/api/score-settings?history=true')['versions']
-        expect(dialog.get_by_role('row')).to_have_count(len(versions) + 1)  # header + every version, newest first
-        expect(dialog.get_by_role('row').nth(1)).to_contain_text('tiers 1 / 4 / 12 / 30')
-        expect(dialog.get_by_role('row').nth(1).get_by_role('button', name=re.compile('^Restore'))).to_have_count(0)  # current
-        dialog.get_by_role('button', name=f"Restore version {current['settings']['revision']}").click()
-        confirm = page.get_by_role('dialog', name=f"Restore version {current['settings']['revision']}")
+        saved = page.get_by_role('region', name='Settings history').locator('.sh-item').first
+        expect(saved).to_contain_text('Calibrate tiers')
+        saved.locator('.sh-row').click()
+        for number in ('4', '12'):
+            expect(saved.locator('.sh-list .sh-now').filter(has_text=re.compile(f'^{number}$'))).to_have_count(1)
+        saved.get_by_role('button', name='Undo this change', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Undo this change')
+        expect(confirm).to_contain_text('Scores of existing rotas are recalculated.')
         confirm.get_by_label('Reason', exact=True).fill('Back to the agreed tiers')
-        confirm.get_by_role('button', name='Restore', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Score settings restored.')).to_be_visible()
+        confirm.get_by_role('button', name='Undo', exact=True).click()
+        expect(page.locator('.toast').filter(has_text='Change undone.')).to_be_visible()
         assert h.get('admin', '/api/score-settings')['definition'] == current['definition']
     finally:
         context.close()

@@ -243,16 +243,73 @@ def test_fill_options_keep_the_hard_maximum_visible_after_twelve_quota_warnings(
     for response in (result, job['result']):
         row = next(row for row in response['candidates'] if row['person_id'] == candidate)
         assert (row['status'], row['fills'], row['override_allowed']) == ('blocked', False, False)
-        assert len(row['findings']) == 12
+        assert 'findings_total' not in row  # every reason is here
         assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' and f['severity'] == 'error' for f in row['findings'])
         assert (row['findings'][0]['code'], row['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
         assert [f['start'] for f in row['findings'][1:]] == [
-            f['start'] for f in delta if f['code'] == 'QUOTA_ABOVE_MAXIMUM'][:11]
+            f['start'] for f in delta if f['code'] == 'QUOTA_ABOVE_MAXIMUM']
     edit = payload(h, w, shift, start=shift['start'], end=shift['end'], people=[incumbent, candidate],
                    assignment_type_id=typ, override_reason='Synthetic check of the fixed headcount limit')
     refused = h.command('coordinator', 'shift.update', edit, revision=w['revision'], status=422)['error']
     assert refused['code'] == 'EDIT_INVALID'
     assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' for f in refused['details']['findings'])
+
+
+def test_whoever_may_break_a_rule_is_sent_every_rule_that_blocks_before_the_advice(h):
+    """#4645: every rule the planner is about to break comes first, and more than twelve reasons are sent whole."""
+    from tests.test_assignment_override_reason import absence, availability
+
+    candidate = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'},
+             {'person_id': candidate}, severity='advisory')
+    w = fast_workspace(h, start='2026-10-04', end='2026-10-25')
+    for day in (16, 17):
+        w = fast_shift(h, w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[candidate])['workspace']
+    times = '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00'
+    added = fast_shift(h, w, *times, people=[])
+    availability(h, candidate, 'approved_leave', *times)
+    codes = {'UNAVAILABLE', absence(h, 'zero_quota')}
+    row = next(row for row in options(h, added['workspace'], added['shift_id'])['candidates'] if row['person_id'] == candidate)
+    severities = [f['severity'] for f in row['findings']]
+    assert row['override_allowed'] is True
+    assert codes <= {f['code'] for f in row['findings'] if f['severity'] == 'error'}
+    assert severities == sorted(severities, key=lambda severity: severity != 'error')
+    assert len(row['findings']) > 12 and 'findings_total' not in row
+
+
+@pytest.mark.parametrize('refused', [False, True], ids=['may be broken', 'beside a refusal'])
+def test_what_blocks_is_never_cut_and_the_number_left_out_is_true(refused):
+    block = [{'code': f'B{i}', 'severity': 'error'} for i in range(20)]
+    advice = [{'code': f'A{i}', 'severity': 'warning'} for i in range(140)]
+    mixed = [row for pair in zip(advice, block) for row in pair] + advice[20:]
+    refusal = block[-1] if refused else None
+    sent = staffing.candidate_reasons(mixed, refusal)
+    first = [block[-1], *block[:-1]] if refused else block
+    assert sent == {'findings': [*first, *advice[:80]], 'findings_total': 160}
+    # Forty warnings are all sent; more blocking reasons than the limit for advice are too.
+    assert staffing.candidate_reasons(advice[:40]) == {'findings': advice[:40]}
+    many = [{'code': f'B{i}', 'severity': 'error'} for i in range(130)]
+    assert staffing.candidate_reasons([*advice, *many])['findings'] == many
+
+
+def test_twenty_blocking_reasons_beside_a_refusal_are_all_sent(h):
+    """A reason that nothing can admit, beside the others, once cut them to twelve."""
+    w, target, candidate, _, _ = clipped_reasons_rota(h)
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'}, {'person_id': candidate})
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 15, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'}, {'person_id': candidate})
+    w = h.detail(w)['workspace']
+    row = next(row for row in options(h, w, target)['candidates'] if row['person_id'] == candidate)
+    blocking = [f for f in row['findings'] if f['severity'] == 'error']
+    assert row['override_allowed'] is False
+    assert {f['code'] for f in blocking} == {'QUOTA_ABOVE_MAXIMUM'}
+    assert len(blocking) > 20 and row['findings'][:len(blocking)] == blocking
+    source = h.snapshot(w)
+    [why] = staffing.why(source, source['department'].get('generation_defaults'), s.WhyInput(
+        workspace_id=w['id'], expected_revision=w['revision'], shift_ids=[target], person_id=candidate))['sessions']
+    assert len([f for f in why['rows'][0]['findings'] if f['severity'] == 'error']) == len(blocking)
 
 
 @pytest.mark.parametrize('kind, code, refusal', [

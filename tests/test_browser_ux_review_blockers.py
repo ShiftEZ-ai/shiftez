@@ -251,7 +251,7 @@ def test_bulk_add_sessions_offers_undo_and_rota_tools_are_sectioned(browser, liv
         page.keyboard.press('Escape')
         expect(picker).to_have_count(0)
         form.get_by_role('button', name='Calculate draft impact', exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes', exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.', exact=False)).to_be_visible()
         form.get_by_role('button', name='Add sessions', exact=True).click()
         toast = page.locator('.toast').filter(has_text='2 sessions added to the draft.')
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()

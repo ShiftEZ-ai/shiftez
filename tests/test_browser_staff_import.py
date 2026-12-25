@@ -123,13 +123,15 @@ def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_
         dialog = page.get_by_role("dialog")
         source = dialog.get_by_label("CSV file").and_(page.locator('input[type="file"]'))
         source.set_input_files({"name": "Empty.csv", "mimeType": "text/csv", "buffer": b""})
-        expect(dialog.get_by_text("This file is empty.")).to_be_visible()
+        # The field's own message: the same words are also spoken in the dialog ("CSV file: This file is empty.").
+        empty = dialog.locator(".field-error", has_text="This file is empty.")
+        expect(empty).to_be_visible()
         source.set_input_files({"name": "Excel staff.csv", "mimeType": "text/csv", "buffer": csv_of(row(display_name="Jörg Ångström")).encode("cp1252")})
-        expect(dialog.get_by_text("This file is empty.")).to_have_count(0)
+        expect(empty).to_have_count(0)
         expect(dialog.locator(".text-reading").first).to_contain_text("Read as Windows-1252. Are these names right?Jörg Ångström")
         dialog.get_by_role("button", name="Preview").click()
         review = page.locator(".dock-panel.staff-import")
-        expect(review.get_by_text("Read as Windows-1252.", exact=True)).to_be_visible()
+        expect(review.locator(".notice", has_text="Read as Windows-1252.")).to_be_visible()
         apply_button = review.get_by_role("button", name="Apply people & ranks")
         apply_button.click()
         expect(review.locator(".import-head")).to_contain_text("Applied")
@@ -151,7 +153,7 @@ def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_
         navigate(page, "people")
         page.get_by_role("searchbox", name="Search people").fill("\ufffd")
         expect(page.locator("tr[data-row], [data-row]").filter(has_text="J\ufffdrg Example").first).to_be_visible()
-        expect(page.get_by_text("Jörg Ångström")).to_have_count(0)
+        expect(page.locator("[data-row]").filter(has_text="Jörg Ångström")).to_have_count(0)
     finally:
         context.close()
 

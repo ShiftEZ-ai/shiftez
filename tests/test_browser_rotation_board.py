@@ -28,7 +28,7 @@ def residency(h):
     trainee, local, visitor = h.seed["people"][:3]
     for pid, extra in ((trainee, {}), (local, {}), (visitor, {"external": True, "home_programme": "Fictional visiting programme"})):
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01", **extra},
-                    role="programme_lead")
+                    role="coordinator")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
     planned = h.command("programme_lead", "rotation.plan", {"cohort_id": cohort["id"], "person_ids": [trainee, local, visitor], "starts_on": "2026-10-01",
                                                             "blocks": blocks, "stagger": True, "reason": REASON})["created"]
@@ -352,7 +352,7 @@ def test_every_plan_entry_says_a_cohort_is_missing_and_creates_one(browser, live
     lead_of(h, p)
     trainee = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2026-07-01", "ends_on": "2027-07-01"},
-                role="programme_lead")
+                role="coordinator")
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         navigate(page, "programmes/board")

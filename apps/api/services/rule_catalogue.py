@@ -325,16 +325,17 @@ def _reach_scope_needs_duty_witness(scope):
     return False
 
 
-def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
+def _reach(data, rows, a, b, *, include_held=True, strength_copies=None, only=None):
     """Per catalogue line, on [a, b) clipped to that line's own dates: (the people it would hold for alone, the people
     it holds for once more specific lines take theirs). Each distinct people side is asked once per span between the
     date boundaries of the lines sharing it, so overlapping dated lines share answers; a line naming people asks only
-    them. Reach holds at some moment, so the union over spans is the answer over the line's whole dates."""
+    them. Reach holds at some moment, so the union over spans is the answer over the line's whole dates. `only`: the
+    rules asked about, by id; the others still decide what a line gives way to."""
     import json
     from bisect import bisect_left
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
     from packages.domain.rule_lines import _earlier, _later, bound_policies, expand, scope_of
-    from packages.domain.rule_map import scope_and_sources
+    from packages.domain.rule_map import person_side_scope, scope_and_sources
     from packages.domain.time import local_midnight
     from packages.domain.validation import index_person_rows, named_people
     rows = bound_policies(rows, {**data, '_catalogue_v2_materialized': True})
@@ -342,7 +343,7 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
     data = {**data, 'policies': rows, '_person_rows': index_person_rows(data), '_person_dates_cache': {},
             '_line_index_cache': {}, '_quota_subject_context_budget': context_budget}
     zone, asked, would, held = data["organisation"]["timezone"], {}, {}, {}
-    questions, steps, cuts, lines_seen = [], [], {}, set()
+    questions, steps, cuts, lines_seen, people_asked = [], [], {}, set(), {}
 
     def ask(scope, dated):
         """Record one question; every side's date boundaries are known before any is answered."""
@@ -367,8 +368,14 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
                 asked[key, lo, hi] = {pid for pid in candidates
                                       if scope_has_duty_witness(data, scope, pid, lo, hi, department_id, budget=context_budget)}
             else:
-                asked[key, lo, hi] = {pid for pid in candidates
-                                      if scope_applies(data, scope, pid, None, lo, hi)}
+                if key not in people_asked:
+                    who = person_side_scope(scope)
+                    who_key = json.dumps(who, sort_keys=True, default=str, separators=(",", ":"))
+                    people_asked[key] = people_asked.setdefault(who_key, (who, {}))
+                who, answers = people_asked[key]
+                if (lo, hi) not in answers:
+                    answers[lo, hi] = {pid for pid in candidates if scope_applies(data, who, pid, None, lo, hi)}
+                asked[key, lo, hi] = answers[lo, hi]
         return asked[key, lo, hi]
 
     def people(question):
@@ -381,7 +388,11 @@ def _reach(data, rows, a, b, *, include_held=True, strength_copies=None):
             found |= segment(key, scope, department_id, bounds[n], bounds[n + 1])
         return found
 
+    asked_ids = only and {line['id'] for row in rows if row['id'] in only for line in row['definition']['rule'].get('lines') or []}
     for row in rows:
+        if only is not None and row['id'] not in only and not any(
+                line['id'] in asked_ids for line in row['definition']['rule'].get('lines') or []):
+            continue
         copies = expand(row, outrank=False)
         if strength_copies is not None and row['id'] in strength_copies:
             strength_copies[row['id']] = _strength_copies(row, copies)

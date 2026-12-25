@@ -1,11 +1,108 @@
 """Rule reads do work once per distinct answer and say exactly what the longer way round says."""
 import random
+from collections import Counter
+from copy import deepcopy
+from datetime import date
 
 import pytest
 
+from apps.api.services import rule_catalogue
 from packages.domain import rule_lines as R
-from .test_rule_check_segmentation import who
+from packages.domain import rule_map
+from packages.domain.conditions import scope_applies, scope_matches_throughout
+from packages.domain.rule_lines import scope_of
+from packages.domain.time import local_midnight
+from packages.domain.validation import index_person_rows
+from .test_rule_check_segmentation import U, catalogue, department, who, window
 from .test_rule_lines_scale import L, made, random_line
+
+
+# One reader's people side ---------------------------------------------------------------------------------------------
+
+def random_tree(r, facts, depth=0):
+    def leaf():
+        field = r.choice(['service_ids', 'location_ids', 'assignment_type_ids', *facts])
+        values = r.sample(facts[field], r.randint(1, 2)) if field in facts else [U(field)]
+        return {'field': field, 'op': r.choice(['any', 'any', 'none', 'all']), 'values': values}
+    children = [random_tree(r, facts, depth + 1) if depth < 2 and r.random() < .3 else leaf() for _ in range(r.randint(1, 3))]
+    return {'match': r.choice(['all', 'all', 'any']), 'conditions': children}
+
+
+@pytest.mark.parametrize('seed', range(120))
+def test_the_people_side_of_a_scope_reaches_the_same_people(seed):
+    r = random.Random(seed)
+    data, people, ranks, programmes, rotation_types = department(people_n=12)
+    data = {**data, '_person_rows': index_person_rows(data), '_line_index_cache': {}}
+    facts = {'person_ids': people, 'category_ids': ranks, 'programme_ids': programmes, 'rotation_type_ids': rotation_types,
+             'tags': ['night', 'senior']}
+    line = {'where': r.choice([None, random_tree(r, {})]), 'who': r.choice([None, random_tree(r, facts)]),
+            'weekdays': r.sample(range(7), r.randint(1, 7)), 'start_time': r.choice(['00:00', '08:00'])}
+    scope = {**scope_of(line), **r.choice([{}, {'conditions': random_tree(r, facts)}]), '_current_safety_scope': False}
+    kept = deepcopy(scope)
+    side = rule_map.person_side_scope(scope)
+    assert scope == kept
+    a, b = window(data)
+    middle = local_midnight(date(2024, 5, 1), 'Europe/London')
+    for lo, hi in ((a, b), (a, middle), (middle, b)):
+        for person in people:
+            for ask in (scope_applies, scope_matches_throughout):
+                assert ask(data, side, person, None, lo, hi) == ask(data, scope, person, None, lo, hi), (scope, side)
+
+
+def clinic_lines(count):
+    clinics = [U(f'clinic{n}') for n in range(count)]
+    return clinics, [{'id': U(f'at {clinic}'), 'where': {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': [clinic]}]},
+                      'who': who('category_ids', U('rank0')), 'weekdays': [n % 7], 'numbers': {'max': {'value': 3}}}
+                     for n, clinic in enumerate(clinics)]
+
+
+def test_lines_that_differ_only_in_their_clinic_ask_each_person_once(monkeypatch):
+    data, people, *_ = department(people_n=20)
+    _, lines = clinic_lines(40)
+    asked = Counter()
+
+    def counted(data, scope, person, *args):
+        asked[person] += 1
+        return scope_applies(data, scope, person, *args)
+    monkeypatch.setattr(rule_catalogue, 'scope_applies', counted)
+    a, b = window(data)
+    would, _ = rule_catalogue._reach(data, [catalogue(lines)], a, b, include_held=False)
+    assert max(asked.values()) == 1 and len({frozenset(found) for found in would.values()}) == 1
+    monkeypatch.undo()
+    for line in lines[:3]:
+        assert would[line['id']] == rule_catalogue._reach(data, [catalogue([line])], a, b, include_held=False)[0][line['id']]
+
+
+def test_reached_people_of_many_clinics_match_each_line_alone(monkeypatch):
+    data, people, *_ = department(people_n=20)
+    clinics, lines = clinic_lines(30)
+    data['services'] = {clinic: {'id': clinic, 'active': True, 'department_id': 'dept'} for clinic in clinics}
+    a, b = window(data)
+
+    def found(lines):
+        row = catalogue(lines)
+        return rule_map.reach(data, [row], a, b, details=True)['details'][row['id']]['lines']
+    alone = [{**row, 'line': n} for n, line in enumerate(lines) for row in found([line])]
+    calls = Counter()
+
+    def counted(view, scope, person, shift, *args, **kwargs):
+        calls[person, *args] += 1
+        return scope_matches_throughout(view, scope, person, shift, *args, **kwargs)
+    monkeypatch.setattr(rule_map, 'scope_matches_throughout', counted)
+    assert found(lines) == alone and any(row['people'] for row in alone)
+    assert max(calls.values()) == 1
+
+
+def test_reach_of_chosen_rules_is_their_part_of_the_whole():
+    data, people, ranks, *_ = department(people_n=20)
+    rows = [{**catalogue([{'id': U(f'{name} {n}'), 'who': side, 'numbers': {'max': {'value': 3 + n}}}
+                          for n, side in enumerate((None, who('category_ids', ranks[0]), who('person_ids', people[0])))]), 'id': U(name)}
+            for name in ('one', 'two')]
+    a, b = window(data)
+    whole = rule_catalogue._reach(data, rows, a, b)
+    chosen = rule_catalogue._reach(data, rows, a, b, only={rows[1]['id']})
+    mine = {line['id'] for line in rows[1]['definition']['rule']['lines']}
+    assert chosen == tuple({line: people for line, people in part.items() if line in mine} for part in whole)
 
 
 # How lines relate -----------------------------------------------------------------------------------------------------

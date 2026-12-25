@@ -114,6 +114,9 @@ class Organisation(Record, Base):
     share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
+    # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_reason: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 
@@ -2313,6 +2316,8 @@ class TableViewDefault(Record, DepartmentRecord, Base):
     phone_view_id: Mapped[str | None] = mapped_column(String(36))
     phone_built_in: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     phone_split: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    # On a personal row: how this person arranged the list's view tabs (contracts ViewTabs); null as they come.
+    tabs: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, nullable=False)
     __table_args__ = (
         Index("uq_table_view_defaults_personal", "department_id", "owner_id", "table_key", unique=True,

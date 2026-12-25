@@ -19,7 +19,7 @@ from .common import neutral_rota_name, scoped
 from .workspace_access import access_record
 
 
-MAX_ROWS = 25_000
+MAX_ROWS = s.SCHEDULE_EXPORT_MAX_ROWS
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
@@ -250,7 +250,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
                 and (person_id is None or f.get("person_id") == person_id)
             ]
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings)
+        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone)
                 if export_findings is not None else files.schedule_xlsx(rows))
         media_type = files.XLSX_MEDIA
     else:

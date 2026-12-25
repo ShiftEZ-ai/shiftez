@@ -207,7 +207,7 @@ def test_staff_see_their_own_duties_without_planner_maths(browser, live_server, 
 def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live_server, h):
     """S-12 / S-13: Copy asks for the first day of the copies (date picker and presets), not a day offset; Exchange has
     one plain line and says Exchange. Both keep their typed reason (OD-17 is the owner's)."""
-    _, d = october(h)
+    _, d = october(h, '2026-10-29')  # room for a copy two weeks on
     before = len([s for s in h.detail(d)['shifts'] if s['start'].startswith('2026-10-16')])
     context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-14?edit={d['id']}")
     try:
@@ -227,6 +227,9 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
         expect(first).to_have_value('Wed 21 Oct 2026')
         dialog.get_by_role('button', name='+2 weeks', exact=True).click()
         expect(first).to_have_value('Wed 28 Oct 2026')
+        # That is the rota's last day: a day after it, which the server refuses, is not offered.
+        expect(first).to_have_attribute('max', '2026-10-28')
+        expect(dialog.get_by_role('button', name='Next month', exact=True)).to_have_count(0)
         expect(dialog.get_by_label('Day offset')).to_have_count(0)
         # OD-17: an undoable draft edit takes an optional note; left empty, the history records the routine reason.
         expect(dialog.get_by_label('Change reason', exact=True)).not_to_have_attribute('required', '')
@@ -246,7 +249,7 @@ def test_copy_picks_a_target_day_with_presets_and_an_optional_note(browser, live
 def test_copying_past_a_supervisors_last_day_can_choose_another_day_and_save(browser, live_server, h):
     """The copies carry the named supervisor. The default day is past that person's last day: the dialog says so, keeps
     what was typed, and copies to an earlier day once that has been checked."""
-    _, d = october(h)
+    _, d = october(h, '2026-10-29')
     left = h.seed['people'][1]
     with transaction(h.app.state.engine, write=True) as db:
         shifts = select(m.Shift.id).where(m.Shift.workspace_id == d['id'])
@@ -482,7 +485,7 @@ def test_print_sheet_has_a_footer_and_recurring_updates_keep_help_out_of_the_way
 def test_copy_keeps_its_size_limit_when_the_target_day_changes(browser, live_server, h):
     """S-12 (review maintenance): more than 100 selected sessions cannot be copied in one change, and choosing another target
     day (a preset, typing, the calendar) keeps saying so instead of clearing the limit."""
-    w = h.workspace('Big copy draft', '2026-10-18', '2026-10-25')
+    w = h.workspace('Big copy draft', '2026-10-18', '2026-11-09')  # room for the week's copies up to 2 Nov
     tz = timezone(timedelta(hours=2))
     with transaction(h.app.state.engine, write=True) as db:
         snapshot = record(db.get(m.AssignmentType, h.seed['type']))

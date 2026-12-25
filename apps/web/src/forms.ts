@@ -1,11 +1,12 @@
 import {skeleton,working} from './loading.js';
+import {sessionChanges} from './session_tabs.js';
 import {fullNameOf} from './person_label.js';
 import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import type {HeldIssues} from './change_effect.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
-import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
-import {formButton,WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
+import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday,helpHeading} from './dom.js';
+import {departmentWeekend,formButton,WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {whenPressEnds,formValues,nowLoaded,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
 import {readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
@@ -30,7 +31,7 @@ import {mayDecide} from './independence.js';
 import type {ParticipantInput,RotaCoverageGap,CustomField,TypeDefinition,RequirementSegment,Supervision,Command,DepartmentContentInput,VisibleContact} from './generated.js';
 import {CONTACT_KINDS,CONTACT_VISIBILITY,contactAutocomplete,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {SPREAD_GAP_LIMITS,TAG_LIMITS,ROLE_NAMES,ROLE_LABELS,CONDITION_FIELD_DEFINITIONS,MAX_SCORE_INPUT,USUAL_ASSIGNEES_FIXED_DEFAULT,WEEKDAY_SHORT_LABELS,RULE_KINDS as GEN_RULE_KINDS,RULE_HELP as GEN_RULE_HELP,RULE_NUMBER_FIELD as GEN_RULE_NUMBER_FIELD,RULE_TOPICS as GEN_RULE_TOPICS,STAFFING_COMBINATION_KIND,LINE_KINDS,PER_PERSON_KINDS,LINE_NUMBER_FIELDS,LINE_SETTINGS,ANY_LINE_SETTINGS,RULE_CATALOGUE,RULE_CATALOGUE_V2,NEVER_OVERRIDDEN,BULK_COLLECTIONS} from './generated.js';
-import {DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,DUTY_RUN_MAX_DAYS,DUTY_RUN_MAX_REST_HOURS} from './generated.js';
 import type {Conditions,PersonAmount,LineSettings,RuleLine} from './generated.js';
 import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
@@ -376,6 +377,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       const person=personField(row?.person_id||''),mentor=select('Mentor',peopleChoices(ctx),row?.mentor_id||''),programme=select('Programme (optional)',options(all(ctx,'programmes')),row?.programme_id||'',false);
       const types=multi('Duty types',options(all(ctx,'assignment_types')),row?.assignment_type_ids||[],'All duty types'),clinics=multi('Clinics',options(all(ctx,'services')),row?.service_ids||[],'All clinics');
       const strength=select('Pairing',[{value:'required',label:'Required · always pair them'},{value:'preferred',label:'Preferred · pair them when possible'}],row?.strength||'preferred');
+      const authority=el('small',{class:'hint',id:strength.input.id+'-authority'},'Grants no supervision authority.');
+      strength.wrap.append(authority);strength.input.setAttribute('aria-describedby',authority.id);
       form.append(person.wrap,mentor.wrap,strength.wrap,programme.wrap,types.wrap,clinics.wrap,dates);
       value=()=>({person_id:person.get(),mentor_id:mentor.input.value,programme_id:programme.input.value||null,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,
         assignment_type_ids:types.values(),service_ids:clinics.values(),strength:strength.input.value});
@@ -1027,7 +1030,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
     if(w.status!=='draft'||shift.locked||shift.cancelled){box.replaceChildren(note('Suggestions are available for open, unlocked sessions in a draft.'));return;}
     fillOptions({workspace_id:w.id,shift_id:shift.id,expected_revision:w.revision}).then(result=>{
       const best=result.candidates.filter((c:Row)=>c.status!=='blocked').slice(0,10);
-      box.replaceChildren(el('h3',{},'Best matches'),el('p',{class:'hint'},'Everyone is checked against every active rule. Best fit first: no new issues, then fewest hours this week. Adding someone here changes nothing until you save.'),
+      box.replaceChildren(helpHeading(el('h3',{},'Best matches'),'Everyone is checked against every active rule. Best fit first: no new issues, then fewest hours this week.'),el('p',{class:'hint'},'Nothing changes until you save.'),
         ...(best.length?best.map((c:Row)=>{const b=button('Add',()=>{add(c.person_id);show('session');},c.status==='ok'?'primary small':'secondary small');
           const target=48,h=Number(c.week_hours)||0,bar=el('span',{class:'hours-bar','aria-label':`${h} of ${target} hours this week`},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.min(100,Math.round(h/target*100))+'%');
           return el('div',{class:'wk-cand '+(c.status==='ok'?'ok':'warn')},el('div',{class:'wk-cand-top'},el('strong',{},c.display_name),b),
@@ -1045,11 +1048,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
     }).catch(e=>box.lastElementChild!.replaceWith(note((e as Error).message,'error',e)));
   }
   function loadHistory(){
-    const box=panels.history;box.replaceChildren(skeleton('table','Loading history…'));
-    get<Row>(`/api/workspaces/${w.id}/shifts/${shift.id}/history`).then(r=>{
-      box.replaceChildren(el('h3',{},'History'),r.entries.length?el('ol',{class:'history-list'},...r.entries.map((e:Row)=>el('li',{class:e.undone?'undone':''},el('strong',{},e.changes.join(' · ')),el('small',{},`${formatDate(e.at,zone)} · ${new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',timeZone:zone}).format(new Date(e.at))} · ${e.by}${e.reason&&!/^(Edit|Create) session$/.test(e.reason)?' · '+e.reason:''}${e.undone?' · undone':''}`)))):note('No recorded changes to this session yet.'),
-        r.partial?el('p',{class:'hint'},'Showing changes from the last 60 edits to this rota.'):'');
-    }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
+    panels.history.replaceChildren(el('h3',{},'History'),sessionChanges(ctx,w.id,shift.id));
   }
 }
 /** Full and compact reads expose planning_groups.unrestricted for both session definitions and the earlier-draft link. */
@@ -2263,7 +2262,7 @@ function patternFields(ctx:Context,kind:string,config:HTMLElement,given:Record<s
   }
   if(kind==='weekend_shape'){
     const shape=select('Shape of the weekend',[{value:'complete',label:'Whole weekend: work every weekend day or none'},{value:'identical_types',label:'Same duty on each weekend day worked'}],'complete');
-    const first=select('Weekend starts',weekdayOptions(),'4'),length=field('Weekend length in days','number',2,{required:true,min:2,max:3,step:1});
+    const own=departmentWeekend(2),first=select('Weekend starts',weekdayOptions(),String(own.weekend_start)),length=field('Weekend length in days','number',own.weekend_days,{required:true,min:2,max:3,step:1});
     shape.wrap.classList.add('span-2');config.append(shape.wrap,first.wrap,length.wrap,help('Uses the day each duty starts. A night that starts on Friday counts as Friday.'));
     return ()=>({kind,shape:shape.input.value,weekend_start:num(first),weekend_days:num(length)});
   }
@@ -2543,8 +2542,10 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
       }else if(value==='block_quota'){
         const given=scope.rule?.kind==='block_quota'?scope.rule:{};
         const metric=select('Counts',[{value:'duties',label:'Duties — counted once at participant start'},{value:'session_units',label:'Session units per duty'},{value:'scheduled_hours',label:'Planned presence hours — gaps excluded'},{value:'reserved_hours',label:'Reserved hours — full envelope'},{value:'workload_credit',label:'Configured workload credits'},{value:'training_credit',label:'Configured planned educational credits'},{value:'lead_turns',label:'Team lead turns — duties where the person leads'},{value:'weekends',label:'Weekends worked'}],given.metric||'duties');
-        const weekendStart=select('Weekend starts',weekdayOptions(),String(given.weekend_start??4));
-        const weekendDays=field('Weekend length in days','number',given.weekend_days??2,{min:1,max:3,required:true});
+        // A saved rule that counts weekends without naming them uses the contract's weekend; a new one starts from the department's.
+        const weekend=given.metric==='weekends'?{weekend_start:WEEKEND_START_DEFAULT,weekend_days:WEEKEND_DAYS_DEFAULT}:departmentWeekend();
+        const weekendStart=select('Weekend starts',weekdayOptions(),String(given.weekend_start??weekend.weekend_start));
+        const weekendDays=field('Weekend length in days','number',given.weekend_days??weekend.weekend_days,{min:1,max:3,required:true});
         const overtime=select('Overtime',[{value:'include',label:'Counted with ordinary duties'},{value:'exclude',label:'Not counted'},{value:'only',label:'Only overtime is counted'}],given.overtime||'include');
         const types=multi('Duty types counted',options(all(ctx,'assignment_types')),given.assignment_type_ids||[],'Every duty type');
         const participation=multi('Roles counted',[{value:'staff',label:'Staff'},{value:'trainee',label:'Trainee'},{value:'supervisor',label:'Supervisor'}],given.participation||[],'Every role');
@@ -2628,8 +2629,8 @@ export async function policyForm(ctx:Context,rotationTypeId='',scope:RuleScope={
         readRule=()=>({kind:value,allow_closure:allow.input.checked,auto_close:autoClose.input.checked,exclude_from_workload_targets:excludeTargets.input.checked,block_when_mandatory_cover_affected:blockCover.input.checked});
       }else if(value==='max_consecutive_weekends'){
         const maximum=field('Maximum consecutive weekends','number',1,{required:true,min:1,max:4});
-        const first=select('Weekend starts',weekdayOptions(),'4');
-        const length=field('Weekend length in days','number',2,{required:true,min:1,max:3});
+        const own=departmentWeekend(),first=select('Weekend starts',weekdayOptions(),String(own.weekend_start));
+        const length=field('Weekend length in days','number',own.weekend_days,{required:true,min:1,max:3});
         const overtime=check('Only when the weekend run includes overtime',false);
         maximum.wrap.classList.add('span-2');config.append(maximum.wrap,first.wrap,length.wrap,overtime.wrap,note('Counts each calendar weekend once, including overnight work. A weekend without matching work breaks the run.'));
         readRule=()=>({kind:value,maximum:Number(maximum.input.value),weekend_start:Number(first.input.value),weekend_days:Number(length.input.value),overtime_only:overtime.input.checked});

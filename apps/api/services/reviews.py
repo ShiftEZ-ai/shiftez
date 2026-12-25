@@ -32,10 +32,25 @@ def _submission_events(workspace):
         m.AuditEvent.target_id == workspace.id, m.AuditEvent.action == "workspace.submit")
 
 
+def _edit_authors(db, workspace, known):
+    """Everyone beyond `known` with a kept edit of this rota that is not a reviewer's return.
+
+    Only the kept rota copy says which it is, and a copy is large. The edits are listed without their copies, then
+    each person's copies are opened one at a time until one is an ordinary edit; only returns means all are opened."""
+    change = m.ChangeSet
+    edits = {}
+    for change_id, actor_id in db.execute(select(change.id, change.actor_id).where(change.workspace_id == workspace.id)):
+        if actor_id not in known:
+            edits.setdefault(actor_id, []).append(change_id)
+    # The mark is selected, never a condition: PostgreSQL may test a condition before the id, and so open every copy.
+    mark = select(change.before_snapshot['_review_action'].as_string()).where(change.workspace_id == workspace.id)
+    return {actor_id for actor_id, change_ids in edits.items()
+            if any(db.scalar(mark.where(change.id == change_id)) is None for change_id in change_ids)}
+
+
 def contributors(db, workspace):
     identities = _workspace_authors(workspace)
-    identities.update(db.scalars(select(m.ChangeSet.actor_id).where(m.ChangeSet.workspace_id == workspace.id,
-        m.ChangeSet.before_snapshot['_review_action'].as_string().is_(None)).distinct()))
+    identities.update(_edit_authors(db, workspace, identities))
     # Each successful submission counts, including a resend after a different reviewer returns the rota.
     identities.update(db.scalars(_submission_events(workspace).with_only_columns(m.AuditEvent.actor_id).distinct()))
     identities.update(db.scalars(select(m.WorkspaceMergeProposal.actor_id).where(

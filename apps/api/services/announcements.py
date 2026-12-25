@@ -15,6 +15,7 @@ from . import audiences
 from .common import expected, scoped, outbox
 from .conditional_reads import row_revision_stamp
 from .independence import today
+from .organisation_pause import not_paused
 
 log = logging.getLogger(__name__)
 # Who a notice reaches and how it is delivered: only for people who may manage department content.
@@ -281,7 +282,7 @@ def remind(db, actor, command):
 
 def reconcile(db, *, pending_only=False):
     """Recheck current notices once per local day, including Home-only notices and late joiners."""
-    departments = list(db.scalars(select(m.Department).where(select(m.DepartmentContent.id).where(
+    departments = list(db.scalars(select(m.Department).where(not_paused(m.Department.id), select(m.DepartmentContent.id).where(
         m.DepartmentContent.department_id == m.Department.id, m.DepartmentContent.kind == "announcement",
         m.DepartmentContent.active.is_(True)).exists())))
     changed = set()

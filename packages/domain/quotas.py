@@ -379,9 +379,8 @@ def applicable_policies(data):
 
 def period_bounds(policy, zone):
     rule = policy["definition"]["rule"]
-    # A DST transition at local midnight is not silently resolved by a default fold.
-    return (local_stamp(date.fromisoformat(rule["starts_on"]), "00:00", zone),
-            local_stamp(date.fromisoformat(rule["ends_on"]), "00:00", zone))
+    return (local_midnight(date.fromisoformat(rule["starts_on"]), zone),
+            local_midnight(date.fromisoformat(rule["ends_on"]), zone))
 
 
 def quota_context_bounds(policy, zone, *, effective=None):
@@ -391,7 +390,7 @@ def quota_context_bounds(policy, zone, *, effective=None):
         full = policy.get('_quota_full_window')
         if full:
             first, last = (date.fromisoformat(day) for day in full)
-            return local_stamp(first, '00:00', zone), local_stamp(last, '00:00', zone)
+            return local_midnight(first, zone), local_midnight(last, zone)
     return effective or period_bounds(policy, zone)
 
 

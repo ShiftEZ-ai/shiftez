@@ -10906,7 +10906,6 @@ function subscriptionPanel(visit:FeedVisit){
   let items:()=>HTMLElement[]=()=>[],focused:HTMLElement|null=null,readFailed=false;
   menuSource(box,()=>items());
   const replace=(...nodes:(Node|string)[])=>{
-    box.inert=false;
     if(focused?.isConnected&&document.activeElement===document.body)focused.focus({preventScroll:true});
     focused=null;
     const had=box.contains(document.activeElement);
@@ -10955,7 +10954,7 @@ function subscriptionPanel(visit:FeedVisit){
       if(!known?.active||known.feed_id!==saved.feed_id){void visit.draw?.();return;}
       const confirmed={...known,...saved};
       if(!observe(confirmed)){void visit.draw?.();return;}
-      clearNotice();proof.announced=confirmed;
+      clearNotice();proof.announced=confirmed;paint();  // what was saved shows, and can be used, before it is read again
       visit.dismiss=undo?notify('Undone.'):notify('Calendar shows: '+DETAILS.find(d=>d.value===saved.detail)!.label+'.','success',
         {label:'Undo',run:()=>setDetail(confirmed,state.detail,true)});
       void visit.draw?.();
@@ -10979,7 +10978,7 @@ function subscriptionPanel(visit:FeedVisit){
     // The link is a bearer credential: data-private keeps it out of every feedback picture (CC-01).
     const url=path?location.origin+path:'';
     const link=url?el('input',{type:'text',readonly:true,value:url,class:'feed-url','aria-label':'Your private calendar link','data-private':''}) as HTMLInputElement:null;
-    const usable=()=>current()&&!box.inert&&box.isConnected&&!proof.uncertain&&proof.state===state;
+    const usable=()=>current()&&box.isConnected&&!proof.uncertain&&proof.state===state;
     const copy=url?withIcon(button('Copy link',async()=>{if(!usable())return;
       try{await navigator.clipboard.writeText(url);if(usable())notify('Link copied. Add it in your calendar app as a subscription (from URL).','success');}
       catch{if(usable())link!.select();}
@@ -11072,7 +11071,9 @@ function subscriptionPanel(visit:FeedVisit){
     const turn=++proof.reading;
     if(box.contains(document.activeElement))focused=document.activeElement as HTMLElement;
     else if(prior&&box.contains(prior))focused=prior;
-    box.inert=!!box.querySelector('button,input,a');
+    // The panel stays in use while it is read again (a live update): what is pressed names the state it was pressed on,
+    // and the server refuses that once it is old. A button held down is let go before the answer is taken in and drawn.
+    const letGo=()=>new Promise<void>(done=>whenPressEnds(box,done));
     try{
       const state=await request<FeedStatus>('/api/calendar-feed',{signal:visit.page});
       if(!current()||turn<=proof.accessBarrier)return;
@@ -11080,6 +11081,7 @@ function subscriptionPanel(visit:FeedVisit){
       if(!Number.isSafeInteger(state.binding_revision)||state.binding_revision<1||typeof state.active!=='boolean'||(state.active
         ?typeof state.feed_id!=='string'||!state.feed_id||!Number.isSafeInteger(state.revision)||state.revision<1||!DETAILS.some(d=>d.value===state.detail)
         :state.feed_id!==null||state.revision!==null))throw new Error('The calendar subscription could not be confirmed.');
+      await letGo();if(!current()||turn<=proof.accessBarrier)return;
       if(!observe(state,turn)){if(turn===proof.reading)paint();return;}
       proof.accepted=Math.max(turn,proof.accepted);readFailed=false;
       if(unsureFeed){
@@ -11093,7 +11095,7 @@ function subscriptionPanel(visit:FeedVisit){
       readFailed=true;
       if(error instanceof ApiError&&error.status>=400&&error.status<500){
         proof.accessBarrier=proof.reading;proof.uncertain=true;delete proof.state;visit.shown=null;proof.unknown.clear();clearNotice();
-      }
+      }else await letGo();  // refused goes at once, whatever is held down
     }
     paint();
   }

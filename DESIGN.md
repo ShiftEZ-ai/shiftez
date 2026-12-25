@@ -5,18 +5,40 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 
 ## Principles
 
-- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
-  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
-  One exception: a setting whose name does not say what changes carries one plain line under its name (Configuration,
-  below); a setting whose name does say it carries none.
+- Every screen, control and sentence earns its place: Quiet screens, below, is the one rule for text.
 - Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
   behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
   Configuration lives together; auto-schedule options in one panel.
-- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
 - Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
 - Page budgets at p75, desktop and phone: LCP < 2.5 s and INP < 200 ms.
 - A major new screen starts from an approved mockup.
+
+### Quiet screens
+
+The question for every screen: **can a planner tell in ten seconds what to do next?** Words are what is left when a mark cannot say it.
+- **At rest** a screen shows names, numbers, bars, icons, and badges of one or two words. Primary actions and required
+  fields are always visible. A sentence stands only for: an error and its way out; what to decide now; what is not saved
+  or may be old; what cannot be undone; an empty page's one next step; a legal or safety consequence. One exception: a
+  setting whose name does not say what changes has one line of about eight words (Configuration, below).
+- **On demand**: why, how it is worked out, any helper copy. Behind the "?" (`helpButton`, `attachHelp` in `dom.ts`) or a
+  tip (`data-tip`) on hover and keyboard focus. Touch has no hover: there, the "?" or a popover opens it with a tap.
+- **Never only in a tip**: a defect, a refusal, a mandatory conflict, a changed or unsaved state, a number's unit. An
+  icon-only button always has its accessible name as well.
+- **Said once**: one fact, one place on a screen. Equal rows are one row with a count. A banner never repeats its row,
+  a line never repeats its heading, and what the context already says is not said (no date in the footer).
+- **A number has its word or its mark**: "22 open", "≥ 11 h", never a bare "22".
+- **One mark, one look**, by shape and word, never by colour alone: **must** a filled block, **prefer** an outlined pill
+  with the word "prefer", **covered** a grey block with ⊘ and what covers it ("Covered by at most 4"), **cannot be met**
+  a red outline and hatch with both numbers ("3 needed, at most 2"), **safety** a dark badge with a lock. A screen not
+  redrawn yet keeps Rule numbers, below.
+- **A guide for sentences** (more than 8 words) at rest, never a check that fails: list 0, form 1, panel 1, dialog 2
+  (what happens, what cannot be undone); an error or an empty page adds its own. The approved Rules drawings hold about
+  190 words in all. `scripts/route_screens.py` counts words, sentences and repeats against a base commit; a change
+  that adds words says why. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
+- **A Week cell**: before "+1 open · Mandatory headcount gap | Mandatory qualification gap", after "+1 open · Role gap",
+  the full state in its tip and read out. **The Schedule's help**: before nine paragraphs, after a drawn sample beside each
+  short line ("Grey days: not in this draft; read only").
 
 ### Scope for the current phase
 
@@ -85,7 +107,6 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   no footer legends (`footerLegend` retired; the Rules and checks pages' keys sit beside their views). A chart of one
   point says nothing: one value is said in words and the chart (and its key entries) starts at two.
 - The status footer is one line (see Status footer).
-- Never show what is obvious from context or already shown on the same screen (e.g. no date in the footer).
 - One primary colour: every primary button is the teal accent (Add session and New rota too; no near-black primary).
   The action that starts a rota is named **New rota** everywhere.
 - One status palette (`statusTone` in `dom.ts`): waiting for someone (submitted, proposed,
@@ -135,10 +156,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   `--sub`; 5.89:1 and 6.78:1 on `--surface`), the cancelled-item recipe; only its non-text marks (icons, dots, outside buttons)
   fade to 38 %. It was opacity 28 % (1.52:1 light, 1.88:1 dark at the worst hue) and 38 % (1.82:1, 2.44:1). Nothing in
   it is transparent, so sticky heads stay opaque. Print shows the rota undimmed.
-- **A state is in words, never only a title**. A `title` is not shown on keyboard focus or touch (the browser draws it, so WCAG 2.2 SC 1.4.13 Content on
-  Hover or Focus does not cover it),
-  and it is not reliably read, so a state that changes what someone decides carries visible words. A
-  staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
+- **A state is never only a `title`** (Quiet screens): the browser shows no `title` on keyboard focus or touch, and it is
+  not reliably read. A staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
   "Already current"), and each chip carries the same words as visually hidden text. Do not use `aria-description`
   for this: it is still an ARIA 1.3 draft, few screen readers support it and translation skips it (`aria-describedby` or hidden text instead).
 - A selection checkbox that appears on hover (`.wk-check`, 35 % at rest) is at full strength under `hover:none`, as
@@ -409,8 +428,8 @@ and a desktop window narrowed below it gets the same rule at once.
   earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
   people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
   switch stays off until such a run works.
-- Screens show the work, not the configuration. Secondary settings live behind icon
-  buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
+- Secondary settings live behind icon buttons that open popovers (Notion-style); labels collapse to icons when space is
+  tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
   page has its own icon, a shape no other page, the logo or a view's own controls use, because the rail shows icons
   alone (Home: a house; Schedule: a calendar; Requests: a raised hand; Configuration: a gear; System: a monitor;
@@ -1316,15 +1335,13 @@ and a desktop window narrowed below it gets the same rule at once.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".
-- Optional explanations use the existing accessible help control beside the thing they explain. Do not put
-  migration, storage or implementation notes in permanent panels below working collections. Additional approved
-  Rules remain discoverable from a counted context control with searchable rule details; migration stays inside
-  that context and follows the normal approval flow. Actual conflicts, failed checks and stale results remain
-  visible where they affect an action. Fix implementation defects rather than presenting them as caveats.
+- No migration, storage or implementation notes on a working screen; fix a defect rather than present it as a caveat.
+  Additional approved Rules remain discoverable from a counted context control with searchable rule details; migration
+  stays inside that context and follows the normal approval flow.
 - If an application module cannot load, the startup screen offers a focused Reload button. Recovery must work
   without importing application modules and must not change successful startup or service-worker registration.
-- Configuration checks show a compact status and contextual help. Unchanged rota comparisons are available on demand;
-  new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
+- A Configuration check shows a compact status; an unchanged rota comparison is on demand. A new mandatory conflict and an
+  incomplete or failed check stay beside the action they affect.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
 - A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column

@@ -3,7 +3,7 @@ import {rankedTurnDetails} from './ranked_review.js';
 import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
-import {checkingWords,waitingWord,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
+import {checkingWords,waitingWord,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
 import type {CheckWorker,FixGateCheck} from './rule_check_api.js';
 import {recordError} from './feedback_context.js';
 import {homePage,patchHome,homeStays,holdPlace,restoreHomeSubscription,seeNotices,dutyButtons,reviewAttention,type HomeData,type HomeSubscription} from './home.js';
@@ -5557,7 +5557,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // #3846: this save was checked in full on the server and its results are being read (refreshDraft, refreshWindow).
     const results=resultsLoading(w,draft,fresh);
     const kind=footerCheck({stalled,checking:!!checking,provisional:!!provisional,checked:!!w.validation,counts:!!fixSum,current:fresh,
-      partial:unproven,jobsRead:!!heldJobs,ended:!!unfinished||cancelled,whole:!!draftData,draft,
+      partial:unproven,jobsRead:!!heldJobs,ended:checkIsOver({draft,live:!!heldJob,stopped:!!unfinished||cancelled}),whole:!!draftData,draft,
       refreshing:!!results,refreshFailed:!!results?.failed});  // a window knows its freshness
     const health=(s:FixSummary)=>fixHealth(w.id,s,data,w,readyStep(w,reviewData),windowDraft?replay=>loadWhole(null,replay):undefined,draftData);
     const activeSummary=(status?:string):FixSummary=>({...fixSum!,checking:true,stale:false,...(status?{check_status:status}:{})}) as FixSummary;
@@ -5973,7 +5973,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
   // Only this very revision's check: another revision's stop, failed start, Cancel or stall says nothing here.
   setCheckEnded(id=>id===w?.id&&weekHooks.checkEnded?.()===true);
-  weekHooks.checkEnded=()=>!!w&&(!!checkStopFor(w)||checkUnstarted.startsWith(`${w.id}:${w.revision}:`)||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)||checkJob?.key.startsWith(`${w.id}:${w.revision}:`)===true&&checkStalled());
+  weekHooks.checkEnded=()=>!!w&&checkIsOver({draft,live:!!heldCheckJob(w.id),stopped:!!checkStopFor(w)||checkUnstarted.startsWith(`${w.id}:${w.revision}:`)||!!checkCancelled&&checkCancelled===autoCheckKey&&autoCheckKey.startsWith(`${w.id}:${w.revision}:`)||checkJob?.key.startsWith(`${w.id}:${w.revision}:`)===true&&checkStalled()});
   // An edit's reply: a draft's held steps (data-step) wait at once on the one clock, before the page redraws.
   weekHooks.edited=holdCheckSteps;
   // A returned leave record can add detail. Missing records never clear the published duty's own blocking conflicts;

@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -698,12 +698,11 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
   // Paper is read by people who did not print it: it names everyone on each duty, never "You", whatever the scope.
   const you=weekView.forPrint?null:me,dropOwn=onlyMine&&!weekView.forPrint;
   const cover=o.data?coverOf(o.data):new Map<string,Cover>();
-  const broken=new Set(findingsNow(o.data?.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   // A session's rule problems on its item (D78): the issue marker's icon and count, its words read out with the item.
   // Findings by session, once (not a scan of every finding per item and per day).
   const ofShift=new Map<string,Row[]>();
   for(const f of findingsNow(o.data?.workspace))if(f.shift_id){const l=ofShift.get(f.shift_id);if(l)l.push(f);else ofShift.set(f.shift_id,[f]);}
-  const agIssue=(s:Row)=>{const xs=(ofShift.get(s.id)||[]).filter(f=>f.severity==='error').map(f=>findingIssue(f));
+  const agIssue=(found:Row[])=>{const xs=found.map(f=>findingIssue(f));
     return el('span',{class:'ag-issue'},key.mark(issueGlyph('error',xs.length),'issue:error',issueGlyph('error'),SEVERITY_WORDS.error),el('span',{class:'sr-only'},issueLabel(xs)));};
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const namedFor=o.sessions?agendaNames(o.sessions,people,hooks.name,you):hooks.name;
@@ -729,6 +728,9 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // The session's rule problems all said by a team box: its "Needs a skill or supervisor" badge would repeat them.
       const sessionErrs=(ofShift.get(s.id)||[]).filter(f=>f.severity==='error');
       const told=teams.some(x=>x.problem)&&sessionErrs.length>0&&sessionErrs.every(f=>BOX_CODES.has(String(f.code)));
+      // One gap in words; whatever else must be fixed is counted beside it.
+      const gap=o.data&&!open&&!isClosed(s)&&!told?roleGap(o.data,s.id,cover.get(s.id)):'';
+      const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):COVERAGE_CODES.has(String(f.code))&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),
         // Coded names: the item's own full line already says everyone in words.
         namesHidden()?null:el('span',{class:'sr-only'},teams.map(x=>teamLabel(x.t,fullName,rank,x.problem)).join('; '))):null;
@@ -757,7 +759,8 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
           turnaroundNode(ownTurnaround,'ag-turnaround'),
           notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
-          :o.data&&!isClosed(s)&&!told&&roleGap(o.data,s.id,cover.get(s.id))?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(roleGap(o.data,s.id,cover.get(s.id)) as 'lead'|'role'):!o.hidePlanningBadges&&broken.has(s.id)&&!told?agIssue(s):null,
+          :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
+        others.length?agIssue(others):null,
         o.data&&!o.hidePlanningBadges&&!isClosed(s)&&outOfDate(o.data.workspace).has(String(s.id))?waitMark(o.data.workspace,key):null);
       // Open places, rule issues and closures are written on the item; the key explains its colour (Colour by) and marks.
       b.classList.add('duty-'+colours.seen(s,b));
@@ -781,7 +784,7 @@ export function dayAgenda(ctx:Context,visible:Row[],period:Period,onPage:(page:n
   const cover=planner?coverOf(planner.data):new Map<string,Cover>();
   const broken=new Set(findingsNow(planner?.data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const findings=findingsNow(planner?.data.workspace);
-  if(planner)visible=visible.filter(s=>(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||broken.has(s.id)||outOfDate(planner.data.workspace).has(String(s.id))));
+  if(planner)visible=visible.filter(s=>waitsForCheck(planner.data.workspace,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||broken.has(s.id)));
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10),key=legend('Key'),today=departmentToday();
   // Staff's own schedule is only their duties: "Your duty" and "You" on every item would say nothing (S-21).
@@ -1065,7 +1068,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));}
     return mark;
   }
-  const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0||stale.has(s.id)));
+  const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(waitsForCheck(w,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)([
     ...inWeek.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
       people.get(String(p.person_id)),
@@ -1435,7 +1438,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           // Marked as the Week's cells are: a cause's ring, the open session and the selection find the cell by its sessions.
           if(list.length)cell.dataset.session=list.map(s=>s.id).join(' ');
           // A session's marks a Month cell leaves out (its lock, clash and later chips) are not entered in the key.
-          cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]));}return chips.slice(0,limit);},c=>c));
+          cell.append(...drawnMarks(()=>{const chips:HTMLElement[]=[];for(const s of list){if(chips.length>=limit)break;chips.push(...chipsOf([s]).filter(n=>!n.querySelector('.wk-pending')));}return chips.slice(0,limit);},c=>c));
+          const waits=list.filter(s=>stale.has(s.id)).length;if(waits&&total<=limit)cell.append(el('span',{class:'wk-cell-mark'},waitMark(w,key,waits)));
           if(total>limit){
             const more=overflowMore(total-limit,['entry','entries'],{of:`on ${formatDate(d,zone)}, ${group.name}`,action:'show all',cls:'pchip more',
               attrs:{'data-sessions':list.map(s=>s.id).join(' '),'data-group':group.name,'data-day':formatDate(d,zone),'data-label':`${group.name}, ${formatDate(d,zone)}`}});

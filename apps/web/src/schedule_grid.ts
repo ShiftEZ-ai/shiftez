@@ -11,7 +11,7 @@ import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
 import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
-import {addDays,isClosed,isWeekend,staffingTally,staffingWords,findingsNow,outOfDate,checkWords} from './planner_logic.js';
+import {addDays,isClosed,isWeekend,staffingTally,staffingWords,findingsNow,outOfDate,checkWords,waitsForCheck} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
 import {scheduleEmpty} from './schedule.js';
 import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
@@ -64,7 +64,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const sub=group&&axes.subgroup!=='none'&&![axes.rows,axes.columns,group].includes(axes.subgroup)?axes.subgroup:null;
   const byPerson=[axes.rows,axes.columns,group,sub].some(k=>!!k&&personDim(k));
   // Published sessions around or under a draft show as grey context chips; they are never counted (the draft's are).
-  const shown=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id)||old.has(s.id))
+  const shown=visible.filter(s=>inRange.has(dayOf(s))&&!isClosed(s)&&!(counts&&data.context&&s.context)&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||short(s))&&(!weekView.onlyIssues||broken.has(s.id)))
     &&(!window||clock(s.end)>window.start&&clock(s.start)<window.end));
   const look=weekView.forPrint||counts&&axes.rows!=='person'&&axes.columns!=='day'?null:weekView.look,table=look?.table;
   // Search in people rows: whom it finds, with or without a duty (as People × Days).

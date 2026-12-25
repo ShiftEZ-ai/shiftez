@@ -4,7 +4,7 @@
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
-import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitingWords} from './planner_logic.js';
+import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitingWords,waitsForCheck} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
@@ -551,7 +551,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const peopleAfter=(parts:ReturnType<typeof itemParts>)=>{const at=props.findIndex(p=>p.key==='people');return parts.filter(x=>props.findIndex(p=>p.key===x.key)<at).length;};
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l])),services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const minute=(iso:string)=>{const l=toLocal(iso,zone);return (l.slice(0,10)<day?-1440:l.slice(0,10)>day?1440:0)+Number(l.slice(11,13))*60+Number(l.slice(14,16));};
-  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(data,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
+  const shifts=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(data,s)||waitsForCheck(data.workspace,s))&&(!window||minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end))).sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     people.get(String(p.person_id)),
     p.supervisor_person_id?people.get(String(p.supervisor_person_id)):undefined,

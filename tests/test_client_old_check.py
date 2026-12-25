@@ -43,12 +43,13 @@ SETUP = """
   const period={unit:'week',days,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
   const lookOf=(more)=>Object.assign(scheduleDefaults(),{bench:{on:'off'}},more);
   const other=(more,extra={})=>{const view=lookOf(more),at=host(),named=pl.displayName,dims=dimensions({catalogues:ctx.catalogues,data,times:[],zone:'UTC',name:named,test:()=>true},view);
-    drawLayout(at,{ctx,data,sessions:shifts,days,today:days[0],zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks,...extra});return at;};
+    drawLayout(at,{ctx,data,sessions:wb.keptSessions({view,dims},shifts),only:{open:pw.weekView.onlyOpen,fix:pw.weekView.onlyIssues},days,today:days[0],zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks,...extra});return at;};
   const source={id:'w',kind:'draft',name:'Draft',status:'draft',starts_on:days[0],ends_on:'2026-10-07',checked:true},entry=(n,wait)=>({source:'w',sessions:n,errors:0,warnings:0,sessions_to_fix:0,places_needed:n,places_filled:n,places_open:0,issue:null,...(wait?{sessions_waiting:wait}:{})});
   const year=show=>other({layout:'year',range:'year',yearShow:show},{year:{of:2026,days:{sources:[source],days:{[days[0]]:[entry(2,input.changed?2:0)],[days[1]]:[entry(1,0)]}},drafts:['w'],checks:true}});
   const grid=axes=>{const n=sg.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'names',...axes},0,hooks);return n;};
   const view=layout=>{const at=host();const n=pt.scheduleView(ctx,at,data,{},layout,'week',0,()=>{},hooks,period);if(n)at.append(n);return at;};
   const paper=mode=>{pw.weekView.forPrint=true;try{const at=host();at.append(...[sp.renderSchedulePrint(sp.buildPrintData(ctx,data,{mode,days,weekStart:0,label:{parts:['full'],honorific:'dr'},tallies:true}))].flatMap(r=>[r.root,r.legend]));return at;}finally{pw.weekView.forPrint=false;}};
+  if(input.only)pw.weekView[input.only]=true;
   const DRAW={
     grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
     people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
@@ -69,14 +70,14 @@ READ = """
     const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
     out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,locks:root.querySelectorAll('.wl-lock,.wk-lock').length,
       cells:root.querySelectorAll('.wl-cell').map(n=>n.getAttribute('aria-label')),heads:root.querySelectorAll('.wl-dh').map(n=>[!!n.querySelector('.wl-dh-top .wl-fix'),!!n.querySelector('.wl-dh-row .wl-fix')]),
-      ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
+      kept:['broke','fine','same'].filter(id=>said.includes('Duty '+id)||said.includes('Clinic '+id)||all.some(n=>(n.dataset?.session||'').split(' ').includes(id))),ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
   return out;
 """
 
 
 def drawn(client_modules, layouts=LAYOUTS, **state):
     names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'sp': 'schedule_print', 'sg': 'schedule_grid', 'pt': 'planner_tools',
-             'sch': 'schedule', 'pr': 'planner_logic', 'sc': 'schedule_compare', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view'}
+             'sch': 'schedule', 'pr': 'planner_logic', 'sc': 'schedule_compare', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view', 'wb': 'wb_schedule'}
     imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
     script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SETUP}{READ}}})();console.log(JSON.stringify(got));process.exit(0);'
     run = subprocess.run(['node', '--input-type=module', '-e', script,
@@ -255,3 +256,72 @@ console.log(JSON.stringify([await read({{}}),await read({{coverage:[]}}),await r
     run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-2000:]
     assert json.loads(run.stdout) == [None, {'coverage': []}, None]
+
+
+# Not narrowed by today's two filters: the panel shows one session, Year asks the server, a comparison shows both rotas whole.
+WHOLE = {'panel', 'year', 'yearFill', 'compare'}
+
+
+@pytest.fixture(scope='module')
+def filtered(client_modules):
+    return {(only, name): drawn(client_modules, only=only, **given) for only in ('onlyOpen', 'onlyIssues')
+            for name, given in {'checked': {}, 'checking': {'changed': True}, 'ended': {'changed': True, 'ended': True}}.items()}
+
+
+@pytest.mark.parametrize('layout', [x for x in LAYOUTS if x not in WHOLE])
+def test_a_filter_on_what_a_check_says_keeps_a_session_that_waits_for_it(filtered, layout):
+    """Dropped, it would look as if nothing were wrong with it."""
+    for (only, name), state in filtered.items():
+        assert 'error' not in state[layout], state[layout]
+        if name != 'checked':
+            assert state[layout]['kept'] == ['broke', 'fine'], (only, name, state[layout]['said'][:400])
+    assert filtered['onlyOpen', 'checked'][layout]['kept'] == []
+    assert filtered['onlyIssues', 'checked'][layout]['kept'] == (['broke', 'fine'] if layout == 'day' else ['broke'])  # today's Day has no such filter
+
+
+def test_every_filter_and_built_in_view_of_the_new_look_keeps_a_waiting_session(client_modules):
+    """The filters and the views are the code's own lists, so a new one is asked too."""
+    script = f"""{PRINT_DOM}
+const url=n=>`{client_modules.as_uri()}/${{n}}.js`,[pr,pl,wd,wv,wb]=await Promise.all(['planner_logic','person_label','wb_dims','wb_view','wb_schedule'].map(n=>import(url(n))));
+let ended=false;pr.setCheckEnded(()=>ended);
+const shift=(id,h,more={{}})=>({{id,assignment_type_id:'t',type_snapshot:{{name:'Duty',definition:{{}}}},service_ids:['c'],location_id:'l',start:`2026-10-05T${{h}}:00:00Z`,end:`2026-10-05T${{h+2}}:00:00Z`,participants:[{{id:'on-'+id,person_id:'p'}}],...more}});
+const shifts=[shift('wrong',10),shift('fine',13),shift('same',16),shift('closed',19,{{closed:true}})];
+const rota=stale=>({{workspace:{{id:'w',status:'draft',validation:{{findings:[{{code:'REST_SHORT',severity:'error',message:'x',person_id:'p',shift_id:'wrong'}}],coverage:shifts.slice(0,3).map(s=>({{shift_id:s.id,status:'covered',required:1,places_needed:1,places_filled:1,places_open:0,scheduled:1,available_eligible:1}})),
+  ...(stale?{{scope:'command_changes',stale_shift_ids:['wrong','fine','closed']}}:{{}})}}}},shifts}});
+const asked=[...wd.STATUS_FILTERS.map(f=>[f.key,{{status:[f.key]}}]),...wv.scheduleBuiltIns(true).filter(b=>b.view.status.length).map(b=>['view '+b.id,b.view]),['all of them',{{status:['breaks','open'],statusMatch:'all'}}]];
+const out={{}};for(const [name,part] of asked)for(const [state,stale,over] of [['checked',false,false],['checking',true,false],['ended',true,true]]){{ended=over;
+  const view=Object.assign(wv.scheduleDefaults(),part),dims=wd.dimensions({{catalogues:{{people:[],assignment_types:[],services:[],locations:[]}},data:rota(stale),times:[],zone:'UTC',name:pl.displayName,test:()=>true}},view),ids=l=>l.map(s=>s.id).sort();
+  (out[name]??={{}})[state]=[ids(shifts.filter(dims.matches)),ids(wb.keptSessions({{view,dims}},shifts))];
+  view.open='trouble';view.flipped=[];out[name][state].push(dims.isOpen({{key:'g',name:'G',sessions:[shifts[1]]}}));}}
+console.log(JSON.stringify(out));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    assert {'breaks', 'open', 'view cover', 'all of them'} <= set(got)
+    assert got['breaks']['checked'][:2] == [['wrong'], ['wrong']] and got['open']['checked'][:2] == [[], []]
+    for name, states in got.items():
+        for state in ('checking', 'ended'):
+            matches, kept, opened = states[state]
+            assert matches == kept, (name, state)
+            # A lock and overtime are the session's own facts: no check says them.
+            assert ({'wrong', 'fine'} <= set(kept)) == (name not in ('locked', 'overtime')), (name, state, kept)
+            assert 'closed' not in kept and opened, (name, state)
+        assert not states['checked'][2], name
+
+
+def test_every_filter_on_a_check_asks_the_shared_rule():
+    """Each line that narrows sessions by what a check says keeps the waiting ones by the one rule."""
+    narrows = re.compile(r'!(?:\w+\.)*only\?*\.(?:open|fix)\|\||!weekView\.only(?:Open|Issues)\|\|')
+    lines = [(path.name, number, line) for path in sorted(SRC.glob('*.ts')) for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1) if narrows.search(line)]
+    assert len(lines) >= 7
+    assert not [x[:2] for x in lines if 'waitsForCheck(' not in x[2]]
+    # `isStatus` says what is known of a session; a filter asks `keepsStatus`.
+    asks = {path.name for path in SRC.glob('*.ts') if re.search(r'\bisStatus\(', path.read_text(encoding='utf-8'))}
+    assert asks == {'wb_dims.ts'}
+
+
+def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):
+    said = drawn(client_modules, ['list', 'agenda', 'matrix'], short=True)
+    assert 'Mandatory qualification gap · 1 more' in said['list']['said'] and 'Covered · ' not in said['list']['said']
+    assert '1 open' in said['agenda']['said'] and said['agenda']['marks'] > drawn(client_modules, ['agenda'], cover='open')['agenda']['marks']
+    assert '1 open place, choose who' in said['matrix']['said'] and 'Supervisor to choose' in said['matrix']['said']

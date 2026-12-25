@@ -176,7 +176,7 @@ export function closureText(s:Row,name:(id:string)=>string):string{
 
 export type CoverageLabel='Covered'|'Mandatory headcount gap'|'Mandatory qualification gap'|'Advisory gap'|'Unknown';
 export type CoverageProjection={labels:CoverageLabel[];headcount:number;qualification:number;advisory:boolean;known:boolean};
-const COVERAGE_CODES=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED','OPEN_EXTRA_COVER','COVERAGE_TARGET']);
+export const COVERAGE_CODES=new Set(['COVERAGE_GAP','SCOPED_COVERAGE_GAP','CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED','OPEN_EXTRA_COVER','COVERAGE_TARGET']);
 const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPERVISION_GAP','SUPERVISION_LEVEL','LEAD_GAP','LEAD_NOT_QUALIFIED']);
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
@@ -208,10 +208,18 @@ function heldCheck(w:Checked):Held{
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
  *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
 export const outOfDate=(w:Checked)=>heldCheck(w).old;
+/** Whether a filter on what a check says keeps this session unread: it waits for its check, so it may be any of them. */
+export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&heldCheck(w).old.has(String(s.id));
 /** What the last check found that may be shown now (heldCheck). */
 export const findingsNow=(w:Checked)=>heldCheck(w).findings;
 /** The coverage rows that may be shown now (heldCheck). */
 export const coverageNow=(w:Checked)=>heldCheck(w).coverage;
+const rowsBySession=new WeakMap<object,Map<string,Row[]>>();
+/** One session's coverage rows that may be shown now, looked up: a layout asks for every cell. */
+export function coverageRowsOf(w:Checked,id:unknown):readonly Row[]{
+  const rows=coverageNow(w);let by=rowsBySession.get(rows);
+  if(!by){rowsBySession.set(rows,by=new Map());for(const r of rows){const k=String(r.shift_id),l=by.get(k);if(l)l.push(r);else by.set(k,[r]);}}
+  return by.get(String(id))||[];}
 export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
 export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);
 /** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is

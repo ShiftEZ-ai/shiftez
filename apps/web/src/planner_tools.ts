@@ -2,7 +2,8 @@ import {LEGEND_ORDER,legendMark,markOrder,markTag,type Legend,phoneQuery,el,lege
 import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
-import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords} from './planner_logic.js';
+import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange,findingsNow,coverageNow,outOfDate,checkWords,waitsForCheck,coverageRowsOf} from './planner_logic.js';
+import {scheduleFacts} from './schedule_facts.js';
 import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
@@ -291,7 +292,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
   const zone=ctx.me.organisation.timezone,period=fixed||calendarPeriod(data.workspace,range,page,ctx.me.organisation.week_start);
   const v=data.workspace.validation;
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
-  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id)||outOfDate(data.workspace).has(s.id)));
+  const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{
@@ -323,11 +324,14 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
-    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageNow(data.workspace).filter(r=>r.shift_id===s.id);
+    const facts=scheduleFacts(data,zone);
+    const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
     const found=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!errs.has(s.id)?c.headcount?coverageText(c):'':errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
-    const state=(s:Row)=>[found(s),old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):''].filter(Boolean).join(WAITS);
+    const status=(s:Row)=>[found(s),old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):''].filter(Boolean).join(WAITS);
+    // One state is named, the worst; what else is wrong with the session is counted beside it.
+    const state=(s:Row)=>{const [first,...waits]=status(s).split(WAITS),n=week.checks===false?0:facts.of(s).troubles.length-1;return [first,...(n>0?[`${n} more`]:[]),...waits].filter(Boolean).join(WAITS);};
     const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
@@ -367,7 +371,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       {key:'place',label:'Place',text:place,facet:place,cell:place},
       {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
       {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
-      {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
+      {key:'status',label:'Status',text:state,facet:status,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data):[]),
     ];
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,

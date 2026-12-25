@@ -56,10 +56,10 @@ function fixList(b:LayoutBoard,sessions?:readonly Row[]){
 /** Everything wrong on these sessions, or with one person on them: what the check found, and somebody away or in two
  *  places whom it has not named. */
 export const dayIssues=(b:LayoutBoard,sessions:readonly Row[],person?:string):Issue[]=>[...sessions.flatMap(s=>{const f=factsOf(b).of(s);if(s.context||f.state==='closed')return [];
-  const at={severity:'error' as const,where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)},said=(id:string,...codes:string[])=>f.must.some(x=>String(x.person_id||'')===id&&codes.includes(x.code));
+  const at=()=>({severity:'error' as const,where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)}),said=(id:string,...codes:string[])=>f.must.some(x=>String(x.person_id||'')===id&&codes.includes(x.code));
   return peopleOf(s).map(p=>String(p.person_id)).filter(id=>!person||id===person).flatMap(id=>[
-    ...(f.away.has(id)&&!said(id,...ABSENCE_CODES)?[{...at,words:`${b.name(id)} away`}]:[]),
-    ...(clashesOf(s,id).length&&!said(id,'TIME_OVERLAP')?[{...at,code:'TIME_OVERLAP',words:`${b.name(id)} in two places`}]:[])]);}),...issuesOf(b,sessions,person)];
+    ...(f.away.has(id)&&!said(id,...ABSENCE_CODES)?[{...at(),words:`${b.name(id)} away`}]:[]),
+    ...(clashesOf(s,id).length&&!said(id,'TIME_OVERLAP')?[{...at(),code:'TIME_OVERLAP',words:`${b.name(id)} in two places`}]:[])]);}),...issuesOf(b,sessions,person)];
 /** Open places a line, a mark or a "+N" does not name in its words: how many. */
 export const openMark=(b:LayoutBoard,n:number)=>b.legend.mark(el('span',{class:'wl-gap','aria-hidden':'true'},icon('plus'),String(n)),'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state);
 /** "+N" over sessions, or over what `people` have on them, says the worst of what it hides: its mark, or the open places when

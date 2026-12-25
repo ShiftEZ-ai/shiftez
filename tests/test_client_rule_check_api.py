@@ -1,6 +1,8 @@
 """B3/B4/B5 pure logic from the real compiled rule_check_api.ts in Node: the relation sentence, D8's default strength
 and the effect words (no DOM)."""
 import json
+from pathlib import Path
+import re
 import subprocess
 
 
@@ -134,6 +136,18 @@ def test_a_partial_check_waits_until_the_job_list_is_read_then_proves_nothing(cl
     assert footer(client_modules, partial=True, jobsRead=False, ended=True) == 'stale'
     assert footer(client_modules, partial=True, jobsRead=False, ended=True, counts=False) == 'check-now'
     assert footer(client_modules, stalled=True, checking=True) == 'stalled'
+
+
+
+def test_a_page_that_does_not_follow_the_check_takes_it_as_over(client_modules):
+    """A reader's page never hears that a check failed: without a check it was told of, nothing is still on its way."""
+    over = lambda **given: run(client_modules, 'm.checkIsOver(i)', {'draft': True, 'live': False, 'stopped': False, **given})  # noqa: E731
+    assert [over(), over(live=True), over(stopped=True)] == [False, False, True]
+    assert [over(draft=False), over(draft=False, live=True), over(draft=False, stopped=True)] == [True, False, True]
+    # The sessions and the footer ask it with the same facts.
+    app = (Path(__file__).resolve().parents[1] / 'apps/web/src/app.ts').read_text(encoding='utf-8')
+    assert len(re.findall(r'checkIsOver\(\{draft,live:!!held(?:Job|CheckJob\(w\.id\)),', app)) == 2
+    assert footer(client_modules, partial=True, jobsRead=False, ended=True, draft=False, counts=False) == 'needs-check'
 
 
 def test_the_words_name_what_differs_place_days_or_hours(client_modules):

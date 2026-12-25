@@ -56,12 +56,12 @@ export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElemen
     const gap=(words:string,label:string)=>{const n=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':label}),class:'wl-gap'+(f.state==='fix'?' must':''),...(o.still?{}:{'data-shift':String(s.id)})},icon('plus'),words);
       if(!o.still)n.addEventListener('click',e=>{e.stopPropagation();if(b.fill)b.fill(s);else b.open('session',String(s.id));});
       return key.mark(n,'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state);};
-    // One gap is said once: a missing lead is one of the open places, a missing supervisor its own only while no place is open.
+    // One gap is said once: a missing lead is one of the open places. A missing supervisor is said beside them, as Month and Board do.
     const lead=f.must.some(x=>x.code==='LEAD_GAP'||x.code==='LEAD_NOT_QUALIFIED'),open=Math.max(0,f.open-Number(lead)-adds.length+gone.size),skill=skillGap(b,s);
     if(open>0)out.push(gap(o.narrow?String(open):open===1&&skill?skill:`${open} open`,`${plural(open,'open place')}${skill?`, needs ${skill}`:''}, choose who`));
     else if(skill&&!lead)out.push(gap(skill,`${skill} to choose`));
     if(lead)out.push(gap('Team lead','Team lead to choose'));
-    else if(!f.open&&f.must.some(x=>x.code==='SUPERVISION_GAP'))out.push(gap('Supervisor','Supervisor to choose'));
+    if(f.must.some(x=>x.code==='SUPERVISION_GAP'))out.push(gap('Supervisor','Supervisor to choose'));
   }
   return out;
 }

@@ -328,7 +328,7 @@ def test_published_week_view_check_ended_handles_null_workspace(client_modules):
 
     out = _run_node(
         client_modules,
-        {'pw': 'planner_week.js'},
+        {'pw': 'planner_week.js', 'rc': 'rule_check_api.js'},
         f"""
 let checkStop = {{rota: 'rota-1', revision: 3, lead: 'x', cause: 'y', refused: false}};
 const checkStopFor = (w) => w && checkStop?.rota === w.id && checkStop.revision === Number(w.revision) ? checkStop : null;
@@ -336,6 +336,7 @@ const checkUnstarted = 'rota-1:3';
 const checkCancelled = 'rota-1:3';
 const autoCheckKey = 'rota-1:3';
 const checkStalled = () => true;
+const {{checkIsOver}} = rc, draft = true, heldCheckJob = () => undefined;
 const evalCheckEnded = (w) => ({expr})();
 
 out.nullReturnsFalse = evalCheckEnded(null) === false;

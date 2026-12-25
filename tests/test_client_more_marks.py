@@ -112,3 +112,12 @@ def test_a_clinic_day_names_or_counts_everything_wrong(client_modules):
     assert mark['count'] == '4', got  # an absence, the place it leaves open, a broken rule, the other session's open places
     [line] = got['shut']  # a closed session never hides the open place beside it
     assert line['short'] and '2 open' in line['text'] and '1 closed' in line['text'] and '1 closed' in line['said'], got
+
+
+def test_the_phones_month_keeps_the_clock_of_what_it_draws_whole(client_modules):
+    """Two entries fill a cell with no "+N" to carry it: the clock stands below them, once."""
+    script = SCRIPT + """
+  const s=scene('waiting',{n:2});s.period.unit='month';const root=week(s);
+  return root.querySelectorAll('.wk-cell').filter(n=>n.dataset.session).map(n=>({chips:n.querySelectorAll('.pchip').length,clocks:n.querySelectorAll('.wk-pending').map(c=>c.getAttribute('aria-label'))}));
+"""
+    assert [cell['clocks'] for cell in draw(client_modules, script)] == [['Checking: 2 sessions']]

@@ -7,7 +7,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate,waitsForCheck} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -614,7 +614,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   }
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10);
   const daySet=new Set(o.days);
-  const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0||outOfDate(w).has(String(s.id))));
+  const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(waitsForCheck(w,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0)));
 
   // Membership & time-of-day lookups for Colour by (matching planner_week.ts colourRule).
   const firstDay=o.days[0]||'',lastDay=o.days.at(-1)||'';

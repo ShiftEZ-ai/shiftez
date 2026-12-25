@@ -155,7 +155,7 @@ function listLook(b:Board,columns:Column<Row>[],sessions:Row[]):{columns:Column<
 /** The page's sessions as the view keeps them: its quick filters, and no group it hides. */
 export function keptSessions<T>(b:Board,list:T[]):T[]{
   const v=b.view,by=v.group,quick={...v,filter:null};
-  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.isStatus(s,k)):v.status.some(k=>b.dims.isStatus(s,k))))
+  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
 /** What `keptSessions` leaves out, in words for a printed page. `said`: the quick filters the page's own filter names. */

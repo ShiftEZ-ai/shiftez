@@ -348,6 +348,10 @@ export const checkEffect=(policyId:string,revision:number,x:Effect)=>command('jo
  *  independent approval sends no reason unless one is given (maintenance optional note); self-approval passes its reason. */
 export const approveAndActivate=(policyId:string,revision:number,reason:string|null,rows:Effect[],acknowledge=false)=>command('policy.activate',
   {...(reason?{reason}:{}),...(rows.length?{check_job_ids:rows.map(x=>x.job_id).filter(Boolean)}:{}),...(acknowledge?{acknowledge_unresolved:true}:{})},policyId,revision);
+/** Whether the check behind a rota's latest edit is over without an answer, as far as this page can know. `stopped`: the
+ *  page saw it end. Only a page that may edit the draft follows its check; on any other it is over unless `live`, a queued
+ *  or running check the page was told of: what had to be fixed shows again, with "Not checked since the last change". */
+export const checkIsOver=(s:{draft:boolean;live:boolean;stopped:boolean})=>s.stopped||!s.draft&&!s.live;
 /** What the Schedule footer says of a rota's check: the ONE decision (app.ts draws each kind). Only a check that is not
  *  current may say "Needs a check" (`stale` keeps the last counts beside Check now, `check-now` is that button alone,
  *  `needs-check` the read-only pill). A current check says its counts, or "Checked" while no Fix list summary is held

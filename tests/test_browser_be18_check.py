@@ -5,13 +5,14 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts.schemas import JOB_STOPS
 from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
-from .test_be18_command_latency import edit, worker_up
+from .test_be18_command_latency import edit, optional_type, worker_up
 from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
@@ -561,5 +562,30 @@ def test_reopen_after_unclaimed_check_offers_an_explicit_retry(h, browser, live_
         expect(page.locator('.toast').filter(has_text='Checked')).to_be_visible()
         expect(retry).to_have_count(0)
         assert h.detail(w)['workspace']['validation_current']
+    finally:
+        context.close()
+
+
+def test_somebody_who_only_reads_a_draft_sees_what_must_be_fixed_after_its_check_failed(h, browser, live_server):
+    """Their page never hears that a check failed: it must not say "Checking" for ever over what the last one found."""
+    w, typ, person = h.workspace(), optional_type(h), h.seed['people'][0]
+    for start, end in (('2026-10-05T18:00:00Z', '2026-10-06T04:00:00Z'), ('2026-10-06T07:00:00Z', '2026-10-06T10:00:00Z')):
+        w = h.shift(w, start, end, people=[person], typ=typ)['workspace']
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    w = h.lifecycle(h.refresh_draft_baseline(h.detail(w)['workspace']), 'validate')['workspace']
+    worker_up(h)
+    for i, s in enumerate(h.detail(w)['shifts'], 1):
+        w = edit(h, w, s, [*s['participants'], {'person_id': h.seed['people'][i], 'start': s['start'], 'end': s['end']}])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.scalar(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.kind == 'validation', m.Job.status == 'queued'))
+        job.status, job.error_code, job.completed_at = 'failed', 'CHECK_FAILED', m.now()
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=' + w['id'])
+        grid = page.locator('#schedule-view')
+        expect(grid.locator('.wk-cell .iss-mark.error').first).to_be_visible()
+        expect(grid.get_by_role('img', name='Not checked since the last change').first).to_be_visible()
+        expect(grid.get_by_role('img', name=re.compile('^Checking'))).to_have_count(0)
+        expect(page.locator('.app-footer')).not_to_contain_text(CHECK_WORDS)
     finally:
         context.close()

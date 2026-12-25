@@ -124,6 +124,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-bar-open{display:flex;flex:none;align-items:center;gap:var(--space-1);min-width:var(--space-6);min-height:var(--space-6);padding:0 var(--space-1);border:0;border-radius:var(--r-sm);background:transparent;color:inherit}
 .wl-bar-open:hover{background:var(--duty-bg)}
 .wl-bar-open .wl-ico{background:transparent}
+.wl-bar-open>.pchip-more{inset-inline:var(--space-1) auto}  /* over the symbol: the times stay readable */
 .wl-bar-open time{display:grid;font-size:var(--text-3xs);line-height:1.1;font-variant-numeric:tabular-nums}
 /* names start beside the time and go on under it, over the bar's whole length */
 .wl-bar-people{display:contents;font-size:var(--pill-fs)}
@@ -197,6 +198,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cell b{font-weight:600}
 .wl-cell-word{font-size:var(--text-2xs);white-space:nowrap}
 .wl-cover.compact .wl-cell-word{display:none}
+.wl-cell>.pchip-more{inset-block-end:auto;inset-inline-end:0}  /* the corner: beside the count, above the word */
 .wl-cell:hover{border-color:currentColor}
 .wl-cell.ok{background:var(--accent-soft);color:var(--accent-text)}
 .wl-cell.over{background:var(--info-soft);color:var(--info-text)}

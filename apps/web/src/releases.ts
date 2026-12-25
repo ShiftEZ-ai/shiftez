@@ -1,6 +1,6 @@
 /** What's new: the notes of every version that runs here, for everyone; the optional features an organisation has been
  *  given, for its administrators; and the notes and rollouts themselves, for the Developer role (releases.py). */
-import {alive,area,badge,button,check,el,empty,emptyLine,field,formButton,formDialog,formatDate,multi,notify,plural,readFailed,sectionHead,select,type BadgeTone} from './dom.js';
+import {alive,area,badge,button,check,el,empty,emptyLine,field,formButton,formDialog,formatDate,multi,note,notify,plural,readFailed,reportError,sectionHead,select,type BadgeTone} from './dom.js';
 import {get,request,sessionChanged} from './api.js';
 import {APP_VERSION,FEATURE_FLAG_KEY_PATTERN,FEATURE_FLAG_LIMITS,RELEASE_ITEM_KINDS,RELEASE_LIMITS,RELEASE_VERSION_PATTERN,ROLLOUT_STAGES,
   type FeatureFlagList,type FeatureRolloutEntry,type FeatureRolloutInput,type FeatureRolloutList,type OfferedFeature,type ReleaseList,type ReleaseNoteEntry,type ReleaseNoteInput} from './generated.js';
@@ -20,13 +20,20 @@ export async function releasesPage(target:HTMLElement,h:ReleasesHost){
     manage?formButton('Write notes',()=>noteDialog(null,page,h),'primary'):null),notes);
   await Promise.all([
     h.readsFeatures?section(target,'Optional features',async box=>{
-      const {offered}=await get<FeatureFlagList>('/api/organisation/feature-flags');
-      box.append(offered.length?el('ul',{class:'panel flush rel-list'},...offered.map(f=>featureRow(f,h))):emptyLine('No optional features are offered to your organisation yet.'));}):null,
+      const {offered,flags}=await get<FeatureFlagList>('/api/organisation/feature-flags');
+      box.append(offered.length?el('ul',{class:'panel flush rel-list'},...offered.map(f=>featureRow(f,flags.find(x=>x.flag_key===f.flag_key)?.note??null,h))):emptyLine('No optional features are offered to your organisation yet.'));}):null,
     manage?section(target,'Feature rollouts',async(box,head)=>{
       const all=await get<FeatureRolloutList>('/api/feature-rollouts');
       head.append(formButton('Add feature',()=>rolloutDialog(null,all,h),'secondary'));
       box.append(all.rollouts.length?el('ul',{class:'panel flush rel-list'},...all.rollouts.map(r=>rolloutRow(r,all,h))):emptyLine('No feature is being rolled out.'));}):null]);
 }
+
+/** Says what was saved, with an Undo that writes back what the save replaced. */
+const saidWithUndo=(said:string,undo:()=>Promise<unknown>,h:ReleasesHost)=>notify(said,'success',{label:'Undo',run:async()=>{
+  try{await undo();notify('Undone. The previous values are back.');await h.refresh();}catch(e){reportError(e);}}});
+const saveNote=(version:string,body:ReleaseNoteInput)=>request<ReleaseNoteEntry>(`/api/releases/${encodeURIComponent(version)}`,{method:'PUT',body:JSON.stringify(body)});
+const rolloutPath=(key:string)=>`/api/feature-rollouts/${encodeURIComponent(key)}`;
+const saveRollout=(key:string,body:FeatureRolloutInput)=>request<FeatureRolloutEntry>(rolloutPath(key),{method:'PUT',body:JSON.stringify(body)});
 
 /** A part of the page with a read of its own: it fails and is retried alone. */
 async function section(target:HTMLElement,title:string,fill:(box:HTMLElement,actions:HTMLElement)=>Promise<void>){
@@ -62,15 +69,18 @@ function noteDialog(r:ReleaseNoteEntry|null,page:ReleaseList|null,h:ReleasesHost
     return async()=>{
       const body:ReleaseNoteInput={expected_revision:r?.revision??null,title:title.input.value,summary:summary.input.value,published:published.input.checked,
         items:kinds.flatMap(({kind,f})=>lines(f.input.value).map(text=>({kind,text})))};
-      await request<ReleaseNoteEntry>(`/api/releases/${encodeURIComponent(version.input.value.trim())}`,{method:'PUT',body:JSON.stringify(body)});
-      notify(body.published?'Release notes published.':'Draft saved.');await h.refresh();
+      const saved=await saveNote(version.input.value.trim(),body),said=body.published?'Release notes published.':'Draft saved.';
+      // New notes go back to a draft; a new draft replaced nothing.
+      if(r||body.published)saidWithUndo(said,()=>saveNote(saved.version,{...(r?{title:r.title,summary:r.summary,items:r.items}:body),published:!!r?.published_at,expected_revision:saved.revision}),h);
+      else notify(said);
+      await h.refresh();
     };
   },'Save');
 }
 
-function featureRow(f:OfferedFeature,h:ReleasesHost){
+function featureRow(f:OfferedFeature,kept:string|null,h:ReleasesHost){
   const flip=async()=>{
-    await request(`/api/organisation/feature-flags/${encodeURIComponent(f.flag_key)}`,{method:'PUT',body:JSON.stringify({enabled:!f.enabled})});
+    await request(`/api/organisation/feature-flags/${encodeURIComponent(f.flag_key)}`,{method:'PUT',body:JSON.stringify({enabled:!f.enabled,note:kept})});
     h.me.features=h.me.features.filter(k=>k!==f.flag_key).concat(f.enabled?[]:[f.flag_key]);
     notify(`${f.name} is ${f.enabled?'off':'on'} for your organisation.`);await h.refresh();};
   return el('li',{class:'rel-row','data-feature':f.flag_key},el('div',{class:'rel-about'},el('strong',{},f.name),f.description?el('p',{class:'muted rel-text'},f.description):null),
@@ -93,14 +103,19 @@ function rolloutDialog(r:FeatureRolloutEntry|null,all:FeatureRolloutList,h:Relea
     const percent=field('Share of all organisations (%)','number',r?.percent??0,{required:true,min:0,max:100,step:1});
     const chosen=multi('Always include',all.organisations.map(o=>({value:o.id,label:o.name})),r?.organisation_ids||[],'No organisation');
     chosen.wrap.classList.add('span-2');
-    const sync=()=>{percent.wrap.hidden=chosen.wrap.hidden=stage.input.value!=='gradual';percent.input.disabled=percent.wrap.hidden;};
+    // A new rollout takes over from what each organisation chose; which ones those are is theirs to know (row security).
+    const takesOver=note('An organisation that already turned this on loses it until the rollout reaches it.','warning');takesOver.classList.add('span-2');
+    const sync=()=>{takesOver.hidden=!!r||stage.input.value==='everyone';percent.wrap.hidden=chosen.wrap.hidden=stage.input.value!=='gradual';percent.input.disabled=percent.wrap.hidden;};
     stage.input.addEventListener('change',sync);sync();
-    form.append(key.wrap,name.wrap,description.wrap,stage.wrap,percent.wrap,chosen.wrap);
+    form.append(key.wrap,name.wrap,description.wrap,stage.wrap,percent.wrap,chosen.wrap,takesOver);
     return async()=>{
       const body:FeatureRolloutInput={expected_revision:r?.revision??null,name:name.input.value,description:description.input.value,stage:stage.input.value as Stage,
         percent:Number(percent.input.value),organisation_ids:chosen.values()};
-      const saved=await request<FeatureRolloutEntry>(`/api/feature-rollouts/${encodeURIComponent(key.input.value.trim())}`,{method:'PUT',body:JSON.stringify(body)});
-      notify(`${saved.name} reaches ${plural(saved.reached,'organisation')}.`);await h.refresh();
+      const saved=await saveRollout(key.input.value.trim(),body);
+      saidWithUndo(`${saved.name} reaches ${plural(saved.reached,'organisation')}.`,()=>r
+        ?saveRollout(r.flag_key,{expected_revision:saved.revision,name:r.name,description:r.description,stage:r.stage,percent:r.percent,organisation_ids:r.organisation_ids})
+        :request(`${rolloutPath(saved.flag_key)}?expected_revision=${saved.revision}`,{method:'DELETE'}),h);
+      await h.refresh();
     };
   },'Save');
 }

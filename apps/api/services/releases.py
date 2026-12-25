@@ -95,6 +95,17 @@ def rollouts(db, actor):
     return {"rollouts": [_rollout(row, everyone) for row in rows], "organisations": everyone}
 
 
+def _audit_rollout(db, actor, row, action, reason, detail, correlation_id):
+    # Counts, not ids: the log is read by auditors, who may not see which organisations exist.
+    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action, target_id=row.id,
+                        reason=reason, detail={"target_label": row.name, "flag_key": row.flag_key, **detail},
+                        correlation_id=correlation_id))
+
+
+def _reach(values):
+    return {"stage": values["stage"], "percent": values["percent"], "organisations": len(values["organisation_ids"])}
+
+
 def save_rollout(db, actor, flag_key, value, correlation_id):
     _require_manager(actor)
     everyone = organisations(db)
@@ -103,10 +114,21 @@ def save_rollout(db, actor, flag_key, value, correlation_id):
     row, previous = _save(db, actor, m.FeatureRollout, "flag_key", flag_key, value, {
         "name": value.name, "description": value.description, "stage": value.stage, "percent": value.percent,
         "organisation_ids": chosen})
-    detail = {name: getattr(row, name) for name in ("stage", "percent", "organisation_ids")}
-    db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action="feature_rollout.update",
-                        target_id=row.id, reason=f"{row.name}: {value.stage}",
-                        detail={"target_label": row.name, "flag_key": flag_key, **detail,
-                                **{f"previous_{name}": previous and previous[name] for name in detail}},
-                        correlation_id=correlation_id))
+    detail = _reach({**value.model_dump(), "organisation_ids": chosen})
+    before = _reach(previous) if previous else dict.fromkeys(detail)
+    _audit_rollout(db, actor, row, "feature_rollout.update", f"{row.name}: {value.stage}",
+                   {**detail, **{f"previous_{name}": held for name, held in before.items()}}, correlation_id)
     return _rollout(row, everyone)
+
+
+def remove_rollout(db, actor, flag_key, expected_revision, correlation_id):
+    """Undo of a new rollout: the feature follows each organisation's own flag again."""
+    _require_manager(actor)
+    row = db.scalar(select(m.FeatureRollout).where(m.FeatureRollout.flag_key == flag_key).with_for_update())
+    require(row is not None, "NOT_FOUND", "This record no longer exists", 404)
+    expected(row, expected_revision)
+    removed = _rollout(row, organisations(db))
+    _audit_rollout(db, actor, row, "feature_rollout.delete", f"{row.name}: rollout removed",
+                   {f"previous_{name}": held for name, held in _reach(removed).items()}, correlation_id)
+    db.delete(row)
+    return removed

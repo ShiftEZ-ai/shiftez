@@ -114,6 +114,13 @@ def _(h, method, path):
                 path={'flag_key': 'synthetic_feature'})
 
 
+@route('DELETE /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.FeatureRollout(flag_key='synthetic_feature', name='Synthetic feature'))
+    return Send('operator', None, path={'flag_key': 'synthetic_feature'}, params={'expected_revision': 1})
+
+
 @route('PUT /api/system/monitor-integration')
 def _(h, method, path):
     object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)

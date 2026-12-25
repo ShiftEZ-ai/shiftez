@@ -21,7 +21,7 @@ _KINDS = {
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
     'feature_flag': ('feature flag', 'feature flags', 'config', 'warn', 'update'),
-    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update'),
+    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
     'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
     'branding': ('application branding', 'application branding', 'config', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),

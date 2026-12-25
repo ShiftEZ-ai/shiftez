@@ -282,7 +282,9 @@ duties) and scrolled into view. A list's item panel — a person, a request, a r
 the published notes for everyone, an administrator's **Optional features** with one switch each, and, for the Developer role
 on a desktop, **Write notes** and **Feature rollouts** (nobody, some organisations by share and by name, every organisation).
 Notes written ahead of an update appear to everyone else once that version runs. A new feature reads
-`is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one.
+`is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one. An open window
+follows a changed rollout at its next account read, so the server always checks for itself. A rollout and an edit of notes
+are undone from their message.
 
 ### Details panel
 

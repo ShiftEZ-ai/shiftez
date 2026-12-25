@@ -106,6 +106,29 @@ def test_a_rollout_reaches_only_its_organisations_and_off_stops_it_everywhere(te
     assert not is_on(engine, here) and not is_on(engine, there)  # whatever an organisation stored
 
 
+def test_a_new_rollout_can_be_taken_back(tenants):  # noqa: F811
+    h, engine, _, _ = tenants
+    grant_branding_editor(SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(engine=engine)), seed=h.seed))
+    put(h, "admin", f"{FLAGS}/{FLAG}", enabled=True)
+    saved = rollout(h, "off")
+    assert h.get("admin", "/api/me")["features"] == []  # the rollout decides now
+    remove = lambda role, revision: h.client(role).delete(f"{ROLLOUTS}/{FLAG}", params={"expected_revision": revision})
+    assert remove("admin", saved["revision"]).status_code == 403
+    assert remove("operator", saved["revision"] + 1).json()["error"]["code"] == "STALE_REVISION"
+    assert remove("operator", saved["revision"]).status_code == 200
+    assert h.get("admin", "/api/me")["features"] == [FLAG]  # and each organisation again
+    assert remove("operator", saved["revision"]).status_code == 404
+
+
+def test_the_first_turn_off_is_audited_as_a_change(h):
+    grant_branding_editor(h)
+    rollout(h, "everyone")
+    put(h, "admin", f"{FLAGS}/{FLAG}", enabled=False)
+    with transaction(h.app.state.engine) as db:
+        detail = db.scalar(select(m.AuditEvent.detail).where(m.AuditEvent.action == "feature_flag.update"))
+    assert (detail["previous_enabled"], detail["enabled"]) == (True, False)
+
+
 def test_raising_the_share_only_adds_organisations():
     reached = [{o for o in map(str, range(400)) if feature_flags.reaches(
         SimpleNamespace(flag_key=FLAG, stage="gradual", percent=share, organisation_ids=[]), o)} for share in (0, 10, 50, 100)]
@@ -124,7 +147,7 @@ def test_a_rollout_names_real_organisations_and_never_a_safety_rule(h):
 
 
 def test_changes_are_audited_with_what_they_replaced(h):
-    first = rollout(h, "gradual", percent=10)
+    first = rollout(h, "gradual", percent=10, organisation_ids=[h.seed["organisation_id"]])
     rollout(h, "everyone", percent=10, expected_revision=first["revision"])
     note(h, "0.9.0")
     with transaction(h.app.state.engine) as db:
@@ -133,3 +156,5 @@ def test_changes_are_audited_with_what_they_replaced(h):
     assert [r[0] for r in rows] == ["feature_rollout.update"] * 2 + ["release_note.update"]
     assert {r[1] for r in rows} == {h.seed["identities"]["operator"]}
     assert (rows[1][2]["previous_stage"], rows[1][2]["stage"]) == ("gradual", "everyone") and rows[0][2]["previous_stage"] is None
+    # An auditor of the Developer's department reads this log, not which organisations exist.
+    assert rows[0][2]["organisations"] == 1 and "organisation_ids" not in rows[0][2]

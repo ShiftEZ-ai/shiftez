@@ -96,7 +96,9 @@ def change(db, actor, flag_key, value, correlation_id):
     s.check_feature_flag_key(flag_key)
     F = m.OrganisationFeatureFlag
     row = db.scalar(select(F).where(F.organisation_id == actor.organisation_id, F.flag_key == flag_key))
-    previous = {"enabled": row.enabled, "note": row.note} if row else {"enabled": False, "note": None}
+    # Without a choice of its own the organisation had what the rollout gave it.
+    previous = {"enabled": row.enabled, "note": row.note} if row else {
+        "enabled": is_feature_enabled(db, actor.organisation_id, flag_key), "note": None}
     moment = m.now()
     if row is None:
         row = F(organisation_id=actor.organisation_id, flag_key=flag_key, created_at=moment)

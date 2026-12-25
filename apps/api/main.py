@@ -5184,6 +5184,12 @@ def create_app(settings: Settings | None = None, engine=None):
         return save_release(request, lambda db, actor: releases.save_rollout(
             db, actor, flag_key, data, request.state.correlation_id))
 
+    @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, expected_revision: int = Query(ge=1)):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.remove_rollout(
+            db, actor, flag_key, expected_revision, request.state.correlation_id))
+
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),
                    kind: str | None = Query(None, max_length=2000), q: str | None = Query(None, max_length=200),

@@ -47,7 +47,7 @@ from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
-                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
+                   session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -778,13 +778,21 @@ def create_app(settings: Settings | None = None, engine=None):
     def logout(request: Request, background_tasks: BackgroundTasks):
         request.state.database.write_intent = True
         def revoke(db):
-            actor = actor_for(request, db, write=True)
-            session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
-            revoke_session(session, cleanup=False)
-            session_event(db, session, actor.person_id, "auth.sign_out",
-                          correlation_id=request.state.correlation_id)
+            try:
+                actor = actor_for(request, db, write=True)
+            except Problem as refused:
+                # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
+                session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
+                    request.headers.get("x-csrf-token"), request.headers.get(session_header))
+                if not session:
+                    raise
+            else:
+                session = db.scalar(select(m.Session).where(m.Session.id == actor.session_id).with_for_update())
+                revoke_session(session, cleanup=False)
+                session_event(db, session, actor.person_id, "auth.sign_out",
+                              correlation_id=request.state.correlation_id)
             configured = auth_configuration.effective(db, settings)
-            identity = db.get(m.Identity, actor.identity_id)
+            identity = db.get(m.Identity, session.identity_id)
             institutional = bool(session.auth_method == "oidc" or
                                  session.auth_method is None and configured.oidc_issuer
                                  and identity.issuer == configured.oidc_issuer)
@@ -1036,7 +1044,7 @@ def create_app(settings: Settings | None = None, engine=None):
             org = db.get(m.Organisation, actor.organisation_id)
             department = db.get(m.Department, actor.department_id)
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
-                    "department": record(department), "organisation": record(org),
+                    "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,

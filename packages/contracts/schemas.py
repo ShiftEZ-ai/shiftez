@@ -11102,6 +11102,7 @@ class RotationBoard(Schema):
     leave: list[dict[str, Any]]
     changes: list[dict[str, Any]]
     can_plan: bool
+    can_enrol: bool
     can_note: bool
     note_person_ids: list[ID]
     reference_leave_conflicts: list[ID] = Field(default_factory=list)

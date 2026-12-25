@@ -20,6 +20,7 @@ from apps.api.auth import current_roles, roles_of
 from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
+from apps.api.services.email_settings import sender_allowed
 from apps.api.services.independence import today
 from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
@@ -304,6 +305,8 @@ def send_smtp(db, delivery, message, config, settings):
         password = secret_from_env_alias("SMTP_PASSWORD") if config.smtp_username else ""
         if config.smtp_username and not password:
             raise DeliveryError("SMTP_UNCONFIGURED", draft=True)
+        if not sender_allowed(config, settings):
+            raise DeliveryError("SMTP_SENDER_NOT_ALLOWED", draft=True)
         # Deployment credentials must never follow an administrator's relay destination.
         host = env_alias("SMTP_HOST", "") if password else config.smtp_host
         port = int_env_alias("SMTP_PORT", 587) if password else config.smtp_port

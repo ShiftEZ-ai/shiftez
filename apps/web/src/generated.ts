@@ -5933,6 +5933,7 @@ export type RotationBoard = {
   "leave": Array<Record<string, unknown>>;
   "changes": Array<Record<string, unknown>>;
   "can_plan": boolean;
+  "can_enrol": boolean;
   "can_note": boolean;
   "note_person_ids": Array<string>;
   "reference_leave_conflicts"?: Array<string>;

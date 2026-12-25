@@ -278,7 +278,7 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
         sign_out.click()
         expect(shown.locator('[data-table="person-sessions"]')).to_contain_text('Signed out')
         expect(shown.locator('.ph-head').get_by_role('button')).to_have_accessible_name('Sign out everywhere')
-        armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out everywhere?')
+        armed_press(shown.locator('.ph-head').get_by_role('button'), 'Sign out and stop calendar link?')
         expect(page.locator('.toast').filter(has_text='signed out everywhere')).to_be_visible()
         expect(shown.locator('[data-table="person-sessions"] [data-row]').get_by_role('button')).to_have_count(0)
         no_page_overflow(page)

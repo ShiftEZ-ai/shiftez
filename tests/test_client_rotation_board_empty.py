@@ -68,6 +68,7 @@ const emptyBoard = (overrides = {{}}) => ({{
   names: {{ programmes: {{}}, cohorts: {{}}, rotation_types: {{}}, services: {{}} }},
   choices: {{ rotation_types: {{}}, services: {{}} }},
   can_plan: true,
+  can_enrol: true,
   can_note: false,
   reference_leave_conflicts: [],
   ...overrides,
@@ -148,12 +149,12 @@ out.editorWithDeptPeopleAndRetiredProgramme = (await mount(
 )).snap;
 
 // 3. Read-only viewer (can_plan=false) with zero programmes.
-out.readOnlyZeroProgrammes = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: [] }})).snap;
+out.readOnlyZeroProgrammes = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: [] }})).snap;
 
 // 4. Programme exists, zero trainees in the current window (editor + read-only).
 const activeProgramme = [{{ id: 'prog-1', name: 'Fictional programme', active: true }}];
 out.programmeNoTraineesEditor = (await mount(emptyBoard({{ can_plan: true }}), {{ programmes: activeProgramme }})).snap;
-out.programmeNoTraineesReadOnly = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: activeProgramme }})).snap;
+out.programmeNoTraineesReadOnly = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: activeProgramme }})).snap;
 
 // 5. Programme exists with trainees, then filtered to zero matching rows via Search trainees.
 const populatedBoard = emptyBoard({{
@@ -191,7 +192,7 @@ if (showAll) {{
 out.afterShowAll = inspect(pop.host);
 
 // 6. Trainee own board (mine=true) with zero rotations keeps period switcher and Request leave.
-out.traineeOwnEmpty = (await mount(emptyBoard({{ can_plan: false }}), {{ programmes: [] }}, {{ mine: true }})).snap;
+out.traineeOwnEmpty = (await mount(emptyBoard({{ can_plan: false, can_enrol: false }}), {{ programmes: [] }}, {{ mine: true }})).snap;
 
 console.log(JSON.stringify(out));
 process.exit(0);

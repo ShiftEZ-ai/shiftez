@@ -440,7 +440,7 @@ def department_settings(db, actor, command, settings):
         history(db, actor, 'organisation_settings', organisation, value.reason)
     if changed_events or changed_org:
         department.events_checked_on = None
-    return {'organisation': record(organisation), 'department': record(department),
+    return {'organisation': record(organisation), 'department': record(department, exclude=('email_settings',)),
             'previous': {**previous, 'department_revision': department.revision}}
 
 
@@ -516,11 +516,8 @@ def access_command(db, actor, command, settings):
                 continue
             require(not range_overlaps(old.starts_on, old.ends_on, value.starts_on, value.ends_on),
                     "DUPLICATE_ROLE", "An overlapping access binding already exists", 409)
-        if value.role in s.EXPLICIT_ROLES:
-            from .accounts import lock_link_account, open_links
-            lock_link_account(db, identity.id)
-            for link in open_links(db, identity.id):
-                link.revoked_at, link.revision = m.now(), link.revision + 1
+        from .accounts import revoke_links_on_grant
+        revoke_links_on_grant(db, identity.id, actor.department_id, value.role)
         if restoring:
             row.revoked = False
             row.revision += 1

@@ -286,7 +286,7 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return catalogue.update_relationship_dates(db, actor, command)
     if command.kind == 'email.settings':
         from .services import email_settings
-        return email_settings.save(db, actor, command)
+        return email_settings.save(db, actor, command, settings)
     if command.kind in {'email.microsoft.connect', 'email.microsoft.disconnect'}:
         from .services import mailboxes
         s.Decision.model_validate(command.payload)

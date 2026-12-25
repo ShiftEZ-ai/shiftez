@@ -7316,8 +7316,10 @@ function fixHealth(id:string,s:FixSummary,data:WorkspaceData|null,w:Row|null|und
 /** F-16: an out-of-date check keeps its last counts (never blanked), dimmed and said to be from the last check,
  *  beside the pill that checks again. */
 function staleHealth(pills:HTMLElement,check:HTMLElement){
+  // Once: a refresh that fails later asks again (rotaMayBeOld), and by then the pill that checks again is among them.
+  if(!pills.classList.contains('fix-stale'))for(const b of pills.querySelectorAll<HTMLElement>('.health-pill'))
+    b.setAttribute('aria-label',(b.getAttribute('aria-label')||(b.querySelector('.sr-only')||b).textContent!.trim())+' · from the last check');
   pills.classList.add('fix-stale');
-  for(const b of pills.querySelectorAll<HTMLElement>('.health-pill'))b.setAttribute('aria-label',(b.getAttribute('aria-label')||'')+' · from the last check');
   pills.append(check);return pills;}
 const pillCounts=new Map<string,string>();
 /** The rota's issues as issue cards (footer health lists, publish checks): what is wrong, which session, who, which

@@ -1,0 +1,68 @@
+/* The new Schedule's look (wb_schedule.ts, wb_grid.ts): loaded with the page while it is on, and scoped to
+   .wb-schedule, so today's page never changes. */
+@layer reset, base, components, screens, states, utilities;
+
+@layer screens {
+/* Lucide's own weight, for icons drawn before the shared sheet of the new pages is in. */
+.wb-schedule .wb-icon{stroke-width:2}
+.wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
+/* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
+.wb-schedule .wk-group>*{background:var(--surface)}
+.wb-schedule .wk-group:has([aria-expanded=true])>*{background:var(--subtle)}
+.wb-schedule .wk-subgroup>*{background:var(--surface)}
+.wb-schedule .wk-group-head{padding-block:var(--space-0-5)}
+.wb-schedule .wk-group-head .wk-toggle strong{color:var(--ink);font-weight:600}
+.wb-schedule .wk-toggle .wk-swatch{display:none}
+.wb-schedule .wk-toggle>.wb-icon{flex:none;color:var(--muted)}
+.wg-tile{flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:var(--radius-sm);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--muted))}
+.wb-schedule .wk-sum{flex-flow:row wrap;align-items:center;align-content:center;gap:var(--pill-gap);padding-block:var(--space-1);font-variant-numeric:tabular-nums}
+.wb-schedule .wk-sum b{font-family:inherit;font-weight:500}
+.wb-schedule .wg-sum{color:var(--muted)}
+.wb-schedule .wg-sum.short{color:var(--warn-text);font-weight:600}
+.wb-schedule .wk-group .gt-count{border:0;padding:0;background:none;font-weight:500;color:var(--muted)}
+/* A session to fix, named on its closed group. */
+.wg-bad{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%;min-height:var(--pill-h);padding:0 var(--space-1-5);border:1px solid var(--err);border-radius:var(--pill-r);background:var(--err-soft);color:var(--err-text);font:inherit;font-size:var(--pill-fs);font-weight:600;cursor:pointer}
+.wg-bad>.wb-icon{flex:none}
+.wg-bad-more{min-height:var(--pill-h);padding:0 var(--space-1);border:0;border-radius:var(--pill-r);background:none;color:var(--err-text);font:inherit;font-size:var(--pill-fs);font-weight:600;cursor:pointer}
+.wg-bad:hover,.wg-bad-more:hover{background:var(--err-line)}
+.wg-bad:focus-visible,.wg-bad-more:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* A row: its icon, duty and time; what is in it is names. */
+.wb-schedule .wk-rowhead{padding:var(--space-1-5) var(--space-7) var(--space-1) var(--space-8)}
+.wb-schedule .wk-rowhead-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:0 var(--space-2);width:100%}
+.wb-schedule .wk-rowhead-in>.clamp-2{grid-column:2;color:var(--ink);font-weight:500}
+.wb-schedule .wk-rowhead-in>small{grid-column:2/-1;grid-row:2}
+.wb-schedule .wk-rowhead-in>.iss-mark{grid-column:3;grid-row:1}
+.wb-schedule .wk-rowhead small .wk-fact-time{font-family:inherit;font-variant-numeric:tabular-nums}
+
+/* A day: its name and what is wrong, then places filled and wishes. */
+.wb-schedule .wk-head>.wk-day{flex-flow:row wrap;align-items:center;align-content:center;gap:var(--space-0-5) var(--space-1-5);padding:var(--space-1-5) var(--space-2)}
+.wb-schedule .wk-head>.wk-day::before{content:'';order:2;flex:1 1 100%}
+.wb-schedule .wk-head .wk-day-top{display:contents}
+.wb-schedule .wk-head .wk-day-top>*{order:1}
+.wb-schedule .wk-head .wk-day-top>strong,.wb-schedule .wk-head .wk-day-top>span:not([class]){font-size:var(--text-sm)}
+.wb-schedule .wk-head .wk-bar{order:3;flex:0 0 28px;height:4px}
+.wb-schedule .wk-head .wk-bar>span{height:4px}
+.wb-schedule .wk-head .wk-day-top>.wk-cov{order:4;margin:0;font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
+.wb-schedule .wk-head .wk-day-top>.wk-wish{order:5;margin-inline-start:auto}
+.wb-schedule .wk-head>.wk-day>:not(.wk-day-top,.wk-bar){order:6}
+.wb-schedule .wk-corner{align-items:center}
+
+/* Names sit side by side and wrap; a team stays together. The cell keeps room for its selection box. */
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell[data-session]{flex-flow:row wrap;align-items:center;align-content:flex-start}
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-check-hit){padding-inline-end:var(--space-6)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>:is(.wk-coverage-state,small){flex:1 1 100%}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:var(--pill-h)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark){min-height:calc(var(--pill-h) * 2)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
+.wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
+.wb-schedule .wk-cell>.team-box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
+.wb-schedule .wk-cell>.team-box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
+.wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
+
+/* Something wrong is red, dashed only for an open place. */
+.wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
+.wb-schedule .pchip.gap:hover{background:var(--err-soft)}
+.wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}
+}

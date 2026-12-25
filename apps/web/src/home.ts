@@ -320,13 +320,13 @@ function loadFailed(title:string,e:Error,retry:()=>void,key:string){
   const name=title.toLowerCase(),box=readFailed(name,e,retry,name);
   if(e instanceof ApiError&&e.code==='READ_TIMEOUT')return box;  // slow, not offline: the shared timeout
   if(!(e instanceof ApiError&&e.status>=500))box.querySelector('.notice-report')?.remove();  // only a server fault is reported
-  box.dataset.offline='';offline.set(key,retry);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
+  box.dataset.offline='';offline.set(key,{retry,box});failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
   return box;
 }
 /** Under the one page-wide line a card's own failure is said quietly: one alert, not one per card. */
 const quiet=(n:HTMLElement)=>{n.classList.replace('error','info');n.setAttribute('role','note');n.querySelector('.notice-report')?.remove();};  // the line reports it
 /** The cards whose read failed, by card: a card failing again replaces its own Retry. */
-const offline=new Map<string,()=>void>();
+const offline=new Map<string,{retry:()=>void;box:HTMLElement}>();
 let offlineError:Error|null=null;  // a second failure that came before Home's grid was drawn
 // Home's own page: app.ts attaches it to #main only after its skeleton settles, so lookups never go through the document.
 let homeRoot:HTMLElement|null=null;
@@ -335,11 +335,11 @@ function recovered(key:string){offline.delete(key);whenFree(()=>{if(!offline.siz
 function showOffline(e:Error){
   const grid=homeRoot?.querySelector<HTMLElement>('.home-grid, .home-main');if(offline.size<2)return;
   if(!grid){offlineError=e;return;}
-  homeRoot!.querySelectorAll<HTMLElement>('[data-offline].notice.error').forEach(quiet);  // the card that failed first
+  offline.forEach(o=>quiet(o.box));  // the cards that failed first, on the page or still waiting for their skeleton
   if(homeRoot!.querySelector('.home-offline'))return;
   // A lost connection has nothing to report; a server fault keeps "Report this problem".
   const lost=e instanceof ApiError&&e.status===0,line=note(lost?'Can’t reach the server.':couldntLoad('parts of Home'),'error',lost?undefined:e);line.classList.add('home-offline');
-  line.firstChild!.after(' ',button('Retry',()=>{line.remove();const all=[...offline.values()];offline.clear();all.forEach(run=>run());},'secondary small'));
+  line.firstChild!.after(' ',button('Retry',()=>{line.remove();const all=[...offline.values()];offline.clear();all.forEach(o=>o.retry());},'secondary small'));
   whenFree(()=>{if(offline.size&&!homeRoot?.querySelector('.home-offline'))grid.before(line);});
 }
 

@@ -1,5 +1,6 @@
 """Who leaves, or joins, a mandatory line when a proposed version of a rule takes the place of the rules in force."""
 import json
+import logging
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,7 @@ AT_EACH_DUTY = frozenset({'restriction', 'min_rest', 'forbidden_transition', 'su
 # What holds afterwards, worst first: nothing, only a wish, the line on fewer days, hours or places, or a weaker mandatory number.
 AFTER = ('nothing', 'wish', 'partly', 'weaker')
 HORIZON = timedelta(days=366)
+log = logging.getLogger(__name__)
 
 
 def _numbers(row):
@@ -231,6 +233,11 @@ def changed(before, after):
     return {measure for measure in {*was, *will} if was.get(measure) != will.get(measure)} if before else set()
 
 
+def _unknown(error):
+    log.warning('Who leaves a mandatory line was not worked out: %s', type(error).__name__)  # the kind alone: its words may quote the rule
+    return {'complete': False, 'leave': [], 'join': []}
+
+
 def leavers(data, before, after, a, b):
     """What a proposal takes from people, and whom it brings under a mandatory line: `leave` and `join`. `before`: the versions in force it
     takes the place of, `after`: the proposed one, both as catalogue rows. `complete` is False when it could not be worked out, which is
@@ -247,8 +254,8 @@ def leavers(data, before, after, a, b):
         gone = _gone(old, new, measures, people, belongs)
         come = {key: found for key, found in _gone(new, old, measures, people, belongs).items() if key[2] in ('nothing', 'wish')}
         left_out = _left_out(data, after, gone, old, a, b, budget)
-    except (ScopeContextLimit, ValueError, KeyError):
-        return {'complete': False, 'leave': [], 'join': []}
+    except (ScopeContextLimit, ValueError, KeyError) as error:
+        return _unknown(error)
     zone = data['organisation']['timezone']
     return {'complete': True, 'leave': _said(gone, zone, b, left_out), 'join': _said(come, zone, b)}
 
@@ -272,8 +279,8 @@ def of_proposal(db, actor, definition, replaced, ends_on=None):
                  'definition': definition}
         if not changed(before, after):
             return {'complete': True, 'leave': [], 'join': []}
-    except (migration.Kept, ValueError, KeyError):
-        return {'complete': False, 'leave': [], 'join': []}
+    except (migration.Kept, ValueError, KeyError) as error:
+        return _unknown(error)
     first, last = period([*before, after], today, ends_on)
     inputs, a, b = people_period(db, actor, first, last)
     data = {k: v for k, v in inputs.items() if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}

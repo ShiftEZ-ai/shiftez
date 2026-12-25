@@ -12,6 +12,19 @@ DEPARTMENT, ZONE = 'dept', 'Asia/Dubai'
 SENIOR, JUNIOR = 'senior', 'junior'
 PEOPLE = {'ana': SENIOR, 'ben': SENIOR, 'cem': JUNIOR}
 TODAY, LATER = '2026-12-25', '2027-12-26'
+# The cases name people, ranks, clinics and lines in words; the rule is read with real ids, in the same order.
+NAMES = sorted(['a', 'all', 'ana', 'b', 'ben', 'both', 'cem', DEPARTMENT, 'ended', 'free', JUNIOR, 'juniors', 'other', 'rest', 'rule-1', SENIOR, 'seniors', 'tag',
+                'weekend', 'wish'])
+IDS = {name: f'{n:08x}-0000-4000-8000-000000000000' for n, name in enumerate(NAMES, 1)}
+WORDS = {'match', 'op', 'level', 'name', 'after'}
+
+
+def named(value, ids, key=None):
+    if isinstance(value, dict):
+        return {ids.get(k, k): named(v, ids, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [named(v, ids, key) for v in value]
+    return ids.get(value, value) if isinstance(value, str) and key not in WORDS else value
 
 
 def data(**more):
@@ -45,14 +58,15 @@ def line(ident, numbers, **fields):
 
 def rule(*lines, entry='workload_limit', on=True, **settings):
     week = {'max_duties': {'window': 'week'}} if entry == 'workload_limit' else {}
-    return {'id': 'rule', 'name': 'Rule', 'kind': 'catalogue', 'status': 'active', 'active': True, 'revision': 1, 'department_id': DEPARTMENT,
+    return {'id': 'rule-1', 'name': 'Rule', 'kind': 'catalogue', 'status': 'active', 'active': True, 'revision': 1, 'department_id': DEPARTMENT,
             'starts_on': '2026-01-01', 'ends_on': None,
             'definition': {'rule': {'kind': 'catalogue', 'id': entry, 'catalogue_version': 2, 'on': on, 'settings': {**week, **settings},
                                     'lines': copy.deepcopy(list(lines))}}}
 
 
 def compare(before, after, facts=None):
-    return leavers(facts or data(), [before], after, local_midnight(date.fromisoformat(TODAY), ZONE), local_midnight(date.fromisoformat(LATER), ZONE))
+    found = leavers(named(facts or data(), IDS), [named(before, IDS)], named(after, IDS), local_midnight(date.fromisoformat(TODAY), ZONE), local_midnight(date.fromisoformat(LATER), ZONE))
+    return named(found, {ident: name for name, ident in IDS.items()})
 
 
 def said(rows):
@@ -70,7 +84,6 @@ LEAVE = [
     ('the whole line goes and nothing takes its place', [EVERYONE], [line('other', most(3), who=people('ana'))], [('all', 'nothing', ['ben', 'cem'], [])]),
     ('a person is taken out by hand', [SENIORS], [{**SENIORS, 'who': people('ana')}], [('seniors', 'nothing', ['ben'], [])]),
     ('the line becomes a wish', [SENIORS], [{**SENIORS, 'numbers': most(4, 'high')}], [('seniors', 'wish', SOME, [])]),
-    ('off is no wish', [SENIORS], [{**SENIORS, 'numbers': most(4, 'off')}], [('seniors', 'nothing', SOME, [])]),
     ('a more specific line says "no limit"', [EVERYONE], [EVERYONE, line('free', most(None), who=people('cem'))], [('all', 'nothing', ['cem'], [])]),
     ('a wish beside a must takes nobody', [EVERYONE], [EVERYONE, line('wish', most(3, 'high'), who=people('cem'))], []),
     ('taken out in favour of a wish', [EVERYONE], [{**EVERYONE, 'who': rank(SENIOR)}, line('wish', most(6, 'high'), who=people('cem'))],

@@ -332,6 +332,29 @@ def test_a_line_just_made_for_everyone_never_becomes_a_group(browser, live_serve
         context.close()
 
 
+def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h):
+    """However the line names them: here as one stored value, not as a list."""
+    flag(h, legacy=False)
+    evening, short = tag_people(h, 'evening_course', h.seed['people'][:2]), tag_people(h, 'short_course', h.seed['people'][:1])
+    out = {'field': 'category_ids', 'op': 'none', 'values': [], 'value': {'kind': 'absolute', 'value': [h.seed['trainee_category']]}}
+    lines = [cap(4, who={'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out]}), cap(5, who=at('tags', short))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        page.locator('.wr-settle').get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            who = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines'][0]['who']
+        assert who == {'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out, {'field': 'tags', 'op': 'none', 'values': [short]}]}
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrows(browser, live_server, h):
     flag(h, legacy=False)
     kinds = [t['id'] for t in h.get('admin', '/api/catalogues')['assignment_types']][:1]

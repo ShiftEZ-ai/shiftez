@@ -4,7 +4,14 @@ import json
 import subprocess
 
 import pytest
+from pydantic import ValidationError
 
+from packages.contracts.schemas import Conditions
+from packages.domain.conditions import scope_matches_throughout, tagged_rule_inputs
+from packages.domain.rule_lines import scope_of, tier
+from packages.domain.time import aware
+
+from .rota_strategies import DEPARTMENT, RANK, snapshot, uid
 from .test_client_rules_checkbox_reason import PREAMBLE
 
 MUST, WISH = 'mandatory', 'high'
@@ -107,17 +114,117 @@ LOSERS = {  # who the losing line names, and whether people can be left out of i
 }
 
 
+def left_out(client_modules, pairs):
+    """Each line's who after leaving out the people the other names, or None where the page must not offer it."""
+    script = (PREAMBLE + f"const l = await import({json.dumps((client_modules / 'wb_rules_lines.js').as_uri())});\n"
+              + f"const pairs = {json.dumps(pairs)}, before = JSON.stringify(pairs), got = pairs.map(([who, out]) => l.without(who, out));\n"
+              + "if (JSON.stringify(pairs) !== before) throw new Error('a line was changed');\n"
+              + "console.log(JSON.stringify(got));process.exit(0);\n")
+    proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
 def test_leaving_people_out_never_changes_how_specific_a_line_is(client_modules):
     """As the server rates it (rule_lines.tier): a line for everyone that leaves people out is a line for a group, and takes
     the number of every other line for everyone."""
-    from packages.domain.rule_lines import tier
     pairs = [(who, {'match': 'all', 'conditions': [out]}) for who, _ in LOSERS.values() for out in WINNERS.values()]
-    script = (PREAMBLE + f"const l = await import({json.dumps((client_modules / 'wb_rules_lines.js').as_uri())});\n"
-              + f"console.log(JSON.stringify({json.dumps(pairs)}.map(([who, out]) => [l.keepsGroup({{who}}), l.without(who, out)])));process.exit(0);\n")
-    proc = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
-    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-4000:]
-    got = json.loads(proc.stdout.strip().splitlines()[-1])
-    allowed = [keeps for _, keeps in LOSERS.values() for _ in WINNERS]
-    assert [keeps for keeps, _ in got] == allowed
-    assert all(tier({'who': before}) == tier({'who': after}) for (before, _), (keeps, after) in zip(pairs, got) if keeps)
-    assert [tier({'who': after}) for _, after in got[:len(WINNERS)]] == [2] * len(WINNERS) and tier({'who': None}) == 1
+    got = left_out(client_modules, pairs)
+    assert [after is not None for after in got] == [may for _, may in LOSERS.values() for _ in WINNERS]
+    assert all(tier({'who': before}) == tier({'who': after}) for (before, _), after in zip(pairs, got) if after)
+
+
+R1, R2, T1, T2, TP, G1, G2 = RANK, uid('rank-2'), uid('tag-1'), uid('tag-2'), uid('tag-people'), uid('programme-1'), uid('programme-2')
+P = [uid(f'p{n}') for n in range(8)]
+CHOICES = {'category_ids': [R1, R2], 'tags': [T1, T2], 'programme_ids': [G1, G2], 'person_ids': [P[0], P[3]]}
+
+
+def department():
+    """Eight people in two ranks, tags and programmes that overlap; the last one changes rank between the two duties."""
+    data = snapshot({'zone': 'Etc/GMT-2', 'first': '2026-10-12', 'people': 8, 'duties': [[0, 'day'], [2, 'day']], 'rules': [], 'leave': [],
+                     'cover': {'day': [0, None]}, 'placed': []})
+    since = {'starts_on': '2020-01-01', 'ends_on': None, 'active': True}
+    data['categories'][R2] = {**data['categories'][R1], 'id': R2, 'name': 'Second synthetic rank'}
+    ranks = [(n, R1, {}) for n in (0, 1, 2, 3)] + [(n, R2, {}) for n in (3, 4, 5, 6)] + [(7, R1, {'ends_on': '2026-10-13'}), (7, R2, {'starts_on': '2026-10-13'})]
+    data['memberships'] = [{**data['memberships'][0], 'id': uid(f'm{k}'), 'person_id': P[n], 'category_id': rank, **more} for k, (n, rank, more) in enumerate(ranks)]
+    for i, name, members in ((T1, 'evening', (0, 1, 3, 4, 7)), (T2, 'weekend', (1, 2, 4, 5)), (TP, 'a_few', (0, 4))):
+        data['tags'][i] = {'id': i, 'name': name, 'members': {'people': [P[n] for n in members]}}
+    for i, name, members in ((G1, 'Programme 1', (0, 1, 4)), (G2, 'Programme 2', (1, 3, 6))):
+        data['programmes'][i] = {'id': i, 'name': name, 'department_id': DEPARTMENT, **since}
+        data['programme_memberships'] += [{'id': uid(f'{name}{n}'), 'person_id': P[n], 'programme_id': i, **since} for n in members]
+    return data
+
+
+def forms(field, values):
+    """Every form the contract allows for a condition on people (schemas.Condition)."""
+    yield from (named(field, *values), named(field, values[0]), named(field, *values, op='all'), named(field, values[0], op='none'),
+                {**named(field, *values), 'count': 'each'}, {'field': field, 'op': 'empty', 'values': []}, {'field': field, 'op': 'not_empty', 'values': []})
+    for op in ('any', 'all', 'none', 'is', 'is_not'):
+        for value in (values[:1], values, values[0]):
+            for operand in ({'kind': 'absolute', 'value': value}, value):
+                yield {'field': field, 'op': op, 'values': [], 'value': operand}
+
+
+def groups(c):
+    """The same condition alone, beside others, and nested."""
+    wide = named('tags', T1, T2)
+    yield {'match': 'all', 'conditions': [c]}
+    yield {'match': 'any', 'conditions': [c]}
+    yield {'match': 'all', 'conditions': [wide, c]}
+    yield {'match': 'any', 'conditions': [wide, c]}
+    yield {'match': 'all', 'conditions': [wide, {'match': 'all', 'conditions': [c]}]}
+    yield {'match': 'all', 'conditions': [{'match': 'any', 'conditions': [wide, c]}]}
+    yield {'match': 'all', 'conditions': [wide, c, named(c['field'], CHOICES[c['field']][1], op='none')]}
+    yield {'match': 'all', 'count': 'each', 'conditions': [wide, c]}
+
+
+def valid(who):
+    try:
+        return Conditions.model_validate(who).model_dump(mode='json')
+    except ValidationError:
+        return None
+
+
+def test_the_line_then_holds_for_whoever_it_held_for_without_the_others_and_nobody_else(client_modules):
+    """By the server's own reading, per person and duty, for every form a condition can be stored in: nothing a line says of
+    its people is dropped, whichever way it is written."""
+    whos = [who for field, values in CHOICES.items() for form in forms(field, values) for who in map(valid, groups(form)) if who]
+    others = [named('category_ids', R1), named('category_ids', R2), named('tags', T2), named('programme_ids', G1),
+              named('person_ids', P[0], P[4]), named('person_ids', TP)]
+    pairs = [(who, valid({'match': 'all', 'conditions': [other]})) for who in whos for other in others]
+    got = left_out(client_modules, pairs)
+    data, cache = department(), {}
+
+    def holds(who):
+        key = json.dumps(who, sort_keys=True)
+        if key not in cache:
+            policy = {'id': uid('rule'), 'definition': {'scope': scope_of({'who': who}), 'rule': {'kind': 'max_duties'}}}
+            context = tagged_rule_inputs({**data, 'policies': [policy]})
+            scope = context['policies'][0]['definition']['scope']
+            cache[key] = {(person, shift['id']) for shift in data['shifts'] for person in P
+                          if scope_matches_throughout(context, scope, person, shift, aware(shift['start']), aware(shift['end']))}
+        return cache[key]
+
+    wrong, met = [], 0
+    for (who, other), after in zip(pairs, got):
+        if after is None:
+            continue
+        assert valid(after), f'the server refuses {after}'
+        met += bool(holds(who) & holds(other))
+        if holds(after) != holds(who) - holds(other) or tier({'who': after}) != tier({'who': who}):
+            wrong.append((who, other, after))
+    assert not wrong, f'{len(wrong)} of {len(pairs)}, such as {wrong[:3]}'
+    assert met > 300, 'too few of these lines share anyone with the other'
+
+
+def test_no_people_are_left_out_where_the_line_could_not_say_so(client_modules):
+    """Joined by "any of", each person counted on their own, a list that is full, or others that are not one plain list."""
+    rank, tag, one = named('category_ids', R1), named('tags', T1), {'match': 'all', 'conditions': [named('category_ids', R2)]}
+    full = {'match': 'all', 'conditions': [named('tags', uid(f't{n}')) for n in range(20)]}
+    many = {'match': 'all', 'conditions': [tag, named('category_ids', *(uid(f'r{n}') for n in range(500)), op='none')]}
+    mine = {'match': 'all', 'conditions': [tag]}
+    refused = [({'match': 'any', 'conditions': [rank, tag]}, one), ({'match': 'all', 'count': 'each', 'conditions': [tag]}, one), (full, one), (many, one),
+               (mine, {'match': 'all', 'conditions': [rank, tag]}), (mine, {'match': 'all', 'count': 'each', 'conditions': [rank]}),
+               *((mine, {'match': 'all', 'conditions': [c]}) for c in ({**rank, 'count': 'each'}, {**rank, 'op': 'none'}, {**rank, 'op': 'all'},
+                                                                       {'field': 'category_ids', 'op': 'any', 'values': [], 'value': [R1]}))]
+    assert left_out(client_modules, refused) == [None] * len(refused)

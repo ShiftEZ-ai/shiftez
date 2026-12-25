@@ -193,8 +193,8 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
     // A press settles only what the server found in the lines as they stand: after an edit there is none until its check has answered.
-    const win=(first:boolean)=>()=>{if(r.unsettled())return;r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */if(w&&loser&&saysAll(w,loser)&&keepsGroup(loser))loser.who=without(loser.who,w.who);}});};
-    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!r.unsettled()&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&keepsGroup(loser);
+    const win=(first:boolean)=>()=>{if(r.unsettled())return;r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */const who=w&&loser&&saysAll(w,loser)?without(loser.who,w.who):null;if(who)loser.who=who;}});};
+    const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!r.unsettled()&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!without(loser.who,w.who);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;
     const one=(l:RuleLine,o:RuleLine,first:boolean)=>can(l,o)?side(l,win(first),`This number wins: line ${lines().indexOf(l)+1}`,'This number wins for the people both lines reach. It joins your changes until you propose it.'):side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`,'Open this line');
@@ -231,15 +231,20 @@ export const saysAll=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).every(([
   &&placeKey(w)===placeKey(o)&&same(w.measure,o.measure)&&same(w.period,o.period)&&same(w.settings||{},o.settings||{})&&same(w.source_bindings||{},o.source_bindings||{})&&same(w.apply_max_deficit,o.apply_max_deficit)
   &&daysOf(o).every(d=>daysOf(w).includes(d))&&(wholeDay(w)||w.start_time===o.start_time&&w.end_time===o.end_time)
   &&(!w.starts_on||!!o.starts_on&&o.starts_on>=w.starts_on)&&(!w.ends_on||!!o.ends_on&&o.ends_on<=w.ends_on)&&w.calendar_entry_id==null;
-/** Whether a line stays as specific as it is when people are left out of it. One for everyone would become a line for a
- *  group, which takes the number of every other line for everyone (rule_lines.tier); in an "any of" list nobody can be left out. */
-export const keepsGroup=(o:RuleLine)=>!!o.who?.conditions?.length&&(o.who.match!=='any'||o.who.conditions.length===1);
-/** The people a who names as one simple condition, which another line can leave out; null when it is more than that. */
-const leftOut=(t:Conditions|null|undefined):Condition|null=>{const c=t?.conditions?.length===1?t.conditions[0]:null;return c&&!('conditions' in c)&&(c.op||'any')==='any'&&c.values?.length&&c.value==null&&!c.entry_names?.length?c:null;};
-/** A who that also leaves out the people another names. */
+/** A condition that is a plain list and nothing else: every other form a condition can have is kept as it is. */
+const plain=(c:Condition|Conditions|undefined,op:string):c is Condition=>!!c&&!('conditions' in c)&&(c.op||'any')===op&&c.values?.length>0&&c.value==null&&!c.entry_names?.length&&c.count!=='each';
+const WHO_CONDITIONS=20,WHO_VALUES=500;  // contracts Conditions and Condition: at most this many
+/** The same who without the people another names: whoever it held for before, minus those, and nobody else. Every
+ *  condition stays as it was; the exclusion is added beside them, or to a plain one of the same field. Null where that
+ *  cannot be promised: the others are not named by one plain list; the line's own people are joined by "any"; or it is
+ *  for everyone, and would become a line for a group that takes the number of every other line for everyone
+ *  (rule_lines.tier). */
 export function without(t:Conditions|null|undefined,out:Conditions|null|undefined):Conditions|null{
-  const c=leftOut(out);if(!c)return t||null;
-  const kept=t?.conditions||[],same=kept.find((x):x is Condition=>!('conditions' in x)&&x.field===c.field&&x.op==='none');
-  const add:Condition={field:c.field,op:'none',values:[...new Set([...(same?.values||[]),...c.values])]};
-  return {match:'all',conditions:[...kept.filter(x=>x!==same),add]} as Conditions;
+  const c=out?.conditions?.length===1&&out.count!=='each'?out.conditions[0]:undefined,kept=t?.conditions||[];
+  if(!plain(c,'any')||!t||!kept.length||kept.length>1&&t.match==='any'||t.count==='each')return null;
+  const at=kept.findIndex(x=>plain(x,'none')&&x.field===c.field);
+  if(at<0&&kept.length>=WHO_CONDITIONS)return null;
+  const same=kept[at] as Condition|undefined,add:Condition={field:c.field,op:'none',values:[...new Set([...(same?.values||[]),...c.values])]};
+  if(add.values.length>WHO_VALUES)return null;
+  return {match:'all',conditions:at<0?[...kept,add]:kept.map((x,n)=>n===at?add:x)} as Conditions;
 }

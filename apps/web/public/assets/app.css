@@ -5007,6 +5007,11 @@ b.tl-more{color:var(--accent-text)}
 .rc-more .nav-count{position:absolute;top:-5px;right:-7px;margin:0;padding:0 calc(var(--space-1-5) - var(--space-px));font-size:var(--text-3xs);line-height:15px;font-variant-numeric:tabular-nums}
 .rc-waiting{display:grid;gap:var(--space-2);margin:0 0 var(--space-3);min-width:0;max-width:100%}
 .rc-waiting-head{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap}
+/* Who leaves a mandatory line with a change: above all else it says, never folded; only the names open. */
+.rc-leavers{display:grid;gap:var(--space-2);margin:0 0 var(--space-3)}
+.rc-leavers ul{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-2);font-size:var(--text-sm);min-width:0}
+.rc-leavers p{margin:0;overflow-wrap:anywhere}
+.rc-leavers summary{cursor:pointer;font-size:var(--text-xs);color:var(--muted);width:fit-content}
 /* A waiting proposal in brief: one summary line, a small table of only the changed lines, warnings as items. */
 .rc-prop-summary{margin:0;font-size:var(--text-sm);font-weight:600}
 .rc-prop-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}

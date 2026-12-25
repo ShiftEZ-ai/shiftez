@@ -41,6 +41,8 @@ import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
+import {leaversNode,type LineWords} from './rule_leavers.js';
+import type {RuleLeavers} from './generated.js';
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;/** Older kinds in force beside its rule. */also_in_force?:{id:string}[];reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
@@ -828,7 +830,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   const openIt=()=>blocked&&!sending?[' · ',button('Open it',()=>decideProposal(),'',{class:'link-button'})]:[];
   // Same-button confirm, as on the Rules list: the draft goes back to the version in force (shown while there are changes).
   const discardBtn=armed(button('Discard changes',()=>{window.clearTimeout(timer);inFlight?.abort();checkVersion++;discardDraft(e.id);o.setLeave?.(null);void refresh();},'secondary'),'Discard all?');discardBtn.hidden=true;
-  const status=el('span',{class:'footer-total'}),issues=el('div',{class:'rc-checkbar',role:'status'});
+  const status=el('span',{class:'footer-total'}),issues=el('div',{class:'rc-checkbar',role:'status'}),leaves=el('div',{class:'rc-leaving','aria-live':'polite'});
   let onlyAffected=false;
   // Checked as you edit (300 ms after the last change; an older answer never draws over a newer one: the request is
   // shared with other callers (checkLines) and not aborted, so the version guard drops it) and again by the server
@@ -866,6 +868,8 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
+    // While the check is under way or failed the bar says so; nothing here stands for "nobody".
+    leaves.replaceChildren(found&&changes()&&!found.issues.length&&!found.duplicates.length&&leaving(e,found.leavers,draft.lines,draft.settings,names)||'');
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
     const ids=(pick:(id:string)=>boolean)=>draft.lines.filter(l=>pick(l.id)).length;
     const same=ids(id=>found!.duplicates.some(d=>d.line_ids.includes(id)));
@@ -1069,7 +1073,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
     canEdit?'':el('p',{class:'hint'},WHO_EDITS_RULES),
     o.bench?'':movedNote(e,names,()=>void refresh()),waiting||'',  // the new page says it above every view
-    ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,
+    ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,leaves,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
     editable?familyNote(e,names,changes,refresh):'',
     table.root,marks.watch(table.root,...(waiting?[waiting]:[])),add&&!o.bench?el('div',{class:'rc-add'},add):'',
@@ -1111,7 +1115,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const turned=draft.on!==isOn(e);
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
       ...(draft.balance!==balanceOf(e)?[el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(draft.balance))]:[]),
-      leaversNode(e,now.leavers,{lines:draft.lines,settings:draft.settings,names})||'',
+      leaving(e,now.leavers,draft.lines,draft.settings,names)||'',
       lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings,undefined,settingsOf(e)):'');
     confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'',async reason=>{
       const record=await propose(e,draft,reason).catch(err=>{
@@ -2139,6 +2143,16 @@ export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer
       :`${said(w.line_id)} is narrower but weaker than ${said(w.other_id)}: safety lines all apply, so the broader one still binds`};
 }
 const LINE_GIVES_INLINE_MAX=2;
+const NUMBER_WORDS:Record<string,string>={min:'at least',max:'at most',target:'aim for'};
+/** Whom these lines take out of, or bring under, a mandatory line of the rule in force (rule_leavers.ts); null for nobody. */
+export function leaving(e:Entry,found:RuleLeavers|undefined,lines:readonly RuleLine[],settings:Settings,names:Namer):HTMLElement|null{
+  const words=(all:readonly RuleLine[],rule:Settings):LineWords=>{const of=(id:string)=>all.find(l=>l.id===id);return {has:id=>!!of(id),strength:levelWords,
+    number:(id,key)=>{const l=of(id),n=(l?.numbers as Record<string,LineNumber>|undefined)?.[key];if(!l)return 'a line not shown here';if(key==='apply')return appliesWord(e)||'applies';
+      const alone={...l,numbers:{[key]:n}} as RuleLine;return `${NUMBER_WORDS[key]||key.replace('_',' ')} ${n?.value??'—'} ${unitText(e,alone,rule)||unitWords(e,alone)}`.trim();},
+    scope:id=>{const l=of(id);return l&&(l.who?.conditions?.length||l.where?.conditions?.length)?lineScopeWords(l,names,4):'';},
+    whole:id=>{const l=of(id);return l?`${lineScopeWords(l,names,4)} · ${daysText(l)}`:'';}};};
+  return leaversNode(found,words(linesOf(e),settingsOf(e)),words(lines,settings));
+}
 /** Compact "gives way" note for the line panel, sharing `checkWords().short` and `.rc-prop-gives` with the review notice:
  *  one short sentence naming related lines as concise links (capped inline, with "+ N more" count), and full line details
  *  plus the full list behind an on-demand Details disclosure. */
@@ -2921,9 +2935,9 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         return box;}));
       drawSays({});
       // Who leaves a mandatory line, above what the change takes away: read with the effect, and never silent when that read fails.
-      const leaving=el('div',{class:'rc-leaving','aria-live':'polite'},el('p',{class:'muted'},'Checking who leaves a mandatory line…'));
-      const drawLeaving=(found:RuleLeavers|undefined)=>{const open=[...leaving.querySelectorAll('details')].map(x=>x.open),next=leaversNode(e,found,{lines:now,settings:(p.definition.rule.settings||{}) as Settings,names});
-        leaving.replaceChildren(next||'');leaving.querySelectorAll('details').forEach((x,n)=>{x.open=!!open[n];});};
+      const leavingBox=el('div',{class:'rc-leaving','aria-live':'polite'},el('p',{class:'muted'},'Checking who leaves a mandatory line…'));
+      const drawLeaving=(found:RuleLeavers|undefined)=>{const open=[...leavingBox.querySelectorAll('details')].map(x=>x.open),next=leaving(e,found,now,(p.definition.rule.settings||{}) as Settings,names);
+        leavingBox.replaceChildren(next||'');leavingBox.querySelectorAll('details').forEach((x,n)=>{x.open=!!open[n];});};
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.
       const settings=(p.definition.rule.settings||{}) as Settings,proposal=p as unknown as Parameters<typeof numbersGone>[3];
       const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
@@ -3049,7 +3063,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
       };
       d.body.classList.add('rc-lp-body');
-      d.body.append(says,leaving,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
+      d.body.append(says,leavingBox,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
         ...(bare?[note(String(bare.message),'warning')]:[]),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
         section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.

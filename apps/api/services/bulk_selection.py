@@ -1416,9 +1416,10 @@ def collections(db, actor):
             source = db.execute(query.with_only_columns(cls.id, cls.revision, cls.name, cls.status, cls.definition)).mappings()
             counts[collection] = {"count": len(_project_records(db, actor, collection, source))}
         elif collection == "issues":
-            from packages.domain.rota_summary import normalized_check
-            counts[collection] = {"count": sum(len((normalized_check(check) or {}).get("findings", []))
-                for check in db.scalars(query.with_only_columns(cls.validation)))}
+            # A count needs only the grouped findings, not the rest of every rota's stored check.
+            from packages.domain.rota_summary import shown_findings
+            counts[collection] = {"count": sum(len(shown_findings(findings, coverage or ())) for findings, coverage in
+                db.execute(query.with_only_columns(cls.validation["findings"], cls.validation["coverage"])) if findings)}
         else:
             queries.append(select(literal(collection), func.count()).select_from(query.with_only_columns(cls.id).subquery()))
     if queries:

@@ -961,6 +961,12 @@ def normalized_score(score):
     return {**score, 'settings': {k: v for k, v in score['settings'].items() if k != 'tolerance'}}
 
 
+def shown_findings(findings, coverage):
+    """The issues of a stored check as they are shown and counted: one per cause, or per rule, person and window."""
+    from .validation import grouped_rule_findings
+    return grouped_rule_findings(grouped_findings(findings, coverage), ())
+
+
 def normalized_check(check):
     """Project historical findings without changing stored validation or its safety verdict."""
     if not check:
@@ -973,8 +979,7 @@ def normalized_check(check):
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:
-        from .validation import grouped_rule_findings
-        findings = grouped_rule_findings(grouped_findings(check['findings'], check.get('coverage', [])), ())
+        findings = shown_findings(check['findings'], check.get('coverage', []))
         errors = sum(f['severity'] == 'error' for f in findings)
         result = {**check, 'findings': findings, 'error_count': errors,
                   'warning_count': sum(f['severity'] == 'warning' for f in findings)}

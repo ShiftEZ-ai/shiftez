@@ -3,9 +3,11 @@ import uuid
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event, update
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.rota_summary import normalized_check
 from .clock_support import freeze_clock
 from .test_bulk import people_change
 
@@ -54,3 +56,28 @@ def test_bulk_collection_get_without_csrf_keeps_the_session_rate_limit(h, monkey
     response = client.get('/api/bulk/collections')
     assert response.status_code == 429, response.text
     assert response.json()['error']['code'] == 'RATE_LIMITED'
+
+
+def test_issue_count_reads_only_the_findings_and_cover_of_each_stored_check(h):
+    workspace = h.workspace()
+    finding = {'code': 'SCOPED_COVERAGE_GAP', 'severity': 'error', 'message': 'Synthetic', 'rule_id': 'synthetic-rule',
+               'shift_id': None, 'person_id': None, 'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00'}
+    findings = [{**finding, 'detail': {'line': line, 'required': 2, 'available': 1}} for line in ('a', 'b')]
+    findings.append({**finding, 'code': 'LEAD_GAP', 'detail': None})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Workspace.__table__).where(m.Workspace.id == workspace['id']).values(
+            validation={'findings': findings, 'coverage': [], 'fix_list_context': {'large': 'synthetic'}}))
+    h.client('coordinator')
+    statements = []
+
+    @event.listens_for(h.app.state.engine, 'before_cursor_execute')
+    def capture(connection, cursor, statement, *_):
+        statements.append(statement)
+
+    try:
+        counted = h.get('coordinator', '/api/bulk/collections')['collections']['issues']['count']
+    finally:
+        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+    # The two lines of one rule are one issue.
+    assert counted == len(normalized_check({'findings': findings, 'coverage': []})['findings']) == 2
+    assert not any('SELECT workspaces.validation' in statement for statement in statements)

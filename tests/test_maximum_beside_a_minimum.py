@@ -177,6 +177,22 @@ def test_work_outside_the_department_counts(beside):
     assert over(data, maximum(10, 1, beside)) == {12} and over(data, maximum(12, 1, beside)) == set()
 
 
+@BESIDE
+@pytest.mark.parametrize('narrowed', [{'weekdays': [0, 1, 2, 3, 4]}, {}], ids=['Monday to Friday', 'every day'])
+def test_work_recorded_outside_the_rota_on_a_narrowed_line_answers_as_for_a_maximum_alone(beside, narrowed):
+    """A record has only times. A line that counts chosen weekdays cannot tell whether it counts, up to 31 days away, and says so
+    as an error; both schedulers leave the duty open. Without a filter the record simply counts."""
+    policy = maximum(40, 7, beside)
+    policy['definition']['rule']['lines'][0].update(narrowed)
+    data, empty = (known(rota(WINTER, (0, '08:00', '16:00'), placed=placed)) for placed in (True, False))
+    for each in (data, empty):
+        work_elsewhere(each, 26, '08:00', '16:00', 'recorded')
+    codes = {x['code'] for x in evaluate({**data, 'policies': [policy]})['findings'] if x['rule_id'] == policy['id'] and x['severity'] == 'error'}
+    assert codes == ({'EXTERNAL_CLASSIFICATION_UNKNOWN'} if narrowed else set())
+    for engine in (cp_sat, greedy):
+        assert len(engine({**copy.deepcopy(empty), 'policies': [policy]}, 5, deterministic=True)['additions']) == (0 if narrowed else 1)
+
+
 def test_the_minimum_keeps_its_calendar_days():
     """At least 9 hours in every calendar day, over one night: 4 hours on its first day and 8 on its second."""
     data, policy = known(rota(WINTER, (0, '20:00', '08:00'))), maximum(24, 1, {'min': 9})

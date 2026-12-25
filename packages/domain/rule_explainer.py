@@ -555,6 +555,15 @@ def _period_words(rule, line):
     return ''
 
 
+def _as_its_line_says(rule, original_rule, line):
+    """A limit that stands beside a minimum or a target, with the overtime its line names: all numbers of a line are worded alike."""
+    from packages.domain.rule_lines import measure
+    if line is None or original_rule.get('kind') != 'catalogue' or rule.get('kind') not in {'max_duties', 'max_hours'}:
+        return rule
+    overtime = (measure(original_rule, line, block=True).get('block_quota') or {}).get('overtime')
+    return {**rule, 'overtime': overtime} if overtime else rule
+
+
 def _number_with_period(number, period):
     if period and number not in {'no duties', 'a different duty pattern', 'preferred allocation'}:
         return f'{number} {period}'
@@ -637,8 +646,8 @@ def _number_text(rule, data=None, *, exact=False, line_numbers=None, complete=Fa
     if isinstance(value, float) and value.is_integer():
         value = int(value)
     unit, direction = _KIND_LABELS.get(kind, (number.get('unit') or rule.get('metric') or 'units', None))
-    unit = {'session_units': 'session units', 'duties': 'duties', 'hours': 'hours'}.get(unit, unit)
-    overtime = _OVERTIME_LABELS.get(rule.get('overtime')) if kind == 'block_quota' else None
+    unit = {'session_units': 'session units', 'scheduled_hours': 'hours'}.get(unit, unit)
+    overtime = _OVERTIME_LABELS.get(rule.get('overtime')) if kind in {'block_quota', 'max_duties', 'max_hours'} else None
     prefix = f'{overtime} ' if overtime else ''
     if exact:
         return f'exactly {value:g} {prefix}{_singular(unit, value)}'
@@ -720,7 +729,7 @@ def _cell_text(copy, number, where, period, rule, line):
     parts = []
     if where != 'All clinics and duties':
         parts.append(where)
-    if overtime and not quota:
+    if overtime and not quota and overtime not in number:
         parts.append(overtime)
     rendered_number = _number_with_period(number, period)
     rendered = ' '.join([*parts, rendered_number]) if parts else rendered_number
@@ -1309,7 +1318,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             sentence_where = _where_text(labels, display_scope, kind=kind)
             line_numbers = source_line.get('numbers') if source_line else None
             exact = bool(line_numbers and line_comparison(line_numbers) == 'exact')
-            number = _number_text(rule, labels, exact=exact, line_numbers=line_numbers)
+            number = _number_text(_as_its_line_says(rule, original_rule, source_line), labels, exact=exact, line_numbers=line_numbers)
             weight = None if sentence_level == 'mandatory' else copy['definition'].get('strength')
             display_rule = original_rule if source_line is not None else rule
             display_line = source_line if source_line is not None else template_line

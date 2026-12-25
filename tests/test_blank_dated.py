@@ -78,7 +78,9 @@ def errors(data, policy):
 
 def judged(kind, lines, days, rank_from=None, weekdays=range(7), listed=range(DAYS)):
     """The lines whose must these days break. `listed`: the days of a day set to which all lines are tied."""
-    name, _, windows = KINDS[kind]
+    name, settings, windows = KINDS[kind]
+    if settings.get('window_alignment') == 'calendar_week':
+        name = 'max_duties'  # A week's maximum has one meaning, however it is stored (issue 4633).
 
     def counts(d):
         return d % 7 in weekdays and d in listed
@@ -185,6 +187,63 @@ def test_advice_from_a_date_on_never_takes_the_must_away(kind, hours):
         for engine in (cp_sat, greedy):
             result = engine({**copy.deepcopy(empty), 'policies': [policy]}, 5, deterministic=True)
             assert len(result['additions']) == holds, (engine.__module__, days, result['status'], len(result['additions']))
+
+
+@pytest.mark.parametrize('before,after,broken,placed', [
+    (2, 0, set(), (2, 0)), (3, 0, {0}, (2, 0)), (0, 4, set(), (0, 4)), (2, 2, set(), (2, 2)), (1, 3, set(), (1, 3)), (2, 3, {1}, (2, 2)), (3, 1, {0}, (2, 1))])
+@pytest.mark.parametrize('kind', ['a quota each calendar week', 'a quota repeated each week', 'a limit a week'])
+def test_everyones_week_holds_beside_a_persons_own_line_with_dates(kind, before, after, broken, placed):
+    """Everyone 2; one person 4 from Thursday on. Everyone's 2 counts the days before it, their own 4 the whole week (issue 4633).
+    A quota left the person out of everyone's line for all its dates (issue 4669), so a must was lost."""
+    policy, days = rule(kind, [(1, 2, MUST, None, None), (3, 4, MUST, 10, None)]), [*range(10 - before, 10), *range(10, 10 + after)]
+    assert errors(world(days), policy) == broken
+    empty = world(days, placed=False)
+    for engine in (cp_sat, greedy):
+        chosen = {row['shift_id'] for row in engine({**copy.deepcopy(empty), 'policies': [policy]}, 5, deterministic=True)['additions']}
+        on_days = [d for d, shift in zip(days, empty['shifts']) if shift['id'] in chosen]
+        assert (sum(d < 10 for d in on_days), sum(d >= 10 for d in on_days)) == placed, engine.__module__
+    after_it = rule(kind, [(1, 2, MUST, None, None), (3, 4, MUST, 7, 14)])
+    assert errors(world([14, 15, 16]), after_it) == {0} and not errors(world([7, 8, 9, 10]), after_it)
+
+
+STORED = pytest.mark.parametrize('stored', ['a limit', 'a quota', 'a quota with a minimum'])
+
+
+def any_days(stored, days, lines, hours=False, **when):
+    """At most this much in any run of `days` days, stored as a limit or as a quota."""
+    quota = stored != 'a limit'
+    policy = rule('a quota of the whole block' if quota else 'a limit a week', lines, hours, **when)
+    for line in policy['definition']['rule']['lines']:
+        setting = line['settings']['block_quota' if quota else 'max_hours' if hours else 'max_duties']
+        setting.update({'window_days': days}, **({'starts_on': on(-14)} if quota else {'window': 'rolling'}))
+        if stored == 'a quota with a minimum':
+            line['numbers']['min'] = {'value': 0, 'level': MUST}
+    return policy
+
+
+def answers(policy, days, duty='day'):
+    """The lines whose must the check says is broken, and how many of these duties each scheduler places."""
+    empty = world(days, placed=False, duty=duty)
+    return errors(world(days, duty=duty), policy), {len(engine({**copy.deepcopy(empty), 'policies': [policy]}, 5, deterministic=True)['additions']) for engine in (cp_sat, greedy)}
+
+
+@STORED
+def test_a_run_of_days_with_all_duties_under_the_advice_is_advice(stored):
+    """A must before day 10 and advice from then on; the person's blank 3 takes its strength from there. A quota read the must of
+    the empty days before too. A limit reads the days with duties: less strict, and no must is lost (issue 4633)."""
+    policy = any_days(stored, 7, [(1, 2, MUST, None, 10), (1, 2, ADVICE, 10, None), (3, 3, BLANK, None, None)])
+    assert answers(policy, [10, 11, 12, 13]) == (set(), {4})
+    assert answers(policy, [9, 10, 11, 12]) == ({2}, {3})  # a duty on each side: the must holds
+
+
+@STORED
+@pytest.mark.parametrize('hours', [False, True], ids=['duties', 'hours'])
+def test_a_night_before_the_first_day_of_an_evening_line_is_not_its_work(stored, hours):
+    """From day 10 on, 20:00 to 24:00, nothing. The night of day 9 is over that evening's hours before the first day and over the
+    first day after those hours, never both. A quota of hours counted its 8 hours after midnight (issue 4633)."""
+    policy = any_days(stored, 2, [(1, 0, MUST, 10, None)], hours, clock=('20:00', '24:00'))
+    assert answers(policy, [9], 'night') == (set(), {1})
+    assert answers(policy, [10], 'night') == ({0}, {0})
 
 
 @pytest.mark.parametrize('engine', [cp_sat, greedy], ids=['cp_sat', 'greedy'])

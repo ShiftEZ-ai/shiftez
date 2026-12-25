@@ -3,6 +3,7 @@ import pytest
 
 from apps.api.services.issues import issue_key
 from packages.contracts.schemas import RotaSummary
+from packages.domain.quotas import shown_rows
 from .test_department_quota_calendar import settings
 from .test_resources_calendars import calendar
 from .test_rule_catalogue_api import approve, line, person, propose
@@ -39,7 +40,7 @@ def partial_rota(h, selected=True):
 def rows_for(check, policy):
     report = check['quota_report']
     assert report['complete'], report
-    rows = [row for row in report['rows'] if row['policy_id'] == policy['id']]
+    rows = [row for row in shown_rows(report['rows']) if row['policy_id'] == policy['id']]  # as the planner sees them
     assert len(rows) == 2
     return {row['comparison']: row for row in rows}
 
@@ -67,13 +68,14 @@ def test_prorated_amount_display_and_calculation_agree_across_check_preview_and_
     counts = {count['comparison']: count for line in preview['details'][policy['id']]['lines']
               for who in line['people'] if who['person_id'] == person for count in who['counts']}
     assert set(counts) == {'minimum', 'maximum'}
-    for comparison, row in rows.items():
-        assert counts[comparison] == {key: row[key] for key in (
-            'starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display') if key in row}
+    assert counts['minimum'] == {key: minimum[key] for key in (
+        'starts_on', 'ends_on', 'actual', 'amount', 'comparison', 'metric', 'status', 'proration', 'display') if key in minimum}
+    # The maximum is a limit (issue 4633): the preview counts it as one.
+    assert (counts['maximum']['actual'], counts['maximum']['limit']) == (maximum['actual'], maximum['amount'])
 
     published = h.publish(checked)
     issued = h.get('coordinator', f"/api/reports/{published['publication_id']}")['quotas']
-    issued_rows = {row['comparison']: row for row in issued['rows'] if row['policy_id'] == policy['id']}
+    issued_rows = {row['comparison']: row for row in shown_rows(issued['rows']) if row['policy_id'] == policy['id']}
     assert issued_rows == rows
 
 

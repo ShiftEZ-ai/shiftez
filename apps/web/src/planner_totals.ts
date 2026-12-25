@@ -1,6 +1,7 @@
 import {PLANNER_TOTAL_MEASURES,type PlannerTotal,type TimeOfDay} from './generated.js';
 import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
+import {outsideWords} from './findings.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
 import type {QuotaRow} from './quotas.js';
@@ -44,6 +45,14 @@ export function totalCount(key:string,duties:readonly {shift:Row;p:Row}[],zone:s
   if(key.startsWith('type:'))return live.filter(x=>x.shift.assignment_type_id===key.slice(5)).length;
   return live.length;}
 
+/** What a report's row counts outside this rota, in the finding's own words ('' when all its work is in it). */
+export const rowOutside=(r:QuotaRow|undefined)=>outsideWords(r?.elsewhere,r?.metric!=='duties');
+/** The report's rows with a row for each maximum that stands beside a minimum or a target (QuotaRow.limit), with the check's
+ *  own count for it: that one holds work outside this rota too, the minimum's does not. */
+export const withLimits=(rows:readonly QuotaRow[]):QuotaRow[]=>rows.flatMap(({limit,...r})=>{
+  if(!limit)return[r];
+  const most:QuotaRow={...r,...limit,comparison:'maximum',difference:Math.round((limit.actual-limit.amount)*1e4)/1e4,proration:null,target_calculation:undefined};
+  return r.comparison==='minimum'?[r,most]:[most,r];});
 const HOURS=new Set(['reserved_hours','scheduled_hours']);
 /** The total a quota row measures: Hours, Session units, Duties, or one duty type's duties ('' for any other quota). */
 export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
@@ -59,7 +68,7 @@ export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota
   const first=days[0],until=addDays(days[days.length-1],1);
   const inside=rota.starts_on<=first&&until<=rota.ends_on;
   let rotaPeriod='';
-  for(const row of rows){
+  for(const row of withLimits(rows)){
     const exact=row.starts_on===first&&row.ends_on===until;
     if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
     const key=quotaMeasure(row);if(!key)continue;
@@ -85,6 +94,7 @@ export const quotaOver=(r:QuotaRow|undefined,n?:number)=>!!r&&(n===undefined||r.
 /** A total's cell words: "12 h", "12 / 40 h", "3", "3 / 4". */
 export const totalText=(key:string,n:number,target?:number)=>
   `${key==='hours'?Math.round(n):Math.round(n*100)/100}${target===undefined?'':' / '+target}${key==='hours'?' h':''}`;
-/** A total's accessible name: "Hours: 13 h of 40 · over target" (`target`: the amount of the quota it shows against). */
-export const totalLabel=(name:string,key:string,n:number,target?:number,over=false,period='')=>
-  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${period?' · rota quota ('+period+')':''}${over?' · over target':''}`;
+/** A total's accessible name: "Hours: 13 h of 40 · over target" (`target`: the amount of the quota it shows against;
+ *  `outside`: rowOutside of that quota). */
+export const totalLabel=(name:string,key:string,n:number,target?:number,over=false,period='',outside='')=>
+  `${name}: ${totalText(key,n)}${target===undefined?'':' of '+target}${period?' · rota quota ('+period+')':''}${outside?' · '+outside:''}${over?' · over target':''}`;

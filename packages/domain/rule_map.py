@@ -241,7 +241,8 @@ def adjusted_rules(policy, entries):
 
 def _binding_values(data, a, b, zone):
     """Changed numbers from the check's resolved policies, indexed by source and slot."""
-    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
+    from packages.contracts.rule_catalogue import catalogue_entry
+    from .rule_lines import _counted_slot
 
     captured, effective = data.get('_rule_map_policies', ((), ()))
     if not effective:
@@ -274,7 +275,7 @@ def _binding_values(data, a, b, zone):
             for i, line in enumerate(rule.get('lines') or ()):
                 ident = line.get('_source_identity', line['id'])
                 for key, number in line['numbers'].items():
-                    slot = slot_for_number(entry, key, rule, line, line['numbers'])
+                    slot = _counted_slot(entry, key, rule, line, line['numbers'])  # as the copies below count it
                     if slot['field'] and number.get('value') is not None:
                         catalogue_slots[policy['id'], ident, line.get('_source_index', i), key] = (rule['id'], slot['field'])
 
@@ -295,7 +296,8 @@ def _binding_values(data, a, b, zone):
             elif not template and (number := rule_number(rule)):
                 direction = {'lower': 'min', 'higher': 'max'}.get(number['stricter'])
                 # active_rules splits quota ranges into separate minimum and maximum copies.
-                slot = rule.get('comparison') if rule['kind'] == 'block_quota' else number['field']
+                # The page asks for a quota's maximum by that name, also where it counts as a limit.
+                slot = rule.get('comparison') if rule['kind'] == 'block_quota' else 'maximum' if copy.get('_stored_quota') else number['field']
                 slots.append(((source_id(copy), None, slot), number['field'], direction))
             for key, field, direction in slots:
                 values = numbers.setdefault(key, set())

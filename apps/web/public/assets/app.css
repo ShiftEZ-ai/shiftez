@@ -1735,6 +1735,9 @@ tr.dt-linked>td{background:var(--accent-soft)}
 /* Over a person quota's maximum or target: the warning colour and an alert beside the number (never colour alone). */
 :is(.pg-hours,.pg-tot).over{color:var(--warn-text);position:relative}
 :is(.pg-hours,.pg-tot).over>svg{position:absolute;left:6px;top:50%;width:12px;height:12px;transform:translateY(-50%)}
+/* Work elsewhere that the shown limit counts: one short line under the number, the alert beside the number. */
+.pg-away{font-family:var(--font);font-size:var(--text-3xs);font-weight:500;white-space:nowrap}
+:is(.pg-hours,.pg-tot).over:has(>.pg-away)>svg{top:calc(50% - var(--space-2))}
 .pg-tot-key{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--warn-text)}.pg-tot-key svg{width:12px;height:12px}.pg-tot-key .pg-bar{width:18px}
 .pg-bar{display:block;height:4px;border-radius:var(--r-full);background:var(--sub);overflow:hidden}
 .pg-bar>span{display:block;height:4px;background:var(--accent);transform:scaleX(var(--fill,1));transform-origin:left}

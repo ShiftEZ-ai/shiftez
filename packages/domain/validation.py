@@ -55,7 +55,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 74: count prior turns from fairness_history in DutyAlternation (#4211).
 # 75: add the published finding_key and evidence_state to every finding.
 # 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
-ENGINE_VERSION = "manual-core-77"
+# 78: a maximum beside a minimum or a target counts as one that stands alone (#4633).
+ENGINE_VERSION = "manual-core-78"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -2554,6 +2555,23 @@ def workload_actual(rule, selected, a, b, zone):
     return [(key, len(duties)) for key, duties in grouped.items()] or [(None, 0)]
 
 
+def limit_context(data, rule, selected, a, b, zone):
+    """What a planner cannot see in this rota but the count holds: `elsewhere`, the part of it from other departments or
+    recorded outside the rota (the amount alone, nothing of whose or where), and `clock_change`, the hour a day of the
+    window is longer (+) or shorter (-) by."""
+    department = data['workspace'].get('department_id')
+    types = data.get('types') or {}
+    away = [row for row in selected if str(row[0]['id']).startswith('external:')
+            or (types.get(row[0].get('assignment_type_id')) or {}).get('department_id', department) != department]
+    out = {}
+    if away and (amount := workload_actual({**rule, 'group_by': 'all'}, away, a, b, zone)[0][1]):
+        out['elsewhere'] = round(amount, 4)
+    tz = zone_info(zone)
+    if rule['kind'] == 'max_hours' and (moved := a.astimezone(tz).utcoffset() - b.astimezone(tz).utcoffset()):
+        out['clock_change'] = round(moved / timedelta(hours=1), 4)
+    return out
+
+
 def workload_day_groups(selected, zone):
     """Reserved duties on each touched local day, shared by concrete and symbolic run counting."""
     days = defaultdict(list)
@@ -4284,7 +4302,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 for a, b, actual in hour_windows:
                     if actual > limit + 1e-9:
                         violation("MAX_HOURS", policy["name"], a, b,
-                                  detail={"actual": round(actual, 4), "maximum": limit})
+                                  detail={"actual": round(actual, 4), "maximum": limit, **limit_context(data, rule, selected, a, b, zone)})
             elif kind == "max_duties":
                 per_supervisor = rule.get('group_by') == 'supervisor'
                 starts = [c for _, _, c, _ in selected] if len(selected) > 8 else None
@@ -4314,7 +4332,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     limit = rule["maximum"]
                     if actual > limit + 1e-9:
                         violation("MAX_DUTIES", policy["name"], a, b,
-                                  detail={"actual": round(actual, 4), "maximum": limit})
+                                  detail={"actual": round(actual, 4), "maximum": limit, **limit_context(data, rule, selected, a, b, zone)})
             elif kind == 'max_consecutive_weekends':
                 for a, b, count in workload_weekend_violations(data, policy, pid, selected, targets):
                     violation('CONSECUTIVE_WEEKENDS', policy['name'], a, b,

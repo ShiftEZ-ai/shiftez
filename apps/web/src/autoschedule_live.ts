@@ -14,7 +14,7 @@ import {liveProgress,liveSolution,generationLiveness,LIVE_STEPS,type AnimationSe
 import type {Row,WorkspaceData} from './types.js';
 import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
 import {applyWrote} from './api.js';
-import {type indexQuotas,quotaOver,totalLabel,totalName,totalText} from './planner_totals.js';
+import {type indexQuotas,quotaOver,rowOutside,totalLabel,totalName,totalText} from './planner_totals.js';
 import type {QuotaRow} from './quotas.js';
 
 const EASE='cubic-bezier(.4,0,.2,1)';
@@ -91,7 +91,7 @@ export function paintHours(grid:HTMLElement,h:HTMLElement,now:number,q:QuotaRow|
   const amount=h.dataset.target?Number(h.dataset.target):undefined,of=Number(h.dataset.of)||1,over=q?quotaOver(q,now):h.classList.contains('over');
   const text=h.querySelector(':scope>span:not(.pg-bar)');if(text)text.textContent=totalText('hours',now,amount);
   h.querySelector<HTMLElement>('.pg-bar>span')?.style.setProperty('--fill',String(Math.min(1,Math.max(0,now/of))));
-  const label=totalLabel(HOURS,'hours',now,amount,over,period);
+  const label=totalLabel(HOURS,'hours',now,amount,over,period,rowOutside(q));
   h.setAttribute('aria-label',label);
   if(amount!==undefined)h.setAttribute('title',label);
   if(!q)return;

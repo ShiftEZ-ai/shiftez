@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from packages.contracts import schemas
 from packages.contracts.schemas import BlockQuota, CatalogueRule, PolicyDefinition, QuotaProration
-from packages.domain.quotas import quota_csv, rounded_quota_amount
+from packages.domain.quotas import quota_csv, rounded_quota_amount, shown_rows
 from packages.domain.validation import evaluate
 from .test_finding_causes import cause_data, cause_snapshot, uid
 from .test_quota_working_day_proration import working_data
@@ -57,7 +57,7 @@ def duty(data, pid, day, *, start='08:00', end='12:00', overtime=False, workspac
 def report(data):
     checked = evaluate(data)
     assert checked['quota_report']['complete'], [f['code'] for f in checked['findings']]
-    return checked, checked['quota_report']['rows']
+    return checked, shown_rows(checked['quota_report']['rows'])  # as the planner sees them
 
 
 def by_comparison(rows, policy):
@@ -189,14 +189,15 @@ def test_narrower_weekday_obligation_coexists_with_a_weekly_aggregate_cap(workin
         duty(data, pid, day)
     checked, rows = report(data)
     assert (by_comparison(rows, wednesday)['minimum']['actual'], by_comparison(rows, wednesday)['minimum']['status']) == (1, 'met')
-    assert (by_comparison(rows, cap)['maximum']['actual'], by_comparison(rows, cap)['maximum']['status']) == (4, 'above_maximum')
-    assert 'proration' not in by_comparison(rows, cap)['maximum']  # A legacy maximum stays whole.
+    # A legacy maximum by itself is a limit (issue 4633), and it stays whole.
+    above = lambda result: [f['detail'] for f in result['findings'] if f['rule_id'] == cap['id'] and f['severity'] == 'error']  # noqa: E731
+    assert above(checked) and all((detail['actual'], detail['maximum']) == (4, 3) for detail in above(checked))
     removed = {s['id'] for s in data['shifts'] if s['start'].startswith('2026-09-30')}
     data['shifts'] = [s for s in data['shifts'] if s['id'] not in removed]
     data['focus_ids'] = [sid for sid in data['focus_ids'] if sid not in removed]
     checked, rows = report(data)
     assert by_comparison(rows, wednesday)['minimum']['status'] == 'below_minimum'
-    assert by_comparison(rows, cap)['maximum']['status'] == 'met'
+    assert above(checked) == []
 
 
 def test_zero_regular_maximum_and_voluntary_overtime_survive_a_mid_period_role_change(working_data):

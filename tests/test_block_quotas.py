@@ -214,11 +214,15 @@ def test_rolling_quota_loads_cross_period_publications_and_clips_effective_bound
     w = fast_workspace(h, start='2026-10-01', end='2026-10-02')
     w = fast_shift(h, w, start='2026-10-01T08:00:00+02:00', end='2026-10-01T12:00:00+02:00')['workspace']
     fast_publish(h, w)
-    quota(h, starts_on='2026-10-01', ends_on='2026-11-26', window_days=28, amount=1)
+    dates = {'starts_on': '2026-10-01', 'ends_on': '2026-11-26', 'window_days': 28, 'amount': 1}
+    quota(h, participation=['staff'], **dates)  # only a quota can count one way of taking part
+    limit = quota(h, **dates)
     w = fast_workspace(h, start='2026-10-28', end='2026-10-29')
     w = fast_shift(h, w, start='2026-10-28T08:00:00+02:00', end='2026-10-28T12:00:00+02:00')['workspace']
     data = h.snapshot(w)
     result = evaluate(data)
+    # A maximum of all duties is a limit (issue 4633): it finds the duty published 27 days earlier as well.
+    assert {f['detail']['actual'] for f in result['findings'] if f['rule_id'] == limit['id'] and f['code'] == 'MAX_DUTIES'} == {2}
     rows = result['quota_report']['rows']
     assert len(rows) == 28 and min(r['starts_on'] for r in rows) == '2026-10-01'
     assert next(r for r in rows if r['starts_on'] == '2026-10-01')['actual'] == 2

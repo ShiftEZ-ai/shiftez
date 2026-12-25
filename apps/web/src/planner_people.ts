@@ -16,7 +16,7 @@ import {TERMS} from './terms.js';
 import {tag,ruleSummary,dayTitle,addsToSelection,selectSession} from './planner_rules.js';
 import {leaveTypeName,causeText} from './findings.js';
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
-import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel,rowOutside} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 
 type Group='rank'|'tag'|'team'|'none';type Sort='hours-desc'|'hours-asc'|'name'|'name-desc';
@@ -365,7 +365,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           // over its maximum or target, the warning colour and an alert. Otherwise the view's count alone.
           const match=part?undefined:quotaOf(person.id,t.key),q=match?.row,over=quotaOver(q),name=totalName(t.key,src);
           const n=q?q.actual:t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times);
-          const label=totalLabel(name,t.key,n,q?.amount,over,match?.period);
+          const label=totalLabel(name,t.key,n,q?.amount,over,match?.period,rowOutside(q));
           const bar=q?el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{})):null;
           (bar?.firstChild as HTMLElement|undefined)?.style.setProperty('--fill',String(Math.min(1,n/Math.max(1e-9,q!.amount))));
           // data-*: the auto-schedule live view moves the hours as duties move (autoschedule_live.ts).
@@ -373,7 +373,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
             ...(t.key==='hours'?{'data-hours':n,'data-of':q?Math.max(1e-9,q.amount):'','data-target':q?q.amount:''}:{}),
             'aria-label':label,title:q?label:undefined},
             over?icon('alert'):null,match?.period?el('small',{},'Rota quota '):null,
-            el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar);
+            el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),q?.elsewhere?el('small',{class:'pg-away'},`${totalText(t.key,q.elsewhere)} elsewhere`):null,bar);
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }

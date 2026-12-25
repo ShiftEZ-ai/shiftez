@@ -20,7 +20,7 @@ from functools import lru_cache
 from pydantic import ValidationError
 from pydantic_core import to_jsonable_python
 
-from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
+from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, LIMIT_FIELDS, NUMBER_ORDER, catalogue_entry, maximum_as_limit, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
 from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
 
@@ -1620,6 +1620,34 @@ def _settings(rule, line):
     return {k: {**parent.get(k, {}), **own.get(k, {})} for k in parent.keys() | own.keys()}
 
 
+def _limit(entry, slot, rule, line):
+    """A line's maximum beside a minimum or a target, as the limit it is alone: (kind, settings), or None."""
+    if slot['kind'] != 'block_quota' or line.get('apply_max_deficit') is not None:  # only a quota's losses have such a bound
+        return None
+    quota = {**entry['default_settings'].get('block_quota', {}), **_settings(rule, line).get('block_quota', {}), **slot['fixed']}
+    limit = maximum_as_limit(quota, line['numbers']['max'].get('value'))
+    return limit if limit and limit[0] in entry['line_settings'] else None
+
+
+def _counted_slot(entry, key, rule, line, keys):
+    """Which old kind a number is counted as: `_slot` says where it is stored, and a quota's maximum counts as a
+    limit where it can (`_limit`)."""
+    slot = _slot(entry, key, rule, line, keys)
+    if key == 'max' and 'max' in (line.get('numbers') or {}) and (limit := _limit(entry, slot, rule, line)):
+        return {'kind': limit[0], 'field': LIMIT_FIELDS[limit[0]], 'fixed': {}, 'advisory': False}
+    return slot
+
+
+def _counted_settings(rule, line):
+    """A line's settings by the kinds its numbers count as: the rule's, then its own, and those of its maximum as a limit."""
+    settings = _settings(rule, line)
+    entry = rule.get('id') and 'max' in (line.get('numbers') or {}) and catalogue_entry(rule['id'], rule.get('catalogue_version', 1))
+    if entry and 'max' in entry['numbers']:
+        if limit := _limit(entry, _slot(entry, 'max', rule, line, list(line['numbers'])), rule, line):
+            settings[limit[0]] = limit[1]
+    return settings
+
+
 def fair_share_goal_settings(rule, line=None, *, stored_goal=False):
     """Resolve a Fair-share goal from its parent and line, never from catalogue defaults."""
     line = line or {}
@@ -1858,7 +1886,10 @@ def _weekly_workload(kind, settings):
 
 def _group(rule, line, k, keys, *, default_partition=None):
     """A number's group key: the line's where, days, hours and what number `k` counts there (the old kind it writes
-    beside `keys` and that kind's settings, a quota's block aside). Lines share a number only within one group."""
+    beside `keys` and that kind's settings, a quota's block aside). Lines share a number only within one group.
+
+    As stored, not as `_counted_slot` reads it: a maximum beside a minimum or a target replaces, and is replaced by, what it always
+    was. Over a run of days it stands beside a broader line's maximum alone, so both hold (issue 4633)."""
     entry = _entry(rule)
     slot = _slot(entry, k, rule, line, keys)
     kind = slot['kind']
@@ -2133,6 +2164,41 @@ def both_apply(policy, *, same=None, include_safety=False):
     return sorted(out)
 
 
+def maximums_beside(policy):
+    """[(k, n)]: a broader and a more specific line whose maximums count the same, but only one of them beside a minimum or a
+    target. Neither replaces the other (`_group`), so the more specific line's higher maximum never binds: two lines with a
+    maximum alone would read as an exception, and a person decides which was meant."""
+    rule = policy['definition']['rule']
+    entry, lines, groups, stored = _entry(rule), rule.get('lines') or [], {}, {}
+    if 'max' not in entry['numbers'] or not any(kind in entry['line_settings'] for kind in LIMIT_FIELDS):
+        return []
+    plain = {**rule, 'settings': {k: v for k, v in (rule.get('settings') or {}).items() if k != 'block_quota'}}
+    for n, line in enumerate(lines):
+        if not has_value(line, 'max'):
+            continue
+        stored[n] = _group(rule, line, 'max', list(line['numbers']))
+        limit = _limit(entry, _slot(entry, 'max', rule, line, list(line['numbers'])), rule, line)
+        alone = {**line, 'numbers': {'max': line['numbers']['max']}}
+        if limit:
+            alone['settings'] = {**{k: v for k, v in (line.get('settings') or {}).items() if k != 'block_quota'}, limit[0]: limit[1]}
+        groups.setdefault(_group(plain, alone, 'max', ['max']) if limit else stored[n], []).append((n, bool(limit)))
+    out, tiers, takes_over = [], [tier(line) for line in lines], None
+    for members in groups.values():
+        beside = dict(members)
+        if len(set(beside.values())) < 2:
+            continue
+        for k, n in _pairs(list(beside), _spans(rule, lines, policy)):
+            if tiers[k] > tiers[n]:
+                k, n = n, k
+            if (tiers[k] == tiers[n] or beside[k] == beside[n] or stored[k] == stored[n]
+                    or lines[n]['numbers']['max']['value'] <= lines[k]['numbers']['max']['value']):
+                continue
+            takes_over = takes_over or _strength_takes_over(policy, entry, _by_number(rule))
+            if takes_over('max', k, n):
+                out.append((k, n))
+    return sorted(out)
+
+
 def inherited(policy, would=None):
     """{line id: {number: {value, level, from}}} — the numbers a line leaves blank and takes from a broader line that
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
@@ -2314,6 +2380,24 @@ def _expanded(text, outrank=True, stored_goal=True):
     return tuple(_expand(json.loads(text), outrank, stored_goal))
 
 
+def _limits_from_above(rule, entry, lines):
+    """{line index: [ids of broader lines]} whose maximum, counted as a limit (`_limit`), can hold beside a line's minimum or
+    target. For the page alone, which shows the strictest one that does (quotas._shown_limit). A line whose own maximum is a
+    must replaces them all."""
+    limits = {}
+    for line in lines if 'max' in entry['numbers'] else ():
+        if has_value(line, 'max') and _limit(entry, _slot(entry, 'max', rule, line, list(line['numbers'])), rule, line):
+            limits.setdefault(_group(rule, line, 'max', list(line['numbers'])), {}).setdefault(tier(line), []).append(line['id'])
+    out = {}
+    for n, line in enumerate(lines) if limits else ():
+        if not any(has_value(line, key) for key in ('min', 'target')) or has_value(line, 'max') and strength_of(line['numbers']['max']) == 'mandatory':
+            continue
+        own, found = tier(line), limits.get(_group(rule, line, 'max', list({**line['numbers'], 'max': None})), {})
+        if above := [i for t, ids in found.items() if t < own for i in ids]:
+            out[n] = above
+    return out
+
+
 def _expand(policy, outrank=True, stored_goal=True):
     d = policy['definition']
     rule = d['rule']
@@ -2331,19 +2415,19 @@ def _expand(policy, outrank=True, stored_goal=True):
     # Allocation order still lets advice replace a place.
     keeps_must = {k for _, k in beaten if blank and not (entry['id'] == 'allocation_order' and k == 'session_priority')}
     winner_levels = {(w, k): dict(_levels(lines, w, k, broader, entry,
-        _slot(entry, k, rule, lines[w], list(lines[w]['numbers'])), sources, source_keys, level_groups))
+        _counted_slot(entry, k, rule, lines[w], list(lines[w]['numbers'])), sources, source_keys, level_groups))
         for w, k in sorted({(w, k) for (_, k), winners in beaten.items() if k in keeps_must for w in winners
                             if lines[w]['numbers'][k].get('level', 'mandatory') is None})}
     live_zero_lines = set(policy.get('_live_zero_line_ids', ()))
     plans = []  # per line: {(kind, fixed, level, winners): [first key, [(slot, value, key)]]}
     for n, line in enumerate(lines):
-        settings, groups, keys = _settings(rule, line), {}, list(line.get('numbers') or {})
+        settings, groups, keys = _counted_settings(rule, line), {}, list(line.get('numbers') or {})
         lead_bounds = policy.get('_lead_count_sources', {}).get(line.get('_source_identity', line['id']), {})
         for key in NUMBER_ORDER:
             if not has_value(line, key):  # blank inherits; an explicit None writes nothing (and outranks the number)
                 continue
             number = line['numbers'][key]
-            slot = _slot(entry, key, rule, line, keys)
+            slot = _counted_slot(entry, key, rule, line, keys)
             for level, selector in _levels(lines, n, key, broader, entry, slot, sources, source_keys, level_groups):
                 if policy.get('_zero_max_projection') and (key != 'max' or level != 'mandatory'):
                     continue
@@ -2368,10 +2452,11 @@ def _expand(policy, outrank=True, stored_goal=True):
         for n, line in enumerate(lines):
             for k, number in (line.get('numbers') or {}).items():
                 if strength_of(number) is None and (inherit := sources[source_keys[n]].get('inherit', {}).get(k)):
-                    kind = _slot(entry, k, rule, line, list(line['numbers']))['kind']
+                    kind = _counted_slot(entry, k, rule, line, list(line['numbers']))['kind']
                     if (kind in ('max_duties', 'max_hours')
-                            and resolved_settings(kind, _settings(rule, line).get(kind, {})).get('window') == 'week'):
+                            and resolved_settings(kind, _counted_settings(rule, line).get(kind, {})).get('window') == 'week'):
                         inherit.update(window='week', hours=kind == 'max_hours')
+    shown = _limits_from_above(rule, entry, lines)
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):
@@ -2379,7 +2464,7 @@ def _expand(policy, outrank=True, stored_goal=True):
                 if first == key:
                     copy = _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal)
                     if copy is not None:
-                        out.append(copy)
+                        out.append({**copy, '_limit_lines': shown[n]} if n in shown and kind == 'block_quota' else copy)
     return out
 
 
@@ -2434,6 +2519,22 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
             raise ValueError('Ranked fair turns are a strict order and cannot be turned off by strength')
         level = 'mandatory'
     starts_on, ends_on = _later(policy.get('starts_on'), line.get('starts_on')), _earlier(policy.get('ends_on'), line.get('ends_on'))
+    entry, kept = _entry(d['rule']), None
+    if kind in LIMIT_FIELDS and _limit(entry, slot := _slot(entry, 'max', d['rule'], line, list(line['numbers'])), d['rule'], line):
+        # Its counting dates say when it is in force, as a line's own dates do: a limit still looks back over its first day.
+        block = settings.get('block_quota', {})
+        # It is stored as a quota, so what refuses a quota (its dates, exceptions over a rolling period) refuses it still.
+        stored = {**(entry['default_settings'].get('block_quota', {}) if d['rule'].get('catalogue_version', 1) == 2 else {}), **block, **slot['fixed'], 'kind': 'block_quota',
+                  slot['field']: numbers[0][1], 'starts_on': block.get('starts_on') or line.get('starts_on') or policy.get('starts_on'),
+                  'ends_on': block.get('ends_on') or line.get('ends_on') or policy.get('ends_on')}
+        quota = _valid(json.dumps({'scope': scope_of(line), 'severity': 'mandatory' if level == 'mandatory' else 'advisory', 'rule': stored,
+                           'exception_allowed': bool(d.get('exception_allowed'))}, sort_keys=True, default=str), stored_goal)
+        kept = {'kind': 'block_quota', 'starts_on': starts_on, 'ends_on': ends_on, '_quota_full_window': (quota['rule']['starts_on'], quota['rule']['ends_on'])}
+        starts_on, ends_on = _later(starts_on, block.get('starts_on')), _earlier(ends_on, block.get('ends_on'))
+        if starts_on is not None and ends_on is not None and str(starts_on) >= str(ends_on):
+            return None
+        kept['rule'] = {**{k: v for k, v in quota['rule'].items() if k not in ('target_amount', 'target_strength')},
+                        'starts_on': _later(quota['rule']['starts_on'], starts_on), 'ends_on': _earlier(quota['rule']['ends_on'], ends_on)}
     if kind == 'block_quota':
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
         body['starts_on'] = body.get('starts_on') or line.get('starts_on') or policy.get('starts_on')
@@ -2466,26 +2567,28 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     scope = valid['scope']
     authored = line.get('_authored_selectors')
     display_scope = scope_of({**line, **authored}) if authored else None
-    if winners:
-        direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
-                  and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
-        people = sorted({p for w in direct for p in named_people(lines[w])})
-        dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
-        extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
-            [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])
-        scope = and_scope_conditions(scope, extra)
-        if display_scope is not None:
-            display_scope = and_scope_conditions(display_scope, extra)
-    if selector:
-        extra = [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]
-        scope = and_scope_conditions(scope, extra)
-        if display_scope is not None:
-            display_scope = and_scope_conditions(display_scope, extra)
+    def reached(scope, slot_of=_counted_slot):
+        """Whom the line still holds for beside the lines that take its number: a quota names their people for its whole block.
+        `slot_of`: whether the numbers are read as they count, or (`_slot`) as they are stored."""
+        if winners:
+            quota = kind == 'block_quota' or slot_of is _slot
+            direct = {w for w, guard in winners if quota and guard is None and unconditional_people(lines[w])
+                      and slot_of(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == 'block_quota'}
+            people = sorted({p for w in direct for p in named_people(lines[w])})
+            dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
+            scope = and_scope_conditions(scope, ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
+                [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else []))
+        return and_scope_conditions(scope, [{'field': INHERITED_LEVEL, 'op': 'any', 'values': [selector]}]) if selector else scope
+    if kept:
+        kept['scope'] = reached(scope, _slot)
+    scope = reached(scope)
+    if display_scope is not None:
+        display_scope = reached(display_scope)
     return {**policy, 'kind': kind, 'starts_on': starts_on, 'ends_on': ends_on,
             **({'_authored_scope': display_scope} if display_scope is not None else {}),
             **({'_overtime_holders': settings[kind]['required_policy_ids']}
                if kind == 'allocation_overtime' and line.get('overtime_pins') and settings.get(kind, {}).get('required_policy_ids') else {}),
-            **({'_quota_full_window': quota_window} if quota_window else {}),
+            **({'_quota_full_window': quota_window} if quota_window else {}), **({'_stored_quota': kept} if kept else {}),
             **({'_apply_quality': _apply_quality_line(policy, line)}
                if policy.get('id') and _has_apply_limit(valid['rule'], level, line) else {}),
             '_catalogue_sources': sources,
@@ -2633,7 +2736,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
-    shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
+    shadowed (every number replaced for everyone today), both (equal tiers both apply; and `maximums_beside`), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
     planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
@@ -2684,6 +2787,9 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             fixes = [_fix('remove', False, [{'line_id': ids[x], 'remove': True}], line_id=ids[x]) for x in (k, n)]
             out.append(issue('both', [k, n], {'same_numbers': same, 'covered': False}, count=len(met),
                              fixes=fixes + [_fix('acknowledge', True)]))
+        for k, n in maximums_beside(row):
+            if met := people[k] & people[n]:
+                out.append(issue('both', [k, n], {'same_numbers': False, 'covered': False}, count=len(met), fixes=[_fix('acknowledge', True)]))
         for k, n in duplicates(rule):
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
                                                        _fix('remove', False, [{'line_id': ids[k], 'remove': True}], line_id=ids[k])]))

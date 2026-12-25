@@ -101,7 +101,7 @@ def _store(db, job, extraction, error):
 
 def claim_job(db, organisation_id):
     """End or requeue one organisation's lost readings and claim its oldest waiting one. The transaction names it."""
-    enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True),
+    enabled = select(m.Department.id).where(m.Department.score_check_enabled.is_(True), not_paused(m.Department.id),
                                             m.Department.organisation_id == organisation_id)
     expired = db.scalars(select(m.ScoreCheckExtractionJob).where(m.ScoreCheckExtractionJob.department_id.in_(enabled),
         m.ScoreCheckExtractionJob.state == 'running',

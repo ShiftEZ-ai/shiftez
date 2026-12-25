@@ -165,7 +165,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         # clients show the live start from the Inbox link; predecessor tabs never receive this row.
         return 'Duty reminder', 'Your published duty starts soon. Open it for the current time and details.'
     if event.kind == published_cover_alerts.KIND:
-        return published_cover_alerts.describe(cover_duty)
+        return published_cover_alerts.describe(cover_duty, event.payload.get('duties', 1))
     if event.kind == "generation_finished":
         title = {
             'complete': 'Auto-schedule result ready',
@@ -502,8 +502,62 @@ def organisations_to_notify(db):
     return list(dict.fromkeys([*waiting, *announcements.unreconciled(db), *events.unreconciled(db)]))
 
 
+_dropped_alerts_looked = WeakKeyDictionary()
+
+
+def catch_up_dropped_alerts(engine):
+    """Whether alerts an earlier version dropped now wait to be sent. Asked at the start of a worker and every 10 minutes,
+    as an earlier version may still run during an update. No fault in here reaches the ordinary notifications."""
+    from . import cover_alerts
+    if time.monotonic() - _dropped_alerts_looked.get(engine, -3600.0) < 600:
+        return False
+    _dropped_alerts_looked[engine] = time.monotonic()
+    try:
+        with transaction(engine) as db:
+            organisations = cover_alerts.organisations_with_dropped(db, m.now())
+    except Exception as exc:
+        organisations = []
+        _catch_up_failed(engine, exc)
+    waiting = False
+    for organisation_id in organisations:
+        try:
+            # The duties are looked up, and each check marked for good, only under the organisation's own name.
+            found, unreadable = retry_write(organisation_engine(engine, organisation_id),
+                                            lambda db: cover_alerts.catch_up(db, organisation_id, m.now()))
+        except Exception as exc:
+            if _catch_up_failed(engine, exc):
+                break
+            continue
+        waiting |= found
+        for outbox_id in unreadable:  # marked by now, so each is named once and never read again
+            log.warning('cover_alert_check_unreadable', extra={'outbox_id': outbox_id})
+    return waiting
+
+
+def _catch_up_failed(engine, exc):
+    """Log it. Whether the database was busy or away: then nothing was marked, and a minute later it is asked again."""
+    log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
+    away = isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc)
+    if away:
+        _dropped_alerts_looked[engine] -= 540
+    return away
+
+
 def dispatch_pending(engine):
-    """Deliver the due notices, each organisation's in a transaction of its own that names it."""
+    departments = dispatch_due(engine)
+    if catch_up_dropped_alerts(engine):
+        departments |= dispatch_due(engine)
+    return departments
+
+
+# After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
+DISPATCH_SECONDS = 30
+
+
+def dispatch_due(engine):
+    """Deliver the due notices, each organisation's in a transaction of its own that names it.
+
+    A fault of one organisation's notices does not hold up the others. A busy writer or a lost database ends the pass."""
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     now = m.now()
     checks, reminders = due_cover_checks(engine, now, limit), {}
@@ -513,12 +567,20 @@ def dispatch_pending(engine):
         for reminder in duty_reminders.due_checks(db, now, limit):
             reminders.setdefault(db.get(m.Department, reminder['department_id']).organisation_id, []).append(reminder)
         organisations = organisations_to_notify(db)
-    departments = set()
+    departments, started = set(), time.monotonic()
     for organisation_id in dict.fromkeys([*organisations, *checks, *reminders]):
+        _touch_alive_file()
         bound = organisation_engine(engine, organisation_id)
         cover, remind = checks.get(organisation_id, ()), reminders.get(organisation_id, ())
-        departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
-                        if cover or remind else retry_write(bound, dispatch_batch))
+        try:
+            departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
+                            if cover or remind else retry_write(bound, dispatch_batch))
+        except Exception as exc:
+            if isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc):
+                raise
+            log.warning('notice_dispatch_failed', extra={'organisation_id': organisation_id, 'error_code': type(exc).__name__})
+        if time.monotonic() - started >= DISPATCH_SECONDS:
+            break
     return departments
 
 

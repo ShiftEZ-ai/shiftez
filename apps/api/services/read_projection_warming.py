@@ -13,10 +13,9 @@ from apps.api.workspace_baselines import latest_baseline_id
 from packages.domain.input_manifest import digest
 from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved
 from .events import projection_expiry
-from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE
+from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
 
 log = logging.getLogger('rota.worker')
-FINGERPRINT_VERSION = 1
 
 
 def warm_process(engine):
@@ -63,7 +62,9 @@ def warm_one(engine, *, settings=None):
 
 
 def _warm_organisation(engine, organisation_id, *, cursor_key='workspaces', blocking=False, settings=None):
-    """Warm the organisation's next stale workspace: None if it has none, False if that failed or another warmer is busy."""
+    """Warm the organisation's next stale workspace: None if it has none, False if that failed or another warmer is busy.
+
+    Every reader shares what is stored, so it is worked out with the published rules they can read."""
     engine = organisation_engine(engine, organisation_id)
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings()
     reader = engine.execution_options(isolation_level='REPEATABLE READ') if engine.dialect.name == 'postgresql' else engine

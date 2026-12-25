@@ -683,5 +683,7 @@ def test_a_file_waits_unread_while_its_organisation_is_paused(h):
 
     pause(m.now())
     assert worker.score_check_pending(h.app.state.engine) is None
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.claim_job(db, h.seed['organisation_id']) is None  # paused after the look
     pause(None)
     assert worker.score_check_pending(h.app.state.engine) == h.seed['organisation_id']

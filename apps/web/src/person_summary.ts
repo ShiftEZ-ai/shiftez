@@ -1,0 +1,60 @@
+/** Who a person is, in chips: the one small card every person name shows on hover or keyboard focus, and the same chips
+ *  for the Schedule's name card and the person card. The lists this reader holds answer at once; today's duty and leave
+ *  (and rank and programme for a reader without lists) come from GET /api/people/{id}/card, asked only once the pointer
+ *  rests on a name, kept until something changes. What a reader may see is the server's.
+ *  The card draws what this reader's lists and person card already show. */
+import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,type IconName} from './dom.js';
+import {get,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
+import {skeleton} from './loading.js';
+import {sessionPlace} from './schedule_item.js';
+import {onPersonHover} from './person_label.js';
+import {listFacts,named,tagChips,whoChips,type MainFacts} from './person_chips.js';
+import type {Context} from './forms.js';
+import type {PersonCard,PersonCardDuty} from './generated.js';
+import type {Row} from './types.js';
+
+/** From the card's answer, for a reader without lists: rank and programme; rotation and cohort only on their own card. */
+export function cardFacts(card:PersonCard,own:boolean):MainFacts{
+  const p=card.person as Row;
+  return {ranks:named(p.categorys),programmes:named(p.programmes),rotations:own?named(p.rotation_types):[],cohorts:own?named(p.cohorts):[],tags:[]};
+}
+
+/** A duty in words: "Clinic · Main site", "draft" while it is not published. */
+export const dutyWords=(d:PersonCardDuty)=>{const where=sessionPlace(d.services||[],d.location);
+  return [d.duty_type,where&&where!==d.duty_type?where:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');};
+/** Leave that has not ended, the nearest first, with its first and last day. */
+export function awayLines(card:PersonCard,zone:string,now=Date.now()):{dates:string;label:string}[]{
+  return ((card.availability?.availability||[]) as unknown as Row[]).filter(r=>Date.parse(String(r.end))>now).sort((a,b)=>Date.parse(String(a.start))-Date.parse(String(b.start)))
+    .map(r=>{const first=formatDate(String(r.start),zone),last=formatDate(new Date(Date.parse(String(r.end))-1).toISOString(),zone);
+      return {dates:first===last?first:`${first} – ${last}`,label:String(r.label||'')};});
+}
+
+/** The card's answer for a hover: dropped by any live change but the inbox's, a save or sign-out (api.ts keptRead). */
+const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30};
+/** A name must be rested on this much longer than the card takes to open before anything is asked. */
+const REST=220;
+let rest=0;const failed=new Map<string,number>();
+onSessionReset(()=>{window.clearTimeout(rest);failed.clear();});
+export const cardPath=(id:string)=>`/api/people/${encodeURIComponent(id)}/card`;
+
+/** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
+export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{
+  const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=`${cardPath(id)}|${departmentToday()}`;
+  const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own):null);
+  const gone=Date.now()-(failed.get(key)??-Infinity)<30_000;
+  if(!card&&!gone){
+    window.clearTimeout(rest);
+    const still=()=>openCardTarget()===target;
+    rest=window.setTimeout(()=>{if(!still())return;
+      keptRead<PersonCard>(key,()=>get<PersonCard>(cardPath(id),{quiet:true}),KEPT).p.then(()=>{if(still())refreshHoverCard();},
+        ()=>{failed.set(key,Date.now());if(still())refreshHoverCard();});},REST);  // a click says what went wrong
+  }
+  const line=(mark:IconName,word:string,when:string,what:string)=>el('li',{},icon(mark),el('span',{class:'sr-only'},word+': '),el('b',{class:'mono'},when),what?el('span',{},what):null);
+  const lines=card?[...card.today.map(d=>line('clock','Today',formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),dutyWords(d))),
+    ...awayLines(card,zone).slice(0,1).map(a=>line('leave','Leave',a.dates,a.label))]:[];
+  // The name it describes says the full name already: read out once, not again with the description.
+  return [el('strong',{class:'who-name','aria-hidden':'true'},bidi(full)),...[facts&&whoChips(facts,false),facts&&tagChips(facts.tags,true),lines.length?el('ul',{class:'who-lines'},...lines):null,
+    !facts&&!card&&!gone?skeleton('line','Loading…'):null].filter((n):n is HTMLElement=>!!n)];
+}
+/** Registered once by app.ts: from then on every name the app draws (person_label.ts) shows this card. */
+export const showPersonHover=(ctx:()=>Context)=>onPersonHover((target,id,full)=>personHover(ctx(),target,id,full));

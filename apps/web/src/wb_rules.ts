@@ -286,5 +286,6 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   addEventListener('afterprint',()=>{if(printing){printing=false;stamp='';draw();}},{signal});
   await ruleCataloguePage(ctx,target,{...o,bench:parts,whichRule:o.whichRule?()=>{kept.side='check';kept.wide=true;if(store.view.side.on)drawSide();else store.change(v=>{v.side.on=true;});}:undefined});
   // A link to a rule far down the list shows where it is.
-  whenPageMounts(target,()=>{if(!kept.top.nav)nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});const at=kept.top['rule:'+entry?.id];if(at)main.scrollTop=at;toPlace();if(kept.top.nav)nav.scrollTop=kept.top.nav;});
+  whenPageMounts(target,()=>{if(!list)return;  // an address of no rule: the page only says so
+    if(!kept.top.nav)nav.querySelector('[aria-current]')?.scrollIntoView({block:'nearest'});const at=kept.top['rule:'+entry?.id];if(at)main.scrollTop=at;toPlace();if(kept.top.nav)nav.scrollTop=kept.top.nav;});
 }

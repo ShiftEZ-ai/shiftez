@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server  # noqa: F401
+from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rules_workbench import opened, view, workload
 
@@ -91,6 +91,20 @@ def test_closing_the_right_side_keeps_the_keyboard_on_the_page(browser, live_ser
         page.locator('.wr-side').get_by_role('button', name='Close', exact=True).press('Enter')
         expect(page.locator('.wr-side')).to_be_hidden()
         expect(page.locator('.wr-bar').get_by_role('button', name='Which rule applies?', exact=True)).to_be_focused()
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_an_address_of_no_rule_says_so_and_the_page_goes_on(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        navigate(page, 'rules/no_such_rule')
+        expect(page.get_by_text('This rule is not available. Choose one from Rules.', exact=True)).to_be_visible()
+        navigate(page, 'rules')
+        expect(side(page)).to_be_visible()
         assert errors == []
     finally:
         context.close()

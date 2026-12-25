@@ -2744,7 +2744,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
         if weaker:
             from .rule_no_effect import Selector, without_effect
             # Nobody's groups are known to stay as they are today, so only what holds for anybody on any day counts as proof.
-            idle, spans, who = without_effect(row, would, same_groups=frozenset()), _spans(rule, lines, row), {}
+            idle, spans, who = without_effect(row, would, same_groups=frozenset(), only=weaker), _spans(rule, lines, row), {}
         for n, held in weaker.items():
             # Removing the line is offered only where the rota check says the same without it, for everybody and every day.
             idle_here = idle.get(n) if held.keys() == lines[n]['numbers'].keys() else None

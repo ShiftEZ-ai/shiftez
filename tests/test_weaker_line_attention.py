@@ -104,6 +104,23 @@ def test_an_acknowledgement_outlives_a_person_who_joins():
     assert seen[0] == seen[1]
 
 
+def test_many_own_lines_are_not_compared_with_each_other(monkeypatch):
+    """120 people with a line of their own beside the one for everyone, two of them weaker: only those two are judged, and the
+    judge says of them what it says when all are asked."""
+    from packages.domain import rule_no_effect
+    people = [f'p{n}' for n in range(120)]
+    rows = [(11, None, {}), *((8 if n in (3, 70) else 14, [{'field': 'person_ids', 'op': 'any', 'values': [p]}], {}) for n, p in enumerate(people))]
+    policy, would = rest(*rows), {'line-0': set(people), **{f'line-{n + 1}': {p} for n, p in enumerate(people)}}
+    every = rule_no_effect.without_effect(policy, would, same_groups=frozenset())
+    assert set(every) == {4, 71} and rule_no_effect.without_effect(policy, would, same_groups=frozenset(), only={4}) == {4: every[4]}
+    compared, provable = [], rule_no_effect._provable
+    monkeypatch.setattr(rule_no_effect, '_provable', lambda *args: compared.append(1) or provable(*args))
+    found = [x for x in attention([policy], would, date(2027, 3, 10)) if x['kind'] == 'weaker']
+    assert [x['line_ids'] for x in found] == [['line-4', 'line-0'], ['line-71', 'line-0']]
+    assert all(('remove', False) in [(fix['kind'], fix['recommended']) for fix in x['fixes']] for x in found)
+    assert len(compared) < 2 * len(rows)  # not one comparison for each pair of people
+
+
 def test_lines_that_never_meet_or_never_compete_are_not_named(h):
     """Other dates, no limit at all, and an ordinary limit, which a more specific line does replace."""
     me = person(h.seed['people'][0])

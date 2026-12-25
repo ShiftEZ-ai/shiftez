@@ -185,12 +185,14 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_contain_text('Staffed duties need a service')
-        expect(dialog.locator('.missing-setup').get_by_role('button', name='Add services', exact=True)).to_be_visible()
+        # Permitted ranks says that there are none yet; the service is asked for beside it, only where a duty needs one.
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet').get_by_role('button', name='Add ranks', exact=True)).to_be_visible()
+        no_service = dialog.locator('.missing-setup').filter(has_text='Staffed duties need a service')
+        expect(no_service.get_by_role('button', name='Add services', exact=True)).to_be_visible()
         dialog.get_by_label('Purpose', exact=True).select_option('protected')
-        expect(dialog.locator('.missing-setup')).to_be_hidden()
+        expect(no_service).to_be_hidden()
         dialog.get_by_label('Purpose', exact=True).select_option('staffed')
-        expect(dialog.locator('.missing-setup')).to_be_visible()
+        expect(no_service).to_be_visible()
         dialog.get_by_label('Name', exact=True).fill('Morning clinic')
         save_dialog(dialog)
 
@@ -225,7 +227,8 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet')).to_be_visible()
+        expect(dialog.locator('.missing-setup')).to_have_count(1)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 

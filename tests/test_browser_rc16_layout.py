@@ -109,7 +109,7 @@ def test_weights_show_their_total_and_setup_runs_in_order(browser, live_server, 
         navigate(page, 'configuration/setup')
         expect(page.locator('.setup-step').first).to_be_visible()
         # Every part keeps the order each step needs the one before; what is left comes before what is done.
-        order = ['Location types', 'Locations', 'Services', 'Opening hours', 'Duty types', 'Ranks & skills', 'People & eligibility', 'Rules',
+        order = ['Opening hours', 'Location types', 'Locations', 'Services', 'Ranks & skills', 'Duty types', 'People & eligibility', 'Rules',
                  'Create your first rota', 'Recurring sessions', 'Announcements']
         parts = {part.get_attribute('aria-label'): part.locator('.setup-title strong').all_inner_texts() for part in page.locator('.setup-list').all()}
         assert list(parts) == [name for name in ('Next', 'After that', 'Optional', 'Done') if name in parts] and list(parts)[-1] == 'Done', parts

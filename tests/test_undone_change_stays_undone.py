@@ -475,11 +475,23 @@ def test_a_change_the_older_version_put_back_into_the_list_does_not_go_out_under
 def test_alone_in_the_list_a_change_made_unsent_again_only_asks_for_undo(rota, monkeypatch):
     h, publication_id = rota
     undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')
-    undo(h, publication_id, kept)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        undo(h, publication_id, kept)
+    assert statuses(h, publication_id) == ['draft', 'withdrawn']
     send_refused(h, publication_id)
     send_refused(h, publication_id, change_ids=[undone], urgency='urgent')
     undo(h, publication_id, undone)
     assert statuses(h, publication_id) == ['withdrawn', 'withdrawn'] and schedule(h, publication_id) == PUBLISHED
+
+
+def test_undoing_the_other_change_takes_the_one_made_unsent_again_off_the_list_too(rota, monkeypatch):
+    h, publication_id = rota
+    _, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'sick')
+    undo(h, publication_id, kept)
+    assert statuses(h, publication_id) == ['withdrawn', 'withdrawn'] and schedule(h, publication_id) == PUBLISHED
+    keep(h, publication_id)
+    assert schedule(h, finish(h, send(h, publication_id))) == KEPT and told(h) == ONE_ABSENCE
 
 
 @pytest.mark.parametrize('actions,then,way', [(['submit'], 'approve', 'Return it.'), (['submit', 'approve'], 'publish', 'Leave it.')])

@@ -14,7 +14,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
-import {leaveTypes,leaveTypeName} from './findings.js';
+import {leaveTypes,leaveTypeName,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
@@ -1027,7 +1027,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
           const target=48,h=Number(c.week_hours)||0,bar=el('span',{class:'hours-bar','aria-label':`${h} of ${target} hours this week`},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.min(100,Math.round(h/target*100))+'%');
           return el('div',{class:'wk-cand '+(c.status==='ok'?'ok':'warn')},el('div',{class:'wk-cand-top'},el('strong',{},c.display_name),b),
             el('div',{class:'cand-hours'},bar,el('small',{},`${h} h this week · ${c.rota_hours} h this rota${c.rest_before_hours!=null?` · rested ${Math.round(c.rest_before_hours)} h`:''}${c.can_lead?' · can lead':''}`)),
-            c.status==='warn'?el('p',{class:'wk-why'},c.findings.slice(0,2).map((f:Row)=>'! '+f.message).join(' · ')):'');}):[note('Nobody else passes every rule for this session. Open the session’s fill panel on the schedule to see who is blocked and why.','warning')]));
+            c.status==='warn'?el('p',{class:'wk-why'},...warningLines(c,String(c.display_name),r=>el('span',{},'! '+r.text))):'');}):[note('Nobody else passes every rule for this session. Open the session’s fill panel on the schedule to see who is blocked and why.','warning')]));
     }).catch(e=>box.replaceChildren(note((e as Error).message,'error',e)));
   }
   function loadChecks(){

@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -25,6 +25,25 @@ export function findingMessage(f:Finding):string{
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+/** One finding of someone who could take a place, in words. */
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
+export type ReasonLine={finding:Row;text:string};
+/** Every reason once, in the server's order; the same words of several rules or periods say how often. */
+export function reasonLines(c:Row):ReasonLine[]{
+  const findings=c.findings as Row[],cut=Number(c.findings_total||0)-findings.length,by=new Map<string,Row[]>();
+  for(const f of findings){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  // The server sends every rule that blocks; only advice past its limit is counted here.
+  return cut>0?[...lines,{finding:{id:'',revision:0,severity:'warning'},text:`${cut} more not listed`}]:lines;
+}
+/** Warnings in words: up to three, else the first two and a "+N" that opens them all (mouse, keyboard and touch). */
+export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):HTMLElement[]{
+  const all=reasonLines(c),few=all.length>3?all.slice(0,2):all;
+  return [...few.map(line),...(all.length>few.length?[moreReasons(all,all.length-few.length,who,['warning','warnings'])]:[])];
+}
+/** The "+N" beside someone's shown reasons: it opens every one of them in words. */
+export const moreReasons=(all:ReasonLine[],hidden:number,who:string,noun:[string,string]=['reason','reasons'])=>
+  overflowMore(hidden,noun,{all:all.length,of:`for ${who}`,title:noun[1][0].toUpperCase()+noun[1].slice(1),list:()=>all.map(r=>r.text)});
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */

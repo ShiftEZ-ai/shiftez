@@ -951,7 +951,9 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
             if id(row) in finalized:
                 continue
             finalized.add(id(row))
-            reasons = row['findings']
+            # What blocks comes before advice, and is never cut: whoever may break a rule reads every one first.
+            reasons = sorted(row['findings'], key=lambda f: f['severity'] != 'error')
+            blocking = sum(f['severity'] == 'error' for f in reasons)
             refusal = next((i for i, f in enumerate(reasons)
                             if prohibits_override(row['person_id'], f)), None)
             row['override_allowed'] = refusal is None
@@ -959,7 +961,9 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
                 reasons = [reasons[refusal], *reasons[:refusal], *reasons[refusal + 1:]]
                 row['reason_short'] = candidate_reason_short({**row, 'findings': reasons},
                     timezone=source['organisation']['timezone'], types=source.get('types'))
-            row['findings'] = reasons[:MAX_CANDIDATE_REASONS]
+            row['findings'] = reasons[:max(MAX_CANDIDATE_REASONS, blocking if refusal is None else 0)]
+            if len(reasons) > len(row['findings']):
+                row['findings_total'] = len(reasons)
         # Every page uses the final row facts and the same best-fit ordering.
         return sorted(rows, key=lambda r: (order[r['status']], any(f['kind'] == 'NOT ELIGIBLE' for f in r['findings']),
                                           *best_order_key(r['week_hours'], r['rota_hours'], r['person_id'], shift['id'])))

@@ -243,7 +243,7 @@ def test_fill_options_keep_the_hard_maximum_visible_after_twelve_quota_warnings(
     for response in (result, job['result']):
         row = next(row for row in response['candidates'] if row['person_id'] == candidate)
         assert (row['status'], row['fills'], row['override_allowed']) == ('blocked', False, False)
-        assert len(row['findings']) == 12
+        assert len(row['findings']) == 12 < row['findings_total']
         assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' and f['severity'] == 'error' for f in row['findings'])
         assert (row['findings'][0]['code'], row['findings'][0]['severity']) == ('MAXIMUM_PARTICIPANTS', 'error')
         assert [f['start'] for f in row['findings'][1:]] == [
@@ -253,6 +253,29 @@ def test_fill_options_keep_the_hard_maximum_visible_after_twelve_quota_warnings(
     refused = h.command('coordinator', 'shift.update', edit, revision=w['revision'], status=422)['error']
     assert refused['code'] == 'EDIT_INVALID'
     assert any(f['code'] == 'MAXIMUM_PARTICIPANTS' for f in refused['details']['findings'])
+
+
+def test_whoever_may_break_a_rule_is_sent_every_rule_that_blocks_before_the_advice(h):
+    """#4645: more than twelve reasons are cut, but never one of those the planner is about to break."""
+    from tests.test_assignment_override_reason import absence, availability
+
+    candidate = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'metric': 'duties', 'comparison': 'maximum',
+              'amount': 1, 'window_days': 14, 'starts_on': '2026-10-01', 'ends_on': '2026-11-08'},
+             {'person_id': candidate}, severity='advisory')
+    w = fast_workspace(h, start='2026-10-04', end='2026-10-25')
+    for day in (16, 17):
+        w = fast_shift(h, w, f'2026-10-{day}T08:00:00+03:00', f'2026-10-{day}T12:00:00+03:00', people=[candidate])['workspace']
+    times = '2026-10-18T08:00:00+03:00', '2026-10-18T12:00:00+03:00'
+    added = fast_shift(h, w, *times, people=[])
+    availability(h, candidate, 'approved_leave', *times)
+    codes = {'UNAVAILABLE', absence(h, 'zero_quota')}
+    row = next(row for row in options(h, added['workspace'], added['shift_id'])['candidates'] if row['person_id'] == candidate)
+    severities = [f['severity'] for f in row['findings']]
+    assert row['override_allowed'] is True
+    assert codes <= {f['code'] for f in row['findings'] if f['severity'] == 'error'}
+    assert severities == sorted(severities, key=lambda severity: severity != 'error')
+    assert len(row['findings']) == 12 < row['findings_total']
 
 
 @pytest.mark.parametrize('kind, code, refusal', [

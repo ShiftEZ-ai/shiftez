@@ -7,6 +7,7 @@
  *  setDetailsSource, so it never imports what the panel draws. */
 import {alive,keepFocus,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
 import {dockPanel,dockItem,dockKey,type PanelPosition} from './side_panel.js';
+import {describePerson,personName} from './person_label.js';
 import {skeleton} from './loading.js';
 import {onSessionReset} from './api.js';
 import type {Context} from './forms.js';
@@ -130,7 +131,7 @@ export function detailsChip(ref:DetailsRef,label:string,o:{hue?:string;icon?:Ico
   if(!canOpenDetails(ref))return el('span',{class:cls,'data-lg-self':''},...inside);
   const b=el('button',{type:'button',class:cls,'data-lg-self':'','data-details':keyOf(ref),'aria-label':`${label}, ${word.toLowerCase()}`},...inside);
   b.addEventListener('click',e=>{e.stopPropagation();openDetails(ref,{siblings:o.siblings});});
-  return b;
+  return ref.kind==='person'?describePerson(b,ref.id,personName(ref.id)):b;  // their main facts on hover and focus
 }
 /** Several chips on wrapped lines: all of them up to `limit`, then one button for the rest. */
 export function detailsChips(items:HTMLElement[],noun:[string,string],limit=12):HTMLElement{

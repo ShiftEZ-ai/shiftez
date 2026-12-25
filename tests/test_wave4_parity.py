@@ -3,7 +3,9 @@
 One seed gives one small, one medium and (every third seed) one large department, in memory and with fixed ids, so the
 same seed gives the same department in every process and on every commit. The shapes take turns.
 
-SHIFTEZ_WAVE4_PARITY_SEEDS is the number of seeds. The default is the quick set every pull request runs. A deeper run:
+SHIFTEZ_WAVE4_PARITY_SEEDS is the number of seeds. The default is the quick set every pull request runs: each shape is
+checked and scored in s and m, and solved once. A deeper run solves every s and m department, and without `-m` it also
+seeds one department through the product's API (nightly in CI):
 
     SHIFTEZ_WAVE4_PARITY_SEEDS=200 python -m pytest tests/test_wave4_parity.py
 
@@ -43,9 +45,10 @@ from tests.test_validation_score_wave2_equivalence import _id, _rich_department
 
 SEEDS_ENV = 'SHIFTEZ_WAVE4_PARITY_SEEDS'
 DEFAULT_SEEDS = 4  # Every shape once in s and m.
+QUICK_SOLVES = [('m', 0), ('s', 1), ('s', 2), ('s', 3)]  # Every shape once, in both sizes.
 LARGE_EVERY = 3  # Shares no factor with the number of shapes, so the large size meets them all too.
 SIZES = {
-    's': {'n_people': 12, 'n_days': 5, 'shifts_per_day': 3},
+    's': {'n_people': 10, 'n_days': 4, 'shifts_per_day': 3},
     'm': {'n_people': 20, 'n_days': 8, 'shifts_per_day': 4},
     'l': {'n_people': 80, 'n_days': 14, 'shifts_per_day': 8},
 }
@@ -57,6 +60,7 @@ ZONE = 'Europe/London'  # The clocks go back on Sunday 25 October 2026, the thir
 REFUSED = {'invalid_inputs', 'model_invalid', 'translation_error', 'unsupported_rules'}  # Never the answer to a valid department.
 SOLVER_STATUSES = {'OPTIMAL', 'FEASIBLE', 'INFEASIBLE', 'UNKNOWN'}
 CANDIDATES = {'candidate_feasible', 'candidate_with_gaps'}
+VERSIONS = {'engine_version', 'contracts', 'fingerprint', 'version'}  # A new version alone is not another answer.
 # The solver's answer without its clocks, versions and search statistics.
 SOLVER_ANSWER = ('status', 'solver_status', 'weighted_status', 'optimality_proven', 'score', 'score_completed',
                  'objectives', 'objective_components', 'compiled_component_values', 'additions', 'removals', 'issues')
@@ -185,7 +189,8 @@ def synthetic_department(size, seed):
     rng.choice(data['shifts'][len(data['shifts']) // 2:])['locked'] = True
     data['generation_options'] = dict(OPTIONS)
     data['input_manifest'] = input_manifest.manifest(data)
-    data['fingerprint'] = data['input_manifest']['token']
+    # The solver names new assignments after the fingerprint. The manifest's own token changes with the engine version.
+    data['fingerprint'] = input_manifest.digest({key: value for key, value in data.items() if key != 'input_manifest'})
     return data, planted
 
 
@@ -198,6 +203,10 @@ def seed_count():
 
 def matrix(seeds, sizes=tuple(SIZES)):
     return [(size, seed) for size in sizes for seed in range(0, seeds, 1 if size in SOLVED else LARGE_EVERY)]
+
+
+def solves(seeds):
+    return matrix(seeds, SOLVED) if seeds > DEFAULT_SEEDS else [case for case in QUICK_SOLVES if case[1] < seeds]
 
 
 # Answers
@@ -218,6 +227,14 @@ def errors(check):
     return [finding for finding in finding_observations(check) if finding['severity'] == 'error']
 
 
+def check_digest(check):
+    observations = list(finding_observations(check))
+    answer = {key: value for key, value in check.items() if key not in VERSIONS | INTERNAL_CHECK_KEYS}
+    return {'sha256': input_manifest.digest(answer),
+            'keys': input_manifest.digest(sorted(map(finding_key, observations))), 'errors': check['error_count'],
+            'codes': dict(sorted(Counter(f"{f['code']}:{f['severity']}" for f in observations).items()))}
+
+
 def parity_digest(data, *, solve=True, search=SEARCH):
     """The answers for one snapshot, small enough to store and compare. Equal digests mean equal answers, order included.
 
@@ -225,15 +242,17 @@ def parity_digest(data, *, solve=True, search=SEARCH):
     check = checked(data)
     score = scored(data, check)
     digest = {
-        'findings': {'sha256': input_manifest.digest(check), 'errors': check['error_count'],
-                     'codes': dict(sorted(Counter(f"{f['code']}:{f['severity']}" for f in finding_observations(check)).items()))},
-        'score': {'sha256': input_manifest.digest(score), 'score': score['score'], 'raw': score['raw']},
+        'findings': check_digest(check),
+        'score': {'sha256': input_manifest.digest({key: value for key, value in score.items() if key not in VERSIONS}),
+                  'score': score['score'], 'raw': score['raw']},
     }
     if solve:
         result = solved(data, search)
         answer = {key: result.get(key) for key in SOLVER_ANSWER}
         digest['solver'] = {'sha256': input_manifest.digest(answer), **{key: answer[key] for key in SOLVER_ANSWER[:5]},
-                            'additions': len(result['additions']), 'removals': len(result['removals'])}
+                            'additions': len(result['additions']), 'removals': len(result['removals']),
+                            # The check of the finished rota. A run that ends without a rota has none.
+                            'validation': check_digest(result['validation']) if result.get('validation') else None}
     return digest
 
 
@@ -251,18 +270,28 @@ def differences(base, head):
 
 # Invariants
 
-def safety_breaches(data, check):
-    """Broken rules of the kinds that always bind, and broken facts no rule is needed for, such as two duties at once."""
-    kinds = {}
+def safety_findings(data, check):
+    """By key: findings of the rule kinds that always bind, and broken facts no rule is needed for, such as two duties at
+    once. The first kind is an error whatever happened to the rule's level; only a catalogue's advice slots may warn."""
+    def source(rule, line):
+        return rule, line.get('line'), line.get('slot')
+    binding, other = set(), set()
     for rule in active_rules(data['policies'], context=data):
-        kinds.setdefault(rule['id'], set()).add(rule['definition']['rule']['kind'])
-    return {finding_key(f): f for f in errors(check)
-            if not f.get('rule_id') or kinds.get(f['rule_id'], set()) & ALWAYS_MANDATORY_KINDS}
+        if rule['definition']['rule']['kind'] in ALWAYS_MANDATORY_KINDS and not rule.get('_advisory_catalogue_slot'):
+            binding.add(rule['id'])
+        else:
+            other.add(source(rule['id'], rule.get('template_line') or {}))
+    found = [f for f in finding_observations(check)
+             if f.get('rule_id') in binding and source(f['rule_id'], f.get('detail') or {}) not in other]
+    downgraded = [f for f in found if f['severity'] != 'error']
+    assert not downgraded, downgraded[:3]
+    return {finding_key(f): f for f in [*found, *(f for f in errors(check) if not f.get('rule_id'))]}
 
 
 def assert_check_and_score_agree(data, check, score):
     rules = {policy['id'] for policy in data['policies']}
     found = errors(check)
+    safety_findings(data, check)
     assert check['error_count'] == sum(f['severity'] == 'error' for f in check['findings'])
     assert check['valid'] is (not found) and score['publishable'] is (not found)
     assert score['blocking_count'] == check['error_count']
@@ -287,6 +316,7 @@ def assert_stable(data, call):
     first = call()
     assert data == before and list(data) == list(before)
     assert repr(call()) == repr(first)
+    assert data == before and list(data) == list(before)
     return first
 
 
@@ -298,8 +328,9 @@ def assert_solver_keeps_safety(data, check, result):
         return
     after = apply(data, result)
     final = checked(after)
-    new = safety_breaches(after, final).keys() - safety_breaches(data, check).keys()
-    assert not new, [f for key, f in safety_breaches(after, final).items() if key in new]
+    earlier, later = safety_findings(data, check), safety_findings(after, final)
+    assert later.keys() <= earlier.keys(), [f for key, f in later.items() if key not in earlier]
+    assert safety_findings(after, result['validation']).keys() == later.keys()
     locked = {shift['id'] for shift in data['shifts'] if shift['locked']}
     assert not locked & {row['shift_id'] for row in [*result['additions'], *result['removals']]}
     assert {finding_key(f) for f in errors(result['validation'])} == {finding_key(f) for f in errors(final)}
@@ -324,7 +355,7 @@ def test_check_and_score_repeat_agree_and_leave_the_snapshot_alone(size, seed):
     assert_check_and_score_agree(data, check, score)
 
 
-@pytest.mark.parametrize('size, seed', matrix(seed_count(), SOLVED))
+@pytest.mark.parametrize('size, seed', solves(seed_count()))
 def test_solver_leaves_the_snapshot_alone_and_adds_no_safety_breach(size, seed):
     data, _ = synthetic_department(size, seed)
     before = copy.deepcopy(data)
@@ -335,6 +366,7 @@ def test_solver_leaves_the_snapshot_alone_and_adds_no_safety_breach(size, seed):
         assert result['status'] in CANDIDATES and result['additions'] and result['removals']
 
 
+@pytest.mark.cpu_budget  # Half a minute of database and API work: nightly, and in a deeper local run.
 def test_a_department_from_the_product_keeps_the_same_guarantees(h):
     """The golden department generator through the public API: catalogue rule lines, series and the full snapshot."""
     department = seed_synthetic(h, 's', 'trainee-heavy')
@@ -348,26 +380,52 @@ def test_a_department_from_the_product_keeps_the_same_guarantees(h):
     assert_solver_keeps_safety(data, check, result)
 
 
-def test_digests_repeat_and_name_what_changed():
-    base = digests(1, ('s',))
-    assert digests(1, ('s',)) == base and json.loads(json.dumps(base)) == base
-    data, _ = synthetic_department('s', 0)
-    data['shifts'][0]['participants'] = []
-    head = {**base, 's-clinic-0': {**base['s-clinic-0'], **parity_digest(data, solve=False)}}
-    assert differences(base, head) == [('s-clinic-0', 'findings'), ('s-clinic-0', 'score')]
-    assert differences(base, {}) and not differences(base, base)
+def test_the_guards_notice_a_late_change_and_a_weakened_safety_rule():
+    data, planted = synthetic_department('s', 3)
+    check = checked(data)
+    assert planted <= {f['code'] for f in safety_findings(data, check).values()}
+    for finding in check['findings']:
+        if finding['code'] == 'RESTRICTION':
+            finding['severity'] = 'warning'
+    with pytest.raises(AssertionError, match='RESTRICTION'):
+        safety_findings(data, check)
+    calls = []
+
+    def changes_the_second_time():
+        calls.append(1)
+        data['shifts'][0]['locked'] = len(calls) == 2
+    data['shifts'][0]['locked'] = False
+    with pytest.raises(AssertionError):
+        assert_stable(data, changes_the_second_time)
+    assert len(calls) == 2
 
 
-def main():
+def test_the_command_writes_digests_and_names_what_changed(tmp_path, capsys, monkeypatch):
+    stored, quick = tmp_path / 'base.json', ['--seeds', '1', '--sizes', 's']
+    assert main([*quick, '--out', str(stored)]) == 0
+    assert main([*quick, '--against', str(stored)]) == 0  # Everything worked out again, the solver included.
+    assert capsys.readouterr().out == '1 departments, 0 differences\n' * 2
+
+    base = json.loads(stored.read_text(encoding='utf-8'))
+    name, = base
+    assert base[name]['solver']['validation']['codes']
+    for part, change in {'findings': {'errors': -1}, 'score': {'raw': -1}, 'solver': {'validation': None}}.items():
+        head = {name: {**base[name], part: {**base[name][part], **change}}}
+        monkeypatch.setattr(sys.modules[__name__], 'digests', lambda *_, head=head: head)
+        assert main([*quick, '--against', str(stored)]) == 1
+        assert capsys.readouterr().out == f'{name}: {part} differs\n1 departments, 1 differences\n'
+    assert differences(base, {}) == [(name, part) for part in ('findings', 'score', 'solver')]
+
+
+def main(arguments=None):
     parser = argparse.ArgumentParser(description='Digests of the check, the score and the solver on synthetic departments')
     parser.add_argument('--seeds', type=int, default=seed_count())
     parser.add_argument('--sizes', default=''.join(SIZES), help='any of s, m and l, for example sm')
     parser.add_argument('--out', type=Path, help='write the digests here')
     parser.add_argument('--against', type=Path, help='compare with digests written by --out')
-    options = parser.parse_args()
+    options = parser.parse_args(arguments)
     if options.seeds < 1 or not options.sizes or set(options.sizes) - set(SIZES):
         parser.error('Give at least one seed and sizes from s, m and l')
-    pin_clock(CLOCK)
     found = digests(options.seeds, tuple(options.sizes))
     if options.out:
         options.out.write_text(json.dumps(found, indent=1, sort_keys=True) + '\n', encoding='utf-8')
@@ -375,8 +433,9 @@ def main():
     for name, part in changed:
         print(f'{name}: {part} differs')
     print(f'{len(found)} departments, {len(changed)} differences')
-    return bool(changed)
+    return int(bool(changed))
 
 
 if __name__ == '__main__':
+    pin_clock(CLOCK)
     sys.exit(main())

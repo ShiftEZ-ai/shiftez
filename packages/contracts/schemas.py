@@ -11986,7 +11986,7 @@ PRINT_TEAM_KEYS = ("rank", "programme", "tag")
 PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
 # What the interactive schedule page can hold besides its Include choices, as the export window names it. The file leaves
 # the app for good, so what says most of a person is off until it is chosen.
-PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Place",
+PRINT_PAGE_PARTS = {"people": "People", "time": "Times", "hours": "Hours", "duty": "Duty", "code": "Short codes", "service": "Service", "location": "Location",
                     "rank": "Rank", "programme": "Programme", "tags": "Tags", "lead": "Team lead", "overtime": "Overtime", "supervisor": "Supervision teams",
                     "open": "Open places", "places": "Places filled", "away": "On leave or away", "rotations": "Rotations", "targets": "Hours target"}
 PRINT_PAGE_ASKED = ("programme", "tags", "overtime", "away", "rotations", "targets")

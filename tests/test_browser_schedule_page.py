@@ -36,12 +36,20 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
             expect(dialog.get_by_role('checkbox', name=name, exact=True)).not_to_be_checked()
         expect(dialog.get_by_role('status')).to_contain_text(re.compile(r'\d+ (person|people) · \d+ sessions? · \d+ days? · names, times'))
         expect(dialog.get_by_role('status')).to_contain_text('Draft, not published')
-        dialog.get_by_role('checkbox', name='Place', exact=True).uncheck()
-        expect(card).not_to_contain_text('places')
+        holds = card.locator('.export-page-holds')
+        expect(holds.get_by_text('locations', exact=True)).to_be_visible()
+        dialog.get_by_role('region', name='In the page', exact=True).get_by_role('checkbox', name='Location', exact=True).uncheck()
+        expect(holds.get_by_text('locations', exact=True)).to_have_count(0)
+        # Places to fill are another part, and stay.
+        expect(holds.get_by_text('open places', exact=True)).to_be_visible()
         path = save(page, dialog, 'Save HTML', tmp_path)
     finally:
         context.close()
     assert '(draft, not published)' in path.name
+    # What the card no longer names is not in the file either.
+    held = json.loads(re.search(r'id="page-data">(.*?)</script>', path.read_text(encoding='utf-8'), re.S)[1])
+    assert held['places'] == [] and held['sessions'] and not [x for x in held['sessions'] if 'l' in x]
+    assert not [x['name'] for x in h.get('admin', '/api/catalogues')['locations'] if json.dumps(x['name']) in json.dumps(held)]
     reader = browser.new_context(offline=True, viewport={'width': 1440, 'height': 900}, accept_downloads=True)
     faults, asked = [], []
     try:
@@ -74,7 +82,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         with view.expect_download() as got:
             window.get_by_role('button', name='Calendar (CSV)').click()
         rows = list(csv.DictReader(io.StringIO(open(got.value.path(), encoding='utf-8-sig', newline='').read())))
-        assert rows and 'Place' not in rows[0] and all(name in r['People'] for r in rows)
+        assert rows and 'Location' not in rows[0] and all(name in r['People'] for r in rows)
         view.keyboard.press('Escape'); expect(window).to_have_count(0)
         view.keyboard.press('/'); view.keyboard.type(name.split()[0])
         expect(view.locator('.chip')).to_be_visible()

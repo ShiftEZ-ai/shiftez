@@ -100,7 +100,7 @@ export function pageNames(data:PrintData):(id:string)=>string{
   return id=>out.get(id)||'Name not shown';}
 /** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. */
 export function pageHolds(p:PageData):{counts:string[];holds:string[]}{
-  const seats=p.sessions.flatMap(s=>s.w||[]),marked=(m:string)=>seats.some(w=>w.m?.includes(m)),words:[boolean,string][]=[[p.people.length>0,'names'],[p.sessions.some(s=>s.a),'times'],[p.sessions.some(s=>s.h),'hours'],[p.kinds.length>0,'duties'],[p.services.length>0,'services'],[p.places.length>0,'places'],
+  const seats=p.sessions.flatMap(s=>s.w||[]),marked=(m:string)=>seats.some(w=>w.m?.includes(m)),words:[boolean,string][]=[[p.people.length>0,'names'],[p.sessions.some(s=>s.a),'times'],[p.sessions.some(s=>s.h),'hours'],[p.kinds.length>0,'duties'],[p.services.length>0,'services'],[p.places.length>0,'locations'],
     [p.people.some(x=>x.r),'ranks'],[p.people.some(x=>x.g),'programmes'],[p.people.some(x=>x.t),'tags'],[marked('L'),'team leads'],[marked('O'),'overtime'],[marked('S')||marked('T'),'supervision'],[p.sessions.some(s=>s.o),'open places'],[p.sessions.some(s=>s.q),'places filled'],
     [!!p.away||marked('A'),'who is away, not why'],[!!p.rot,'rotations'],[!!p.goal,'hours targets'],[!!p.filters,'the filters used']];
   return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1])};}

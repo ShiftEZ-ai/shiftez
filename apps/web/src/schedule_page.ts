@@ -47,7 +47,7 @@ const awayOf=new Map<number,[number,number][]>(),rotOf=new Map<number,NonNullabl
 for(const [p,a,b] of D.away||[])awayOf.set(p,[...(awayOf.get(p)||[]),[a,b]]);
 for(const r of D.rot||[])rotOf.set(r[0],[...(rotOf.get(r[0])||[]),r]);
 /** What can be filtered by: only what the object has, and more than one of. */
-const FACETS=([['service','Service',(s:PageSession)=>[service(s)]],['duty','Duty',(s:PageSession)=>[duty(s)]],['place','Place',(s:PageSession)=>[place(s)]],
+const FACETS=([['service','Service',(s:PageSession)=>[service(s)]],['duty','Duty',(s:PageSession)=>[duty(s)]],['place','Location',(s:PageSession)=>[place(s)]],
   ['rank','Rank',(s:PageSession)=>(s.w||[]).map(w=>D.people[w.p].r||'')],['programme','Programme',(s:PageSession)=>(s.w||[]).map(w=>D.people[w.p].g||'')],['tag','Tag',(s:PageSession)=>(s.w||[]).flatMap(w=>(D.people[w.p].t||[]).map(t=>t[0]))]] as [string,string,(s:PageSession)=>string[]][])
   .map(([key,label,of])=>({key,label,of,values:[...new Set(D.sessions.flatMap(of))].filter(Boolean).sort(collate.compare)})).filter(f=>f.values.length>1);
 
@@ -58,7 +58,7 @@ const views:View[]=['grid',...(has.people?['staff' as const]:[]),...(has.cover?[
 const settle=(x:Partial<State>):State=>{const s={...FIRST,...x};if(!views.includes(s.view))s.view='grid';if(D.days.length<=7)s.span='week';
   if(!groups().some(g=>g[0]===s.group))s.group=FIRST.group;if(!teams().some(g=>g[0]===s.people))s.people=FIRST.people;if(![1,2,4,99].includes(s.max))s.max=4;
   const on:Record<string,string[]>={};for(const f of FACETS){const v=(s.on?.[f.key]||[]).filter(x=>f.values.includes(x));if(v.length)on[f.key]=v;}s.on=on;return s;};
-function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Place'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),['none','No groups']];}
+function groups():[string,string][]{return [...(D.services.length?[['service','Service'] as [string,string]]:[]),...(D.places.length?[['place','Location'] as [string,string]]:[]),...(D.kinds.length?[['duty','Duty'] as [string,string]]:[]),['none','No groups']];}
 function teams():[string,string][]{return [...(has.rank?[['rank','Rank'] as [string,string]]:[]),...(has.programme?[['programme','Programme'] as [string,string]]:[]),['none','No groups']];}
 let U:State=settle(kept<Partial<State>>('view',{}));U.q='';
 const folded=new Set<string>(),phone=matchMedia('(max-width:700px)');
@@ -100,7 +100,7 @@ function heading(d:number,count:boolean):HTMLElement{const mo=U.span==='month',x
   return el('div',{class:'h'+(weekend(d)?' we':'')+(mo?' mo':'')+(d===today?' now':''),'data-day':d,role:'columnheader','aria-label':fmt(d,{weekday:'long',day:'numeric',month:'long'})},
     el('span',{class:'d'},el('b',{},fmt(d,{day:'numeric'})),fmt(d,{weekday:mo?'narrow':'short'}),!mo&&count&&open?el('span',{class:'lack'},`${open} open`):null),count&&need?el('div',{class:'fill'+(open?' short':''),vars:{'--p':Math.max(0,100-open/need*100)+'%'}}):null);}
 const frame=(cls:string,first:number,col:number,last:number,corner:string,ds:number[],count:boolean)=>el('div',{class:'g '+cls,role:'table',vars:{'--n':ds.length,'--first':first+'px','--col':col+'px','--last':last+'px'}},el('div',{class:'h c0',role:'columnheader'},corner),ds.map(d=>heading(d,count)));
-const groupKey=(s:PageSession):[string,string]=>U.group==='service'?[service(s)||'No service',s.s===undefined?'':D.services[s.s].h]:U.group==='place'?[place(s)||'No place','']:U.group==='duty'?[duty(s),kindOf(s)?.h||'']:['',''];
+const groupKey=(s:PageSession):[string,string]=>U.group==='service'?[service(s)||'No service',s.s===undefined?'':D.services[s.s].h]:U.group==='place'?[place(s)||'No location','']:U.group==='duty'?[duty(s),kindOf(s)?.h||'']:['',''];
 
 function grid():HTMLElement{
   const ds=shownDays(),mo=U.span==='month',g=frame('grid',212,mo?30:138,0,'Duty',ds,true),within=new Set(ds),all=D.sessions.filter(s=>within.has(s.d)&&passes(s));
@@ -189,7 +189,7 @@ const closeButton=()=>el('button',{type:'button',class:'ib shut','aria-label':'C
 function open(cls:string,...kids:Kid[]):void{hideTip();dialog.className=cls;dialog.replaceChildren(el('div',{class:'pane'},...kids));if(!dialog.open)dialog.showModal();dialog.querySelector('.pane')!.scrollTop=0;}
 const tag=(t:string,h:string)=>el('span',{class:'tag '+h},el('bdi',{},t));
 function sessionWindow(s:PageSession):void{open('side',el('header',{},el('div',{},el('h2',{},duty(s)),el('p',{},[fmt(s.d,{weekday:'long',day:'numeric',month:'long'}),time(s)].filter(Boolean).join(' · ')),service(s)?tag(service(s),D.services[s.s!].h):null,s.x==='closed'?tag('Closed','slate'):s.x==='published'?tag('Published','slate'):null),closeButton()),
-  place(s)||s.q||s.o?el('div',{class:'sec facts'},place(s)?el('div',{},el('small',{},'Place'),el('bdi',{},place(s))):null,s.q?el('div',{},el('small',{},'Places filled'),`${s.q[0]} of ${s.q[1]}`):null,s.o?el('div',{},el('small',{},'Open'),el('b',{class:'open'},String(s.o))):null):null,
+  place(s)||s.q||s.o?el('div',{class:'sec facts'},place(s)?el('div',{},el('small',{},'Location'),el('bdi',{},place(s))):null,s.q?el('div',{},el('small',{},'Places filled'),`${s.q[0]} of ${s.q[1]}`):null,s.o?el('div',{},el('small',{},'Open'),el('b',{class:'open'},String(s.o))):null):null,
   has.people?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n)),el('small',{},[D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1])].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n)]:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
 function personWindow(p:number):void{const o=D.people[p],l=loadOf(p),mine=byPerson[p],ds=shownDays(),month=months[Math.max(0,months.findIndex(([a,b])=>ds[0]>=a&&ds[0]<=b))],pad=(weekday(month[0])-D.week+7)%7;
   const by=new Map<number,PageSession[]>();for(const s of mine)by.set(s.d,[...(by.get(s.d)||[]),s]);const next=mine.filter(s=>s.d>=Math.max(ds[0],today));
@@ -217,7 +217,7 @@ function viewMenu():void{const text=el('input',{type:'text',maxlength:40,placeho
 const actions=()=>[el('button',{type:'button',class:'row',on:{click:()=>csv(D.sessions.filter(s=>shownDays().includes(s.d)&&passes(s)),'schedule')}},icon('save'),'Save what is shown (CSV)'),el('button',{type:'button',class:'row',on:{click:()=>{dialog.close();setTimeout(()=>print());}}},icon('print'),'Print'),el('button',{type:'button',class:'row',on:{click:turn}},icon('theme'),'Light or dark')];
 /** The rows shown, through the app's one CSV writer: what a spreadsheet would run stays text. A draft says so in its name. */
 function csv(list:PageSession[],what:string):void{
-  const cols:[string,boolean,(s:PageSession)=>string][]=[['Date',true,s=>D.days[s.d]],['Start',has.time,s=>s.a||''],['End',has.time,s=>s.b||''],['Duty',D.kinds.length>0,duty],['Service',D.services.length>0,service],['Place',D.places.length>0,place],
+  const cols:[string,boolean,(s:PageSession)=>string][]=[['Date',true,s=>D.days[s.d]],['Start',has.time,s=>s.a||''],['End',has.time,s=>s.b||''],['Duty',D.kinds.length>0,duty],['Service',D.services.length>0,service],['Location',D.places.length>0,place],
     ['People',has.people,s=>(s.w||[]).map(w=>D.people[w.p].n+(w.m?` (${[...w.m].map(m=>MARKS[m]?.[1]).filter(Boolean).join(', ')})`:'')).join('; ')],['Open places',has.open,s=>s.o?String(s.o):'']],on=cols.filter(c=>c[1]);
   const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(s=>on.map(c=>c[2](s)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}.csv`}) as HTMLAnchorElement;
   a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}

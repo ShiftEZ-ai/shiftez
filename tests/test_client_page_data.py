@@ -143,6 +143,8 @@ def test_the_window_says_what_the_file_holds_and_no_more(client_modules):
     for word in ('names', 'times', 'hours', 'tags', 'who is away, not why', 'rotations', 'hours targets', 'overtime'):
         assert word in every['holds']
     assert few['holds'] == ['names', 'duties']
+    # A place to fill and a location are two things, and never share a word.
+    assert {'locations', 'open places', 'places filled'} <= set(every['holds']) and 'places' not in every['holds']
 
 
 def test_two_people_of_one_name_are_told_apart_and_no_contact_is_in_a_name(client_modules):

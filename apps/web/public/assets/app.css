@@ -1557,12 +1557,16 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .is-dragging .wk-cell:has(.wk-lock) .pchip{opacity:.5;cursor:not-allowed}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
-.pchip-more{display:none;flex:none;place-items:center;width:16px;height:16px;margin-left:auto;border-radius:var(--r-sm);color:var(--duty-ink)}
+/* It lies over the end of the item and takes no room of its own: room that came with the pointer made a name wider, and
+   in a row that wraps the name dropped to the next line, away from the pointer (#4984). */
+.pchip-more{display:none;position:absolute;inset-block:0;inset-inline-end:var(--space-0-5);place-items:center;width:16px;height:16px;margin-block:auto;border-radius:var(--r-sm);background:color-mix(in srgb,var(--duty,var(--muted)) 22%,var(--surface));color:var(--duty-ink,var(--ink))}
 .pchip-more .icon{width:12px;height:12px}
-.pchip:hover .pchip-more,.pchip:focus-visible .pchip-more{display:inline-grid}
-@media (hover:none){.pchip:hover .pchip-more{display:none}}  /* touch has no hover: sticky :hover must not slide the pill's issue marker away under a tap */
-.pchip>.iss-mark~.pchip-more{margin-left:0}  /* the issue marker already takes the pill's end */
-.pchip-more:hover{background:color-mix(in srgb,var(--duty) 22%,transparent)}
+.pchip:is(:hover,:focus-visible):has(>.pchip-more){position:relative}
+.pchip:is(:hover,:focus-visible)>.pchip-more{display:grid}
+@media (hover:none){.pchip:hover>.pchip-more{display:none}}  /* touch has no hover: a tap's sticky :hover must not cover the name */
+.iss-mark~.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end */
+.iss-mark:has(>.iss-n)~.pchip-more{inset-inline-end:var(--space-7)}
+.pchip-more:hover{background:color-mix(in srgb,var(--duty,var(--muted)) 40%,var(--surface))}
 @media print{.pchip-more{display:none!important}}
 .wk-tag{text-decoration:none;font-size:calc(var(--text-3xs) * 0.95);font-weight:700;letter-spacing:.3px;padding:0 var(--space-1);border-radius:var(--radius-xs);line-height:15px;flex:none}
 .wk-tag.tr{background:var(--violet-bg);color:var(--violet-ink);box-shadow:inset 0 0 0 1px var(--violet)}

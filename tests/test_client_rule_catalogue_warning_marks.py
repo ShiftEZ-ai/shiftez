@@ -50,3 +50,9 @@ def test_a_line_weaker_than_two_broader_ones_is_counted_once(client_modules):
     warnings = [{'kind': 'weaker', 'line_id': line, 'other_id': other} for line, other in (('a', 'c'), ('a', 'd'), ('b', 'c'))]
     warnings.append({'kind': 'both', 'line_id': 'e', 'other_id': 'c'})
     assert run(client_modules, '[m.warnedLines(i,k=>k==="weaker"),m.warnedLines(i,k=>k==="inherits")]', warnings) == [2, 0]
+
+
+def test_a_covered_line_always_names_what_covers_it(client_modules):
+    """"Covered" alone is the Schedule's word for a session that has all its people."""
+    assert run(client_modules, "[m.issueMark('no_effect','≤ 4 and ≥ 1').text,m.issueMark('no_effect').text]", {}) == [
+        '⚠ Covered by ≤ 4 and ≥ 1', '⚠ Covered by another line']

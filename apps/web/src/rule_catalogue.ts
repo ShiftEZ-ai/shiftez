@@ -6,7 +6,7 @@ import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledW
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {SAFETY_RETIREMENT_NOTICE,LINE_ENDING_DAYS,TERMS} from './terms.js';
+import {SAFETY_RETIREMENT_NOTICE,LINE_ENDING_DAYS,TERMS,coveredBy} from './terms.js';
 import {openPicker,withoutPickerMarks} from './picker.js';
 import {skeleton,busy,elapsed,working} from './loading.js';
 import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,proposalProtection,effectWords,effectRecheckable,relationText,broaderStrength,relaxSeed,promoteSeed,adjustmentEffect,proposalReview,checkEffect,approveAndActivate,type Relation,type Effect,type RelaxTarget,type Checked,type Adjustment,type ActiveChoices,activeChoices,forgetActiveChoices,applyAdjustment,workspaceRevision,type Review} from './rule_check_api.js';
@@ -730,7 +730,7 @@ const RULE_MARKS={numbers:[()=>numbersEl([{text:'2 – 5 → 4'}]),'min – max 
   proposed:[()=>badge('Proposed','info','lg-mark',{icon:'clock'}),'a line waiting for approval'],starts_later:[()=>el('span',{class:'muted'},'Starts later'),'not in force yet'],ended:[()=>el('span',{class:'muted'},'Ended'),'no longer in force'],
   no_one:[()=>badge('No one','warn','lg-mark'),'reaches no active person today'],gives_way:[()=>badge('Gives way','warn','lg-mark'),'a more specific line wins for some people'],overlaps:[()=>badge('Overlaps','neutral','lg-mark'),'another line covers the same people'],
   overlap_seen:[()=>badge('Overlap seen','ok','lg-mark'),'an overlap marked as intended'],refused:[()=>badge('Refused','err','lg-mark'),'cannot be proposed as it is'],same:[()=>badge('Same line','err','lg-mark'),'repeats another line'],both:[()=>badge('Both apply','neutral','lg-mark'),'two lines apply to the same people'],inherits:[()=>badge('Inherits a conflict','err','lg-mark'),'its broader line conflicts'],weaker:[()=>badge('Weaker','warn','lg-mark'),'weaker than another line'],
-  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge(TERMS.covered,'warn','lg-mark'),'a tighter line is always reached first'],
+  pool_shortfall:[()=>badge('Cannot be met','err','lg-mark'),'asks for more than there can be'],no_effect:[()=>badge(coveredBy('≤ 4'),'warn','lg-mark'),'a tighter line is always reached first'],
   safety:[()=>el('span',{class:'rk-lockmark lg-mark','aria-hidden':'true'},icon('lock')),'protects safety: can only be made stricter'],waiting:[()=>badge(WAITING,'info','lg-mark',{icon:'clock'}),'read only until approved or declined'],attention:[()=>badge('Needs attention',statusTone('attention'),'lg-mark',{icon:'alert'}),'open the issues to fix'],must_fix:[()=>badge('Must fix','err','lg-mark'),'blocks the rule until fixed'],consolidate:[()=>badge('Consolidate','warn','lg-mark'),'could be merged with other lines'],off:[()=>el('span',{class:'lg-off lg-mark','aria-hidden':'true'}),'Off: not in force'],
   instead:[()=>badge('replaces','neutral'),'the line above, for its people'],also:[()=>el('span',{class:'rt-rel rt-also'},'also applies'),'with the line above'],applies:[()=>badge('applies','ok'),'what holds here'],replaced:[()=>el('span',{class:'rt-rel rt-also'},'replaced'),'a more specific line applies']} satisfies Record<string,[()=>HTMLElement,string]>;
 export type RuleMarkKey=keyof typeof RULE_MARKS;
@@ -823,12 +823,15 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
   };
   const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
+  /** The numbers of what covers a line, as their blocks say them; '' where a covering line has none of its own. */
+  const coverOf=(w:Row)=>{const all=((w.behind as string[]|undefined)||[String(w.other_id||'')]).map(id=>numberParts(draft.lines.find(l=>l.id===id)).map(x=>x.text).join(''));
+    return all.every(Boolean)?[...new Set(all)].join(' and '):'';};
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
   const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
-    return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
-      ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
+    return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:'',by:''})),
+      ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||'',by:''})),
       ...actionableWarnings().filter(w=>w.line_id===id||w.other_id===id&&(w.kind==='both'||!Object.hasOwn(WARNING_TITLES,String(w.kind)))).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id)}))];};
+        title:WARNING_TITLES[w.kind]||'Check these lines',message:words.warn(w),other:otherLineOf(w,id),by:w.kind==='no_effect'?coverOf(w):''}))];};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]
@@ -839,7 +842,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const refused=ids(id=>issuesOf(id).some(x=>x.kind==='refused')),general=found.issues.filter(x=>lineOfIssue(x)<0);
     const warnings=actionableWarnings();
     const count=(kind:string)=>warnedLines(warnings,k=>k===kind),both=warnings.filter(w=>w.kind==='both').length;  // pairs
-    const weaker=count('weaker'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended'),split=count('split_order'),idle=warnedLines(warnings,k=>k.startsWith('companion_'));
+    const weaker=count('weaker'),still=count('no_effect'),inherits=count('inherits'),short=count('pool_shortfall'),over=count('already_ended'),split=count('split_order'),idle=warnedLines(warnings,k=>k.startsWith('companion_'));
     // About the rule, not a line. Of a stored one it is said above, or its cause is.
     const above=(effect:string)=>dateNotices.some(n=>n.effect===effect||(n.effect==='ran_out'||damagedRule(n))&&!changes());
     const bare=warnings.some(w=>w.kind==='no_number')&&!above('no_number');
@@ -847,7 +850,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     // SW3-B-22: why a line is refused is said where it is counted (it was only behind the ⚠'s click).
     const why=[...new Set(draft.lines.flatMap(l=>issuesOf(l.id).filter(x=>x.kind==='refused').map(x=>x.message)))];
     const parts=[refused?plural(refused,'line')+' refused'+(why.length===1?`: ${why[0]}`:''):'',same?plural(same,'duplicate line'):'',inherits?`${inherits} inherit${inherits===1?'s':''} a conflict`:'',
-      weaker?`${plural(weaker,'line')} weaker than a broader one`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
+      weaker?`${plural(weaker,'line')} weaker than a broader one`:'',still?`${plural(still,'line')} ${TERMS.covered.toLowerCase()}`:'',short?`${short} cannot be met with the eligible pool`:'',idle?`${plural(idle,'line')} add${idle===1?'s':''} no cover yet`:'',bare?NO_NUMBER_LEFT:'',advice?words.warn(advice):'',over?`${plural(over,'line')} already ended`:'',split?`${plural(split,'line')} not compared with another placement order`:'',general.length?plural(general.length,'other problem'):''].filter(Boolean);
     // Two lines that both apply are how rules are meant to work: said quietly, apart from what needs a decision (Rules › To fix).
     const know=both?`${plural(both,'pair')} of lines both apply`:'';issues.classList.toggle('is-quiet',!parts.length&&!!know);
     if(!parts.length&&!know){issues.replaceChildren();if(onlyAffected){onlyAffected=false;drawLines(true);}return;}
@@ -949,7 +952,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   /** R6c: a line that gives way, or wins, shows ⚠; its popover says who is covered twice, which line wins and the fixes. */
   function checkCell(line:RuleLine):Child{
     const own=issuesOf(line.id);
-    if(own.length){const x=own[0],mark=issueMark(x.kind),b=badge(mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
+    if(own.length){const x=own[0],mark=issueMark(x.kind,x.by),b=badge(mark.text,mark.tone,'rc-overlap',{as:'button',...popup('dialog'),tip:x.message,'data-rule-mark':x.kind});
       b.addEventListener('click',ev=>{ev.stopPropagation();popover(b,(pop,close)=>pop.append(el('div',{class:'rc-twin'},
         ...own.flatMap(i=>[el('strong',{},i.title),el('p',{},i.message+'.')]),
         el('div',{class:'actions'},...(x.other?[button('Show the other line',()=>{close();show(x.other);},'secondary small')]:[])),
@@ -1046,13 +1049,13 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     const whole=askMatcher(wordQuery),asked=whole&&base.some(l=>whole.all(textOf(l)))?whole:askMatcher(wordQuery,true),shown=base.filter(l=>(!asked||asked.all(textOf(l)))&&(!onlyAffected||issuesOf(l.id).length));
     const from=later?ahead.map(l=>l.starts_on||'').sort()[0]:data.day,warned=(id:string,kinds:string[])=>found?.warnings.find(w=>w.line_id===id&&kinds.includes(String(w.kind)));
     const wordsOf=()=>({ruleMark,statementText,scopeWords,daysText,validText,slotOf,measureWords,choiceWords});
-    const lines=shown.map((l):PicLine=>{const st=said.get(l.id)!,g=glanceLine(wordsOf(),e,l,st,lineStatement(ctx,e,plainLine(l),names),names,draft.settings,from),miss=warned(l.id,['impossible']) as Row|undefined,few=warned(l.id,['pool_shortfall']) as Row|undefined;
+    const lines=shown.map((l):PicLine=>{const st=said.get(l.id)!,g=glanceLine(wordsOf(),e,l,st,lineStatement(ctx,e,plainLine(l),names),names,draft.settings,from),cover=warned(l.id,['no_effect','weaker']),miss=warned(l.id,['impossible']) as Row|undefined,few=warned(l.id,['pool_shortfall']) as Row|undefined;
       const fields=valuesOf(l.where).filter(x=>!negativeOp(x.op)),service=fields.filter(x=>x.field==='service_ids'),duty=fields.filter(x=>x.field==='assignment_type_ids'),people=valuesOf(l.who);
       const hours=(!l.start_time||l.start_time==='00:00')&&(!l.end_time||l.end_time==='24:00')?'':`${l.start_time||'00:00'}–${l.end_time||'24:00'}`,dated=l.ends_on||later&&l.starts_on!==from;
       return {id:l.id,asks:g.asks,says:g.says,who:l.who?.conditions?.length?scopeWords(l.who,'who',names,false,2):'',person:people.length>0&&people.every(x=>x.field==='person_ids'&&!negativeOp(x.op)),
         where:l.where?.conditions?.length?scopeWords(l.where,'where',names,false,2):'',at:l.where?.conditions?.length===2&&fields.length===2&&service.length===1&&duty.length===1?{place:names.label('service_ids',service[0].value),duty:names.label('assignment_type_ids',duty[0].value)}:null,
         days:(l.weekdays?.length||7)===7?null:[...l.weekdays!],hours,reach:reachOf(l),lock:lockedLine(e,l,inhOf(l.id)),more:st.facts.length>0||!!st.subject||!!displayLineNote(l.note,e.name)||!!dated,
-        idle:!!warned(l.id,['no_effect','weaker']),miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:few?`${few.required}, only ${few.eligible_people} can`:''};});
+        idle:cover?coveredBy(coverOf(cover)):'',miss:miss?`${miss.need}, at most ${Math.min(...(miss.others||[]).map((x:Row)=>Number(x.limit)))}`:few?`${few.required}, only ${few.eligible_people} can`:''};});
     // An empty cell of the week grid: a line for that clinic, duty and day, its numbers still to be said. It is kept only
     // once someone keeps it (as Add a line does).
     const cellOf=(place:string,duty:string)=>shown.find((l,i)=>lines[i].at?.place===place&&lines[i].at?.duty===duty);
@@ -2486,13 +2489,13 @@ export function lineGivesWay(
     el('p',{class:'rc-gives-way-summary'},...sentences),
     el('details',{class:'rc-gives-way-details'},el('summary',{},'Details'),...detailsBody));
 }
-/** A line's first check finding as its row mark: words and tone. A line that adds no cover yet is a warning, never refused. */
-export const issueMark=(kind:string):{text:string;tone:'warn'|'err'|'neutral'}=>kind==='both'?{text:'Both apply',tone:'neutral'}  // only to know: which lines are meant, no warning
+/** A line's first check finding as its row mark: words and tone. `by`: the numbers that cover it. A line that adds no cover yet is a warning, never refused. */
+export const issueMark=(kind:string,by=''):{text:string;tone:'warn'|'err'|'neutral'}=>kind==='both'?{text:'Both apply',tone:'neutral'}  // only to know: which lines are meant, no warning
   :kind.startsWith('companion_')?{text:'⚠ No cover yet',tone:'warn'}
   :kind==='split_order'?{text:'⚠ Split order',tone:'warn'}
   :kind==='already_ended'?{text:'⚠ Already ended',tone:'warn'}
   :kind==='pool_shortfall'||kind==='impossible'?{text:'⚠ Cannot be met',tone:'err'}
-  :kind==='no_effect'?{text:'⚠ '+TERMS.covered,tone:'warn'}
+  :kind==='no_effect'?{text:'⚠ '+coveredBy(by),tone:'warn'}
   :{text:kind==='refused'?'⚠ Refused':kind==='same'?'⚠ Same line':kind==='inherits'?'⚠ Inherits a conflict':'⚠ Weaker',
     tone:kind==='weaker'?'warn':'err'};
 /** How many lines the warnings of a kind are about. A line weaker than two broader ones has two warnings and is one line. */

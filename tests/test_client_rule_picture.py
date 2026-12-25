@@ -15,7 +15,7 @@ def ask(lo=None, hi=None, unit='', pref=False):
 
 def line(ident, asks, **more):
     return {'id': ident, 'asks': asks, 'says': ident, 'who': '', 'person': False, 'where': '', 'at': None, 'days': None, 'hours': '', 'reach': None,
-            'lock': False, 'more': False, 'idle': False, 'miss': '', **more}
+            'lock': False, 'more': False, 'idle': '', 'miss': '', **more}
 
 
 def session(ident, place, duty, days, asks, **more):
@@ -62,7 +62,7 @@ def test_a_week_of_sessions_is_a_grid_and_equal_clinics_are_one(client_modules):
 
 def test_places_are_together_only_when_every_word_is_the_same(client_modules):
     base = [line(f'{c}-{who}', ask(hi=n), where=c, who=who) for c in ('A', 'B', 'C', 'D', 'E') for who, n in (('Resident', 4), ('', 6))]
-    for ident, change in (('C-Resident', {'asks': ask(hi=4, pref=True)}), ('D-', {'idle': True}), ('E-', {'more': True})):
+    for ident, change in (('C-Resident', {'asks': ask(hi=4, pref=True)}), ('D-', {'idle': 'Covered by ≤ 2'}), ('E-', {'more': True})):
         next(x for x in base if x['id'] == ident).update(change)
     got = run(client_modules, PARTS, base)
     assert got['grids'] == [] and [s['places'] for s in got['sections']] == [['A', 'B'], ['C'], ['D'], ['E']]
@@ -71,7 +71,7 @@ def test_places_are_together_only_when_every_word_is_the_same(client_modules):
 
 def test_darker_is_tighter_only_among_numbers_that_compare(client_modules):
     lines = [line('4', ask(hi=4, unit='/ week')), line('2', ask(hi=2, unit='/ week')), line('6', ask(hi=6, unit='/ week')), line('month', ask(hi=1, unit='/ month')),
-             line('rest', ask(lo=20)), line('less', ask(lo=8)), line('range', ask(1, 3)), line('wish', ask(hi=1, unit='/ week', pref=True)), line('idle', ask(hi=1, unit='/ week'), idle=True)]
+             line('rest', ask(lo=20)), line('less', ask(lo=8)), line('range', ask(1, 3)), line('wish', ask(hi=1, unit='/ week', pref=True)), line('idle', ask(hi=1, unit='/ week'), idle='Covered by ≤ 4')]
     got = run(client_modules, "const ls=payload;console.log(JSON.stringify([...P.shade(ls)].map(([l,n])=>[l.id,n])));", lines)
     assert dict(got) == {'2': 1, '4': 4, '6': 6, 'rest': 1, 'less': 6}
 
@@ -123,8 +123,8 @@ console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.getA
 def test_a_block_is_spoken_as_it_is_drawn_then_in_full(client_modules):
     """WCAG 2.5.3: who says the words on the block to their computer presses that block."""
     lines = [line('a', ask(hi=4, unit='/ week'), who='Resident', says='Resident: at most 4 duties per calendar week', lock=True),
-             line('b', ask(hi=6, unit='/ week', pref=True), says='Everyone: at most 6 duties per calendar week', idle=True)]
+             line('b', ask(hi=6, unit='/ week', pref=True), says='Everyone: at most 6 duties per calendar week', idle='Covered by ≤ 4')]
     got = run(client_modules, """const el=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){}});
 console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.textContent.replace(/\\s+/g,' ').trim(),b.getAttribute('aria-label')])));""", lines)
     assert got == [['≤ 4 / week', '≤ 4 / week: Resident: at most 4 duties per calendar week. safety, always mandatory'],
-                   ['prefer ≤ 6 / week covered', 'prefer ≤ 6 / week covered: Everyone: at most 6 duties per calendar week']]
+                   ['prefer ≤ 6 / week covered by ≤ 4', 'prefer ≤ 6 / week covered by ≤ 4: Everyone: at most 6 duties per calendar week']]

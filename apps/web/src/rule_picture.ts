@@ -3,12 +3,11 @@
  *  picture, by what it says itself: which of several lines counts is never worked out here (whoWins says it, the check marks the rest). */
 import {el,button,icon,plural,shownName,WEEKDAYS,weekOrder,type Child} from './dom.js';
 import type {Ask} from './rule_glance.js';
-import {TERMS} from './terms.js';
 
 /** `who`, `where`: in words, '' for everyone and everywhere. `at`: the one clinic and one duty it names, when it is just
  *  that. `days`: null for every day. `more`: it also says something no block can (a setting, a note of its own). */
 export type PicLine={id:string;asks:Ask[];says:string;who:string;person:boolean;where:string;at:{place:string;duty:string}|null;days:number[]|null;hours:string;reach:number|null;
-  lock:boolean;more:boolean;/** Changes nothing today, by the server's word. */idle:boolean;/** Cannot be met, by the server's word: what it says ("3, at most 2"). */miss:string};
+  lock:boolean;more:boolean;/** Changes nothing today, by the server's word: what covers it ("Covered by ≤ 4"), or ''. */idle:string;/** Cannot be met, by the server's word: what it says ("3, at most 2"). */miss:string};
 export type Grid={places:string[];days:number[];rows:{duty:string;cells:PicLine[][]}[];/** The same cells at each further place, by place. */twins:Map<string,PicLine[][][]>;also:Lane[];alsoTwins:PicLine[]};
 export type Lane={who:string;person:boolean;reach:number|null;lines:PicLine[]};
 export type Section={places:string[];lanes:Lane[];/** The same lines at the other places. */twins:Map<string,PicLine[]>};
@@ -62,6 +61,7 @@ export function dayRun(days:readonly number[]|null,order:readonly number[]):{at:
 
 export type PictureOptions={open:(ids:{id:string;place:string}[],at:HTMLElement)=>void;pointed:string|null;/** A new line for one duty and day; `places`: the clinics the grid is about. Absent where nothing may be added. */add?:(places:readonly string[],duty:string,day:number,at:HTMLElement)=>void;/** Rows shown of a long list. */all:boolean;showAll:()=>void};
 const LANES_SHOWN=12;
+const lower=(x:string)=>x.charAt(0).toLowerCase()+x.slice(1);
 const dayName=(d:number)=>WEEKDAYS[d].slice(0,3);
 const askWords=(l:PicLine)=>l.asks.map(a=>a.text).join(' ');
 /** Places whose names differ in one number are said once: "Clinic 1–8", "Clinic 1, 2, 5". */
@@ -78,10 +78,10 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   const block=(l:PicLine,tint:number,name:string,twins:{id:string;place:string}[],place:string):HTMLElement=>{
     const pref=l.asks.length>0&&l.asks.every(a=>a.pref===true),unit=l.asks.length===1?l.asks[0].unit.trim():'';
     // Spoken as it is drawn, then the line's own sentence.
-    const shown=[pref?'prefer':'',l.miss||askWords(l),l.miss?'':unit,name,l.idle?TERMS.covered.toLowerCase():''].filter(Boolean);
+    const shown=[pref?'prefer':'',l.miss||askWords(l),l.miss?'':unit,name,lower(l.idle)].filter(Boolean);
     const b=el('button',{type:'button',class:'rg-step pic-block'+(pref?' is-pref':'')+(l.idle?' is-idle':'')+(l.lock?' is-lock':'')+(l.miss?' is-miss':'')+(o.pointed===l.id?' is-pointed':''),...(tint?{'data-tint':String(tint)}:{}),'data-line':l.id,'data-row':l.id,
       'aria-label':shownName([shown.join(' ')],[l.says,l.lock?'safety, always mandatory':'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. ')),'data-tip':l.says},
-      l.lock?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},TERMS.covered.toLowerCase()):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
+      l.lock?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},lower(l.idle)):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
     b.addEventListener('click',()=>o.open([{id:l.id,place},...twins],b));return b;};
   const daysWords=(l:PicLine)=>[l.days?daysText(l.days,order):'',l.hours].filter(Boolean).join(' ');
   /** The lines of `twins` that say what line n of the section says. */

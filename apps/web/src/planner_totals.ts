@@ -3,7 +3,7 @@ import {dayRange,labelOf,toLocal,type Choice} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {timeOfDayAt} from './times_of_day.js';
-import type {QuotaRow} from './quotas.js';
+import type {QuotaRow,ScopeTree} from './quotas.js';
 import type {Row} from './types.js';
 
 /** People › Totals (PlannerViewSettings.totals): the view's own list in its order, or Hours alone. */
@@ -50,29 +50,46 @@ export const quotaMeasure=(r:QuotaRow)=>{const ids=r.assignment_type_ids||[];
   return HOURS.has(r.metric)&&!ids.length?'hours'
     :r.metric==='session_units'&&!ids.length?'session_units'
     :r.metric!=='duties'?'':!ids.length?'duties':ids.length===1?'type:'+ids[0]:'';};
+/** The lines that take a person's days from this one, as the server names them on the row (conditions.py OUTRANKED,
+ *  OWN_LINE): "rule:line", or the rule whose own rows of a person do. A strength after "#" is not part of the name. */
+const takenBy=(t:ScopeTree|null|undefined):string[]=>!t?[]:t.conditions?t.conditions.flatMap(takenBy)
+  :t.field==='outranked_by'||t.field==='own_line_of'?(t.values||[]).map(v=>String(v).split('#')[0]):[];
+/** What a total is set against. No `row`: two lines of one rule share the period (a person's own line begins or ends
+ *  inside it), so no one number stands against the whole count; `over`: the check says one of them is broken. */
+export interface QuotaMatch{row?:QuotaRow;period:string;over?:boolean}
 /** Prefer the view's own quota, then the whole rota's if it contains the view. Within either window prefer a
- *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. */
+ *  maximum or target to a minimum. Keep the server's count paired with its amount, even for scoped quotas. A broken
+ *  number of a shared period comes before any other, so that it is never hidden. */
 export function indexQuotas(rows:readonly QuotaRow[],days:readonly string[],rota:Row){
-  const byPerson=new Map<string,Map<string,{row:QuotaRow;period:string}>>();
-  const lookup=(pid:string,key:string)=>byPerson.get(pid)?.get(key);
+  const byPerson=new Map<string,Map<string,QuotaMatch&{rank:number}>>();
+  const lookup=(pid:string,key:string):QuotaMatch|undefined=>byPerson.get(pid)?.get(key);
   if(!days.length)return lookup;
   const first=days[0],until=addDays(days[days.length-1],1);
   const inside=rota.starts_on<=first&&until<=rota.ends_on;
-  let rotaPeriod='';
+  let rotaPeriod='',lines:Map<string,QuotaRow[]>|undefined;
+  /** The rows of the lines that hold for this person on a part of this row's period. A row without its conditions (a
+   *  person's own reading leaves some out) is asked of every other line of its rule. */
+  const others=(row:QuotaRow):QuotaRow[]=>{
+    const by=row.scope?takenBy(row.scope.conditions):[row.policy_id];if(!by.length)return [];
+    if(!lines){lines=new Map();for(const r of rows){const k=r.person_id+'|'+r.policy_id,l=lines.get(k);if(l)l.push(r);else lines.set(k,[r]);}}
+    const rules=new Set(by.map(v=>v.split(':')[0]));
+    return [...rules].flatMap(id=>lines!.get(row.person_id+'|'+id)||[]).filter(r=>r!==row&&r.comparison===row.comparison&&r.metric===row.metric
+      &&(by.includes(`${r.policy_id}:${r.line_id}`)||by.includes(r.policy_id)&&r.line!==row.line)
+      &&r.starts_on<row.ends_on&&row.starts_on<r.ends_on&&(r.starts_on!==row.starts_on||r.ends_on!==row.ends_on));
+  };
   for(const row of rows){
     const exact=row.starts_on===first&&row.ends_on===until;
     if(!exact&&!(inside&&row.starts_on===rota.starts_on&&row.ends_on===rota.ends_on))continue;
     const key=quotaMeasure(row);if(!key)continue;
+    const parts=others(row),over=!!parts.length&&[row,...parts].some(r=>quotaOver(r));
+    if(parts.length&&!over)continue;
+    const rank=(exact?0:3)+(over?0:row.comparison==='minimum'?2:1);
     const pid=row.person_id;
     if(!byPerson.has(pid))byPerson.set(pid,new Map());
     const measures=byPerson.get(pid)!,previous=measures.get(key);
+    if(previous&&previous.rank<=rank)continue;
     const period=exact?'':(rotaPeriod||=dayRange(row.starts_on,lastIncludedDate(row.ends_on)));
-    if(previous){
-      if(previous.period===period){
-        if(previous.row.comparison!=='minimum'||row.comparison==='minimum')continue;
-      }else if(!exact)continue;
-    }
-    measures.set(key,{row,period});
+    measures.set(key,over?{period,over,rank}:{row,period,rank});
   }
   return lookup;
 }

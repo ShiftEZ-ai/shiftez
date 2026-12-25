@@ -681,7 +681,8 @@ MAX_PREVIEW_DAYS = 366
 
 def expand(definition: SeriesDefinition, starts_on: date, ends_on: date | None) -> list[dict]:
     """Occurrences for readers that cannot ask anybody (events, where everyone is): a time at a clock change is read as
-    local_clock reads it. A coordinator settles the times of duties through `expand_dated` and its `time_issues`."""
+    local_clock reads it, an end that comes twice as the second. A coordinator settles the times of duties through
+    `expand_dated` and its `time_issues`."""
     return [{'start': row['start'], 'end': row['end']} for row in expand_dated(definition, starts_on, ends_on)]
 
 
@@ -750,7 +751,7 @@ def _occurrence_times(day, timing, zone, override, time_issues):
             if choice is not None:
                 stamps[field] = local_stamp(local_day, clock, zone, choice)
             elif time_issues is None:
-                stamps[field] = local_clock(local_day, clock, zone)
+                stamps[field] = local_clock(local_day, clock, zone, end=field == 'end')
             else:
                 time_issues.append({'occurrence_on': day.isoformat(), 'field': field, 'time': error.details()})
         else:

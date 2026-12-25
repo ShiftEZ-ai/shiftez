@@ -1,5 +1,5 @@
 """Weekly unavailability at a clock change: a time that the clocks skip is the first that exists after it, and a time that
-comes twice is the first of the two, as a rule's hours are read. A time that a person types for one date is refused."""
+comes twice is the first of the two where it begins and the second where it ends: nobody is booked in time they named. A time that a person types for one date is refused."""
 from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -11,6 +11,8 @@ from apps.api.db import transaction
 from apps.api.services.availability_patterns import expand, occurrences
 from apps.api.services.overtime_availability import _clock
 from packages.domain.time import aware, local_midnight, local_stamp
+from .test_finding_causes import cause_data, cause_snapshot  # noqa: F401
+from .test_quota_working_day_proration import working_data  # noqa: F401
 
 
 ZONE = "America/New_York"
@@ -21,7 +23,8 @@ ZONE = "America/New_York"
     (date(2027, 3, 14), "01:00", "02:30", ("01:00:00-05:00", "03:00:00-04:00")),
     (date(2027, 3, 14), "02:15", "02:45", None),  # the day skips all of it
     (date(2027, 11, 7), "01:30", "02:00", ("01:30:00-04:00", "02:00:00-05:00")),
-    (date(2027, 11, 7), "00:30", "01:30", ("00:30:00-04:00", "01:30:00-04:00")),
+    (date(2027, 11, 7), "00:30", "01:30", ("00:30:00-04:00", "01:30:00-05:00")),
+    (date(2027, 11, 7), "01:15", "01:45", ("01:15:00-04:00", "01:45:00-05:00")),
 ])
 def test_weekly_times_at_a_clock_change(day, clock, end, expected):
     pattern = SimpleNamespace(starts_on=day, ends_on=None, weekdays=[day.weekday()],
@@ -30,10 +33,54 @@ def test_weekly_times_at_a_clock_change(day, clock, end, expected):
         [(*(aware(f"{day}T{at}") for at in expected), day)] if expected else [])
 
 
+@pytest.mark.parametrize("zone,day,clock,end,start_at,end_at", [
+    # Lord Howe moves its clocks by half an hour: 01:30 to 02:00 comes twice in April, 02:00 to 02:30 is skipped in October.
+    ("Australia/Lord_Howe", date(2027, 4, 4), "01:00", "01:45", "2027-04-04T01:00:00+11:00", "2027-04-04T01:45:00+10:30"),
+    ("Australia/Lord_Howe", date(2027, 4, 4), "01:45", "03:00", "2027-04-04T01:45:00+11:00", "2027-04-04T03:00:00+10:30"),
+    ("Australia/Lord_Howe", date(2027, 10, 3), "02:15", "05:00", "2027-10-03T02:30:00+11:00", "2027-10-03T05:00:00+11:00"),
+    # Cairo changes at midnight: 23:00 to 24:00 comes twice in October, 00:00 to 01:00 is skipped in April.
+    ("Africa/Cairo", date(2027, 10, 28), "20:00", "23:30", "2027-10-28T20:00:00+03:00", "2027-10-28T23:30:00+02:00"),
+    ("Africa/Cairo", date(2027, 10, 28), "20:00", "24:00", "2027-10-28T20:00:00+03:00", "2027-10-29T00:00:00+02:00"),
+    ("Africa/Cairo", date(2027, 4, 30), "00:00", "06:00", "2027-04-30T01:00:00+03:00", "2027-04-30T06:00:00+03:00"),
+    # Havana repeats midnight itself: "until 24:00" ends with its own day.
+    ("America/Havana", date(2025, 11, 1), "20:00", "24:00", "2025-11-01T20:00:00-04:00", "2025-11-02T00:00:00-04:00"),
+])
+def test_half_hour_and_midnight_changes(zone, day, clock, end, start_at, end_at):
+    from packages.contracts.schemas import SeriesDefinition
+    from packages.domain.recurrence import expand as event_times
+    pattern = SimpleNamespace(starts_on=day, ends_on=None, weekdays=[day.weekday()], start_time=clock, end_time=end)
+    assert list(occurrences(pattern, day, day, ZoneInfo(zone))) == [(aware(start_at), aware(end_at), day)]
+    series = SeriesDefinition(timezone=zone, anchor=day, days=[{"weekday": day.weekday(), "start_time": clock, "end_time": end}])
+    assert event_times(series, day, day + timedelta(days=1)) == [{"start": aware(start_at), "end": aware(end_at)}]
+
+
+@pytest.mark.parametrize("start,placed", [("01:00:00-05:00", False), ("01:30:00-05:00", True)])
+def test_nobody_is_booked_in_the_second_hour_they_named(working_data, start, placed):  # noqa: F811
+    """Unavailable 00:30 to 01:30: the check and Auto-schedule both keep the second 01:00 to 01:30 free."""
+    import copy
+    from packages.domain.cp_sat import generate
+    from packages.domain.validation import evaluate
+    from .test_finding_causes import policy
+    from .test_rule_clock_change import book, rota
+    begin = aware("2027-11-07T" + start)
+    data, person, sessions = rota(working_data, ZONE, (begin.isoformat(), (begin + timedelta(minutes=20)).isoformat()))
+    pattern = SimpleNamespace(id="synthetic-pattern", person_id=person, department_id=data["workspace"]["department_id"], starts_on=date(2027, 11, 7),
+                              ends_on=None, weekdays=[6], start_time="00:30", end_time="01:30")
+    data["availability"] = expand(SimpleNamespace(scalars=lambda _query: [pattern]), [pattern.department_id], [person],
+                                  aware("2027-11-06T00:00:00Z"), aware("2027-11-09T00:00:00Z"), ZONE)
+    found = {f["code"] for f in evaluate(book(data, person, sessions))["findings"] if f.get("person_id") == person}
+    assert ("UNAVAILABLE" in found) != placed
+    policy(data, {"kind": "block_quota", "metric": "duties", "comparison": "minimum", "amount": 1, "starts_on": data["workspace"]["starts_on"],
+                  "ends_on": data["workspace"]["ends_on"]}, {"person_id": person}, name="one-duty")
+    result = generate(copy.deepcopy(data), 10, deterministic=True, feasibility_only=True)
+    assert (result["solver_status"] in {"OPTIMAL", "FEASIBLE"}) == placed, result["solver_status"]
+
+
 @pytest.mark.parametrize("day,clock,end,expected", [
     (date(2027, 3, 14), "02:30", "04:00", ("03:00:00-04:00", "04:00:00-04:00")),
     (date(2027, 3, 14), "02:15", "02:45", None),
     (date(2027, 11, 7), "01:30", "03:00", ("01:30:00-04:00", "03:00:00-05:00")),
+    (date(2027, 11, 7), "00:15", "01:30", ("00:15:00-04:00", "01:30:00-05:00")),
 ])
 def test_events_read_a_clock_change_and_duties_still_ask(day, clock, end, expected):
     from packages.contracts.schemas import SeriesDefinition

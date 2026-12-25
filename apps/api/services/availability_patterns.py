@@ -187,7 +187,7 @@ def occurrences(p, first, last, tz, *, bounds=None):
     stop_day = min(last, p.ends_on - timedelta(days=1)) if p.ends_on else last
     while day <= stop_day:
         if day.weekday() in p.weekdays:
-            start, end = local_clock(day, p.start_time, tz.key), local_clock(day, p.end_time, tz.key)
+            start, end = local_clock(day, p.start_time, tz.key), local_clock(day, p.end_time, tz.key, end=True)
             if start < end:  # a day can skip all of these hours
                 yield start, end, day
         day += timedelta(days=1)

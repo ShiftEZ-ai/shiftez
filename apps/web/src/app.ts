@@ -76,6 +76,7 @@ import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
 import {selectionBar} from './selection_bar.js';
 import {openDetails,parseDetails,provideDetails,refreshDetails,setDetailsSource,detailsSource,type DetailsKind,type DetailsOptions} from './details.js';
+import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {registerDetailsRules} from './details_rules.js';
 import {registerDetailsRecords,personTeam,shownDay,tiedPeople} from './details_records.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
@@ -200,8 +201,6 @@ let me:Me|null=null,catalogues:Catalogues={people:[]},view='home',workspaceId=''
 let schedFilters:Record<string,string[]>={};
 // The Filter's other lines (Or, is not, groups): the shared condition builder's tree beside the plain rows (SR-06).
 let schedConditions:Conditions|null=null;
-/** The people a cohort, rotation type, skill or tag filtered the Schedule to (its details' Show on Schedule): one chip while they are the filter. */
-let schedPeople:{key:string;label:string}|null=null;
 const onePerson=()=>schedFilters.person_ids?.length===1?schedFilters.person_ids[0]:'';
 let workspaceListOffset=0;
 // Schedule: the view, its anchor day (the timeline is continuous, so a period is found from a day, not a rota page), the
@@ -1009,7 +1008,7 @@ registerDetailsRecords({ctx:()=>ctx(),rules:()=>canLookupRules()&&ruleCatalogueO
   filter:(kind,id)=>{const f=DETAILS_FILTER[kind];if(!allowed('schedule')||view!=='schedule'&&!f?.[1])return null;
     // A cohort, rotation type, skill or tag of people is no filter field: the Schedule keeps its people.
     if(!f){const people=tiedPeople(ctx(),kind as Parameters<typeof tiedPeople>[1],id,shownDay(detailsSource())),row=find(DETAILS_LIST[kind]!,id);
-      return people.length?()=>{schedPeople={key:[...people].sort().join(),label:`${kind==='tag'?'#':''}${labelOf(row)}, ${plural(people.length,'person','people')}`};schedFilters={person_ids:people};schedConditions=null;void redraw();}:null;}
+      return people.length?()=>{setPeopleGroup(people,`${kind==='tag'?'#':''}${labelOf(row)}, ${plural(people.length,'person','people')}`);schedFilters={person_ids:people};schedConditions=null;void redraw();}:null;}
     return ()=>{if(view!=='schedule'){navigate(routeHash('schedule',[],{[f[1]]:id}).slice(1));return;}schedFilters={[f[0]]:[id]};schedConditions=null;void redraw();};},
   edit:(kind,id)=>{const list=DETAILS_LIST[kind],row=list?find(list,id):undefined;if(!list||!row)return null;
     if(kind==='tag')return {label:permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?'Edit':'Open tag',run:()=>openTag(row)};
@@ -1143,7 +1142,7 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   auditFilter='';auditSearch='';auditFrom='';auditTo='';auditPerson='';auditOptions=undefined;auditViewId='';auditPreset='';auditConditions=null;auditOffset=0;auditGroup=AUDIT_GROUP_DEFAULT;auditSort=null;auditThenSort=[];auditHidden=[];auditWrap=[];
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
-  renderSerial++;stream?.close();stream=null;me=null;schedPeople=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;resetLiveCoverage();exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
+  renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;resetLiveCoverage();exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -5937,7 +5936,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const filter:ToolbarSpec['filter']=schedView==='year'||!planner?undefined:conditionFilter({
     fields:()=>fields.map(f=>({key:f.key,label:f.label,choices:f.choices})),
     get:()=>({filters:schedFilters,conditions:schedConditions}),set:next=>{schedFilters=next.filters;schedConditions=next.conditions;refilter();},
-    group:(k,ids)=>k==='person_ids'&&schedPeople&&[...ids].sort().join()===schedPeople.key?schedPeople.label:null,
+    group:peopleGroupWords,
     label:k=>fields.find(f=>f.key===k)?.label||k,valueLabel:(k,v)=>fields.find(f=>f.key===k)?.choices.find(c=>c.value===v)?.label||'Unavailable',
     before:(panel,changed)=>{if(w)for(const [label,key] of onlys){const c=check(label,weekView[key]);c.input.addEventListener('change',()=>{weekView[key]=c.input.checked;changed();refilter();});panel.append(c.wrap);}
       // Filtered by person: show them alone, with their recorded team, or everyone on their duties (as the search's Show).

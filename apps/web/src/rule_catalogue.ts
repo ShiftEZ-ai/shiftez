@@ -25,7 +25,7 @@ import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context
 import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
 import {conversions,readsSimplify} from './rule_simplify.js';
-import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
+import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,runWords,CALENDAR_DAY,NIGHT_ON_BOTH,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
 import {ruleReview} from './rule_review.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
@@ -55,7 +55,7 @@ export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|nu
 export type Applied=NonNullable<RuleCatalogueInForceEntry['applied_strengths']>;
 export type AppliedLine=Applied[string];
 /** One fix of an issue (rule_lines.attention): line ops for the draft; none = keep. */
-export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;numbers?:RuleLine['numbers'];ends_on?:string;/** The same line again, for these dates. */renew?:{starts_on:string;ends_on:string}}[];line_id?:string;workspace_id?:string;workspace?:string};
+export type Fix={kind:string;recommended:boolean;numbers?:string[];ops:{line_id:string;remove?:boolean;/** Its maximum on a line of its own (splitMaximum). */split?:boolean;numbers?:RuleLine['numbers'];ends_on?:string;/** The same line again, for these dates. */renew?:{starts_on:string;ends_on:string}}[];line_id?:string;workspace_id?:string;workspace?:string};
 export type Issue={id:string;kind:string;rule_id:string;catalogue_id:string;lines:number[];line_ids:string[];people:number|null;facts:Row;fixes:Fix[];
   /** Whether the issue belongs to a mandatory safety rule or safety line (strictest binds; never relaxed). */
   safety?:boolean;
@@ -1704,7 +1704,11 @@ function lineEditor(ctx:Context,e:Entry,draft:Draft,names:Namer,o:Options,s:{edi
         }
         const counting=canCheck?()=>checkLines(e,{on:true,lines:fresh?[...draft.lines,w]:draft.lines.map(l=>l.id===w.id?w:l),settings:draft.settings,day:s.day})
           .then(r=>(r.counting_attention||[]).find(x=>x.line_id===w.id)||null):undefined;
-        const counts=countFields(e,w,s.editable,read,counting,s.counting(next)),countSection=counts?section('Counts',counts):null;
+        /** Two lines in place of one: the maximum moves to the new line, which opens. Nothing is stored until the change is proposed. */
+        const split=fresh||s.relax?undefined:()=>{for(const r of read)r();const two=splitMaximum(w);if(!two)return;
+          const at=draft.lines.findIndex(l=>l.id===w.id);if(at<0)return;
+          draft.lines.splice(at,1,two.rest,two.own);d.close();s.changed();open(two.own.id);};
+        const counts=countFields(e,w,s.editable,read,counting,s.counting(next),split),countSection=counts?section('Counts',counts):null;
         mode?.input.addEventListener('change',()=>{for(const r of numberRead)r();
           if(mode.input.value==='no_duties')w.numbers={apply:{value:null,level:'mandatory'}};
           else if(mode.input.value==='count')w.numbers={};
@@ -2007,7 +2011,7 @@ function lineSays(e:RuleCatalogueEntry,l:RuleLine,names:Namer,links:{who:Node|st
   // A line for one named person reads with their name ("Dr. A: at most 5…"), not "That person".
   const only=l.who?.conditions.length===1?l.who.conditions[0]:null;
   const named=only&&!('conditions' in only)&&only.field==='person_ids'&&!negativeOp(only.op)&&!hasRelative(only)&&literalValues(only).length===1?valueText(names,only.field,literalValues(only)[0]):'';
-  return [...(l.who?.conditions.length?eachOf(who,named):['Everyone']),': ',el('b',{},a.text),` ${at} `,where,breakdown(l.where,a.main,names,at),when(l),strengths,'.'];
+  return [...(l.who?.conditions.length?eachOf(who,named):['Everyone']),': ',el('b',{},a.text),` ${at} `,where,breakdown(l.where,a.main,names,at),when(l),strengths,'.',nightWords(e,l,rule)];
 }
 /** ", Sun–Thu 08:00–16:00, from 1 Oct" — only what narrows the line (every day, always: nothing). */
 function when(l:RuleLine):string{
@@ -3287,9 +3291,12 @@ export const overtimeCapWords=(cap:number|null|undefined)=>cap==null?'':cap===0?
 /** "duty"/"duties", "scheduled hour"/"scheduled hours": a measure (the server's ids) in words. */
 export const measureWords=(m:string,n=2)=>{const base=m.replaceAll('_',' ');return n===1?base.replace(/ies$/,'y').replace(/s$/,''):base.endsWith('s')?base:base+'s';};
 export const measureText=(l:Pick<RuleLine,'measure'|'numbers'>)=>l.measure&&!('apply' in (l.numbers||{}))?words(l.measure):'';
-/** "per calendar week", "in any 7 days", "per 14-day block", "from 1 Sep to 30 Sep" (the end shown is the last day). */
-export const periodText=(l:Pick<RuleLine,'period'|'numbers'>)=>{const p=l.period;if(!p||'apply' in (l.numbers||{}))return '';
-  return p.kind==='rolling'?`in any ${p.days} days`:p.kind==='fixed'?`per ${p.days}-day block`
+/** Whether a count line is a quota, not a limit (packages/contracts/rule_catalogue.py workload_settings). */
+const quotaLine=(l:Pick<RuleLine,'numbers'>&Partial<RuleLine>)=>['min','target'].some(k=>k in (l.numbers||{}))||!!l.settings?.block_quota
+  ||!!l.measure&&!['duties','scheduled_hours'].includes(l.measure)||Number(l.period?.days)>31;
+/** "per calendar week", "in any 7 days", "in any 24 hours", "per 14-day block", "from 1 Sep to 30 Sep" (the end shown is the last day). */
+export const periodText=(l:Pick<RuleLine,'period'|'numbers'>&Partial<RuleLine>)=>{const p=l.period;if(!p||'apply' in (l.numbers||{}))return '';
+  return p.kind==='rolling'?runWords(Number(p.days),quotaLine(l)):p.kind==='day'?CALENDAR_DAY:p.kind==='fixed'?`per ${p.days}-day block`
     :p.kind==='block'?(p.starts_on&&p.ends_on?`from ${formatDate(p.starts_on)} to ${formatDate(lastIncludedDate(p.ends_on))}`:'per block'):`per ${words(p.kind).toLowerCase()}`;};
 /** A line's mode in words, from the entry's modes: Workload counts or keeps people off (its Applies); Rest between duties
  *  is elapsed rest (its minimum), or a next-day combination or a preferred spacing (a duty-order setting). shortcut:
@@ -3303,10 +3310,30 @@ export function modeText(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={}):strin
 /** Over what a line's maximum counts when the rule lets it choose (a limit's run: max_hours, max_duties), its own
  *  setting, else the rule's, else the entry's: "per day", "per week", "in any 14 days" (SW3-B-13: "60 hours per period"
  *  hid a 14-day run). '' when the run is fixed by the rule itself (Duties per week says it in its name) or absent. */
-export function windowText(e:RuleCatalogueEntry,l:Pick<RuleLine,'settings'>,rule:Settings={}):string{
+export function windowText(e:RuleCatalogueEntry,l:Pick<RuleLine,'settings'>&Partial<RuleLine>,rule:Settings={}):string{
   const slot=(e.numbers?.max||[]).find(x=>x.kind==='max_hours'||x.kind==='max_duties');if(!slot||slot.fixed?.window)return '';
+  // Beside a minimum or a target the maximum is the quota's too, over the quota's period.
+  if(['min','target'].some(k=>k in (l.numbers||{}))||l.settings?.block_quota){
+    const q={...e.default_settings?.block_quota,...rule.block_quota,...l.settings?.block_quota};
+    return (q.window_alignment??'rolling')==='rolling'&&q.window_days?runWords(Number(q.window_days),true):'';}
   const s={...e.default_settings?.[slot.kind],...rule[slot.kind],...l.settings?.[slot.kind]},w=String(s.window??'week');
-  return w==='rolling'?`in any ${s.window_days??7} days`:`per ${w}`;
+  return w==='rolling'?runWords(Number(s.window_days??7),false):w==='day'?CALENDAR_DAY:`per ${w}`;
+}
+/** After a line with a maximum, how its days are counted where they are calendar days: " A night counts on both days." for
+ *  hours in one day, " Counted from midnight." for a run of days. Nothing for real time. */
+const nightWords=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{if(!l.numbers?.max?.value)return '';
+  const over=e.measures?periodText(l):windowText(e,l,rule),hours=e.measures?l.measure==='scheduled_hours':e.unit==='hours';
+  return over===CALENDAR_DAY?hours?` ${NIGHT_ON_BOTH.replace(/^./,c=>c.toUpperCase())}.`:'':/ calendar days$/.test(over)?' Counted from midnight.':'';};
+/** A line whose maximum stands beside a minimum or a target, as two: that maximum on a line of its own, where it counts real
+ *  time, and the rest. Null when it already stands alone, or an option of the quota cannot go with it. */
+export function splitMaximum(l:RuleLine):{rest:RuleLine;own:RuleLine}|null{
+  const p=l.period,quota=l.settings?.block_quota as Row|undefined,plain=new Set(['metric','window_alignment','window_days','window_anchor_on','repeat','starts_on','ends_on','overtime']);
+  if(p?.kind!=='rolling'||!p.days||p.days>31||l.numbers?.max?.value==null||!['min','target'].some(k=>k in l.numbers)||!['duties','scheduled_hours'].includes(String(l.measure))
+    ||Object.keys(l.source_bindings||{}).length||quota?.overtime==='only'||Object.entries(quota||{}).some(([k,v])=>!plain.has(k)&&v!=null&&v!==false))return null;
+  const {source_default:_,...copy}=JSON.parse(JSON.stringify(l)) as RuleLine,{max,...left}=copy.numbers,{block_quota:__,...settings}=(copy.settings||{}) as Record<string,unknown>;
+  const later=[l.starts_on,p.starts_on].filter(Boolean).sort().pop()||null,sooner=[l.ends_on,p.repeat?null:p.ends_on].filter(Boolean).sort()[0]||null;
+  if(quota?.overtime==='exclude')settings[l.measure==='duties'?'max_duties':'max_hours']={include_overtime:false};
+  return {rest:{...copy,numbers:left},own:{...copy,id:crypto.randomUUID(),numbers:{max},period:{kind:'rolling',days:p.days},settings:settings as RuleLine['settings'],starts_on:later,ends_on:sooner}};
 }
 /** What a line's numbers count, after them in a list: "duties per calendar week", "hours between duties", "no duties",
  *  "hours in any 14 days". */
@@ -3326,6 +3353,8 @@ const goalUnit=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings)=>{
   return to+goalMeasure(goal,l.numbers?.target?.value);};
 /** The number names a line shows: Workload's Applies keeps people off duty; Supervision's restricts allowed trainee ranks; People per session's sets staffing combinations. */
 export const numberLabel=(e:RuleCatalogueEntry,k:string,long=false)=>combinationSlot(e,k)?'Staffing combinations':k==='apply'&&e.modes?.includes('no_duties')?'No duties':k==='apply'&&allowedRanksApply(e)?MODE_LABELS.allowed_ranks:(long&&LONG_LABELS[k])||NUMBER_LABELS[k]||k;
+/** The form's own choice for a rolling period of one day. */
+const ANY_24='any_24';
 const PERIOD_DAYS=['rolling','fixed'],REPEATS=['calendar_week','calendar_month','rolling','fixed'];
 /** "Counting ends 30 Sep 2026, before the line stops applying (no end)": the server's counting_ends facts in words
  *  (rule_lines.counting_attention), for Needs attention, a line's Counts and a person's targets. Ends are exclusive. */
@@ -3354,12 +3383,17 @@ export function countingWindowEditor(now:CountingWindow,keep=false){
   return {block,anchor,repeat,read,node:el('div',{class:'rc-lp-grid rc-counts'},block.node,anchor.wrap,repeat.wrap,
     ...(keep?[el('small',{class:'hint'},'Empty fields keep each line’s own.')]:[]))};
 }
-export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null):HTMLElement|null{
+export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,read:(()=>void)[],counting?:()=>Promise<CountingEnd|null>,known?:CountingEnd|null,split?:()=>void):HTMLElement|null{
   if(!e.measures?.length||!e.periods?.length)return null;
   const was=w.period||{} as Partial<WorkloadPeriod>;
   const measure=select('Measure',e.measures.map(v=>({value:v,label:words(v)})),w.measure||'',true);
-  const period=select('Period',e.periods.map(v=>({value:v,label:words(v)})),w.period?.kind||'',true);
+  // "Any 24 hours" is a rolling period of one day, offered only while the line has nothing but a maximum: beside a minimum
+  // or a target the same period counts from midnight to midnight.
+  const alone=()=>['duties','scheduled_hours'].includes(measure.input.value)&&!['min','target','apply'].some(k=>k in (w.numbers||{}))&&!w.settings?.block_quota;
+  const period=select('Period',e.periods.flatMap(v=>v==='rolling'?[{value:ANY_24,label:'Any 24 hours'},{value:v,label:words(v)}]:[{value:v,label:words(v)}]),
+    w.period?.kind==='rolling'&&w.period.days===1&&alone()?ANY_24:w.period?.kind||'',true);
   const days=field('Period days','number',w.period?.days??'',{min:1,max:366,step:1});
+  const hint=el('small',{class:'hint rc-period-hint',role:'status'}),own=button('Put the maximum on a line of its own',()=>split?.(),'',{class:'link-button'});
   const {block,anchor,repeat}=countingWindowEditor({starts_on:w.period?.starts_on,ends_on:w.period?.ends_on,anchor_on:was.anchor_on,repeat:was.repeat});
   const warn=el('div',{class:'warn-text rc-count-end',role:'status'});
   warn.hidden=true;
@@ -3383,16 +3417,23 @@ export function countFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,rea
       }).catch(err=>{if(!sessionChanged(err))throw err;});
     },300);
   };
-  const sync=()=>{const k=period.input.value;days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;block.node.hidden=k==='day'||!k;
+  const sync=()=>{const any=[...period.input.options].find(x=>x.value===ANY_24);
+    if(any)any.hidden=any.disabled=!alone();
+    if(period.input.value===ANY_24&&!alone()){period.input.value='rolling';days.input.value='1';}
+    const k=period.input.value,n=Number(days.input.value),max='max' in (w.numbers||{}),quota=!alone();
+    const calendar=k==='day'||k==='rolling'&&quota,night=measure.input.value==='scheduled_hours'?' A night counts on both days.':'';
+    hint.textContent=max&&calendar?`Midnight to midnight.${night}${k==='rolling'?' Because of the minimum or target on this line.':''}`:k===ANY_24?'A night counts whole.':'';
+    hint.hidden=!hint.textContent;own.hidden=!(editable&&split&&max&&k==='rolling'&&splitMaximum({...w,measure:measure.input.value as RuleLine['measure'],period:{...w.period,kind:'rolling',days:n}}));
+    days.wrap.hidden=!PERIOD_DAYS.includes(k);days.input.required=!days.wrap.hidden;block.node.hidden=k==='day'||!k;
     anchor.wrap.hidden=k!=='fixed';repeat.wrap.hidden=!REPEATS.includes(k);};
-  period.input.addEventListener('change',()=>{sync();paintWarn();});sync();
+  for(const x of [period.input,measure.input,days.input])x.addEventListener('change',()=>{sync();paintWarn();});sync();
   // Opened unchanged: the check the page already has (the rule detail's); asked afresh only after an edit.
   if(known!==undefined)show(known);else paintWarn();
-  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,days.wrap,block.node,anchor.wrap,repeat.wrap,warn);
+  const grid=el('div',{class:'rc-lp-grid rc-counts'},measure.wrap,period.wrap,days.wrap,el('div',{class:'span-2'},hint,' ',own),block.node,anchor.wrap,repeat.wrap,warn);
   for(const x of grid.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select'))x.disabled=!editable;
   // After the line's fields are read (its Valid dates decide the warning too).
-  read.push(()=>{paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
-    const kind=period.input.value as WorkloadPeriod['kind'],b=block.read(),n=Number(days.input.value),fixed=kind==='fixed';
+  read.push(()=>{sync();paintWarn();if(!editable||'apply' in (w.numbers||{})||!measure.input.value||!period.input.value)return;
+    const any=period.input.value===ANY_24,kind=(any?'rolling':period.input.value) as WorkloadPeriod['kind'],b=block.read(),n=any?1:Number(days.input.value),fixed=kind==='fixed';
     // In the server's key order (packages/contracts/rule_catalogue.py workload_fields), so an untouched period compares
     // equal. A value is sent when set and allowed for the kind; an empty one only when the period had it (cleared).
     const has=(k:keyof WorkloadPeriod,on:boolean,v:unknown)=>on&&v||k in was&&(on||!v)?{[k]:v}:{};

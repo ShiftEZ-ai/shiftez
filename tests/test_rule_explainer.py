@@ -78,7 +78,11 @@ def test_explainer_when_text_separates_rule_dates_from_rota_dates():
     ({'kind': 'max_duties', 'window': 'week'}, 'a week'),
     ({'kind': 'max_hours', 'window': 'rolling', 'window_days': 3}, 'in any 3 days'),
     ({'kind': 'block_quota', 'window_alignment': 'fixed', 'window_days': 7}, 'per 7-day block'),
-    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 7}, 'in any 7 days'),
+    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 7}, 'in any 7 calendar days'),
+    # One day: a limit counts any 24 hours, a quota (a maximum beside a minimum) from midnight to midnight.
+    ({'kind': 'max_hours', 'window': 'day'}, 'a calendar day'),
+    ({'kind': 'max_hours', 'window': 'rolling', 'window_days': 1}, 'in any 24 hours'),
+    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 1}, 'a calendar day'),
 ])
 def test_legacy_period_words_keep_the_configured_count_window(rule, expected):
     assert _period_words(rule, {}) == expected

@@ -250,7 +250,7 @@ def browser(chromium,request):
         from .ui_coverage import UICoverage
         coverage=UICoverage(coverage_folder,request.node.nodeid)
         request.addfinalizer(coverage.write)
-    clocked=Clocked(raw,coverage)
+    clocked=Clocked(raw,coverage,todays_rules=request.node.get_closest_marker('todays_rules') is not None)
     traced=Traced(clocked,Path(folder) if folder else None,re.sub(r"[^\w.-]+","_",request.node.nodeid)[-150:],request.node,
                   close_browser=getattr(chromium, "close", None))
     traced.harness=request.getfixturevalue('h') if 'h' in request.fixturenames else None
@@ -276,6 +276,13 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
+# Today's Schedule and Rules stay for phones and for `?look=today`: the tests written for them start there, as someone who
+# chose today's look in this browser (wb_switch.ts). `?look=new` still opens the new one. The Schedule's do unless they
+# pass todays_look=False; those of Rules when marked todays_rules.
+def todays(page):
+    return """(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-%s')?'"today"':null);};})()"""%page
+
 
 class Clocked:
     """The worker's Browser whose every page reads the test calendar (conftest TEST_NOW) as the server does: Date and
@@ -283,14 +290,15 @@ class Clocked:
     The app's service worker is blocked: it installs about a second after the first load and then takes control of the
     page, and a request that goes through it is not seen by page.route (Playwright's documented limit), so a test that
     routes /api/... would race the worker's activation (test_directory_failure_shows_retry_and_recovers did)."""
-    def __init__(self,browser,coverage=None):
+    def __init__(self,browser,coverage=None,todays_rules=False):
         self._browser=browser
         self.coverage=coverage
+        self.todays_rules=todays_rules
 
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -304,6 +312,8 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
+        if todays_look:context.add_init_script(todays('schedule'))
+        if self.todays_rules:context.add_init_script(todays('rules'))
         return context
 
 
@@ -847,8 +857,10 @@ def config_section(page, section):
     areas that do not hold the section on screen."""
     nav = page.get_by_role('navigation', name='Configuration sections')
     expect(nav).to_be_visible()
-    kind = nav.evaluate("""(nav, section) => {
-        const b = [...nav.querySelectorAll('[data-section]')].find(b => b.dataset.section === section || b.firstChild.textContent === section);
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
         const items = b?.closest('.config-area-items');
         if (items?.hidden) items.previousElementSibling.click();
         return b?.dataset.section || null; }""", section)
@@ -932,6 +944,12 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab (one without room is in its menu)
+        tab = {"People": "People by rank", "Timeline": "People by rank"}.get(name, name)
+        # The open tab opens its own menu instead.
+        page.locator(".wb-bar").get_by_role("tab", name=tab, exact=True, include_hidden=True).evaluate("t => t.ariaSelected === 'true' || t.click()")
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+        return
     if name in SCHEDULE_VIEWS:
         if name == "Year":
             view_settings(bar).get_by_role("button", name="Open the year overview", exact=True).click()
@@ -1399,7 +1417,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():

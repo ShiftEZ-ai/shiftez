@@ -3,8 +3,9 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
-import {SETTINGS} from './settings_defs.js';
+import {formButton,alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {LOCK_SCREEN_CHOICES,SETTINGS} from './settings_defs.js';
+import {historyButton} from './settings_history.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {TERMS} from './terms.js';
 import {get,background,command,newest,sessionChanged} from './api.js';
@@ -18,7 +19,7 @@ import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,deviceNotes
 import {DUTY_REMINDER_EVENT_ID,DUTY_REMINDER_LIMITS,type DutyReminderRange} from './generated.js';
 import {field,inlineCheck,segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 
-export const DETAILS:{value:Detail;label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
+export const DETAILS:{value:Detail;label:string}[]=LOCK_SCREEN_CHOICES;
 /** How a person hears of one event: alert and/or email. Email choices exist only where the department has email
  *  set up (D35, `email_configured`); without it an event is Alert or Inbox only. */
 const CHOICES:{value:string;label:string;push:Switch;email:Switch}[]=[
@@ -422,11 +423,8 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
           duty_reminder_range:range(),event_defaults:defaults,...(pol.retry?{retry:pol.retry}:{}),...(pol.delivery?{delivery:pol.delivery}:{}),reason},undefined,revision);}
         catch(e){if(stale.refused(e))return;throw e;}
         notify('Notifications saved.');s=(await pushStatus(true))||st;draw(s);},'Save',list);}  // said first: its message carries the Undo
-    // SW3-D-07: the shared history, with Restore (the server's undo to any version, saved as a new one).
-    const history=withIcon(button('History',()=>policyHistory(revision,(v,close)=>confirmAction(`Restore version ${v.revision}`,'Its settings come back as a new version.',async reason=>{
-      try{await command('notification.policy.undo',{department_id:departmentId,version_id:v.id,reason},undefined,revision);}catch(e){if(stale.refused(e)){close();return;}throw e;}
-      close();s=(await pushStatus(true))||st;draw(s);notify('Earlier notifications restored.');},'Restore')),'ghost'),'history');
-    const undo=revision>1?withIcon(button('Undo last change',()=>confirmAction('Undo the last notifications change','The settings before it come back.',async reason=>{
+    const history=historyButton('notifications',{dirty:()=>!save.disabled,done:async()=>{s=(await pushStatus(true))||st;draw(s);}});
+    const undo=revision>1?withIcon(formButton('Undo last change',()=>confirmAction('Undo the last notifications change','The settings before it come back.',async reason=>{
       const {versions}=await get<{versions:{id:string;previous_id:string|null}[]}>('/api/admin/notifications/policy/history?limit=1&offset=0');
       const before=versions[0]?.previous_id;
       if(!before){notify('There is no earlier version to go back to.','info');return;}
@@ -518,7 +516,7 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       forgetPushStatus();  // Account › Notifications reads the new readiness next time it opens.
       if(alive(body))draw();
       return true;};
-    const save=button('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
+    const save=formButton('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
       if(await store(next(),reason))notify('Delivery settings saved.');},'Save',impact(settings,next()),false,true),
       'primary small',{disabled:!dirty(),why:TERMS.nothingChanged});
     const toggle=(id:string,label:string,hint:string,key:'enabled'|'paused')=>{
@@ -527,7 +525,7 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       return el('li',{},el('span',{class:'np-t'},el('span',{id},label),el('small',{},hint)),input);};
     // Undo is offered only when the latest change moved a switch: undoing anything else would change nothing here.
     const undoable=previous&&!sameSwitches(previous,settings)?previous:null;
-    const undo=withIcon(button('Undo last change',()=>confirmAction('Undo the last delivery change','The switches before it come back.',async reason=>{
+    const undo=withIcon(formButton('Undo last change',()=>confirmAction('Undo the last delivery change','The switches before it come back.',async reason=>{
       if(await store(undoable!,reason))notify('Last delivery change undone.');},'Undo',impact(settings,{...settings,...switches(undoable!)}),false,true),
       'ghost small',{disabled:!undoable,why:previous?'The last change didn’t move these switches.':'There is no earlier change to undo.'}),'undo');
     body.replaceChildren(el('div',{class:'np-head'},el('h3',{id:'dn-system'},'System delivery'),
@@ -543,13 +541,4 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
     setLeave(dirty);
   }
   draw();
-}
-
-type PolicyVersion={id:string;revision:number;created_at:string;reason:string;actor_id:string;definition:{push_enabled?:boolean;lock_screen_detail?:string}};
-function policyHistory(current:number,restore:(v:PolicyVersion,close:()=>void)=>void){
-  historyDialog('Notifications history','Settings',async offset=>{
-    const {versions}=await get<{versions:PolicyVersion[]}>(`/api/admin/notifications/policy/history?limit=100&offset=${offset}`);
-    return {more:versions.length===100,versions:versions.map(v=>({version:v.revision,saved:formatDate(v.created_at),actor_id:v.actor_id,reason:v.reason,
-      value:`${v.definition.push_enabled===false?'Alerts off':'Alerts on'}${v.definition.lock_screen_detail?' · lock screen: '+v.definition.lock_screen_detail.replaceAll('_',' '):''}`,
-      restore:v.revision!==current?(close:()=>void)=>restore(v,close):undefined}))};});
 }

@@ -53,10 +53,11 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 """
     shown = node(DOM_GLOBALS + setup + words + feed + r"""
 const event={kind:'policy',action:'policy.activate',target_label:'Workload limit v3',actor_id:'a',
@@ -92,7 +93,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,formButton=button;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -320,7 +321,7 @@ def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modu
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
     resume = cut(source, r'\n\s*(const resumeControls = .*?)\n\s*const load = async \(firstRead,')
-    twice = cut(source, r'\n\s*(const twice = button\(.*?;)\n\s*if \(reviewable\)')
+    twice = cut(source, r'\n\s*(const twice = formButton\(.*?;)\n\s*if \(reviewable\)')
     got = node(r"""
 const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
 const latest={id:'prior'},job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
@@ -330,7 +331,7 @@ const renderPage=async()=>events.push('redraw');
 const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
 const stillShown=id=>events.push(['still shown',id]);
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
-const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
+const button=(_,press)=>press,formButton=button,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
 // No other check request of the draft on its way, and no check of it going (app.ts claimCheckRequest,
 // checkObserved): the background check is asked for, and its job followed (followCheckJob).
@@ -670,6 +671,61 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
         'afterFirstNav': {'loads': 1, 'dirty': False},
         'afterSecondNav': {'loads': 1},
     }, got
+
+def test_the_draw_that_first_shows_a_page_gives_it_the_focus_whichever_it_is(client_modules):
+    """A live update while a page loads starts a second draw, which overtakes the first: then the second one opens the page.
+    What a person holds by then is theirs, and a page that stands already is not opened again."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    held = cut(source, r"\n(let unopened = [^\n]*;)\n")
+    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);.*?\n *\};)\n")
+    out = node(r"""
+class E{constructor(tag,area=''){this.tag=tag;this.area=area;this.isConnected=true;}
+  closest(s){return s.split(',').some(p=>p.trim()===this.area)?this:null;}matches(s){return s.split(',').some(p=>p.trim().split('[')[0]===this.tag);}
+  getAttribute(){return null;}get textContent(){return '';}querySelectorAll(){return [];}focus(){document.activeElement=this;given.push(this.name||this.tag);}}
+class HTMLInputElement extends E{}
+const body=new E('body'),document={body,activeElement:body,querySelector:()=>shown,querySelectorAll:()=>[]},root=body,paths={home:{title:''}};
+let viewKeyHeld=false,replacedHeld=false,given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
+const requestAnimationFrame=f=>frames.push(f),setTimeout=f=>f(),scrollTo=(x,y)=>scrolls.push(y),documentTitle=()=>{},viewTitle=()=>'',pageStep=()=>view+'/',focusRedrawnMain=m=>m.focus();
+""" + held + r"""
+const page=name=>{const main=new E('main','#main');main.id='main';main.name=name;return main;};
+// As drawPage: what it knows when it starts, and `show()`, its end when no newer draw overtook it.
+function begin(name){const main=page(name),changedPage=view!==renderedView,active=document.activeElement;
+""" + draw + r"""
+  renderedView=view;
+  return {main,show(){const was=shown;shown=main;if(was){was.isConnected=false;if(document.activeElement===was)document.activeElement=body;}orient();frames.splice(0).forEach(f=>f());}};}
+const start=(at=body)=>{given=[];scrolls=[];renderedView='home';view='home';shown=page('home');document.activeElement=at;view='inbox';};
+const result=()=>({given:[...given],holds:document.activeElement.name||document.activeElement.tag,scrolled:scrolls.length});
+const out={},nav=Object.assign(new E('a','.sidebar'),{name:'nav'}),field=Object.assign(new HTMLInputElement('input','dialog'),{name:'field'});
+start();begin('one').show();out.plain=result();
+start();begin('one');begin('two').show();out.overtaken=result();
+start();begin('one');begin('two');begin('three').show();out.twice=result();
+start(nav);begin('one');begin('two').show();out.fromTheMenu=result();
+start();begin('one');document.activeElement=field;begin('two').show();out.inAField=result();
+start();begin('one');document.activeElement=Object.assign(new HTMLInputElement('input','.topbar'),{name:'field above'});begin('two').show();out.inAFieldAbove=result();
+start();begin('one');document.activeElement=Object.assign(new E('button','.dock-panel'),{name:'panel'});begin('two').show();begin('live').show();out.inAPanel=result();
+start();begin('one');begin('two').show();given=[];document.activeElement=body;begin('live').show();out.liveAfterwards=result();
+start();begin('one');view='home';begin('home again').show();given=[];document.activeElement=body;begin('live').show();out.leftBeforeItWasShown=result();
+start();begin('one').show();given=[];begin('live').show();out.heldByThePage=result();
+// A view letter: the new view takes the focus its control had, once, and never from someone who went on.
+start();begin('one').show();given=[];document.activeElement=body;viewKeyHeld=true;begin('letter').show();out.letter=result();
+given=[];document.activeElement=body;begin('live').show();out.letterOnce=result();
+start();begin('one').show();given=[];viewKeyHeld=true;const next=begin('letter');document.activeElement=field;next.show();out.letterMovedOn=result();
+console.log(JSON.stringify(out));
+""")
+    assert out['plain'] == {'given': ['one'], 'holds': 'one', 'scrolled': 1}
+    assert out['overtaken'] == {'given': ['two'], 'holds': 'two', 'scrolled': 1}
+    assert out['twice'] == {'given': ['three'], 'holds': 'three', 'scrolled': 1}
+    assert out['fromTheMenu'] == {'given': ['two'], 'holds': 'two', 'scrolled': 1}
+    # A person who went on, a page that stood there already and a page left again keep what they have.
+    assert out['inAField'] == {'given': [], 'holds': 'field', 'scrolled': 0}
+    assert out['inAFieldAbove'] == {'given': [], 'holds': 'field above', 'scrolled': 0}
+    assert out['inAPanel'] == {'given': [], 'holds': 'panel', 'scrolled': 0}
+    assert out['liveAfterwards'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['leftBeforeItWasShown'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['heldByThePage'] == {'given': ['live'], 'holds': 'live', 'scrolled': 1}
+    assert out['letter'] == {'given': ['letter'], 'holds': 'letter', 'scrolled': 1}
+    assert out['letterOnce'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['letterMovedOn'] == {'given': [], 'holds': 'field', 'scrolled': 1}
 
 
 def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
@@ -1068,6 +1124,7 @@ def test_audit_words_account_and_invitation_sentences_are_grammatical(client_mod
     audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
     got = node(
         f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + f"const {{aOrAn}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + r"""
 const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 """ + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
@@ -2031,6 +2088,7 @@ const fixListFor = async (id, data, force) => {
   return {summary: {must: 1, could: 0}, causes: []};
 };
 const reportError = () => calls.push('reportError');
+const sessionChanged = () => false;
 const couldntLoad = s => s;
 const redraw = () => calls.push('redraw');
 const focusIn = () => () => {};
@@ -2082,7 +2140,8 @@ console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afte
         'dockPanel',
     ], got
     assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
-    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+    # The draw still current says that its rota could not be read (#4676); the overtaken one said nothing.
+    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True], 'reportError'], got
 
 
 def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_modules):
@@ -2232,6 +2291,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     usable: !main.inert && !body.inert || !main.children.includes(body),
     loadingLine: line.parentNode === main || line.parentNode === body && main.children.includes(body),
     waiting: [opening, listening],
+    oriented: orientCalls,
     frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
   };
 }
@@ -2255,6 +2315,9 @@ const out={
   refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
   stayedThenFailed: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), waited:true, hasShown:true, dirty:false}),
   stayedThenRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), waited:true, hasShown:true, dirty:false}),
+  // A page that fails before it was ever shown: what it shows instead (the note, Retry) opens it.
+  ...Object.fromEntries([[403,'FORBIDDEN'],[404,'NOT_FOUND'],[500,'INTERNAL_ERROR'],[503,'DATABASE_UNAVAILABLE'],[0,'READ_UNAVAILABLE'],[401,'SESSION_EXPIRED']].flatMap(([status,code])=>
+    [true,false].map(waited=>[`failed at first ${status} ${waited}`,runCase({error:new ApiError(code,'No.',status),waited,hasShown:false,dirty:false,on:'people',parts:[]})]))),
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
@@ -2333,6 +2396,9 @@ console.log(JSON.stringify(out));""")
 
     # 4. Clean page or user navigation: still shows normal refusal page and clears guard.
     assert not got['refusedClean']['formKept'] and got['refusedClean']['pageFailed'] and not got['refusedClean']['guardKept']
+    # Later live redraws find it opened: they neither scroll it to its top nor take the focus (#4768).
+    first = {name: case for name, case in got.items() if name.startswith('failed at first')}
+    assert len(first) == 12 and all(case['oriented'] == 1 and not case['redrawOwed'] for case in first.values()), first
     assert not got['refusedNav']['formKept'] and got['refusedNav']['pageFailed'] and not got['refusedNav']['guardKept']
 
     # 5. Session expiry (401) during background redraw with unsaved edits: keeps form/guard underneath resume shade, no extra notice or update check.
@@ -2742,15 +2808,13 @@ console.log(JSON.stringify({{
 }}));
 """
     got = node(script)
-    for permitted_key in ('asAdmin', 'asCoord', 'asOwnerLead'):
+    for permitted_key in ('asAdmin', 'asCoord'):
         assert got[permitted_key] == {
             'catWarn': True, 'catButtons': ['Add members'], 'catClass': 'link-button',
             'bandWarn': True, 'bandButtons': ['Add members'],
         }, (permitted_key, got[permitted_key])
-    # A programme lead whose own current membership is in prog-a (active on today=2026-10-01, ending before the Oct 5 block) leads prog-a.
-    assert got['asMemberLead']['catButtons'] == ['Add members'] and got['asMemberLead']['bandButtons'] == ['Add members'], got['asMemberLead']
-    # Unauthorized viewers never receive Add members, even when the warning badge is shown.
-    for denied_key in ('asLeadOtherProg', 'asApprover', 'asAuditor'):
+    # Unauthorized viewers, a programme's own lead among them, never receive Add members, even when the warning badge is shown.
+    for denied_key in ('asOwnerLead', 'asMemberLead', 'asLeadOtherProg', 'asApprover', 'asAuditor'):
         assert got[denied_key] == {
             'catWarn': True, 'catButtons': [], 'catClass': '',
             'bandWarn': True, 'bandButtons': [],
@@ -2888,11 +2952,12 @@ def test_audit_log_kind_chips_use_shared_badge_palette_only(client_modules):
     recent = cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
+const auditReference = () => '';
 const singularOf=()=>'record', kindLabel=()=>'', find=()=>undefined, plural=(n,one,many)=>`${{n}} ${{n===1?one:many}}`;
 const link=(label)=>el('button',{{type:'button'}},label);
 """
@@ -3163,7 +3228,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
     got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
-const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+const name=()=> 'Room A', button=label=>label, formButton=button, solverReceipt=()=>null;
 function views(quality){
   const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
     reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};

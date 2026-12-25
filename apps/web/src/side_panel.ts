@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {keepSections,el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -83,22 +83,23 @@ export function panelResizeButton():HTMLButtonElement{
   b.addEventListener('click',()=>{
     const host=b.closest<HTMLElement>('.side-panel'),ctrl=host&&resizers.get(host);if(!ctrl)return;
     menu(b,'Panel width',()=>{
-      let widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
+      let widest:HTMLButtonElement,widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
       const sync=()=>{
         const cur=ctrl.width(),top=ctrl.max();
-        widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
+        widest.disabled=widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
       };
       const moveFocus=(from:HTMLButtonElement,preferred:HTMLButtonElement)=>{
         if(!from.disabled)return;
         const next=[preferred,reset].find(x=>!x.disabled);
         if(next){from.tabIndex=-1;next.tabIndex=0;next.focus();}
       };
+      widest=menuItem('Widest','widen',()=>{closePopover();const next=ctrl.step(ctrl.max()-ctrl.width());announce(`Panel width ${next} pixels`,true);});
       widen=menuItem('Widen','widen',()=>{const next=ctrl.step(ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(widen,narrow);});
       narrow=menuItem('Narrow','narrow',()=>{const next=ctrl.step(-ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(narrow,widen);});
       reset=menuItem('Reset width','reset',()=>{closePopover();const next=ctrl.reset();announce(`Panel width reset to ${next} pixels`,true);});
       sync();
       const first=[widen,narrow,reset].find(x=>!x.disabled);if(first)first.setAttribute('data-autofocus','');
-      return [widen,narrow,reset];
+      return [widen,narrow,widest,reset];
     },{placement:'below'});
   });
   return b;
@@ -126,7 +127,7 @@ export function panelHead(o:{title:Child;sub?:Child;subId?:string;lead?:Child;po
   if(p)paint(p);
   const back=o.back?backLink(o.back):null;
   const head=el('header',{class:'side-head'},o.lead||null,
-    el('div',{class:'side-head-text'},back,pos,el('h2',{id,class:'truncate'},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
+    el('div',{class:'side-head-text'},back,pos,el('h2',{id},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
     el('div',{class:'side-head-actions'},...arrows,panelResizeButton(),btn('Close panel','Close · Esc','close',o.close)));
   if(p)repaint.set(head,paint);
   return head;
@@ -140,7 +141,8 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
 export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void};
-export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
+export type DockOptions={key:string;/** Which record a panel that shows many kinds of record has open (details.ts): another one opened from inside it
+   *  goes on top, with "‹ Back to <it>", as a panel of another key does. */item?:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
   trigger?:WeakRef<HTMLElement>;
   position?:PanelPosition;mark?:string;onClose?:(leaving:boolean)=>void;build:(d:Dock)=>void;
@@ -280,6 +282,10 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
   }
   const cur=live(),m=cur?.mark;if(!m)return;const n=[...scope.querySelectorAll(m)];if(n.length)panelHighlight.highlight(n,scroll);
   const p=locate?.(m),head=cur.inner.querySelector<HTMLElement>(':scope>.side-head');if(p&&head)repaint.get(head)?.(p);}
+/** One panel redrawn or stepped through (↑ ↓), not another record opened from it. */
+const sameItem=(a:DockOptions|undefined,b:DockOptions)=>a?.key===b.key&&a.item===b.item;
+/** The record the open panel of this key shows (`DockOptions.item`), or ''. */
+export const dockItem=(key:string)=>{const cur=live();return cur?.key===key?cur.o.item||'':'';};
 /**
  * The item panel of a list (a person, a request, a rule, a tag): docked as the shell's last column beside the page,
  * which reflows (never a modal over it); a phone shows it full width as a sheet. One panel per page (see the slot
@@ -294,7 +300,7 @@ export function dockPanel(o:DockOptions){
   if(o.refresh&&cur?.key===o.key&&pressing(cur.aside)){redrawAfterPress(cur.aside,()=>{const now=live();if(now?.at===cur.at&&now.key===o.key)dockPanel(o);});return;}
   const from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
-  const how=!o.refresh&&cur?.key!==o.key&&!!from&&!!slot?.contains(from)?'within':'replace';
+  const how=!o.refresh&&!sameItem(cur?.o,o)&&!!from&&!!slot?.contains(from)&&!(o.item&&from.closest('.side-head-actions'))?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}
   const leave=!cur&&how==='replace'&&!o.refresh&&slot?leaves.get(slot):undefined;
   if(leave)leave(()=>show(o,how));else show(o,how);
@@ -306,9 +312,10 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
   // ↑ ↓ keep focus on the arrow pressed, so it can be pressed again.
   const step=within&&active?.closest('.side-head-actions')?active.getAttribute('aria-label'):null;
-  const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0;
+  const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0,sections=o.refresh&&cur?.key===o.key?keepSections(cur.inner):null;
   const page=cur?null:pageShown(),width=cur&&cur.key!==o.key?cur.aside.getBoundingClientRect().width:page?.getBoundingClientRect().width;
-  if(cur&&cur.key!==o.key&&how!=='back')stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
+  // ↑ ↓ (focus inside) keep the way back; a record opened from the page starts afresh.
+  if(cur&&how!=='back'&&(cur.key!==o.key||o.item&&(how==='within'||!o.refresh&&!within)))stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
   if(page)giveWay(page,how==='within');
   let aside:HTMLElement;
   if(cur&&cur.key===o.key){cur.g.dispose();cur.inner.remove();if(!o.refresh)cur.onClose?.(false);aside=cur.aside;}
@@ -343,6 +350,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
   o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
+  sections?.(body);  // before the scroll: an open section is part of the height
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;

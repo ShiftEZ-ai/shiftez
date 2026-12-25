@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_announcement_receipts import notice
 from .test_browser_agenda_and_staff_dock import _publish_colliding_names
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, pause_clock, reads_settled, reads_settled_in_press, reconnect, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, holding, live_server, navigate, pause_clock, reads_settled, reads_settled_in_press, reconnect, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_browser_requests import day, leave
 
@@ -211,6 +211,32 @@ def test_a_page_redrawn_before_its_first_frame_still_opens_with_the_focus(browse
         page.evaluate('framesGo()')
         page.clock.run_for(100)
         expect(page.locator('#main')).to_be_focused()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('route,read', [('inbox', '**/api/notifications*'), ('requests', '**/api/requests/all*')])
+def test_a_page_drawn_again_while_it_loads_opens_with_the_focus(browser, live_server, h, route, read):
+    """A live update can start a second draw before the page being opened has its first answer. The second one shows the page,
+    so it gives it the focus: a keyboard or a screen reader starts in the page that was opened."""
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    try:
+        page.clock.run_for(500)
+        reads_settled(page)
+        with holding(page) as held:
+            held.hold(read)
+            page.evaluate('route => {location.hash = route;}', route)
+            wait_held(page, held[read])
+            page.evaluate("document.querySelector('#main').dataset.first = ''")
+            reconnect(page)
+            wait_until(page, lambda: not page.locator('#main[data-first]').count() or page.clock.run_for(100), 'the page was never drawn again')
+            held.release(read)
+            expect(page.locator(f'#main[data-loaded-view={route}]:not([data-first])')).to_have_count(1)
+        reads_settled(page)
+        page.clock.run_for(100)
+        expect(page.locator('#main')).to_be_focused()
+        assert page.title().lower().startswith(route)
+        assert page.evaluate('scrollY') == 0
     finally:
         context.close()
 

@@ -2,13 +2,14 @@
  *  organisation's institutional provider, or both. One environment-wide setting on /api/admin/auth-config: saving takes a
  *  reason, a same-button confirm and the revision it was read at (a change made elsewhere meanwhile is refused, never
  *  overwritten); one step can be undone; the server audits every change. The client secret is write-only. */
-import {alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,footerStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,type Child} from './dom.js';
+import {formButton,alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,footerStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,type Child} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,request,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {SETTINGS,defOf} from './settings_defs.js';
 import {numberControl,selectControl,settingRows,switchControl,textControl,type SettingControl} from './settings_rows.js';
+import {historyButton} from './settings_history.js';
 import {sayChanges,settingDiff,type Change} from './settings_changes.js';
 import type {AuthConfigStatus,AuthConnectionResult,AuthInstitutionalBinding} from './generated.js';
 
@@ -20,7 +21,10 @@ const put=(path:string,body:unknown,method='PUT')=>request<AuthConfigStatus>(pat
 
 /** `setLeave` is the page's dirty-close guard, scoped by the caller to this render. */
 export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>boolean)|null)=>void){
-  let s=await get<AuthConfigStatus>('/api/admin/auth-config');
+  let s:AuthConfigStatus;
+  try{s=await get<AuthConfigStatus>('/api/admin/auth-config');}
+  // Once several organisations share these settings, only the platform operator changes them (the server says so).
+  catch(e){if((e as {status?:number}).status!==403)throw e;target.append(note((e as Error).message,'info'));return;}
   // People with a sign-in here, for linking them to their institutional subject. Unread: links are shown by ID only.
   const identities=await get<{identities?:{id:string;display_name?:string}[]}>('/api/access').then(a=>a.identities||[]).catch(e=>{if(sessionChanged(e))throw e;return [];});
   // The page draws straight into its Configuration pane, like every section: the shared head is the pane's own.
@@ -86,7 +90,7 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
       confirmAction('Save sign-in settings','Takes effect for the next sign-in.',async reason=>{
         try{apply(await put('/api/admin/auth-config',{expected_revision:s.revision,confirmed:true,reason,...values()}),'Sign-in settings saved.');}
         catch(e){if(!stale.refused(e))throw e;}},'Save',settingDiff(edits()),false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
-    const undo=s.can_undo?button('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
+    const undo=s.can_undo?formButton('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
       try{apply(await put('/api/admin/auth-config/undo',{expected_revision:s.revision,confirmed:true,reason},'POST'),'Last sign-in change undone.');}
       catch(e){if(!stale.refused(e))throw e;}},'Undo',undefined,false,true),'secondary'):null;
 
@@ -115,7 +119,8 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
     form.addEventListener('submit',e=>{e.preventDefault();save.click();});
     setLeave(()=>!save.disabled);sync();paintFooter();
     const keepFoot=!foot.parentElement||foot.parentElement===host;
-    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo),conflict,form,saveBar(save,()=>draw()),...(keepFoot?[foot]:[]));
+    host.replaceChildren(sectionHead(kindLabel('sign_in'),'',undo,historyButton('sign_in',{dirty:()=>!save.disabled,
+      done:async()=>{setLeave(null);s=await get<AuthConfigStatus>('/api/admin/auth-config',{fresh:true});if(alive(host))draw();}})),conflict,form,saveBar(save,()=>draw()),...(keepFoot?[foot]:[]));
   }
   function apply(next:AuthConfigStatus,message:string){s=next;markSettingsSaved(savedKey(next),(next as {updated_at?:string|null}).updated_at);if(host.isConnected)draw();notify(message);}
   draw();

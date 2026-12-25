@@ -1,11 +1,12 @@
 import {TERMS} from './terms.js';
 
 /** What one kind of configuration record is, in one place (C-35): its section name, one item in words, its address,
- *  its Configuration group, the one sentence saying what it is for (empty states, the Setup guide and the command
+ *  its Configuration group, what it is for (behind the page's "?", on the Setup guide and in the command
  *  menu), the create button's words and its colour (`type`: duty-type colours, `own`: a colour the record stores,
  *  `auto`: a stable colour from its id) and the kinds a record cannot be saved without (`needs`). Settings pages and the
  *  Setup guide have no records, so no purpose. */
 export interface ConfigKind {label:string;singular?:string;address?:string;group?:string;purpose?:string;
+  /** What it is, in about eight words, on its empty page: only for a name that does not say it (DESIGN.md, Quiet screens). */line?:string;
   /** What the kind changes in scheduling: a behaviour fact, always shown with the list (never behind ⓘ). */effect?:string;create?:string;
   /** Other words people look for it under (settings search and the command menu), never shown. */finds?:string;colour?:'type'|'own'|'auto';settings?:boolean;needs?:string[]}
 
@@ -21,17 +22,17 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   locations:{label:'Locations',finds:'clinic room ward site',singular:'location',group:'Places & services',needs:['location_types'],purpose:'Where sessions happen: clinics, rooms, wards or remote.'},
   location_types:{label:'Location types',singular:'location type',group:'Places & services',colour:'auto',purpose:'Kinds of place (clinic room, ward) so duty types and rules can name them.'},
   services:{label:'Services',finds:'clinic specialty',singular:'service',group:'Places & services',colour:'own',purpose:'The care you provide; staffed duties need a service, and eligibility says who may work each one.'},
-  resource_pools:{label:'Resource pools',finds:'equipment room capacity',singular:'resource pool',group:'Places & services',purpose:'Shared rooms or equipment that sessions draw on; without one nothing is capped.'},
+  resource_pools:{label:'Resource pools',finds:'equipment room capacity',singular:'resource pool',group:'Places & services',line:'Rooms or equipment that sessions share.',purpose:'Shared rooms or equipment that sessions draw on; without one nothing is capped.'},
   // People
   categories:{label:'Ranks',finds:'grade level seniority',singular:'rank',group:'People',colour:'own',purpose:'Clinical grades or levels (such as senior or trainee); every person needs a current rank before they can be scheduled.'},
   capabilities:{label:'Skills & capabilities',finds:'competency credential qualification',singular:'skill',group:'People',purpose:'Verified skills such as supervision or procedures that some duties require.'},
   // Its own page (scheduling_groups.ts) reads its versioned rows, so no record count here (settings).
   scheduling_groups:{label:'Scheduling groups',singular:'scheduling group',address:'scheduling-groups',group:'People',settings:true,
-    purpose:'Each group schedules its own people in the shared rota; people in no group are scheduled by the Rota Coordinators.'},
+    line:'Each group schedules its own people.',purpose:'Each group schedules its own people in the shared rota; people in no group are scheduled by the Rota Coordinators.'},
   leave_types:{label:'Leave types',finds:'annual sick study absence vacation',singular:'leave type',group:'People',colour:'own',purpose:'The kinds of leave people choose when they ask for or record leave.'},
-  contact_types:{label:'Contact types',finds:'phone pager email number',singular:'contact type',group:'People',purpose:'The numbers and addresses a person card shows: who sees each, who edits it and whether it dials in one tap.'},
+  contact_types:{label:'Contact types',finds:'phone pager email number',singular:'contact type',group:'People',line:'Phone, pager or email on a person card.',purpose:'The numbers and addresses a person card shows: who sees each, who edits it and whether it dials in one tap.'},
   names:{label:'Names & codes',finds:'short codes initials display people',group:'People',settings:true},
-  tags:{label:'Tags',finds:'label group',singular:'tag',group:'People',purpose:'Labels such as On_Call for people, clinics, places and rules; rules, filters and saved views use them.'},
+  tags:{label:'Tags',finds:'label group',singular:'tag',group:'People',line:'Labels that rules and filters use.',purpose:'Labels such as On_Call for people, clinics, places and rules; rules, filters and saved views use them.'},
   // Planning
   auto_schedule:{label:'Auto-schedule & scoring',finds:'scoring weights priorities tolerance wishes search generate solver fairness animation',group:'Planning',settings:true},
   swaps:{label:'Swaps',finds:'trade exchange give away duties',group:'Planning',settings:true},
@@ -41,10 +42,11 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   event_types:{label:'Event types',singular:'event type',address:'event-types',group:'Messages & alerts',colour:'own',purpose:'Kinds of department event, such as teaching or meetings: their usual time, who they are for and whether they take people off duties.'},
   notifications:{label:'Notifications',finds:'push alerts phone email lock screen',group:'Messages & alerts',settings:true},
   reminders:{label:'Reminders & alerts',finds:'announcements events cover alert',address:'reminders',group:'Messages & alerts',settings:true},
-  // Department
-  department:{label:'Department details',finds:'timezone week start name general',group:'Department',settings:true},
-  branding:{label:'Name and logo',finds:'logo brand emblem icon colour',address:'name-and-logo',group:'Department',settings:true},
-  display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Department',settings:true},
+  // Organisation: what all departments share, then this one
+  organisation:{label:'Organisation details',finds:'company tenant workspace members invitations departments timezone week start name general',address:'organisation',group:'Organisation',settings:true},
+  department:{label:'Department details',finds:'weekend name general',group:'Organisation',settings:true},
+  branding:{label:'Name and logo',finds:'logo brand emblem icon colour',address:'name-and-logo',group:'Organisation',settings:true},
+  display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Organisation',settings:true},
   // Access & connections
   sign_in:{label:'Sign-in',finds:'login password institutional oidc sso provider',address:'sign-in',group:'Access & connections',settings:true},
   // Not "sessions": that is the bulk collection of rota sessions.
@@ -56,7 +58,7 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   // Programmes (their own page) and people share the same words.
   programmes:{label:'Programmes',singular:'programme',purpose:'Training programmes (for example a postgraduate clinical programme). Members, cohorts and rotations hang off a programme.'},
   programme_memberships:{label:'Programme memberships',singular:'programme membership',purpose:'Who is in which programme and when. Programme rules and the academic calendar use these dates.'},
-  mentorships:{label:'Attachments',singular:'attachment',purpose:'A trainee attached to a named supervisor for a period: when both are on a session (of the chosen duty types and clinics) that supervisor supervises them.',effect:'Required: auto-schedule always pairs them and the rota check flags another pairing; preferred: auto-schedule prefers it. It grants no supervision authority.'},
+  mentorships:{label:'Attachments',singular:'attachment',line:'A trainee with a named supervisor for a period.',purpose:'A trainee attached to a named supervisor for a period: when both are on a session (of the chosen duty types and clinics) that supervisor supervises them.',effect:'Required: auto-schedule always pairs them and the rota check flags another pairing; preferred: auto-schedule prefers it. It grants no supervision authority.'},
   cohorts:{label:'Cohorts',singular:'cohort',purpose:'Groups of trainees who rotate together, such as a year group.'},
   rotation_types:{label:'Rotation types',singular:'rotation type',purpose:'Kinds of rotation, such as inpatient, outpatient or research. Rules can apply to people while they are on a rotation of a type; whether a rotation keeps someone away (external) is set on each rotation.'},
   rotations:{label:'Rotations',singular:'rotation',purpose:'When a person is away on rotation.',effect:'External rotations block overlapping duties.'},
@@ -71,12 +73,14 @@ const kindOf=(kind:string):ConfigKind|undefined=>CONFIG_KINDS[kind];
 export const kindLabel=(kind:string)=>kindOf(kind)?.label||kind;
 /** One item of a kind, in words ("duty type"); "record" for a kind with none. */
 export const singularOf=(kind:string)=>kindOf(kind)?.singular||'record';
-/** What a kind is for and what it changes, in full (empty states, the Setup guide, the command menu; '' for settings pages). */
+/** What a kind is for and what it changes, in full (the Setup guide, the command menu; '' for settings pages). */
 export const purposeOf=(kind:string)=>[kindOf(kind)?.purpose,kindOf(kind)?.effect].filter(Boolean).join(' ');
-/** The plain explanation only (contextual help beside a list's name). */
-export const aboutOf=(kind:string)=>kindOf(kind)?.purpose||'';
 /** The behaviour fact only, shown visibly under a list's name. */
 export const effectOf=(kind:string)=>kindOf(kind)?.effect||'';
+/** An empty page's one line: what a name does not say, or else what the kind changes; '' for most kinds. */
+export const emptyLineOf=(kind:string)=>kindOf(kind)?.line||effectOf(kind);
+/** The "?" beside a section's name: all that the page does not say itself (an empty page with its own line keeps the effect here). */
+export const helpOf=(kind:string,isEmpty:boolean)=>isEmpty&&kindOf(kind)?.line?purposeOf(kind):kindOf(kind)?.purpose||'';
 /** The create button's words ("New duty type", "Set opening hours"): "New <thing>" starts a record everywhere (maintenance). */
 export const createLabel=(kind:string)=>kindOf(kind)?.create||'New '+singularOf(kind);
 /** A section's address word (#configuration/opening-hours); the list's own name still opens it. */
@@ -97,5 +101,5 @@ export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline
 export const CONFIG_GROUPS:[string,string[]][]=[...new Set(Object.values(CONFIG_KINDS).map(k=>k.group).filter(Boolean) as string[])]
   .map(group=>[group,Object.keys(CONFIG_KINDS).filter(k=>CONFIG_KINDS[k].group===group)]);
 /** Each area's icon in the section menu. */
-export const AREA_ICONS={'Duties & hours':'calendar','Places & services':'route','People':'people','Planning':'sparkle','Messages & alerts':'bell','Department':'sliders','Access & connections':'lock'} as const;
+export const AREA_ICONS={'Duties & hours':'calendar','Places & services':'route','People':'people','Planning':'sparkle','Messages & alerts':'bell','Organisation':'sliders','Access & connections':'lock'} as const;
 export const areaOf=(kind:string)=>kindOf(kind)?.group||'';

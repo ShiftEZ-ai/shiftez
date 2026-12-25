@@ -1,6 +1,6 @@
 /** Application-wide name and logos, including sign-in, as setting rows saved from the shared bar (settings_pages.ts).
  *  The server decides who can edit. Each save is one version with a reason, Undo and history (branding.* commands). */
-import {el,field,button,note,readFailed,sectionHead,historyDialog,confirmAction,notify,withIcon,formatDate,roleLabel,probeValidity} from './dom.js';
+import {el,field,button,note,readFailed,sectionHead,confirmAction,notify,withIcon,probeValidity} from './dom.js';
 import {background,get,request,command,sessionChanged,keptRead,type KeptReadOptions} from './api.js';
 import {BRANDING_DEFAULTS} from './brand.js';
 import {cssToken} from './theme.js';
@@ -9,7 +9,7 @@ import {SETTINGS,defOf,type SettingDef,type Values} from './settings_defs.js';
 import {draw,type SettingsHost} from './settings_pages.js';
 import {textControl,type SettingControl,type SettingEntry} from './settings_rows.js';
 import type {Row} from './types.js';
-import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,INSTALLATION_ADMIN_ROLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
+import {BRANDING_IMAGE_FORMATS,BRANDING_IMAGE_LIMITS,ROLE_WITH_ARTICLE,type BrandingImage,type BrandingSettings,type BrandingStatus} from './generated.js';
 
 // The image types and limits POST /api/admin/branding/images accepts (its contract): checked here first, so a file it
 // would refuse is never read into a preview or sent.
@@ -94,17 +94,6 @@ function logoControl(kind:Logo,d:SettingDef,current:string):SettingControl&{file
     write:v=>{state=String(v);choice=v==='default'&&start!=='default'?null:undefined;input.value='';input.setCustomValidity('');show(v==='default'?bundled:current);settled();},
     say:v=>v==='default'?'Default':v==='saved'?'Current image':`New image, ${String(v).slice(5)}`,file:()=>choice};
 }
-/** SW3-D-07: the shared history (newest first, who), in the server's order: each Show more continues after the last
- *  version listed (next_cursor). Restore of an older version needs a server command (branding.undo only reverses the
- *  last change, offered as Undo last change beside History). */
-function brandingHistory(){
-  type Version={object_revision:number;created_at:string;reason:string;actor_id:string;snapshot:{data?:{app_name?:string}}};
-  let cursor='';historyDialog('Name and logo history','App name',async offset=>{
-    const page=await get<{versions:Version[];has_more:boolean;next_cursor:string|null}>(`/api/admin/branding/history?limit=100${offset&&cursor?`&before=${encodeURIComponent(cursor)}`:''}`);
-    cursor=page.next_cursor||'';
-    return {more:page.has_more,versions:page.versions.map(v=>({version:v.object_revision,saved:formatDate(v.created_at),actor_id:v.actor_id,reason:v.reason,
-      value:v.snapshot?.data?.app_name||BRANDING_DEFAULTS.app_name}))};});
-}
 /** Configuration › Department › Name and logo. */
 export async function brandingSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const box=el('div',{class:'brand-settings'}),read=()=>get<BrandingStatus>('/api/admin/branding'),title=SECTION;
@@ -120,7 +109,7 @@ export async function brandingSection(target:HTMLElement,host:SettingsHost,curre
       el('dl',{class:'brand-facts'},...(['app_name','short_name','institution_name','emblem_alt','wordmark_alt'] as const).flatMap(k=>[el('dt',{},SETTINGS.branding[k].label),el('dd',{},b[k]||'None (decorative)')]),
         el('dt',{},SETTINGS.branding.icon_background.label),el('dd',{},iconBackground(st.icon_background))),
       el('div',{class:'brand-logos'},...LOGOS.map(([k,label])=>{const image=preview(k,b[`${k}_url`],b[`${k}_alt`]);return image?el('figure',{},image,el('figcaption',{},label)):null;})),
-      el('h3',{},SETTINGS.branding.icon_background.group),look,note(`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change the name and logo`)));
+      el('h3',{},SETTINGS.branding.icon_background.group),look,note(`Ask ${ROLE_WITH_ARTICLE[status.editor_role]} to change the name and logo`)));
     return;}
   const d=(k:string)=>defOf('branding',k),logos=LOGOS.map(([kind])=>({kind,control:logoControl(kind,d(kind),b[`${kind}_url`])}));
   const saved:Values={app_name:st.app_name??b.app_name,short_name:st.short_name??b.short_name,institution_name:st.institution_name??b.institution_name,
@@ -131,7 +120,7 @@ export async function brandingSection(target:HTMLElement,host:SettingsHost,curre
     ['icon_background',backgroundControl(String(saved.icon_background))]];
   draw(box,host,{kind:'branding',what:'name and logo',title:'Save name and logo',confirm:'Save settings',done:'Name and logo saved.',says:'Every department shows these, and so does the sign-in page.',
     saved,entries,leads:{[SETTINGS.branding.icon_background.group]:look},
-    actions:()=>[...(status.can_undo?[withIcon(button('Undo last change',undo,'ghost small'),'undo')]:[]),withIcon(button('History',brandingHistory,'ghost small'),'history')],
+    actions:()=>[...(status.can_undo?[withIcon(button('Undo last change',undo,'ghost small'),'undo')]:[])],
     command:'branding.update',base:{dept:drawnBase(host.me().department)},moved:async()=>(await background<BrandingStatus>('/api/admin/branding')).branding.revision!==b.revision,
     send:async(now,reason)=>{
       const images:Record<string,string|null>={};

@@ -356,7 +356,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     if(endpoint==='/api/planner/preview'||endpoint==='/api/catalogue/preview'||endpoint==='/api/planner/staffing-suggestions')throw lost('PREVIEW_NOT_RECEIVED','The preview was not received. Previews never save changes; retry to recalculate.');
     if(reading)throw lost('READ_UNAVAILABLE','Connection lost. The server could not be reached.');
     // A write with no response may have committed: navigator.onLine read after the failure cannot prove it was not sent.
-    throw lost('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.');
+    throw lost('NETWORK_UNCERTAIN',LOST_MESSAGE);
   }
   // A read asked while this write was on its way may answer from before it: once the write settles, reads start anew.
   finally{if(!reading){
@@ -539,6 +539,8 @@ const CONFIRM_DELAYS=[1,2,4,8,15,30].map(s=>s*1000);  // then every 30 s
 // shortcut: 150 s is above the server's command_write_budget_ms (120 s, apps/api/settings.py), which is not exposed to the
 // client; if that budget becomes configurable per deployment, serve it (e.g. on /api/me) and read it here.
 export const COMMAND_TIMEOUT_MS=SAVE_TIMEOUT_MS,REPLAY_TIMEOUT_MS=20_000,CONFIRM_WINDOW_MS=180_000;
+/** A write that got no answer, outside the commands (those say unconfirmedWords). */
+const LOST_MESSAGE='Connection lost. It may have been saved. Check before you try again.';
 export const UNCONFIRMED_MESSAGE='Couldn’t confirm whether it saved. Check the rota before trying again.';
 /** Wording for rota-step holds and Submit/Publish/Approve dialogs: clearly names the last CHANGE, never the step itself. */
 export const UNCONFIRMED_CHANGE_MESSAGE='Couldn’t confirm whether your last change was saved. Check the rota before trying again.';
@@ -633,7 +635,7 @@ export const automatic=(kind:string,payload?:Record<string,unknown>)=>READ_ONLY_
 /** Explicit allowlist of non-automatic commands that do NOT mutate rota/domain data (UI views, read dismissals,
  *  previews, job/session controls). Every other command — including unknown / newly added kinds — counts as a save. */
 const NON_SAVE_COMMANDS=new Set([
-  'table_view.create','table_view.update','table_view.delete',
+  'table_view.create','table_view.update','table_view.delete','table_view.set_tabs',
   'notification.ack','notification.ack_all','notification.acknowledge',
   'notification.preferences.update','notification.preferences.undo',
   'workspace.merge.preview','import.preview','import.reference_preview','staff_import.preview',
@@ -796,7 +798,7 @@ function countedClosureRequest<T>(path:string,options:RequestOptions,rota:string
     endedUnsaved(key);sentSaves.delete(token);
     // Signed out meanwhile: this save belongs to nobody here now, so nothing is marked or said.
     if(!pendingSaves.has(token)){saveOutlived(error);throw error;}
-    const cause=timedOut?new ApiError('NETWORK_UNCERTAIN','Connection lost. A save may have committed. Retry the same operation; do not re-enter it as a new action.',0):error;
+    const cause=timedOut?new ApiError('NETWORK_UNCERTAIN',LOST_MESSAGE,0):error;
     // Signed in again meanwhile: the reply is discarded whatever it was, so its outcome is unknown too (as sendCommand's).
     const unknown=generation!==sessionGeneration||unknownOutcome(cause);if(unknown)markUnconfirmed(rotas);
     finish();window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{...detail,code:unknown?'SAVE_UNCONFIRMED':(cause as ApiError)?.code,message:unknown?UNCONFIRMED_CHANGE_MESSAGE:(cause as Error)?.message}}));
@@ -1072,7 +1074,8 @@ type Row={id:string;revision:number;[k:string]:any};
 // `done`: what the message says once undone (else the general "Undone.").
 /** An undo step. A bound draft edit keeps the content revision it left, even if a later check changes the rota revision. */
 type Step=Command&{edit?:number};
-type Undo={said:string;undo:Step[];now?:boolean;done?:string};
+/** `together`: what one Undo of several such changes says. */
+type Undo={said:string;undo:Step[];now?:boolean;done?:string;together?:string};
 export const WITHDRAWN='Withdrawn with Undo by the person who proposed it';
 const back=(kind:string,payload:Record<string,unknown>,row?:Row):Command[]=>row?.id?[{kind,payload,target_id:row.id,expected_revision:row.revision}]:[];
 /** The server's own reverse of a command, as it returned it (its receipt binding, e.g. `undo_of`, included): never rebuilt here. */
@@ -1166,6 +1169,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'trainee_note.delete':(_,x)=>({said:'Note deleted',undo:back('trainee_note.restore',{},x?.record)}),
   'role.grant':(_,x)=>({said:'Role granted',undo:back('role.revoke',{reason:'Undo'},x?.record)}),
   'identity.disable':(_,x)=>({said:'Sign-in disabled',undo:back('identity.enable',{reason:'Undo'},x?.record)}),
+  'organisation.settings':(_,x)=>({said:'Organisation settings saved',undo:x?.previous?back('organisation.settings',{...x.previous,reason:'Undo'},x.organisation):[]}),
   'department.sessions':(_,x)=>({said:'Session settings saved',undo:x?.previous?back('department.sessions',{...x.previous,reason:'Undo'},x.department):[]}),
   // Application branding: the server keeps the version before the latest change and puts it back (revision-bound).
   ...Object.fromEntries(['branding.update','branding.undo'].map(k=>[k,(_:unknown,x:any)=>({said:k==='branding.update'?'Name and logo saved':'Name and logo restored',
@@ -1181,6 +1185,8 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // SW3-D-08 (D42): a notifications save is undone by restoring the version before it (the server's own rollback).
   'notification.policy.update':(p,x)=>({said:'Notifications saved',done:'Undone. The earlier notifications settings are back.',
     undo:x?.previous_version_id?[{kind:'notification.policy.undo',payload:{department_id:p.department_id,version_id:x.previous_version_id,reason:'Undo'},expected_revision:x.revision} as Command]:[]}),
+  // A view made of a built-in one stands in its place: Undo brings the built-in one back.
+  'table_view.create':(_,x)=>x?.view?.definition?.look?.replaces?{said:'View saved',undo:back('table_view.delete',{},x.view)}:{said:'',undo:[]},
   'table_view.update':(_,x)=>({said:'View updated',undo:x?.previous_view?back('table_view.update',x.previous_view,x.view):[]}),
   'table_view.delete':(_,x)=>({said:'View deleted',undo:x?.previous_view?[{kind:'table_view.create',payload:x.previous_view}]:[]}),
   'table_view.set_default':(_,x)=>({said:'Default saved',undo:x?.previous_default?back('table_view.set_default',x.previous_default,x.default):[]}),
@@ -1220,7 +1226,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // A catalogue rule's proposal is withdrawn by Undo (as a legacy policy.create is); a declined or withdrawn proposal
   // comes back waiting for approval (policy.restore_proposal keeps its independent approval).
   'rule.propose':(_,x)=>x?.staffing_proposal?staffingProposalUndo(x)
-    :({said:'Rule proposed',done:'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
+    :({said:'Rule proposed',done:'Proposal withdrawn.',together:'Proposals withdrawn. The changes are unsent again.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
   // Only a catalogue rule's: the legacy Rules page sends declines inside its own flows (a corrected proposal, its own
   // Undo), where a decline ends the undo batch rather than offering a second Undo.
   'policy.decline':(p,x)=>({said:p?.reason===WITHDRAWN?'Proposal withdrawn':'Proposal declined',done:'The proposal is waiting for approval again.',undo:x?.record?.kind==='catalogue'?back('policy.restore_proposal',{reason:'Undo'},x.record):[]}),
@@ -1268,8 +1274,11 @@ let undoBatch:Undo[]=[],undoTimer=0,undoing=false,holding=0;
 // A change nobody reports within 1.2 s gets its own "Saved" message with Undo, unless a run of changes holds the batch.
 const unclaimed=()=>{window.clearTimeout(undoTimer);if(holding||!undoBatch.length)return;
   undoTimer=window.setTimeout(()=>{if(undoBatch.length&&!holding)window.dispatchEvent(new CustomEvent('undo-unclaimed',{detail:undoBatch.at(-1)!.said}));},undoBatch.at(-1)!.now?0:1200);};
+/** Names the change just saved, for the message that offers its Undo: call it as the save's reply is read. */
+export function nameSaved(said:string){const u=undoBatch.at(-1);if(u&&!undoing)undoBatch[undoBatch.length-1]={...u,said};}
 function rememberUndo(kind:string,payload:Record<string,unknown>,result:unknown){
-  if(undoing||automatic(kind,payload))return;
+  // Arranging one's own tabs follows a save by itself: it never takes that save's Undo away.
+  if(undoing||automatic(kind,payload)||kind==='table_view.set_tabs')return;
   const u=UNDO[kind]?.(payload,result);
   // Anything that cannot be put back ends the batch: Undo never skips over a later change.
   if(!u?.undo.length){undoBatch=[];window.clearTimeout(undoTimer);return;}
@@ -1401,7 +1410,8 @@ export async function withdrawApprovals(replies:any[]){
  *  each undo command with its reply (a governed one may come back waiting for approval: see awaitingApproval). */
 export function takeUndo():{said:string;done?:string;run:()=>Promise<Undone>}|null{
   if(!undoBatch.length)return null;
-  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,done=undoBatch.length===1?undoBatch[0].done:undefined,generation=sessionGeneration;
+  const steps=undoBatch.slice().reverse().flatMap(u=>u.undo),said=undoBatch.at(-1)!.said,together=undoBatch[0].together,
+    done=undoBatch.length===1?undoBatch[0].done:undoBatch.every(u=>u.together===together)?together:undefined,generation=sessionGeneration;
   undoBatch=[];window.clearTimeout(undoTimer);
   // How many steps were handed over to be sent: each of those is told by its own answer. The app started again before the
   // others were, so they are never sent.

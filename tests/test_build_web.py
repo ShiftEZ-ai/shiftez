@@ -28,12 +28,13 @@ def stand_in_build(tmp_path, cycles=()):
     compiler.write_text("", encoding="utf-8")
     (tmp_path / "apps/web/public").mkdir(parents=True)
     (tmp_path / "apps/web/public/index.html").write_text("<!doctype html>\n", encoding="utf-8")
+    (tmp_path / "apps/web/tsconfig.json").write_text("{}", encoding="utf-8")
     stubs = tmp_path / "bin"
     stubs.mkdir()
     node = stubs / "node"
-    # A stand-in compiler: report the pinned version, then emit apps/web/dist for -p.
-    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; else mkdir -p apps/web/dist/assets; fi\n',
-                    encoding="utf-8")
+    # A stand-in compiler: report the pinned version, then create the output folder, the last argument.
+    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; exit; fi\n'
+                    'for out; do :; done\nmkdir -p "$out"\n', encoding="utf-8")
     node.chmod(0o755)
     return {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
 

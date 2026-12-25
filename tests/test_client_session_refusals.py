@@ -461,7 +461,7 @@ bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>asser
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
 change(reason,'Keep my reason');
 buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').click();await settle();
-if(phase==='command'){buttonText(form,'Apply previewed draft change').focus();submit(form);}
+if(phase==='command'){buttonText(form,'Prepare automatic cover').focus();submit(form);}
 await issued.promise;await settle();
 assert.equal(reason.value,'Keep my reason');focusedError(form);
 if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
@@ -469,7 +469,7 @@ else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authori
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
-assert.ok(buttonText(form,'Apply previewed draft change').disabled);
+assert.ok(buttonText(form,'Prepare automatic cover').disabled);
 const sent=previews.length+writes.length;
 submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
 """)
@@ -604,8 +604,10 @@ def test_refused_drag_exchange_and_selected_copy_use_the_dialog_actions(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const drag={str(drag).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id;
 const open=(ctx)=>{
@@ -637,8 +639,10 @@ def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const phase='{phase}',gone={str(gone).lower()},edited={str(edited).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
 const open=(ctx)=>{

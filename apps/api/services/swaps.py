@@ -490,8 +490,9 @@ def list_cache(db, actor, rows, summaries=True):
            m.Identity: {pid for r in rows for pid in (r.proposer_id, r.recipient_id) if pid},
            m.Publication: {r.publication_id for r in rows},
            m.Assignment: {aid for r in rows for aid in (r.first_assignment_id, r.second_assignment_id) if aid}}
+    unread = [defer(m.Publication.validation), *([] if summaries else [defer(m.Publication.snapshot)])]
     cache = {model: {row.id: row for row in db.scalars(select(model).where(model.id.in_(keys)).options(
-                *([defer(m.Publication.snapshot), defer(m.Publication.validation)] if model is m.Publication and not summaries else [])))}
+                *(unread if model is m.Publication else [])))}
              for model, keys in ids.items()}
     # Loads the rotas' archive state once for is_current, instead of once per row.
     cache[m.Workspace] = {row.id: row for row in db.scalars(select(m.Workspace).where(m.Workspace.id.in_(
@@ -1176,7 +1177,9 @@ def system_actor(db, department_id):
 def automatic_lifecycle(db, actor, row, action):
     from . import planning
     workspace = db.get(m.Workspace, row.workspace_id)
-    reason = f"Automatic {action} of the consented swap amendment on behalf of the department"
+    # Shown to the approver and in the history: what happened, in words that nobody could take for a person's own.
+    reason = {"submit": "Both colleagues agreed. Sent for approval automatically.",
+              "publish": "Approved. Published automatically."}.get(action, f"Swap agreed by both colleagues: automatic {action}.")
     result = planning.lifecycle(db, actor, s.Command(kind="workspace." + action, target_id=workspace.id,
                                 expected_revision=workspace.revision, payload={"reason": reason}))
     if action == "submit" and workspace.review_snapshot["route_id"]:

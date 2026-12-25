@@ -172,13 +172,14 @@ def test_audit_feed_links_linked_actors_and_keeps_unlinked_plain(client_modules)
     feed = _cut(app_js, r'\n(function auditFeed\(.*?\n\})\n')
     script = EXTRA_DOM + f"""
 const {{ AUDIT_ACTION_CATALOGUE }} = await import({json.dumps((client_modules / 'generated.js').as_uri())});
-const {{ el, isolate, badge }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
+const {{ aOrAn, el, isolate, badge }} = await import({json.dumps((client_modules / 'dom.js').as_uri())});
 const pl = await import({json.dumps((client_modules / 'person_label.js').as_uri())});
 const {{ personName, personRef }} = pl;
 const opened = [];
 pl.onPersonOpen((id, label) => opened.push([id, label]));
 const zone = () => 'UTC', toLocal = v => v, formatTime = v => v.slice(11, 16);
 const rovingList = () => {{}}, iconButton = () => el('button', {{}}), navigate = () => {{}};
+const auditReference = () => '';
 {words}
 {feed}
 const frag = auditFeed([

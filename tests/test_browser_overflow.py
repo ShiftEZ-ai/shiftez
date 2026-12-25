@@ -434,6 +434,57 @@ def test_a_docked_schedule_panel_never_pushes_the_page_sideways(browser, live_se
         context.close()
 
 
+# One word longer than its place: a name with nowhere to break is what pushes a column, a panel's head or a chip apart.
+ONE_WORD = WORD + 'departmentoutpatients'
+
+
+def test_a_name_of_one_long_word_stays_in_its_place(browser, live_server, h):
+    """The Day's row heads, the session panel's title and the Replace panel, with a clinic and a duty of one long word."""
+    from .test_browser_qa_planner import settled
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Service).where(m.Service.id == h.seed['services'][0]).values(name=ONE_WORD))
+        db.execute(update(m.AssignmentType).where(m.AssignmentType.id == h.seed['type']).values(name=ONE_WORD))
+        db.execute(update(m.Person).where(m.Person.id == h.seed['people'][1]).values(display_name=ONE_WORD))
+    w = h.shift(h.workspace('One long word'), people=[h.seed['people'][0]])['workspace']
+    w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[])['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    guard, view = Guard(page, 'coordinator'), page.locator('#schedule-view')
+
+    def look(state):
+        page.mouse.move(160, 1)
+        for width in (1440, 1024):
+            page.set_viewport_size({'width': width, 'height': 900})
+            for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True}):
+                guard.found.setdefault((state, f['kind'], f['where'], f['detail']), []).append(str(width))
+            if os.getenv('OVERFLOW_SHOTS'):
+                page.screenshot(path=os.path.join(os.environ['OVERFLOW_SHOTS'], f'one-word-{state}-{width}.png'))
+        page.set_viewport_size({'width': 1440, 'height': 900})
+    try:
+        navigate(page, f"schedule/day/2026-10-04?edit={w['id']}"); settled(page)
+        look('day')
+        navigate(page, f"schedule/week/2026-10-04?edit={w['id']}"); settled(page)
+        view.locator('.wk-cell[data-session]').first.click(position={'x': 4, 'y': 4})
+        panel = page.locator('.rk-panel')
+        title = panel.get_by_role('heading', level=2)
+        expect(title).to_contain_text(ONE_WORD)
+        assert title.evaluate('x => x.scrollWidth <= x.clientWidth + 1 && x.scrollHeight <= x.clientHeight + 1'), 'the title is cut'
+        expect(panel.get_by_role('button', name='Close panel (Esc)', exact=True)).to_be_visible()
+        look('session')
+        panel.get_by_role('button', name='Open session', exact=True).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('session opened')
+        page.keyboard.press('Escape')
+        view.locator(draft_chip(h.seed['people'][0])).first.focus()
+        page.keyboard.press('Shift+F10')
+        page.get_by_role('menuitem', name=re.compile('^Replace')).click()
+        expect(page.locator('.wk-panel')).to_contain_text(ONE_WORD)
+        look('replace')
+    finally:
+        context.close()
+    assert not guard.lines(), '\n'.join(guard.lines())
+
+
 # X3 (live verify 235391b): a Fix list row's words were squeezed to 49 px, one word per line ("sessio n"), beside its two
 # actions in the 440 px dock. The row wraps its actions under the words instead: the words keep at least 12 ch and no
 # word is broken, in the dock (desktop) and on the phone's Fix list page (390).

@@ -74,6 +74,7 @@ def test_the_duty_hint_names_whose_dates_they_are(client_modules, mine):
     run_form(client_modules, f"const mine={json.dumps(mine)};" + r"""
 const {availabilityFields}=await mod('forms.js');
 let events=[];const start='2026-10-08T08:00:00+00:00',end='2026-10-08T16:00:00+00:00';
+let now='2026-10-08T07:00:00+00:00';Date.now=()=>Date.parse(now);
 globalThis.fetch=async path=>json(path.includes('/time/resolve')?{instant:decodeURIComponent(path).includes('08:00')?start:end}
   :path.includes('/calendar?')?{events}:{items:[]});
 if(!mine){ctx.me.roles=['coordinator'];ctx.me.person_id='p9';}
@@ -82,5 +83,13 @@ const said=async()=>{main.replaceChildren();availabilityFields(ctx,main,true,{pe
   return main.querySelector('.request-clash').textContent;};
 assert.equal(await said(),mine?'No duty of yours on these dates.':'Staff 01(test) has no duty on these dates.');
 events=[{kind:'duty',id:'d1',person_id:'p1',label:'Duty A',location_name:'Room A',start,end}];
-assert.match(await said(),mine?/^On these dates you have 1 duty: .*Duty A/:/^On these dates Staff 01\(test\) has 1 duty: .*Duty A/);
+const one=mine?/^On these dates you have 1 duty: .*Duty A/:/^On these dates Staff 01\(test\) has 1 duty: .*Duty A/;
+assert.match(await said(),one);
+now='2026-10-08T12:00:00+00:00';assert.match(await said(),one);   // still running: its rest needs cover
+// Over since 13:00: the form says what the approver's list says ("No duty affected"), not one more duty than it (#4574).
+const early={...events[0],id:'d0',label:'Duty 0',end:'2026-10-08T13:00:00+00:00'};
+now='2026-10-08T14:00:00+00:00';events=[early];
+assert.equal(await said(),(mine?'Your':'Staff 01(test)’s')+' duty on these dates is already over: no cover is needed.');
+events=[early,events[0]&&{...early,id:'d1',label:'Duty A',start:'2026-10-08T13:30:00+00:00',end}];
+assert.match(await said(),one);
 """)

@@ -3,7 +3,7 @@ import {LEVEL_WORDS} from './issue_marker.js';
 import {fullNameOf} from './person_label.js';
 import {get} from './api.js';
 import {calendarPeriod,filterShifts,touchesDay,isWeekend,isClosed,absentFrom,usualAbsenceWords,coverageProjection,coverageText,ownDutyCoverage,staffingTally,staffingWords,type PlanRange} from './planner_logic.js';
-import {checkShown,draftImpact} from './draft_impact.js';
+import {checkNow,checkShown,draftImpact} from './draft_impact.js';
 import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
@@ -11,7 +11,8 @@ import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
 import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
-import {dataTable} from './table_view.js';
+import {dataTable,type Column} from './table_view.js';
+import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
@@ -68,6 +69,20 @@ export function canDropMoveTarget(data:WorkspaceData,assignmentId:string,targetS
   return isMoveTargetEligible(data,coverOf(data),source,seat,target);
 }
 
+/** Why a drop on a cell with these sessions moves nobody ('' when it was put back where it came from). */
+export function dropWords(data:WorkspaceData,assignmentId:string,ids:string[]):string{
+  const {source,seat}=moveSource(data,assignmentId);
+  if(!source||!seat||ids.includes(String(source.id)))return '';
+  if(source.locked)return 'Unlock this session before moving someone from it.';
+  const here=data.shifts.filter(s=>ids.includes(String(s.id))),own=here.filter(s=>!s.context);
+  if(!here.length)return 'No session here. Drop on a session with an open place, or on a person to exchange.';
+  if(!own.length)return 'Not part of this draft, so nobody can be moved here.';
+  if(own.every(isClosed))return 'This session is closed. Reopen it first.';
+  if(own.every(s=>s.locked||isClosed(s)))return 'This session is locked. Unlock it first.';
+  if(own.some(s=>(s.participants||[]).some((p:{person_id:string})=>p.person_id===seat.person_id)))return 'Already works in this session.';
+  return 'No open place here. Drop on a person to exchange.';
+}
+
 /** Eligible unlocked open destination sessions in the same draft, sorted chronologically and grouped by day. */
 export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:string):{source:Row|null;seat:{id:string;person_id:string}|null;choices:Choice[]}{
   const {source,seat}=moveSource(data,assignmentId);
@@ -83,7 +98,7 @@ export function moveTargetOptions(ctx:Context,data:WorkspaceData,assignmentId:st
       const open=openForMove(data,cover,s);
       return {
         value:String(s.id),
-        label:`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${place?' · '+place:''}`,
+        label:`${formatDay(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}${place?' · '+place:''}`,
         group:formatDay(s.start,zone),
         hint:open>0?plural(open,'open place'):undefined,
       };
@@ -191,35 +206,38 @@ export function moveAssignmentDialog(ctx:Context,data:WorkspaceData,assignmentId
         workspace_id:data.workspace.id,assignment_id:assignmentId,target_shift_id:target.input.value,
         ...(!named.wrap.hidden&&named.input.value?{supervisor_person_id:named.input.value}:{}),reason:routineReason(reason.input.value),
       }};
-    },true,()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
+    },'quiet',()=>[source.id,target.input.value].filter(Boolean),undefined,()=>!!target.input.value&&!needsRepair()&&decision.ready(),reads);
     form.append(reason.wrap);
     return async()=>{await save();notify(`${personName} moved to the selected session.`);};
   },'Move'));
 }
 
+const BULK_VERBS:Readonly<Record<string,string>>={cancel:'Close',reopen:'Reopen',remove:'Remove',lock:'Lock',unlock:'Unlock',unassign:'Clear people from',refresh_types:'Use current settings for'};
 export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],action:string,after:()=>void){
   const unique=[...new Set(ids)];
-  const title=action==='cancel'?'Close sessions':action==='release_unavailable'?'Prepare automatic cover':'Preview '+action.replaceAll('_',' ');
-  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':`Review the complete impact on ${plural(unique.length,'selected session')} before saving. This is a draft change, never publication.`;
+  const title=action==='release_unavailable'?'Prepare automatic cover':`${BULK_VERBS[action]||'Change'} ${plural(unique.length,'session')}`;
+  const description=action==='release_unavailable'?'Remove only assignments affected by recorded absence or an external rotation. Sessions remain open; other fixed assignments stay protected. Then run auto-schedule to find eligible cover.':action==='cancel'?'Closed sessions stay visible with your reason and do not count as worked or filled duties. Do not include private leave details.':'Changes this draft only. Nothing is published.';
   formDialog(title,description,form=>{
     const reason=area(action==='cancel'?'Closure reason':'Change reason','',3);reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(reason.wrap);
     const save=draftImpact(form,ctx,()=>({kind:'shift.action',expected_revision:data.workspace.revision,
-      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),{table:changes=>impactTable(ctx,changes)},()=>unique);
-    form.append(note('You can save a draft with issues, but must clear the Fix list’s Must fix before review. When the rota or its rules change, the impact is checked again.','warning'));
+      payload:{workspace_id:data.workspace.id,shift_ids:unique,action,reason:reason.input.value}}),'first',()=>unique);
+    form.append(note('A draft can be saved with issues. Its must fix issues are cleared before review.'));
     return async()=>{
-      if(!checkShown(form))throw new Error('Calculate the current impact before applying this bulk change.');
+      // Pressed before the check was there: it is shown first, and the next press saves what was seen.
+      if(!checkShown(form)){await checkNow(form);throw new Error(checkShown(form)?'Look at what this changes, then press again.':'Nothing was saved.');}
       await save();notify('Draft changes saved and checked. Nothing published.');after();
     };
-  },'Apply previewed draft change');
+  },title);
 }
 
 /** Two rotas side by side: scores, score parts and the sessions that differ. Neither rota changes. The Schedule's
  *  Side by side mode draws it in place; `other` is the rota compared with (picked here too). */
-export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void){
+export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void,
+  /** Drawn between the picker and the differences: the two rotas themselves, told which one is compared. */drawn?:{host:HTMLElement;show:(id:string)=>unknown}){
   {
     let workspaceOffset=0,differenceOffset=0;
-    const directory=el('div',{}),result=el('div',{});body.append(directory,result);
+    const directory=el('div',{}),result=el('div',{});body.append(directory,drawn?.host||'',result);
     const choose=async()=>{
       const page=await get<{workspaces:Row[];total:number;has_more:boolean}>(`/api/workspaces?limit=50&offset=${workspaceOffset}`);
       const others=page.workspaces.filter(w=>w.id!==data.workspace.id);
@@ -228,7 +246,7 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
       const before=others.find(w=>w.id===other)||others.filter(w=>w.starts_on<=data.workspace.starts_on).sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)))[0]||others[0];
       const picker=select('Compare with',others.map(w=>({value:w.id,label:`${w.name} · ${w.status}`})),before?.id||'');
       const compare=async(reset=false)=>{
-        if(reset)differenceOffset=0;if(!picker.input.value)return;
+        if(reset)differenceOffset=0;if(!picker.input.value)return;if(reset)drawn?.show(picker.input.value);
         const value=await get<Row>(`/api/workspaces/${data.workspace.id}/compare?other_id=${picker.input.value}&limit=50&offset=${differenceOffset}`);
         const paged=value.has_more||differenceOffset>0;
         result.replaceChildren(sectionHead(`${value.before.name} → ${value.after.name}`,`${value.counts.added} added · ${value.counts.removed} removed · ${value.counts.changed} changed · ${value.unchanged} unchanged`),
@@ -253,6 +271,15 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
     };
     void choose().catch(error=>directory.replaceChildren(note((error as Error).message,'error',error)));
   }
+}
+
+/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
+function listNumbers(data:WorkspaceData):Column<Row>[]{
+  const cover=coverOf(data),checked=!!data.workspace.validation,tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+  const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
+  const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
+  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
+    {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
 }
 
 /** One view engine: a layout (calendar grid, people, coverage or list) over one range of days. Month and week are the same grid. */
@@ -330,24 +357,26 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
+    const columns:Column<Row>[]=[
+      {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
+      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
+      {key:'place',label:'Place',text:place,facet:place,cell:place},
+      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
+      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+      {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
+      ...(workbenchOn('schedule')?listNumbers(data):[]),
+    ];
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
       empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
-      columns:[
-        {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-        {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
-        {key:'place',label:'Place',text:place,facet:place,cell:place},
-        {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
-      ],
+      columns,...weekView.look?.list?.(columns,visible),
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.
       decorate:(s,n)=>{n.dataset.session=s.id;n.dataset.person=(s.participants as Row[]).map(p=>p.person_id).join(' ');n.querySelector('td:not(.dt-check)')?.classList.add('rk-mark-slot');tag(n,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});},
       rowActions:s=>[{label:'Open session',icon:'rules',run:()=>week?.details(s)},...(gaps.has(s.id)&&week?.fill?[{label:'Fill open place',icon:'people' as const,run:()=>week.fill!(s)}]:[])]});
     key.follow([hostLegend(list.root,key)]);  // and the rule map's exception marks in its rows are this key's
-    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view});
+    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view,columns:columns.slice(1).map(({key,label})=>({key,label}))});
     target.append(withPanels(el('section',{class:'panel'},list.root,key.root)));
 }
 const dutyClass=dutyColour;

@@ -89,6 +89,12 @@ export function stopWords(minutes:number,o:Partial<StopOptions>){
     o.target_score!=null?`at score ${o.target_score}`:'',o.stop_by?`at ${o.stop_by}`:''].filter(Boolean);
   return [`After ${duration(minutes*60)}`,...or].join(', or ')+(o.on_conflict==='continue_flagged'?` · rules conflict: ${GENERATION_CONFLICT_CHOICES.continue_flagged.toLowerCase()}`:'');
 }
+/** The stop conditions a run was accepted with (its stored options; the time Add time gave it included), never the
+ *  department's defaults or the form as it is now: "after 8 min, or 10 s without improvement". '' for the basic scheduler. */
+export function runStops(job:Row):string{
+  const o=job.effective_options as Partial<GenerationOptions>|null|undefined,minutes=Number(job.search_control?.minutes)||Number(o?.search_minutes);
+  return o&&minutes?stopWords(minutes,o).replace(/^./,c=>c.toLowerCase()):'';
+}
 /* ---- Auto-schedule live animation: the one adapter between the contract and the client ----
  * Settings: department `autoschedule_animation` (Configuration › Auto-schedule › Animation); defaults, bounds and
  * choices come from the contract (generated.ts). Events: the solver's better schedules in `job.progress.events`.
@@ -217,13 +223,16 @@ export function liveSolution(job:Row):{seq:number;pairs:LivePair[]}|null{
  *  holds; otherwise it never settles, so nothing after it runs for the view that is gone. */
 export const whileFresh=(fresh:()=>boolean)=><T>(step:Promise<T>):Promise<T>=>step.then(v=>fresh()?v:new Promise<T>(()=>{}));
 /** A run's stage (job.progress.stage) in the contract's words (GENERATION_PROGRESS_STAGES, the one source of labels). */
-export const stageLabel=(stage:string)=>(GENERATION_PROGRESS_STAGES as Record<string,string>)[stage]||stage;
+const stageLabel=(stage:string)=>(GENERATION_PROGRESS_STAGES as Record<string,string>)[stage]||stage;
 /** The run's steps in order, each with the stages it covers; the footer reads "n/5 <label>" (Done is the fifth). */
 const RUN_STEPS:[string,string[]][]=[['checking',['queued','checking']],['preparing',['preparing']],['searching',['finding','improving','searching','explaining']],
-  ['scoring',['scoring','validating','summarizing','ready']]];
+  ['validating',['scoring','validating','summarizing','ready']]];
 export const LIVE_STEPS=[...RUN_STEPS.map(([key])=>stageLabel(key)),'Done'];
 /** 1–4 for a stage (an unknown or absent stage is the first step, as before stages were reported). */
 const stepOf=(stage:string)=>1+Math.max(0,RUN_STEPS.findIndex(([,stages])=>stages.includes(stage)));
+/** Where a run still going is, one name everywhere (panel, footer, Recent runs): after the search every stage is the
+ *  fourth step, and never "Ready" or 100 % before the run is done. */
+export const runStage=(stage:string)=>stepOf(stage)===4?LIVE_STEPS[3]:stageLabel(stage);
 export function liveProgress(job:Row,worker?:GenerationWorker|null,now=serverNow()):LiveProgress{
   const p:Row=job.progress||{},stage=String(p.stage||'checking'),done=!['queued','running'].includes(job.status);
   const step=done?5:stepOf(stage);
@@ -273,9 +282,27 @@ export function animationFields(initial:AnimationSettings,onChange:(value:Animat
 // 40% · 2 min 14 s used") over one determinate bar reviewed. Only the step is a live region, so
 // screen readers hear a stage change, not a ticking clock.
 const AIMS:Record<string,string>={targets:'staffing targets',coverage:'staffing cover',rules:'advisory rules and targets',preferences:'preferences',soft:'preferences and a fair spread',changes:'fewer changes',balance:'a fair spread of work',feasibility:'a valid schedule'};
-export function generationPhaseTimings(timings:Row,format=duration):string[]{
+function storedPhases(timings:Row):string[]{
   const phases:Record<string,string>={preparation_seconds:'Preparing assignments',search_seconds:'Searching',diagnostic_seconds:'Explaining conflicts',validation_seconds:'Final checks',minimum_repair_seconds:'Filling required minimums',summary_seconds:'Preparing the result'};
-  return Object.entries(phases).filter(([key])=>timings[key]!=null).map(([key,label])=>`${label} ${format(Number(timings[key]))}`);
+  return Object.entries(phases).filter(([key])=>timings[key]!=null).map(([key,label])=>`${label} ${duration(Number(timings[key]))}`);
+}
+/** A finished run's length in three times that add up to it (jobTiming says the whole): preparing, searching, and the
+ *  final checks, which are all that follows the search; explaining a conflict stands apart where the run did. The search is
+ *  the time people waited for it, without what an earlier run it continues had used. A run whose stored times do not fit
+ *  its length (an interrupted attempt) lists them as they were stored and claims no sum. */
+export function runTimes(job:Row):string[]{
+  const r:Row=job.result||{},t:Row=r.phase_timings||{},n=(x:unknown)=>Math.max(0,Number(x)||0);
+  const stored=()=>storedPhases(r.search_waited_seconds==null?t:{...t,search_seconds:r.search_waited_seconds});
+  if(!job.started_at||!job.completed_at||Number(job.attempts)>1)return stored();
+  const total=(Date.parse(job.completed_at)-Date.parse(job.started_at))/1000;
+  const parts:[string,number][]=[['Preparing',n(t.request_preparation_seconds)+n(t.preparation_seconds)],
+    ['Searching',Math.max(0,n(r.search_waited_seconds??t.search_seconds)-n(job.continuation?.previous_search_seconds))],
+    ...(n(t.diagnostic_seconds)?[['Explaining conflicts',n(t.diagnostic_seconds)] as [string,number]]:[])];
+  parts.push(['Final checks',total-parts.reduce((sum,[,x])=>sum+x,0)]);
+  if(!(parts[parts.length-1][1]>=0))return stored();
+  // Whole seconds that add up as they are read: the last part takes what rounding leaves; under a second says "< 1 s".
+  let left=total<1?0:Math.round(total);
+  return parts.map(([label,x],i)=>{const s=i<parts.length-1?Math.min(left,Math.round(x)):left;left-=s;return `${label} ${duration(s||Math.min(x,.5))}`;});
 }
 
 /** What this page has seen of a run's search (job.progress is a snapshot, not a history): the best score at each read
@@ -295,14 +322,16 @@ function searchTrail(job:Row,searched:number){
 /** The search as it goes (stage 3, D76 run card): the best score so far, big, with its line; when the last better
  *  schedule came, or that it is levelling off once nothing better came within the run's own stop window; then three
  *  numbers: open places in the latest schedule, better schedules found, and the stop window. Only facts the job reports
- *  (`defaults`: the department's options for a run that has none of its own); nothing moves on its own, so reduced motion
- *  needs nothing more. */
-function searchLine(job:Row,searched:number,searching:boolean,defaults?:GenerationOptions):HTMLElement|string{
+ *  and the options it was accepted with; nothing moves on its own, so reduced motion needs nothing more. Both times are
+ *  on the clock shown above them, the search's. */
+function searchLine(job:Row,searched:number,searching:boolean):HTMLElement|string{
   const t=searchTrail(job,searched);if(!t.count)return '';
-  const stall=Number((job.effective_options||defaults)?.stop_without_improvement_seconds)||0,quiet=searching&&t.at!=null&&stall>0&&searched-t.at>=stall;
+  const stall=Number(job.effective_options?.stop_without_improvement_seconds)||0,quiet=searching&&t.at!=null&&stall>0&&searched-t.at>=stall;
   const round=(n:number)=>Math.round(n*10)/10,lo=Math.floor(Math.min(...t.scores))-1,hi=Math.ceil(Math.max(...t.scores))+1;
   const events=(job.progress?.events||[]) as Row[],open=events.length?events[events.length-1].open_places:null;
-  const first=job.progress?.first_solution_seconds!=null?Number(job.progress.first_solution_seconds):null;
+  // The engine counts the first schedule from the run's start, preparation included: the search began this much later.
+  const p:Row=job.progress||{},began=p.search_started_seconds!=null?Number(p.search_started_seconds):searching&&p.elapsed_seconds!=null?Number(p.elapsed_seconds)-searched:null;
+  const first=p.first_solution_seconds!=null&&began!=null?Math.max(.1,Math.min(Number(p.first_solution_seconds)-began,t.at??Infinity)):null;
   const fact=(label:string,value:string)=>el('div',{},el('dt',{},label),el('dd',{},value));
   return el('div',{class:'auto-search'},
     // A better score rises in once (CSS, off with reduced motion); the number is the job's, never animated between.
@@ -330,7 +359,7 @@ function progressStageLine(job:Row,liveness:GenerationLiveness,diagnostic:boolea
   const stage=queued?'queued':String(p.stage||'checking'),step=stepOf(stage)-1;
   const names:string[]=p.objective_names||[],aim=AIMS[names[Number(p.tier)]]||'';
   const label=queued?(liveness.restarted?'Waiting for the scheduler to restart':'Waiting for the scheduler to start'):stage==='finding'&&diagnostic?'Filling what can be filled':stage==='improving'&&aim?`Improving ${aim}`
-    :stage in GENERATION_PROGRESS_STAGES?stageLabel(stage):LIVE_STEPS[step];
+    :stage in GENERATION_PROGRESS_STAGES?runStage(stage):LIVE_STEPS[step];
   return {stage,step,label,line:queued?label:`${step+1}/${LIVE_STEPS.length} ${label}`};
 }
 /** Non-ticking status summary for a persistent polite live region (phone panel, when the footer run strip is hidden). */
@@ -347,8 +376,7 @@ export function generationAnnouncement(job:Row,diagnostic=false,worker?:Generati
  *  Resets cleanly when a new job or new worker attempt starts, or when the job returns to queued. */
 let progressPeak={id:'',attempt:-1,pct:0};
 /** `announce`: the stage line is the live region; off where the footer's run strip or a persistent panel region announces changes. */
-/** `defaults`: the department's run options, for a run that used them (its job carries no effective_options). */
-export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,defaults?:GenerationOptions,worker?:GenerationWorker|null,now=serverNow()):HTMLElement{
+export function generationProgress(job:Row,elapsed:number,diagnostic=false,announce=true,worker?:GenerationWorker|null,now=serverNow()):HTMLElement{
   const p:Row=job.progress||{},queued=job.status==='queued';
   const liveness=generationLiveness(job,worker,now);
   const {stage,line}=progressStageLine(job,liveness,diagnostic);
@@ -356,7 +384,7 @@ export function generationProgress(job:Row,elapsed:number,diagnostic=false,annou
   const {limit,searched}=searchClock(job);
   const share=limit?Math.min(1,searched/limit):0;
   const value=queued?0:stage==='checking'?2:stage==='preparing'?2+13*(p.total_sessions?Math.min(1,Math.max(0,Number(p.prepared_sessions)/Number(p.total_sessions))):0)
-    :search?15+75*share:stage==='scoring'||stage==='explaining'?92:stage==='validating'?95:100;
+    :search?15+75*share:stage==='scoring'||stage==='explaining'?92:stage==='validating'?95:98;
   // While it searches: the search time used and what is left of the run's allowance, said as a ceiling ("up to"): a
   // plateau may end it sooner (A4: never a forecast). Before the search: the time the run has been going; after it, the
   // search time it used. While stalled, freeze the clock (no wall-clock fallback and no "up to ... left" countdown).
@@ -380,7 +408,7 @@ export function generationProgress(job:Row,elapsed:number,diagnostic=false,annou
     el('p',{class:'auto-stage',tabindex:'-1'},el('strong',announce?{role:'status'}:{},line),queued?'':el('span',{class:'muted auto-time'},` · ${pct}%${when?' · '+when:''}`)),
     el('progress',{max:'100',value:String(pct),'aria-label':'Auto-schedule progress','aria-valuetext':valueText}),
     livenessBanner(liveness,queued),
-    queued?'':searchLine(job,searched,search&&!liveness.nonresponding,defaults));
+    queued?'':searchLine(job,searched,search&&!liveness.nonresponding));
 }
 /** One window listener per kind for the scheduling panel: each redrawn panel's listener replaces the previous one's, so
  *  a panel taken off the page is not kept alive by an idle stream, like the visibility listener. */

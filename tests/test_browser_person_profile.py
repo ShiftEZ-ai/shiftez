@@ -31,10 +31,10 @@ pytestmark = pytest.mark.browser
 PRIVATE = 'Private dentist appointment'
 # Tabs per role when opening someone else (people[0] is the staff account's own person).
 W, L = 'Workload & fairness', 'Leave & requests'
-TABS = {'admin': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers', 'Access'], 'coordinator': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'],
-        'approver': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'], 'credentialer': ['Overview', 'Schedule'],
-        'programme_lead': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'], 'auditor': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers', 'History'],
-        'staff': ['Overview', 'Schedule', W, L, 'Quotas & offers', 'Access'], 'unlinked': []}
+TABS = {'admin': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers', 'History', 'Access'], 'coordinator': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'],
+        'approver': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'], 'credentialer': ['Overview', 'Schedule'],
+        'programme_lead': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'], 'auditor': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers', 'History'],
+        'staff': ['Overview', 'Schedule', 'Team', W, L, 'Quotas & offers', 'Access'], 'unlinked': []}
 # Reads that would expose another person's private records, per role (never made for a role that may not read them).
 # Person-record reads: sign-ins and devices only for administrators and the person; leave for the request roles.
 PERSON_ACCESS = re.compile(r'/api/people/[^/]+/(?:accounts|sessions)')
@@ -42,7 +42,7 @@ LEAVE, RECORD = ('/availability?',), ('/workload', '/fairness', '/score')
 FORBIDDEN = {'credentialer': ('/api/calendar?', '/api/requests/all', '/api/audit', '/api/access', '/api/wishes', *LEAVE, *RECORD),
              'programme_lead': ('/api/audit', '/api/access', *LEAVE),
              'auditor': ('/api/requests/all', '/api/access', *LEAVE), 'approver': ('/api/audit', '/api/access', '/api/wishes'),
-             'coordinator': ('/api/audit', '/api/access', '/api/wishes'), 'admin': ('/api/audit', '/api/wishes', '/api/access'),
+             'coordinator': ('/api/audit', '/api/access', '/api/wishes'), 'admin': ('/api/wishes', '/api/access'),
              'staff': ('/api/catalogues', '/api/audit', '/api/access'),
              'unlinked': ('/api/me/profile', '/api/calendar?', '/api/requests/all', '/api/audit', '/api/access', '/api/catalogues', *LEAVE, *RECORD)}
 
@@ -678,7 +678,7 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
     context, page = _sign_in_themed(browser, live_server, 'coordinator', {'width': width, 'height': 900}, theme)
     try:
         panel = open_person(page, p)
-        expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'])
+        expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'])
         expect(panel.locator('.ph-section h3')).to_have_text(['Details', 'Rank', 'Programmes', 'Clinics', 'Skills'])
         expect(section(panel, 'Programmes')).to_contain_text('Profile continuity programme')
         shot(page, f'overview-{width}-{theme}')

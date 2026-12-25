@@ -38,6 +38,10 @@ MAX_ROWS = 10000
 MAX_COLUMNS = 512
 MAX_CELLS = 100000
 MAX_CELL_CHARS = 10000
+MAX_WORKBOOK_CELLS = 5 * MAX_CELLS  # empty ones too: a formatted sheet writes many
+MAX_TEXT_CHARS = MAX_FILE_BYTES  # one shared text can stand in every cell
+MAX_FORMAT_CHARS = 255  # Excel's own limit
+FORMAT_LITERALS = re.compile(r'"[^"]*"|\\.|\[[^][]*\]')  # linear, also for brackets that never close
 SPREADSHEET_EXTENSIONS = frozenset({'.csv', '.tsv', '.xlsx'})
 
 
@@ -55,6 +59,8 @@ class PreparedScoreCheckFile:
     sha256: str
     sheets: dict[str, dict[tuple[int, int], str]] = field(repr=False)
     unparsed: list[dict] = field(default_factory=list, repr=False)
+    stored: int = field(default=0, repr=False)
+    chars: int = field(default=0, repr=False)
 
     @property
     def cell_values(self):
@@ -103,8 +109,12 @@ def _store(prepared, sheet, row, col, value, reason=''):
     if (row, col) in cells:
         raise ScoreCheckParseError('Duplicate worksheet cell reference')
     cells[row, col] = value
-    if sum(len(c) for c in prepared.sheets.values()) > MAX_CELLS:
+    prepared.stored += 1
+    prepared.chars += len(value)
+    if prepared.stored > MAX_CELLS:
         raise ScoreCheckParseError('The spreadsheet has too many populated cells')
+    if prepared.chars > MAX_TEXT_CHARS:
+        raise ScoreCheckParseError('The spreadsheet has too much text')
     if reason or value.startswith('='):
         prepared.unparsed.append({'file_ref': prepared.file_ref,
             'cell_ref': f'{sheet}!{_column(col)}{row}', 'value': value,
@@ -135,7 +145,7 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared):
+def _xlsx(data, prepared, *, times=True):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -163,20 +173,27 @@ def _xlsx(data, prepared):
             shared = [''.join(t.text or '' for t in el.findall('.//{*}t')) for el in _xml(archive, shared_path)]
         styles_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/styles')), 'xl/styles.xml')
-        date_styles, time_styles = set(), set()
+        date_styles, time_styles, stamp_styles = set(), set(), set()
         if styles_path in archive.namelist():
             styles = _xml(archive, styles_path)
-            formats = {int(el.get('numFmtId')): el.get('formatCode', '')
-                       for el in styles.findall('./{*}numFmts/{*}numFmt')}
+            formats = {}
+            for el in styles.findall('./{*}numFmts/{*}numFmt'):
+                code = el.get('formatCode', '')
+                if len(code) > MAX_FORMAT_CHARS:
+                    raise ScoreCheckParseError('A workbook number format is too long')
+                formats[int(el.get('numFmtId'))] = FORMAT_LITERALS.sub('', code).lower()
             for index, style in enumerate(styles.findall('./{*}cellXfs/{*}xf')):
                 fmt = int(style.get('numFmtId', '0'))
-                pattern = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', formats.get(fmt, '')).lower()
+                pattern = formats.get(fmt, '')
                 if fmt in {*range(14, 18), 22, *range(27, 37), *range(50, 59)} or re.search('[yd]', pattern):
                     date_styles.add(index)
+                    if times and (fmt == 22 or re.search('[hs]', pattern)):
+                        stamp_styles.add(index)  # shows a time beside its date
                 elif fmt in {*range(18, 22), 45, 46, 47} or re.search('[hs]', pattern):
                     time_styles.add(index)
         props = workbook.find('./{*}workbookPr')
         epoch = date(1904, 1, 1) if props is not None and props.get('date1904') in ('1', 'true') else None
+        read, cell_count = set(), 0
         for sheet in workbook.findall('./{*}sheets/{*}sheet'):
             name = sheet.get('name', '')
             if not name or len(name) > 100 or '!' in name or name in prepared.sheets:
@@ -185,7 +202,14 @@ def _xlsx(data, prepared):
             rel_id = next((v for k, v in sheet.attrib.items() if k.endswith('}id')), None)
             if rel_id not in targets:
                 raise ScoreCheckParseError('The workbook is missing a worksheet')
-            for cell in _xml(archive, targets[rel_id]).findall('./{*}sheetData/{*}row/{*}c'):
+            if targets[rel_id] in read:
+                raise ScoreCheckParseError('Workbook sheets must not share one worksheet')
+            read.add(targets[rel_id])
+            cells = _xml(archive, targets[rel_id]).findall('./{*}sheetData/{*}row/{*}c')
+            cell_count += len(cells)
+            if cell_count > MAX_WORKBOOK_CELLS:
+                raise ScoreCheckParseError('The spreadsheet has too many cells')
+            for cell in cells:
                 row, col = _coordinates(cell.get('r', ''))
                 kind = cell.get('t', '')
                 raw = cell.findtext('./{*}v', '')
@@ -216,7 +240,11 @@ def _xlsx(data, prepared):
                                 if epoch is None and int(number) == 60:
                                     raise ValueError  # Excel's fictional 1900-02-29.
                                 base = epoch or (date(1899, 12, 31) if number < 60 else date(1899, 12, 30))
-                                raw = (base + timedelta(days=int(number))).isoformat()
+                                # Kept to the minute, as a time of its own is; the last half minute of a day is the next day's.
+                                minutes = round((number - int(number)) * 1440) if style in stamp_styles else 0
+                                raw = (base + timedelta(days=int(number) + minutes // 1440)).isoformat()
+                                if style in stamp_styles:
+                                    raw += f' {minutes % 1440 // 60:02}:{minutes % 60:02}'
                             elif 0 <= number <= 1 and abs(number * 1440 - round(number * 1440)) < .00001:
                                 minutes = round(number * 1440)
                                 raw = f'{minutes // 60:02}:{minutes % 60:02}'
@@ -227,8 +255,14 @@ def _xlsx(data, prepared):
                 _store(prepared, name, row, col, raw, reason)
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None):
-    """Keep bounded source values and exact references for deterministic/AI validation."""
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+    """Keep bounded source values and exact references for deterministic/AI validation.
+
+    `times`: whether a workbook cell with a date and a time keeps its time.
+    The score check wants the time: a duty has a start and an end.
+    The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
+    Staff and session imports take CSV text and the sheet takes pasted text, so neither comes through here.
+    """
     if not data:
         raise EmptySpreadsheet('Files must contain data and be at most 10 MiB')
     if len(data) > MAX_FILE_BYTES:
@@ -240,7 +274,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared)
+            _xlsx(data, prepared, times=times)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise
@@ -262,7 +296,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
                 for col, value in enumerate(values, 1):
                     _store(prepared, 'CSV', row, col, value)
         except (UnicodeDecodeError, csv.Error) as exc:
-            raise ScoreCheckParseError('The CSV must be valid UTF-8 delimited text') from exc
+            raise ScoreCheckParseError('This CSV could not be read. In Excel, save the sheet as “CSV UTF-8” and choose it again.') from exc
     else:
         raise ScoreCheckParseError('Deterministic extraction supports CSV, TSV and XLSX files')
     if not any(prepared.sheets.values()):
@@ -373,6 +407,8 @@ def _header(value):
 
 def _date(value, month=None, *, day_first=False):
     value = value.strip()
+    # A workbook cell with a date and a time says its day as one with a date alone does.
+    value = re.sub(r'(?<=^\d{4}-\d\d-\d\d) (?:[01]\d|2[0-3]):[0-5]\d$', '', value)
     try:
         return date.fromisoformat(value)
     except ValueError:

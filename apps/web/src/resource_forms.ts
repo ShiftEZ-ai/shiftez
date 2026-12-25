@@ -1,4 +1,4 @@
-import {WEEKDAYS,WEEKEND_DAYS,weekOrder,el,field,area,select,multiPick,button,iconButton,note,labelOf,inlineCheck} from './dom.js';
+import {helpHeading,WEEKDAYS,WEEKEND_DAYS,weekOrder,el,field,area,select,multiPick,button,iconButton,note,labelOf,inlineCheck} from './dom.js';
 import {dateValue} from './date_picker.js';
 import {entryChoices} from './date_sets.js';
 import {withUnavailableEntries} from './conditions.js';
@@ -91,12 +91,12 @@ export function operatingCalendarFields(ctx:Context,row?:Row){
   }
   definition.date_set_rules?.forEach(addRule);
   const add=button('Add date set rule',()=>{addRule();ruleReads[ruleReads.length-1]?.focus();},'secondary');
-  const dateSetPart=sets.length||definition.date_set_rules?.length?[el('h3',{class:'span-2'},'Holidays & dates off'),
-    el('p',{class:'hint span-2'},'Closed, or open other hours, on the days of a date set. The first rule that matches a day applies; a date-specific replacement above comes before every rule.'),
+  const dateSetPart=sets.length||definition.date_set_rules?.length?[el('div',{class:'span-2'},helpHeading(el('h3',{},'Holidays & dates off'),'Closed, or open other hours, on the days of a date set.')),
+    el('p',{class:'hint span-2'},'The first rule that matches a day applies. A date override comes before every rule.'),
     el('div',{class:'span-2'},rules),add]
     :[el('h3',{class:'span-2'},'Holidays & dates off'),el('p',{class:'hint span-2'},'No date sets yet. Add them in Configuration › Holidays & dates off, then close or change hours on those days here.')];
-  const wrap=el('section',{class:'span-2 form-section'},el('h3',{},'Operating and holiday calendar'),
-    el('p',{},'Days without opening hours are closed. For overnight opening, add hours on both dates. Add holidays below.'),el('div',{class:'form-grid'},zone.wrap,
+  const wrap=el('section',{class:'span-2 form-section'},helpHeading(el('h3',{},'Operating and holiday calendar'),'For overnight opening, add hours on both dates. Holidays are added below the week.'),
+    el('p',{},'Days without opening hours are closed.'),el('div',{class:'form-grid'},zone.wrap,
     // One compact row per weekday: its name, its opening windows, and an add button.
     button(`Copy ${WEEKDAYS[days[0].weekday]} hours to the other working days`,()=>{const first=days[0].windows.read();for(const d of days.slice(1))if(!WEEKEND_DAYS.includes(d.weekday))d.windows.set(first);},'ghost small'),
     el('div',{class:'week-hours span-2'},...days.map(d=>el('div',{class:'day-row',role:'group','aria-label':WEEKDAYS[d.weekday]},el('strong',{},WEEKDAYS[d.weekday]),d.windows.wrap))),

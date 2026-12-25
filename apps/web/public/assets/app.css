@@ -650,6 +650,8 @@ td small{font-size:var(--text-xs);color:var(--muted)}
 .field-head>:is(label,.field-label,.pick-label){min-width:0;text-wrap:balance}
 .field-head>.icon-button[data-help],.form-section-head>.field-help{width:24px;height:24px;flex:none}
 .field-head>.icon-button[data-help]{margin-block:calc(-1 * var(--space-1))}
+.field-head:has(>:is(h2,h3)){margin-bottom:var(--space-1-5)}.field-head>:is(h2,h3){margin:0}
+.setup-title>.icon-button[data-help]{width:24px;height:24px;margin-block:calc(-1 * var(--space-1))}
 .help-tail{display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}
 .help-tail>.icon-button[data-help]{width:24px;height:24px;margin-left:0;flex:none}
 .field input:user-invalid,.field select:user-invalid,.field textarea:user-invalid,[aria-invalid=true]:is(input,select,textarea),.pick-button[aria-invalid=true],.file-input-box:has(.file-input-native[aria-invalid=true]),.file-input-box:has(.file-input-native:user-invalid),.multi-field:has([aria-invalid=true]){border-color:var(--err)}

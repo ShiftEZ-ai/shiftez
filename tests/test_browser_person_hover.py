@@ -1,5 +1,6 @@
 """Every person's name shows their main facts on hover and keyboard focus (person_summary.ts); a tap opens the card and
 shows no hover. Synthetic names only."""
+import os
 import re
 
 import pytest
@@ -101,6 +102,52 @@ def test_staff_see_a_colleagues_card_facts_on_hover(browser, live_server, h):
         expect(card.locator('.role-chip')).to_have_count(1)
         expect(card.locator('.who-lines')).to_contain_text('Fictional card clinic')
         expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
+    finally:
+        context.close()
+
+
+# Every chip of a card: its words, whether some of them are cut off, and whether it stays inside the card.
+CHIPS = """card => {const c=getComputedStyle(card),room=card.getBoundingClientRect().right-parseFloat(c.paddingRight)-parseFloat(c.borderRightWidth)+.5;
+  return [...card.querySelectorAll('.who-chips .chip-text')].map(n=>({text:n.textContent,cut:n.scrollHeight>n.clientHeight+1||n.scrollWidth>n.clientWidth+1,
+    inside:n.parentElement.getBoundingClientRect().right<=room}));}"""
+
+
+def test_a_very_long_rank_or_tag_wraps_whole_inside_the_card(browser, live_server, h):
+    """On hover and on the opened card: nothing is cut off and nothing is wider than the card."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    trainee = facts(h)
+    rank = 'Senior synthetic practitioners of the extended family medicine track, year four and later, evenings and weekends'
+    tag = 'Synthetic continuity of care and chronic disease management clinic, adult, with extended hours on weekdays'
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Category, h.seed['trainee_category']).name = rank
+        db.get(m.Person, trainee).tags = [tag, *TAGS]
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    shots, faults = os.getenv('CARD_SHOTS'), []
+
+    def look(place, card):
+        expect(card).to_contain_text(tag)
+        chips = {c['text']: c for c in card.evaluate(CHIPS)}
+        if not {rank, tag} <= chips.keys() or any(c['cut'] or not c['inside'] for c in chips.values()):
+            faults.append((place, chips))
+        for scheme in ('light', 'dark') if shots else ():
+            page.emulate_media(color_scheme=scheme)
+            card.screenshot(path=os.path.join(shots, f'{place}-{scheme}.png'))
+    try:
+        for width in (1440, 1024, 390):
+            page.set_viewport_size({'width': width, 'height': 900})
+            navigate(page, 'people')
+            page.get_by_label('Search people', exact=True).fill(TRAINEE)
+            name = page.locator('#main strong').filter(has_text=TRAINEE).first
+            if width > 390:
+                name.locator('span').first.hover()
+                look(f'hover-{width}', page.locator('.hovercard.who-card'))
+                page.mouse.move(1, 1)
+                expect(page.locator('.hovercard')).to_have_count(0)
+            name.click()
+            look(f'opened-{width}', page.get_by_role('region', name=TRAINEE, exact=True).locator('.pc'))
+            page.keyboard.press('Escape')
+        assert not faults, faults
     finally:
         context.close()
 

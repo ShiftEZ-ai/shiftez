@@ -1012,6 +1012,10 @@ button.health-pill:hover{filter:brightness(.97)}
 .who-name{font-size:var(--text-base);line-height:1.35}
 .who-chips{display:flex;flex-wrap:wrap;gap:var(--space-1);align-items:center}
 .who-chips :is(.role-chip,.tag-chip){max-width:100%;white-space:normal;overflow-wrap:anywhere}
+/* A long name wraps inside its chip, whole, on the hover card too (a card on hover has no tips of its own): kept on one
+   line it made the card's column, and the card, as wide as the name. */
+.who-chips .chip-text{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.who-chips .role-chip{border-radius:var(--r-lg)}  /* round on one line, and its corners clear of the words on two */
 .kind-chip{gap:var(--space-1)}
 .kind-chip>.icon{width:12px;height:12px;flex:none}
 .who-lines{list-style:none;margin:0;padding:var(--space-2) 0 0;border-top:1px solid var(--line);display:grid;gap:var(--space-1);font-size:var(--text-sm)}

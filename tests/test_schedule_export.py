@@ -2,6 +2,7 @@
 from collections import Counter
 import copy
 import csv
+import re
 from datetime import date, datetime, timedelta, timezone
 from io import BytesIO, StringIO
 from urllib.parse import unquote
@@ -65,8 +66,11 @@ def workbook_rows(content):
         assert declared >= {"/" + book_path}
         sheets = ET.fromstring(workbook.read(book_path)).findall(".//{*}sheet")
         links = ET.fromstring(workbook.read("xl/_rels/workbook.xml.rels"))
-        assert all(link.attrib["Type"].endswith("/worksheet") and "TargetMode" not in link.attrib for link in links)
+        assert all(link.attrib["Type"].endswith(("/worksheet", "/styles")) and "TargetMode" not in link.attrib for link in links)
         paths = {link.attrib["Id"]: "xl/" + link.attrib["Target"] for link in links}
+        styled = "xl/styles.xml" in workbook.namelist()
+        assert (["xl/styles.xml"] if styled else []) == [p for p in paths.values() if p.endswith("styles.xml")]
+        formats = [f.attrib["formatCode"].replace("\\", "") for f in ET.fromstring(workbook.read("xl/styles.xml")).findall(".//{*}numFmt")] if styled else []
         assert set(workbook.namelist()) == {"[Content_Types].xml", "_rels/.rels", book_path,
                                               "xl/_rels/workbook.xml.rels", *paths.values()}
         result = {}
@@ -83,11 +87,20 @@ def workbook_rows(content):
                     if cell.attrib.get("t") == "inlineStr":
                         values.append(cell.find("{*}is/{*}t").text or "")
                     else:
-                        assert set(cell.attrib) == {"r"}
-                        values.append(cell.find("{*}v").text)
+                        assert set(cell.attrib) <= {"r", "s"}
+                        value = cell.find("{*}v").text
+                        if style := int(cell.attrib.get("s", 0)):  # a date or a local time, as its format shows it
+                            at = datetime(1899, 12, 30) + timedelta(seconds=round(float(value) * 86400))
+                            value = at.strftime(formats[style - 1].replace("yyyy", "%Y").replace("hh:mm", "%H:%M").replace("mm", "%m").replace("dd", "%d"))
+                        values.append(value)
                 rows.append(values)
             result[sheet.attrib["name"]] = [dict(zip(rows[0], cells)) for cells in rows[1:]]
         return result
+
+
+def as_in_workbook(rows):
+    """CSV rows as the workbook shows them: the same values, each instant by the department's clock without its offset."""
+    return [{k: v[:16].replace("T", " ") if k in files.TIME_COLUMNS else v for k, v in row.items()} for row in rows]
 
 
 def events(h):
@@ -147,8 +160,9 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     assert "Synthetic-peer-name" not in filename
     assert "x-example" not in reply.headers
     workbook = workbook_rows(reply.content)
-    assert list(workbook) == ["By day", "By person", "By service"]
-    day = workbook["By day"]
+    assert list(workbook) == ["Schedule"]
+    day = workbook["Schedule"]
+    assert list(day[0])[0] == "Date" and list(day[0])[-1] == "Session ID"
     assert Counter(row["Session ID"] for row in day) == Counter({
         multi: 3, earlier_service["shift_id"]: 1, open_shift["shift_id"]: 1, closed["shift_id"]: 1,
     })
@@ -158,7 +172,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     zone = ZoneInfo(h.get("coordinator", "/api/me")["organisation"]["timezone"])
 
     def local(instant):
-        return datetime.fromisoformat(instant).astimezone(zone).isoformat()
+        return datetime.fromisoformat(instant).astimezone(zone).strftime("%Y-%m-%d %H:%M")
 
     assert [(row["Presence start"], row["Presence end"], row["Presence interval"]) for row in split] == [
         (local(start), local("2026-10-04T09:00:00+03:00"), "1"),
@@ -167,14 +181,15 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     assert [(row["Reserved start"], row["Reserved end"]) for row in split] == [(local(start), local(end))] * 2
     assert all(row["Person"] == "" for row in day[-2:])
     assert [row["Coverage"] for row in day if row["Status"] == "Cancelled"] == [""]
-    assert workbook["By service"][0]["Session ID"] == earlier_service["shift_id"]
-    assert workbook["By person"][0]["Person"] == hostile
     assert "Synthetic private" not in repr(workbook)
 
-    for grouping, sheet in zip(("day", "person", "service"), workbook):
-        reply = download(h, "coordinator", source, grouping=grouping)
-        expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in workbook[sheet]]
-        assert csv_rows(reply) == expected
+    expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in day]
+    in_order = {}
+    for grouping in ("day", "person", "service"):  # the same rows in each order; the sheet has them by day
+        in_order[grouping] = as_in_workbook(csv_rows(download(h, "coordinator", source, grouping=grouping)))
+        assert sorted(map(str, in_order[grouping])) == sorted(map(str, in_order["day"]))
+    assert in_order["day"] == expected
+    assert in_order["service"][0]["Session ID"] == earlier_service["shift_id"] and in_order["person"][0]["Person"] == "'" + hostile
     assert [event.detail["row_count"] for event in events(h)] == [6] * 4
     assert all(event.target_id == workspace["id"] for event in events(h))
     assert "Synthetic private" not in repr([event.detail for event in events(h)])
@@ -327,7 +342,7 @@ def test_current_checked_export_has_batched_database_reads(h):
     finally:
         event.remove(h.app.state.engine, "before_cursor_execute", observe)
     assert len(statements) < 80, f"One current-check download made {len(statements)} SQL statements"
-    assert [len(rows) for rows in workbook_rows(response.content).values()] == [1] * 3
+    assert [len(rows) for rows in workbook_rows(response.content).values()] == [1]
 
 
 def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
@@ -644,4 +659,54 @@ def test_month_export_has_batched_database_reads(h):
         event.remove(engine, "before_cursor_execute", observe)
     assert len(statements) < 80, f"One rota download made {len(statements)} SQL statements"
     assert len(response.content) < 1_000_000
-    assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000] * 3
+    assert [len(rows) for rows in workbook_rows(response.content).values()] == [2000]
+
+
+def test_the_workbook_shows_dates_by_the_departments_clock_and_stays_one_table():
+    """A night across two dates in a zone ahead of UTC, and one across a clock change: what a planner reads on the wall."""
+    def night(start, end):
+        return {"id": "s", "start": start, "end": end, "type_snapshot": {"name": "Night", "definition": {}}, "location_id": "l",
+                "service_ids": [], "participants": [{"id": "a", "person_id": "p", "start": start, "end": end}]}
+    for zone, start, end, shown in (("Asia/Riyadh", "2026-12-21T17:00:00Z", "2026-12-22T05:00:00Z", ("2026-12-21", "2026-12-21 20:00", "2026-12-22 08:00")),
+                                    ("Europe/Oslo", "2026-10-24T18:00:00Z", "2026-10-25T07:00:00Z", ("2026-10-24", "2026-10-24 20:00", "2026-10-25 08:00"))):
+        rows = list(files.presence_rows([night(start, end)], {"p": "=Synthetic"}, {"l": "Room"}, {}, zone))
+        content = files.schedule_xlsx(rows)
+        [row] = workbook_rows(content)["Schedule"]
+        assert (row["Date"], row["Session start"], row["Session end"]) == shown and row["Person"] == "=Synthetic"
+        with ZipFile(BytesIO(content)) as book:
+            sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+        assert [part.tag.split("}")[1] for part in sheet] == ["sheetViews", "cols", "sheetData", "autoFilter"]  # the order Excel requires
+        assert sheet.find("{*}autoFilter").attrib["ref"] == "A1:U2" and sheet.find(".//{*}pane").attrib["state"] == "frozen"
+    assert workbook_rows(files.schedule_xlsx([])) == {"Schedule": []}
+
+
+def _stored(content, column):
+    """The numbers written in a column of the first sheet, as they are in the file."""
+    with ZipFile(BytesIO(content)) as book:
+        sheet = ET.fromstring(book.read("xl/worksheets/sheet1.xml"))
+    return [cell.find("{*}v").text for cell in sheet.findall(".//{*}c") if re.fullmatch(column + r"(?!1$)\d+", cell.attrib["r"])]
+
+
+def test_every_minute_is_stored_as_itself_and_never_a_moment_before():
+    """A program that shows a time cuts off what is under the minute, so 07:59:59.7 reads 07:59. Each minute of a day, and of both
+    nights the clocks change, is stored to less than a thousandth of a second."""
+    zone = ZoneInfo("Europe/Oslo")
+    for night in ("2026-12-21", "2026-03-29", "2026-10-25"):
+        begins = datetime.fromisoformat(night).replace(tzinfo=zone).astimezone(timezone.utc)
+        instants = [begins + timedelta(minutes=n) for n in range(1440)]
+        shifts = [{"id": f"s{n:04}", "start": at.isoformat(), "end": (at + timedelta(hours=8)).isoformat(), "type_snapshot": {"name": "Duty", "definition": {}},
+                   "location_id": "l", "service_ids": [], "participants": []} for n, at in enumerate(instants)]
+        stored = _stored(files.schedule_xlsx(list(files.presence_rows(shifts, {}, {"l": "Room"}, {}, "Europe/Oslo"))), "F")
+        wall = [at.astimezone(zone).replace(tzinfo=None) for at in instants]
+        assert len(stored) == 1440 and len({(w.hour, w.minute) for w in wall}) == {"2026-03-29": 1380}.get(night, 1440 if night == "2026-12-21" else 1380)
+        for text, at in zip(stored, wall):
+            stored_at = float(text) * 86400
+            whole = (at - datetime(1899, 12, 30)).total_seconds()
+            assert abs(stored_at - whole) < .001 and int(stored_at + .0005) // 60 == whole // 60, (text, at)
+
+
+def test_findings_in_the_workbook_have_the_departments_clock_too():
+    finding = {"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "start": "2026-10-25T00:30:00Z", "end": "2026-10-25T07:00:00+00:00", "finding_key": "k"}
+    dated = {**finding, "start": "2026-10-04", "end": ""}
+    rows = workbook_rows(files.schedule_xlsx([], findings=[finding, dated], timezone="Europe/Oslo"))["Findings"]
+    assert [(r["Start"], r["End"]) for r in rows] == [("2026-10-25 02:30", "2026-10-25 08:00"), ("2026-10-04", "")]

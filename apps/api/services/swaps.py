@@ -1439,8 +1439,9 @@ def validate_publication(db, workspace):
     # version it publishes. Both people agree again and it is prepared anew.
     from .rota_adjustments import lost_adjustments
     require(not lost_adjustments(workspace, publication), "SWAP_RULES_MISSING",
-            "This swap was prepared without the limits or targets approved for this rota. "
-            "A coordinator or approver can decline it in Requests; then both people can agree again.", 409)
+            "This swap's change does not hold the limits and targets exactly as they were approved for this rota. "
+            "A coordinator or approver can decline it in Requests; then both people can agree again. "
+            "Change limits or targets in a change of their own.", 409)
     return row
 
 

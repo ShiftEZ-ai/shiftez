@@ -209,6 +209,9 @@ def test_a_rota_without_adjustments_is_checked_and_prepared_as_before(both):  # 
 
 
 STEPS = ("submit", "approve", "publish")
+STOPPED = ("This swap's change does not hold the limits and targets exactly as they were approved for this rota. "
+           "A coordinator or approver can decline it in Requests; then both people can agree again. "
+           "Change limits or targets in a change of their own.")
 
 
 def until(h, w, step):
@@ -251,10 +254,13 @@ def test_a_swap_prepared_by_an_earlier_release_is_stopped_and_can_be_agreed_agai
     before = everything(h, row["id"], w["id"])
     refused = take(h, w, step, status=409)["error"]
     assert refused["code"] == "SWAP_RULES_MISSING"
-    assert refused["message"] == ("This swap was prepared without the limits or targets approved for this rota. "
-                                  "A coordinator or approver can decline it in Requests; then both people can agree again.")
+    assert refused["message"] == STOPPED
     assert everything(h, row["id"], w["id"]) == before
-    # The way out, to the end.
+    ended_and_agreed_again(h, publication, row, w, kind)
+
+
+def ended_and_agreed_again(h, publication, row, w, kind):
+    """The way out, to the end."""
     assert transition(h, row, "reject", "coordinator")["swap"]["status"] == "rejected"
     assert h.detail(w)["workspace"]["archived_at"]
     again = transition(h, agreed(h, publication, MONDAY, "staff_three", THURSDAY, kind), "prepare", "coordinator")["workspace"]
@@ -263,6 +269,27 @@ def test_a_swap_prepared_by_an_earlier_release_is_stopped_and_can_be_agreed_agai
     assert [entry["amount"] for entry in kept["workspace"]["rule_adjustments"]] == [14]
     assert [entry["amount"] for entry in kept["workspace"]["target_overrides"]] == [6]
     assert seat(h, latest, MONDAY)["person_id"] == h.seed["people"][2]
+
+
+@pytest.mark.parametrize("edit", ["another reason", "16 hours", "limit removed", "another target"])
+def test_limits_and_targets_are_not_changed_inside_a_swap(both, edit):  # noqa: F811
+    """Prepared as it should be, then edited in the swap's own change: that is a change of its own."""
+    h = both  # noqa: F811
+    publication, rest = published(h, target=True)
+    prepared = transition(h, agreed(h, publication, MONDAY, "staff_three", None, "give"), "prepare", "coordinator")
+    row, w = prepared["swap"], prepared["workspace"]
+    if edit == "another target":
+        goal = w["target_overrides"][0]
+        w = h.command("coordinator", "workspace.target_override", {"policy_id": goal["policy_id"], "person_id": goal["person_id"],
+                      "amount": 7, "reason": "Another number"}, w["id"], w["revision"])["workspace"]
+    else:
+        w = adjust(h, w, rest, **{"another reason": {"mode": "set", "amount": 14, "reason": "Said in other words"},
+                                  "16 hours": {"mode": "set", "amount": 16}, "limit removed": {"mode": "clear"}}[edit])
+    before = everything(h, row["id"], w["id"])
+    refused = take(h, w, "submit", status=409)["error"]
+    assert (refused["code"], refused["message"]) == ("SWAP_RULES_MISSING", STOPPED)
+    assert everything(h, row["id"], w["id"]) == before
+    ended_and_agreed_again(h, publication, row, w, "give")
 
 
 @pytest.mark.parametrize("field", ["rule_adjustments", "target_overrides"])

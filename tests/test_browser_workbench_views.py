@@ -396,3 +396,19 @@ def test_the_open_tab_fits_a_narrow_window_and_forced_colours_show_the_choice(br
             assert picked.evaluate(look) != others
     finally:
         context.close()
+
+
+def test_a_list_view_of_todays_page_keeps_its_other_layouts_order(browser, live_server):
+    """Today's List never uses the sort saved with it; the view's other layouts do, so a save here leaves it."""
+    context, page = mounted(browser, live_server)
+    try:
+        saved = page.evaluate("""async () => {
+          const load = f => import(new URL(f, document.querySelector('script[src*="app.js"]').src).href), {command} = await load('api.js');
+          const {view} = await command('table_view.create', {table_key: 'planner', name: 'Old list', definition: {planner: {mode: 'list', group_by: 'type', sort_by: 'type', group_sort: [['type', 'desc']]}}});
+          await views.store.refresh(true); views.store.open(view.id); views.store.change(v => {v.size.density = 'compact';}); await views.store.save();
+          const {views: list} = await (await fetch('/api/table-views?table=planner')).json(), p = list.find(v => v.id === view.id).definition.planner;
+          return [views.store.dirty, p.density, p.group_by, p.sort_by, p.group_sort];}""")
+        assert saved == [False, 'compact', 'type', 'type', [['type', 'desc']]]
+        assert page.errors == []
+    finally:
+        context.close()

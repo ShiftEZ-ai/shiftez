@@ -2986,6 +2986,20 @@ def create_app(settings: Settings | None = None, engine=None):
             return effect.readers(db, actor, scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))))
 
+    @app.get("/api/workspaces/{workspace_id}/restore-effect")
+    def restore_effect(workspace_id: str, request: Request):
+        """What comes into conflict when this archived published rota is restored, before anybody presses Restore."""
+        from .services import restore_check
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_role(actor, "coordinator", "admin")
+            workspace = scoped(db, m.Workspace, workspace_id, actor)
+            publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id,
+                                                                m.Publication.current.is_(True)))
+            if publication is None or workspace.archived_at is None:
+                return {"unchanged": True, "conflicts": [], "drafts": []}
+            return restore_check.effect(db, actor, workspace, publication)
+
     @app.get("/api/workspaces/{workspace_id}/closure-proposal")
     def closure_proposal(workspace_id: str, request: Request, starts_on: s.date | None = None, ends_on: s.date | None = None):
         """Sessions of a draft whose usual people are all away, to review before one Close (`shift.action` cancel).

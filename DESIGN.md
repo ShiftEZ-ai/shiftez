@@ -175,7 +175,8 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   `allowed_actions` (`rota_lifecycle.ts`). Archiving a published rota, finished ones too, says before the press that
   its duties leave the checks of other rotas and names those rotas. An archived published rota keeps its days: Archive says
   that too and names what to do instead, and every place that refuses another rota there names it, with Restore or whom to ask
-  (`archivedHolds`).
+  (`archivedHolds`). Restoring a published rota shows first what comes into conflict now: what must be solved, with both
+  duties and where to solve it, and what needs a reason. Without a conflict it stays one press.
 - Geist / Geist Mono type (system fallback), 13–14px dense UI, mono for times.
 - Fine borders, 6–12px radii, shadows only on floating layers (menus, dialogs, cards on hover).
 - Floating layers take their stacking from one scale in `app.css` `:root` (`--z-bottom-bar`, `--z-popover`), never a

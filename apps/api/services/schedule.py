@@ -6,10 +6,11 @@ Every reader of published duties (validation context, calendars, feeds, the publ
 swaps) goes through `current_publications` and `in_force_shifts`. What counts for a person (checks, hours, fairness) also
 reads archived rotas as far as they were worked: `counted_publications`.
 """
+from contextlib import contextmanager
 from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.errors import Problem, require
@@ -104,13 +105,28 @@ def in_force_snapshot(db, pub):
     return result
 
 
-def _publications(department_ids, start, end, light, workspace_ids=None, *, archived=False):
+@contextmanager
+def counting(db, workspace):
+    """Read the schedule as if this archived rota were restored; nothing is written (`restore_check`)."""
+    db.info['_counted_archived'] = workspace.id
+    db.info.pop('_worked_publications', None)
+    try:
+        yield
+    finally:
+        db.info.pop('_counted_archived', None)
+        db.info.pop('_worked_publications', None)
+
+
+def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False):
     """`archived`: False leaves archived rotas out, True takes only them, None both."""
-    P = m.Publication
-    query = select(P).join(m.Workspace, m.Workspace.id == P.workspace_id).where(
+    P, W = m.Publication, m.Workspace
+    query = select(P).join(W, W.id == P.workspace_id).where(
         P.department_id.in_(list(department_ids)), P.current.is_(True))
     if archived is not None:
-        query = query.where(m.Workspace.archived_at.is_not(None) if archived else m.Workspace.archived_at.is_(None))
+        shown, counted = W.archived_at.is_(None), db.info.get('_counted_archived')
+        if counted:
+            shown = or_(shown, W.id == counted)
+        query = query.where(not_(shown) if archived else shown)
     if workspace_ids is not None:
         query = query.where(P.workspace_id.in_(workspace_ids))
     if end:
@@ -128,7 +144,7 @@ def current_publications(db, department_ids, start=None, end=None, light=False, 
     What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`.
 
     `include_archived` is for whoever asks which days are taken (`archived_holds`, `flags`), never for reading duties."""
-    query = _publications(department_ids, start, end, light, workspace_ids, archived=None if include_archived else False)
+    query = _publications(db, department_ids, start, end, light, workspace_ids, archived=None if include_archived else False)
     return query if as_query else list(db.scalars(query))
 
 
@@ -147,10 +163,11 @@ class Worked:
 def _counted(db, department_ids, start, end, light, *, archived, options=(), stream=False):
     """(publication as far as it counts, whether it is archived), oldest first: one query for both kinds."""
     D, O = m.Department, m.Organisation
-    query = (_publications(department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
+    query = (_publications(db, department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
              .join(O, O.id == D.organisation_id).add_columns(m.Workspace.archived_at, O.timezone).options(*options))
+    restored = db.info.get('_counted_archived')
     for pub, archived_at, zone in db.execute(query.execution_options(yield_per=1) if stream else query):
-        if archived_at is None:
+        if archived_at is None or pub.workspace_id == restored:
             yield pub, False
             continue
         stop = min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY)
@@ -206,6 +223,16 @@ def acknowledged(workspace, pub):
         pub.id == workspace.replaces_publication_id and pub.starts_on < workspace.starts_on < until(pub))
 
 
+def takes_over(db, workspace, pub=None):
+    """The archived rota this draft comes back in place of: it replaces it from its first day, for all of its days."""
+    pub = pub or (db.get(m.Publication, workspace.replaces_publication_id) if workspace.replaces_publication_id else None)
+    if (pub is None or pub.id != workspace.replaces_publication_id or not pub.current
+            or (workspace.starts_on, workspace.ends_on) != (pub.starts_on, until(pub))
+            or db.get(m.Workspace, pub.workspace_id).archived_at is None):
+        return None
+    return pub
+
+
 def span(a, b, c, d):
     return {"starts_on": max(a, c).isoformat(), "ends_on": min(b, d).isoformat()}
 
@@ -254,7 +281,8 @@ def archived_holds(db, actor, workspace):
     """Archived published rotas that keep days of this one (a saved rota, or a `candidate`), oldest first.
 
     Nobody reads an archived rota, but its publication stays current, so the database still refuses another one on its
-    days (migration 0050). The way out is to restore it: `can_restore` says whether this person may, `ask` who else."""
+    days (migration 0050). The way out is to restore it: `can_restore` says whether this person may, `ask` who else.
+    A draft made to come back in its place (`takes_over`) keeps those days for it."""
     from . import planning
     from .common import neutral_rota_name
     from .workspace_access import access_record
@@ -265,6 +293,8 @@ def archived_holds(db, actor, workspace):
                                 .add_columns(m.Workspace).options(defer(m.Workspace.validation),
                                                                   defer(m.Workspace.review_snapshot),
                                                                   defer(m.Workspace.archive_state))):
+        if takes_over(db, workspace, pub):
+            continue
         rows.append({"id": pub.id, "sequence": pub.sequence, "name": neutral_rota_name(held.name), "workspace_id": held.id,
                      "revision": held.revision, "starts_on": pub.starts_on.isoformat(), "ends_on": pub.ends_on.isoformat(),
                      "effective_until": pub.effective_until.isoformat() if pub.effective_until else None,
@@ -334,6 +364,8 @@ def check_replacement(db, workspace):
     pub = db.get(m.Publication, workspace.replaces_publication_id)
     require(pub is not None and pub.department_id == workspace.department_id, "NOT_FOUND", "Published rota not found", 404)
     require(workspace.base_publication_id is None, "REPLACEMENT_SCOPE", "A rota either changes a published one or replaces it from a date, not both")
+    if takes_over(db, workspace, pub):
+        return pub
     require(pub.current and pub.starts_on < workspace.starts_on < until(pub), "REPLACEMENT_SCOPE",
             "Replace from a day inside the published rota, after its first day", 409)
     others = [p for p in current_publications(db, [workspace.department_id], workspace.starts_on, workspace.ends_on, light=True) if p.id != pub.id]
@@ -363,6 +395,16 @@ def make_room(db, workspace):
         replaced.status, replaced.revision = "superseded", replaced.revision + 1
         db.flush()  # before the new row: the database refuses two current rotas on one day
         return old, None, old.effective_until
+    if archived := takes_over(db, workspace):
+        require(not found, "OVERLAPPING_PUBLICATION", "These days already have a published rota; choose how this rota fits", 409,
+                overlaps(db, workspace.department_id, workspace))
+        archived.current = False
+        held = db.get(m.Workspace, archived.workspace_id)
+        # Restored later, it is an earlier version, never a second rota in force.
+        held.status, held.revision = "superseded", held.revision + 1
+        held.archive_state = {**(held.archive_state or {}), 'status': 'superseded'}
+        db.flush()
+        return archived, None, None
     if workspace.replaces_publication_id:
         require(any(p.id == workspace.replaces_publication_id for p in found), "PUBLICATION_HEAD_CHANGED",
                 "The published rota this replaces was changed or replaced meanwhile; choose again", 409,
@@ -396,6 +438,6 @@ def flags(db, department_id, rows):
         start, end = window(db, r)
         result[r.id] = {"drafts": [i for i, a, b in drafts if i != r.id and a < end and start < b],
                         "publications": [p.id for p in pubs if p.starts_on < end and start < until(p) and not acknowledged(r, p)]}
-        if held := [p.id for p in archived if p.starts_on < end and start < until(p)]:
+        if held := [p.id for p in archived if p.starts_on < end and start < until(p) and not takes_over(db, r, p)]:
             result[r.id]["archived"] = held
     return result

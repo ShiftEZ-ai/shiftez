@@ -3,7 +3,7 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {formButton,el,button,icon,empty,unavailableNote,plural,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentToday,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {formButton,el,button,icon,empty,unavailableNote,plural,area,formDialog,formatDay,formatTime,note,disabledWhy,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentTimeZone,departmentToday,toLocal,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {working} from './loading.js';
@@ -113,12 +113,51 @@ async function confirmDelete(w:Row,done:()=>unknown){
   }
 }
 
-/** Restore at once (nothing is lost, it can be archived again). */
+type Conflict={key:string;kind:'solve'|'reason'|'over';what:string;person?:string|null;
+  duties:{outside?:boolean;name?:string;start?:string;end?:string;workspace_id?:string;rota?:string;restored?:boolean}[]};
+type RestoreEffect={unchanged:boolean;conflicts:Conflict[];drafts:Row[];publication_id?:string;starts_on?:string;ends_on?:string};
+/** Restore: at once when nothing comes into conflict. A published rota is in force again the moment it is restored, so
+ *  what changed meanwhile is shown first (services/restore_check.py): solved, or given a reason, before the press. */
 export async function restoreRota(w:Row,done:(w:Row)=>unknown){
-  const r=await command<{workspace:Row}>('workspace.restore',{reason:'Restored'},w.id,w.revision);
-  notify(`${w.name} restored.`);
-  await done(r.workspace);
+  const send=async(acknowledgements:{cause_id:string;reason:string}[]=[])=>{
+    const r=await command<{workspace:Row}>('workspace.restore',{reason:'Restored',acknowledgements},w.id,w.revision);
+    notify(`${w.name} restored.`);
+    await done(r.workspace);
+  };
+  if((w.archive_state?.status||w.status)!=='published')return send();
+  const effect=await get<RestoreEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/restore-effect`);
+  if(!effect.conflicts.length)return send();
+  restoreDialog(w,effect,send,done);
 }
+function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string;reason:string}[])=>Promise<void>,done:(w:Row)=>unknown){
+  const of=(kind:Conflict['kind'])=>effect.conflicts.filter(c=>c.kind===kind),solve=of('solve'),ask=of('reason'),over=of('over');
+  const duty=(d:Conflict['duties'][number])=>d.outside?'another commitment'
+    :`${d.name}, ${formatDay(d.start!)} ${formatTime(d.start!,departmentTimeZone())}–${formatTime(d.end!,departmentTimeZone())} · ${d.restored?'this rota':d.rota}`;
+  const row=(c:Conflict,...more:HTMLElement[])=>el('li',{class:'rc-issue'},icon(c.kind==='solve'?'alert':'clock'),
+    el('span',{class:'issue-text'},el('strong',{},[c.person,c.what].filter(Boolean).join(' · ')),...c.duties.map(d=>el('small',{},duty(d))),...more));
+  const part=(title:string,rows:HTMLElement[])=>rows.length?[el('section',{class:'span-2','aria-label':title},el('h3',{},title),el('ul',{class:'rc-issues'},...rows))]:[];
+  const reasons=new Map<string,HTMLTextAreaElement>();
+  const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Its people are told.':''}`,form=>{
+    form.append(...part('Must be solved first',solve.map(c=>row(c,...later(c)))),
+      ...part('Needs a reason',ask.map(c=>{const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
+      ...part('Already over',over.map(c=>row(c))));
+    if(effect.drafts.length)form.append(note(`Will be checked again: ${effect.drafts.map(d=>d.name).join(', ')}.`,'info'));
+    // The way out that is always there: this rota as a draft, solved and reviewed like any other, then published in its place.
+    if(solve.length)form.append(el('div',{class:'span-2 actions'},button('Change this rota first',async()=>{
+      const r=await command<{workspace:Row}>('workspace.create',{name:w.name,starts_on:effect.starts_on,ends_on:effect.ends_on,replaces_publication_id:effect.publication_id});
+      dialog.remove();notify(`${w.name} is a draft now. Published, it comes back in place of the archived one.`);await done(r.workspace);
+    },'secondary'),helpButton('What happens when I change this rota first?','You get a draft with its sessions and people. Staff see nothing until it is checked, approved and published.')));
+    return ()=>send([...reasons].map(([cause_id,f])=>({cause_id,reason:f.value.trim()})));
+  },'Restore');
+  const submit=dialog.querySelector<HTMLButtonElement>('button[type=submit]');
+  if(submit&&solve.length)disabledWhy(submit,'Solve the conflicts above first.');
+}
+/** The other rota of a conflict, where it can be solved too. */
+const later=(c:Conflict):HTMLElement[]=>{
+  const other=c.duties.find(d=>d.workspace_id&&!d.restored);
+  return other?[el('small',{},'Solve it in ',el('a',{href:`#schedule/day/${toLocal(other.start!,departmentTimeZone()).slice(0,10)}?edit=none`},other.rota),' or change this rota first.')]
+    :[el('small',{},'Solve it by changing this rota first.')];
+};
 
 /** Archived published rotas that keep days of a rota being planned (GET /api/schedule/overlaps `archived`): each with
  *  the days concerned and its one way out, Restore, or whom to ask for it (the server says who may). */
@@ -130,7 +169,7 @@ export function archivedHolds(rows:readonly Row[],restored:(w:Row)=>unknown):HTM
     helpButton(`Why ${r.name} keeps these days`,why),
     r.can_restore?restoreHeld(r,restored):null)));
 }
-const restoreHeld=(r:Row,restored:(w:Row)=>unknown)=>button('Restore',()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name},restored).catch(reportError),
+const restoreHeld=(r:Row,restored:(w:Row)=>unknown)=>button('Restore',()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name,status:'published'},restored).catch(reportError),
   'secondary small',{'aria-label':`Restore ${r.name}`});
 /** The first archived rota this person may restore of those a refusal names (the server's ARCHIVED_ROTA_KEEPS_DAYS). */
 const refusedBy=(error:unknown):Row|undefined=>error instanceof ApiError&&error.code==='ARCHIVED_ROTA_KEEPS_DAYS'
@@ -142,7 +181,7 @@ export function restoreRefused(error:unknown,restored:(w:Row)=>unknown):HTMLButt
 /** The same for a press outside a form: the refusal as a message with Restore. False: another error, or nothing to restore. */
 export function saidWithRestore(error:unknown):boolean{
   const r=refusedBy(error);if(!r)return false;
-  notify((error as Error).message,'error',{label:'Restore',run:()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name},()=>undefined).catch(reportError)},error);
+  notify((error as Error).message,'error',{label:'Restore',run:()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name,status:'published'},()=>undefined).catch(reportError)},error);
   return true;
 }
 

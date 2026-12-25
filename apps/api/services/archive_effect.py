@@ -38,14 +38,14 @@ def first_day_read(db, workspace):
     return min(first, history) if history else first
 
 
-def readers(db, actor, workspace):
+def readers(db, actor, workspace, *, archived=False):
     """Open drafts and published rotas that are not over yet and whose checks read this one's days, by first day.
 
-    `unread`: later rotas not looked at, beyond FAR_ROTAS."""
+    `unread`: later rotas not looked at, beyond FAR_ROTAS. `archived`: asked for an archived rota, about to be restored."""
     W, P = m.Workspace, m.Publication
     pub = db.scalar(select(P).where(P.workspace_id == workspace.id, P.current.is_(True))
                     .options(defer(P.snapshot), defer(P.validation)))
-    if pub is None or workspace.archived_at is not None:
+    if pub is None or (workspace.archived_at is not None) != archived:
         return {'rotas': [], 'unread': 0}
     first, last = pub.starts_on, schedule.until(pub)
     today = m.now().astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()

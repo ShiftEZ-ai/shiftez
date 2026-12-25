@@ -309,6 +309,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/parts": GetSpec(TEAM, params={**PERIOD, "part": "shifts"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/publication-audience": GetSpec(COORD_APPROVER, path_id_map={"workspace_id": "approved_workspace_id"}, object_scoped=True),
     "/api/workspaces/{workspace_id}/quotas": GetSpec(PLAN_READ, object_scoped=True),
+    "/api/workspaces/{workspace_id}/restore-effect": GetSpec(roles("admin", "coordinator"), object_scoped=True),
     "/api/workspaces/{workspace_id}/review": GetSpec(PLAN_READ, object_scoped=True),
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),

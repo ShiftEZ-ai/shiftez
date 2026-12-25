@@ -218,7 +218,7 @@ def _delete_draft_data(db, workspace):
 
 def archive(db, actor, command):
     """Archive/restore every rota state, or permanently delete an untouched draft."""
-    s.Decision.model_validate(command.payload)
+    value = (s.WorkspaceSubmitInput if command.kind == 'workspace.restore' else s.Decision).model_validate(command.payload)
     workspace = scoped(db, m.Workspace, command.target_id, actor)
     from .workspace_access import require_edit
     from .planning_groups import admit_private
@@ -275,6 +275,14 @@ def archive(db, actor, command):
         if state.get('visibility') == 'private':
             admit_private(db, actor, restoring=workspace.id)
         require_no_override_overlap(db, workspace, workspace.starts_on, workspace.ends_on)
+        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
+                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+        if restored is not None:
+            # Back in force at once: the rule of Publish, for what changed while no check counted its duties.
+            from . import restore_check
+            found = restore_check.require_solved(db, actor, workspace, restored,
+                                                 {a.cause_id: a.reason for a in value.acknowledgements})
+            quietly = found['unchanged'] and m.now() - aware(workspace.archived_at) < restore_check.QUICK_UNDO
         workspace.status = state.get('status', 'draft')
         workspace.content_revision = state.get('content_revision', workspace.content_revision)
         workspace.submitted_fingerprint = state.get('submitted_fingerprint')
@@ -289,12 +297,11 @@ def archive(db, actor, command):
         workspace.revision += 1
         db.info.pop('_worked_publications', None)
         db.flush()
-        restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
-                                                         m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
         if restored is not None:
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
             from .fairness import restore_later_goals
             restore_later_goals(db, restored)
+            restore_check.tell(db, actor, workspace, restored, quietly=quietly)
         if workspace.status == 'draft':
             from apps.api.workspace_baselines import capture_draft_baseline, latest as latest_baseline
             if latest_baseline(db, workspace.id) is None:
@@ -328,6 +335,11 @@ def archive_workspace(db, actor, workspace, access, reason):
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
     db.flush()
+    if workspace.status == 'published':
+        # Restore asks nothing while these still stand (restore_check.unchanged): read after this archive's own move.
+        from .restore_check import input_revisions
+        workspace.archive_state = {**state, 'inputs': input_revisions(db, workspace.department_id)}
+        db.flush()
 
 
 def _check_manifest(manifest):
@@ -2377,8 +2389,17 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         designate(db, actor, workspace, 'Created the department rota')
     elif value.visibility != 'shared' or value.purpose != 'alternative' or 'purpose' in value.model_fields_set:
         append_access(db, actor, workspace, value.visibility, value.purpose, 'Created a planning draft')
+    comes_back = None
     if workspace.replaces_publication_id:
-        schedule.check_replacement(db, workspace)
+        comes_back = schedule.takes_over(db, workspace, schedule.check_replacement(db, workspace))
+    if comes_back:
+        # Changed before it comes back: its sessions, people and adjustments, planned and reviewed like any draft.
+        from .rota_adjustments import inherited_adjustments
+        require(not (value.source_workspace_id or value.series_ids), 'REPLACEMENT_SCOPE',
+                'This draft starts with the archived rota; add other sessions afterwards', 409)
+        workspace.target_overrides = inherited_adjustments(comes_back, 'target_overrides')
+        workspace.rule_adjustments = inherited_adjustments(comes_back, 'rule_adjustments')
+        copy_snapshot_into(db, actor, workspace, schedule.in_force_snapshot(db, comes_back))
     if base:
         from .rota_adjustments import inherited_adjustments
         workspace.target_overrides = inherited_adjustments(base, 'target_overrides')
@@ -2461,7 +2482,7 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         db.flush()
     template_data = None
     if value.series_ids:
-        own_shifts = [] if not (base or value.source_workspace_id) else None
+        own_shifts = [] if not (base or comes_back or value.source_workspace_id) else None
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
                                         complete_own_shifts=own_shifts is not None,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
@@ -4574,7 +4595,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         workspace.validation = {**checked, 'input_manifest': result['input_manifest']}
         publication = m.Publication(id=publication_id, department_id=actor.department_id, workspace_id=workspace.id,
                                     sequence=sequence, starts_on=workspace.starts_on, ends_on=workspace.ends_on,
-                                    supersedes_id=workspace.base_publication_id, published_by=actor.identity_id,
+                                    supersedes_id=superseded.id if superseded else None, published_by=actor.identity_id,
                                     effective_until=effective_until, calendar_lineage=True,
                                     snapshot=snapshot, validation=result, fingerprint=fp)
         db.add(publication)

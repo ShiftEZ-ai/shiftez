@@ -26,7 +26,9 @@ process.exit(0);
 
 HOLDS = r"""
 const row = JSON.parse(process.argv[1]), sent = [];
-globalThis.fetch = async (url, init) => { sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 8}}); };
+globalThis.fetch = async (url, init) => {
+  if (String(url).endsWith('/restore-effect')) return json({unchanged: true, conflicts: [], drafts: []});
+  sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 8}}); };
 let shown = null;
 const box = mod.archivedHolds([row], w => { shown = w.id; });
 document.body.append(box);
@@ -112,3 +114,53 @@ def test_only_this_refusal_and_only_for_who_may_restore_carries_the_button(clien
     body = REFUSED.replace('MODULE', repr((client_modules / 'rota_lifecycle.js').as_uri()))
     got = _run_node(client_modules, body, HELD)
     assert got == {'mine': 'Restore October rota', 'theirs': None, 'other': None, 'outside': False, 'failures': []}
+
+
+RESTORE = r"""
+const effect = JSON.parse(process.argv[1]), sent = [];
+globalThis.fetch = async (url, init) => {
+  if (String(url).endsWith('/restore-effect')) return json(effect);
+  sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 8}}); };
+await mod.restoreRota({id: 'w1', revision: 7, name: 'October rota', status: 'published'}, () => {});
+await settle();
+const dialog = [...document.querySelectorAll('dialog')].at(-1);
+const submit = dialog?.querySelector('button[type="submit"]'), first = dialog?.querySelectorAll('button').find(b => b.textContent === 'Change this rota first');
+const text = dialog?.textContent || '', off = Boolean(submit?.disabled), reasons = dialog?.querySelectorAll('textarea').length || 0;
+if (first) { first.click(); await settle(); await settle(); }
+console.log(JSON.stringify({open: Boolean(dialog), text, off, reasons, first: Boolean(first), sent: sent.map(c => [c.kind, c.payload]), failures}));
+process.exit(0);
+"""
+NIGHT = {'shift_id': 's1', 'name': 'Night', 'start': '2026-10-10T18:00:00Z', 'end': '2026-10-11T00:00:00Z',
+         'workspace_id': 'w1', 'rota': 'October rota', 'restored': True}
+DAY = {'shift_id': 's2', 'name': 'Day', 'start': '2026-10-11T06:00:00Z', 'end': '2026-10-11T10:00:00Z',
+       'workspace_id': 'w2', 'rota': 'Next rota', 'restored': False}
+
+
+def restoring(client_modules, *conflicts):
+    got = _run_node(client_modules, RESTORE, {'unchanged': False, 'drafts': [{'name': 'Draft beside it'}], 'publication_id': 'p1',
+                                              'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'conflicts': list(conflicts)})
+    assert got['failures'] == []
+    return got
+
+
+def test_restore_without_a_conflict_is_one_press(client_modules):
+    got = restoring(client_modules)
+    assert not got['open'] and got['sent'] == [['workspace.restore', {'reason': 'Restored', 'acknowledgements': []}]]
+
+
+def test_a_conflict_that_must_be_solved_names_both_duties_and_the_way_out(client_modules):
+    got = restoring(client_modules, {'key': 'k', 'kind': 'solve', 'person': 'Staff 01', 'what': '6 h of rest, 11 h needed', 'duties': [NIGHT, DAY]})
+    assert got['open'] and got['off'] and got['reasons'] == 0
+    for words in ('Must be solved first', 'Staff 01 · 6 h of rest, 11 h needed', 'Night', 'this rota', 'Day', 'Next rota',
+                  'or change this rota first', 'Will be checked again: Draft beside it.'):
+        assert words in got['text'], words
+    # The draft that comes back in its place, never a press that restores it with the conflict.
+    assert got['sent'] == [['workspace.create', {'name': 'October rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11',
+                                                 'replaces_publication_id': 'p1'}]]
+
+
+def test_what_may_be_excused_asks_for_a_reason_and_another_department_is_not_named(client_modules):
+    got = restoring(client_modules, {'key': 'k', 'kind': 'reason', 'person': 'Staff 01', 'what': 'On approved leave or away', 'duties': [NIGHT]},
+                    {'key': 'o', 'kind': 'over', 'person': 'Staff 02', 'what': 'Double booking', 'duties': [NIGHT, {'outside': True}]})
+    assert got['open'] and not got['off'] and got['reasons'] == 1 and not got['first'] and got['sent'] == []
+    assert 'Needs a reason' in got['text'] and 'Already over' in got['text'] and 'another commitment' in got['text']

@@ -232,7 +232,8 @@ def test_any_rows_by_any_columns_name_the_people(browser, live_server, h):
         before = rows.count()
         toggle.click()
         expect(view.locator('.mx-grid .wk-toggle[aria-expanded=false]')).to_have_count(1)
-        assert rows.count() < before, (rows.count(), before)
+        expect(rows).not_to_have_count(before)
+        assert rows.count() < before
     finally:
         context.close()
 

@@ -5,7 +5,7 @@
 @layer screens {
 /* Lucide's own weight, for icons drawn before the shared sheet of the new pages is in. */
 .wb-schedule .wb-icon{stroke-width:2}
-.wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
+.shell:not(:has(>.dock-panel)) .wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
 .wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
 /* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
 .wb-schedule .wk-group>*{background:var(--surface)}

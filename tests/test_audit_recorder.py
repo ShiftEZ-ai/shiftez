@@ -1,4 +1,5 @@
 """The one way a feature records an audit event, and who finds an event that changes the whole organisation."""
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -109,3 +110,38 @@ def test_an_admin_reads_the_log_and_nobody_can_change_it(h):
             with transaction(h.app.state.engine, write=True) as db:
                 change(db, db.scalar(select(m.AuditEvent).where(m.AuditEvent.reason == 'Kept')))
                 db.flush()
+
+
+def test_a_secret_is_found_at_any_depth_and_in_any_spelling():
+    for name in ('clientSecret', 'access_key', 'webhook_url', 'smtp_pass', 'API-Key', 'accessToken'):
+        for before in ({name: 'fake-value'}, [{'provider': {name: 'fake-value'}}]):
+            with pytest.raises(ValueError, match='secret') as refused:
+                audit_log.change_list({'settings': (before, None)})
+            assert 'fake-value' not in str(refused.value)
+    assert audit_log.change_list({'settings': ({'pass_mark': 1, 'keyboard': 'on', 'passed': True}, None)})
+
+
+def test_a_change_every_department_shares_is_found_from_its_siblings(tenant):
+    """Renaming the organisation is saved with one department's settings, and every department's log says so."""
+    h = tenant
+    with transaction(h.app.state.engine, write=True) as db:
+        sibling = department(db, h.seed['organisation_id'], 'Sibling department')
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
+                             role='installation_admin', starts_on=date(2020, 1, 1)))
+    base = h.get('admin', '/api/me')
+    settings = {'department_name': base['department']['name'], 'organisation_name': 'Renamed organisation',
+                'timezone': base['organisation']['timezone'], 'week_start': base['organisation']['week_start'],
+                'department_revision': base['department']['revision'], 'reason': 'New name'}
+    h.command('admin', 'department.settings', settings, base['department']['id'], base['organisation']['revision'])
+    with transaction(h.app.state.engine) as db:
+        events = list(db.scalars(select(m.AuditEvent).where(
+            audit_log.event_scope(SimpleNamespace(department_id=sibling, organisation_id=h.seed['organisation_id']), 'organisation'))))
+        assert [(event.action, event.detail['changes']) for event in events] == [('organisation.settings', [
+            {'field': 'name', 'before': base['organisation']['name'], 'after': 'Renamed organisation'}])]
+    assert h.get('admin', '/api/audit?group=organisation')['events'][0]['action'] == 'organisation.settings'
+
+
+def test_what_the_organisation_wide_filter_covers():
+    """An action added here is read by every department's audit readers: it names no person and holds no free text about one."""
+    assert set(AUDIT_GROUP_ACTIONS['organisation']) == {'auth.config.update', 'auth.config.undo', 'auth.config.reset',
+        'branding.update', 'branding.undo', 'branding.image_upload', 'department.create', 'feature_flag.update', 'organisation.settings'}

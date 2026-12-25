@@ -23,8 +23,9 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
-    'branding': ('application branding', 'application branding', 'config', 'warn', 'update undo image_upload'),
+    'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
@@ -153,6 +154,9 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
     'noun': 'Refused changes', 'plural': 'Refused changes',
     'group': 'access', 'colour': 'err', 'verb': 'was refused a change',
 }
+# One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
+for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
+    AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
 _INVALID_AUDIT_TONES = {
     action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['colour'] not in AUDIT_TONES
 }

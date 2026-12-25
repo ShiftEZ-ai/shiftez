@@ -5,7 +5,7 @@ import io
 import json
 import pytest
 from uuid import uuid4
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 from sqlalchemy import select, true
@@ -130,8 +130,29 @@ def test_absence_report_audit_uses_fixed_reason_and_optional_category(h, categor
         event = next(event for event in h.get(role, '/api/audit?people=false')['events']
                      if event['action'] == 'request.create' and event['detail'].get('receipt_id') == reply['receipt_id'])
         assert event['reason'] == ''
-        assert event['detail'].get('absence_category') == category
+        # The leave wording setting decides who reads the category; a developer reads no one's leave.
+        assert event['detail'].get('absence_category') == (None if role == 'operator' else category)
         assert 'Private health explanation' not in str(event) and 'Private note' not in str(event)
+
+
+@pytest.mark.parametrize('mode', ['none', 'type', 'details'])
+def test_the_leave_wording_setting_decides_who_reads_an_absence_category_in_the_log(h, mode):
+    from .test_published_changes import issued
+    pub, shifts = issued(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = mode
+    reply = h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': pub, 'category': 'sick',
+        'assignment_id': shifts[0]['participants'][0]['id'], 'reason': 'Private health explanation'})
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=h.seed['identities']['staff'], department_id=h.seed['department_id'],
+                             role='auditor', starts_on=date(2020, 1, 1)))
+    shown = None if mode == 'none' else 'sick'
+    # The person who reported it always reads their own.
+    for role, expected in (('admin', shown), ('auditor', shown), ('operator', None), ('staff', 'sick')):
+        exported = [json.loads(line) for line in h.client(role).get('/api/audit.jsonl').text.splitlines()]
+        for page in (h.get(role, '/api/audit')['events'], h.get(role, '/api/audit?fold=true')['events'], exported):
+            [event] = [event for event in page if event['detail'].get('receipt_id') == reply['receipt_id']]
+            assert event['detail'].get('absence_category') == expected, role
 
 
 def test_old_and_new_absence_audit_reasons_are_masked_on_every_read_path(h):
@@ -993,7 +1014,7 @@ def test_csv_columns_escaping_filename_and_truncation(h, monkeypatch):
     disposition = response.headers['content-disposition']
     assert 'decision-history-' in disposition and '2026-01-01-to-2099-12-31.csv' in disposition
     rows = csv_rows(response)
-    assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference', 'values']
+    assert rows[0] == ['time', 'person', 'action', 'what_changed', 'reason', 'self_approved', 'reference', 'values', 'department']
     submit = next(r for r in rows[1:] if r[2] == 'workspace.submit')
     api = next(e for e in events(h, 'action=workspace') if e['action'] == 'workspace.submit')
     # SW3-D-22: what_changed is the sentence the screen shows, not an internal id.

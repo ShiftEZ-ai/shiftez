@@ -795,6 +795,18 @@ def mask_balance_details(db, actor, events):
             event['detail'] = detail
 
 
+def mask_absence_category(db, actor, events):
+    """Leave out the category of an absence report from a reader the leave wording setting does not show it to."""
+    from .leave_disclosure import leave_display_mode
+
+    marked = [event for event in events if 'absence_category' in (event.get('detail') or {})]
+    if not marked or leave_display_mode(db.get(m.Department, actor.department_id), actor, None, own=False) != 'none':
+        return
+    for event in marked:
+        if event['actor_id'] != actor.identity_id:  # A person can only report their own absence.
+            event['detail'] = {key: value for key, value in event['detail'].items() if key != 'absence_category'}
+
+
 def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
     """Find consecutive islands in SQL, then hydrate only one representative per returned run."""
     e = m.AuditEvent
@@ -1334,12 +1346,25 @@ def subject_detail(db, kind, result, *, department_id=None):
     return {'target_label': _subject(head, value, names)}
 
 
-_SECRET_FIELD = re.compile(r"(^|_)(password|secret|token|api_key|private_key|credential)s?($|_(hash|ciphertext|value)$)")
+_SECRET_FIELD = re.compile(r"(^|_)(password|passwd|pass|passphrase|secret|token|(api|access|private|signing|encryption)_key"
+                           r"|credential|webhook_url)s?($|_(hash|ciphertext|value)$)")
+
+
+def _secret_fields(value):
+    """The names in a value, at any depth, that hold a secret; `clientSecret` is read as `client_secret`."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if _SECRET_FIELD.search(re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", str(key)).lower().replace('-', '_')):
+                yield str(key)
+            yield from _secret_fields(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _secret_fields(child)
 
 
 def change_list(changes):
     """`{field: (before, after)}` as an event stores it: only what differs, in the order given."""
-    if secrets := sorted(field for field in changes if _SECRET_FIELD.search(field)):
+    if secrets := sorted(set(_secret_fields(changes))):
         raise ValueError(f"Audit events never hold secret values; say only that they changed: {secrets}")
     rows = [{'field': field, 'before': json_value(before), 'after': json_value(after)}
             for field, (before, after) in changes.items()]
@@ -1456,6 +1481,7 @@ def siem_lines(db, actor, batch):
         for e, name, _, _ in batch
     ]
     mask_balance_details(db, actor, events)
+    mask_absence_category(db, actor, events)
     subjects(db, actor.department_id, events)
     lines = []
     for (e, _name, _actor_pid, visible_reason), event in zip(batch, events):

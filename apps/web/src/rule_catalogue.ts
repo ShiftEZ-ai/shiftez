@@ -72,6 +72,7 @@ export type Options={parts:string[];opening?:boolean;openTag:(tag:Row)=>void;nav
   staffing?:()=>void;
   /** Shared full rule detail, including source and history. */openRule?:(rule:Row)=>void;
   /** The same detail for a catalogue rule without a page of its own: Review while it waits, Retire once in force. */openSheet?:(rule:Row)=>void;
+  /** What this rule changes in the rotas being planned (app.ts previewImpact). */impact?:(rule:Row)=>unknown;
   /** Resolve a policy UUID or scheduling-fact UUID to its canonical rule/line or person-fact destination. */
   resolveSource?:(id:string,opts?:{lineId?:string;personId?:string})=>Promise<boolean>;
   /** One row of a rule: a catalogue rule's line, or an older rule's person row. */openLine?:(ruleId:string,at:{lineId?:string;personId?:string})=>void;
@@ -547,10 +548,13 @@ export const folded=(id:string|undefined)=>{if(!id||RULE_CATALOGUE_V2.some(e=>e.
   const to=RULE_CATALOGUE.find(e=>e.id===id)?.replacement_id;return to&&RULE_CATALOGUE_V2.some(e=>e.id===to)?to:undefined;};
 /** Said to someone who reads a rule and may not change it: who can. */
 export const WHO_EDITS_RULES='Only to read here: a coordinator proposes changes, an approver decides.';
-/** The rule in force of the same catalogue entry as `rule` (itself while in force), for a version a draft still holds. */
-export const ruleInForce=(policies:readonly Row[],rule:Row):Row|undefined=>{const own=rule.definition?.rule;
-  return own?.kind==='catalogue'&&!rule.definition.workspace_id&&rule.status!=='proposed'?policies.find(p=>p.status==='active'&&!p.definition?.workspace_id
-    &&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===own.id&&(p.definition.rule.catalogue_version||1)===(own.catalogue_version||1)):undefined;};
+/** The rule in force of the same catalogue entry as `rule` (itself while in force), for a version a draft still holds. Of
+ *  several, the one that still has the line asked for. */
+export const ruleInForce=(policies:readonly Row[],rule:Row,lineId?:string|null):Row|undefined=>{const own=rule.definition?.rule;
+  if(own?.kind!=='catalogue'||rule.definition.workspace_id||rule.status==='proposed')return undefined;
+  const live=policies.filter(p=>p.status==='active'&&!p.definition?.workspace_id
+    &&p.definition?.rule?.kind==='catalogue'&&p.definition.rule.id===own.id&&(p.definition.rule.catalogue_version||1)===(own.catalogue_version||1));
+  return live.find(p=>p.id===rule.id)||live.find(p=>!!lineId&&(p.definition.rule.lines||[]).some((l:Row)=>l.id===lineId))||live[0];};
 /** That rule's page, at the same line while it still has it. */
 export const inForcePath=(rule:Row,lineId?:string|null)=>`rules/${encodeURIComponent(rule.definition.rule.id)}`
   +(lineId&&(rule.definition.rule.lines||[]).some((l:Row)=>l.id===lineId)?`/${encodeURIComponent(lineId)}`:'');
@@ -606,8 +610,11 @@ export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   if(readsSimplify(ctx))void quiet(conversions(true,background));
   return quiet(readRuleCatalogue(ctx,{read:background}));
 }
-/** Who may read a rule's combined detail (GET /api/rules/catalogue/{id}/detail); others read the whole catalogue. */
-const readsDetail=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+/** Who may read a rule's combined detail (GET /api/rules/catalogue/{id}/detail), so who has the rule's page: the server's own
+ *  permission for it, never a list of roles kept here. */
+export const readsRules=(ctx:Context)=>ctx.permits(CAPABILITY.RULES_READ);
+/** Who may ask what a rule changes in the rotas being planned (GET /api/policies/{id}/impact). */
+export const maySeeImpact=(ctx:Context)=>ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER);
 export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options){
   if(o.opening)focusAtOpening=document.activeElement&&new WeakRef(document.activeElement);
   const account=`${ctx.me.identity_id}.${ctx.me.department.id}`;
@@ -645,7 +652,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       rulePage(ctx,target,{families:RULE_FAMILIES.map(([id,name])=>({id,name})),entries:[d.entry],day:d.day,attention:[],catalogue_version:2,rule_notices:d.rule_notices},d.entry,o,canEdit,redraw,{check:d.check,reach:d.reach,period:forWeek&&week?week.name:'today'});return true;}
     return false;
   };
-  if(o.parts[0]&&version===2&&readsDetail(ctx)&&await openDetail())return;
+  if(o.parts[0]&&version===2&&readsRules(ctx)&&await openDetail())return;
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
   // activation pulse has not arrived yet. In-place draws still share the catalogue.
@@ -655,7 +662,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const beside=o.parts[0]?unlistedRules(ctx,data).filter(p=>p.definition.rule.id===o.parts[0]):[];
   // In force beside an older rule: this list has no row for it, but it is an ordinary rule with the ordinary page and
   // proposal (the server takes them), not a detail that can only be retired (issue 4640).
-  if(beside.some(p=>p.status==='active')&&readsDetail(ctx)&&await openDetail())return;
+  if(beside.some(p=>p.status==='active')&&readsRules(ctx)&&await openDetail())return;
   const unlisted=unlistedNote(ctx,beside,o);
   if(entry){target.append(unlisted);rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
   if(o.parts[0]){
@@ -1019,7 +1026,8 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
     ?compact(button(TERMS.checkRuleAgainstRotas,()=>{void proposalReview(live.id).catch(()=>undefined);void ruleReview(live,true,false,refresh,
       (kind,id)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id)),departmentTimeZone(),false,[],e.name,'',ctx);},'secondary'),'shield'):'';
   const about=[e.description,whoWins(e),balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
-  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
+  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),
+      live&&o.impact&&maySeeImpact(ctx)?compact(button('Preview impact',()=>o.impact!(live),'secondary'),'chart'):'',reviewAction,retire?compact(retire,'close'):'']),...(canEdit?[discardBtn,proposeBtn]:[])),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
     el('div',{class:'rc-summary'},e.proposed?el('span',{class:'rc-now'},'In force now:'):'',draftSwitch(),onText,headFacts),
@@ -3587,7 +3595,7 @@ export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   // Someone who may not read the rule's page keeps the detail.
   const names=(list:Row[],page:boolean)=>list.flatMap((p,i)=>[i?', ':'',page?button(unlistedName(p),()=>o.navigate(`rules/${encodeURIComponent(p.definition.rule.id)}`),'',{class:'link-button'})
     :button(unlistedName(p),()=>o.openSheet!(p),'',{class:'link-button',...popup('dialog')})]);
-  if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsDetail(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
+  if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
   if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
   return box;}
 const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));

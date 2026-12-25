@@ -1,5 +1,8 @@
 """Issue 4640: a workload rule in force beside a rule of an older form is edited on its own page, like any other: from the
 line a finding names to the usual proposal. The compiled client in Node with the API's own answers."""
+import copy
+
+from .governance_support import identity
 from .test_block_limit_dates import WEEK
 from .test_client_rule_proposals import LINE, screen  # noqa: F401
 from .test_rule_catalogue_api import approve, line, propose
@@ -85,3 +88,57 @@ const {ruleInForce,inForcePath}=await mod('rule_catalogue.js');const at=(r,l)=>{
 done({kept:at(given.old,given.first),gone:at(given.old,given.second),one:at({...given.old,definition:{...given.old.definition,workspace_id:'w'}},given.first)||null});
 """, 'coordinator', old=old, first=first['id'], second=second['id'], policies=h.get('coordinator', '/api/catalogues')['policies'])
     assert said == {'kept': [new['id'], f"rules/workload_limit/{first['id']}"], 'gone': [new['id'], 'rules/workload_limit'], 'one': None}
+
+
+# Who proposes, who may ask for the effect, and who has the page at all, as the server grants it.
+EDIT, IMPACT = {'admin', 'coordinator'}, {'admin', 'coordinator', 'approver'}
+READ = EDIT | IMPACT | {'auditor', 'programme_lead'}
+OFFERED = PAGE + r"""
+ctx.me.roles=given.roles;if(given.noVersion)delete ctx.me.catalogue_version;
+const impact=[];main.replaceChildren();
+await ruleCataloguePage(ctx,main,{parts:['workload_limit',given.line],openTag(){},navigate:v=>went.push(v),openSheet:p=>sheets.push(p.id),impact:p=>impact.push(p.id)});await settle();
+const offered=w=>main.querySelectorAll('button').filter(b=>(b.getAttribute('aria-label')||b.textContent)===w);
+const {readsRules,maySeeImpact,ruleInForce,inForcePath}=await mod('rule_catalogue.js');
+const effect=offered('Preview impact');if(effect[0])effect[0].click();
+const old=ruleInForce(given.policies,{...given.rule,id:'older',status:'retired'},given.line);
+done({page:!!main.querySelector('.rc-crumb'),editor:!!panel()&&panel().querySelectorAll('button').some(b=>b.textContent==='Keep change'),hint:/Only to read here/.test(main.textContent),effects:effect.length,impact,
+  sheet:readsRules(ctx)?inForcePath(old,given.line):null,sheetEffect:maySeeImpact(ctx)});
+"""
+
+
+def test_every_role_is_offered_what_the_server_grants_and_led_to_the_page(screen, h):  # noqa: F811
+    rule, _ = group_and_person(h)
+    line_id = rule['definition']['rule']['lines'][0]['id']
+    identity(h, 'programme_lead', ['programme_lead'])
+    shared = reads(h, 'coordinator', line_id)
+    for role in ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead', 'staff', 'credentialer'):
+        client = h.client(role)
+        detail = client.get(f'/api/rules/catalogue/workload_limit/detail?version=2&line_id={line_id}').status_code
+        impact = client.get(f"/api/policies/{rule['id']}/impact").status_code
+        assert (detail == 200, impact == 200) == (role in READ, role in IMPACT), role
+        if role not in READ:
+            continue  # the Rules page itself is refused to them
+        said = screen(OFFERED, role, line=line_id, rule=rule, roles=h.get(role, '/api/me')['roles'], **shared)
+        assert said == {'page': True, 'editor': role in EDIT, 'hint': role not in EDIT, 'effects': int(role in IMPACT),
+                        'impact': [rule['id']] if role in IMPACT else [], 'sheet': f'rules/workload_limit/{line_id}',
+                        'sheetEffect': role in IMPACT}, role
+    # The word alone, without the powers a real administrator's sign-in also carries; and no catalogue version said.
+    for more in ({'roles': ['admin']}, {'roles': ['admin'], 'noVersion': True}):
+        said = screen(OFFERED, 'admin', line=line_id, rule=rule, **more, **shared)
+        assert said['page'] and said['editor'] and said['effects'] == 1 and said['sheet'].endswith(line_id), more
+
+
+def test_of_two_rules_in_force_the_one_with_the_line_is_opened_and_an_unsaid_version_is_the_first(screen, h):  # noqa: F811
+    rule, _ = group_and_person(h)
+    first, second = rule['definition']['rule']['lines']
+    one, two, plain = copy.deepcopy(rule), copy.deepcopy(rule), copy.deepcopy(rule)
+    one.update(id='one'), two.update(id='two'), plain.update(id='plain')
+    one['definition']['rule']['lines'], two['definition']['rule']['lines'] = [first], [second]
+    del plain['definition']['rule']['catalogue_version']
+    said = screen(LINE + r"""
+const {ruleInForce}=await mod('rule_catalogue.js'),old={...given.two,id:'old',status:'retired'},id=(ps,r,l)=>ruleInForce(ps,r,l)?.id||null;
+const unsaid={...given.plain,id:'old',status:'retired'},said1=JSON.parse(JSON.stringify(given.plain));said1.definition.rule.catalogue_version=1;
+done({line:[id([given.one,given.two],old,given.second),id([given.one,given.two],old,given.first),id([given.one,given.two],old,'gone')],self:id([given.one,given.two],given.two,given.first),
+  versions:[id([given.one,given.plain],unsaid),id([said1],unsaid),id([given.one],unsaid)],empty:id([],old)});
+""", 'coordinator', one=one, two=two, plain=plain, first=first['id'], second=second['id'])
+    assert said == {'line': ['two', 'one', 'one'], 'self': 'two', 'versions': ['plain', 'plain', None], 'empty': None}

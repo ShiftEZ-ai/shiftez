@@ -77,6 +77,12 @@ def test_a_waiting_rule_is_approved_and_one_in_force_retired_from_the_sentence(h
         listed.get_by_role('button', name=NAME).click()
         expect(main.get_by_text('a coordinator proposes changes')).to_be_visible()
         shot(page, '4640-page')
+        # What it changes, as the sheet offered it, from the page too.
+        rule_action(page, 'Preview impact')
+        effect = page.get_by_role('dialog', name='What this rule changes', exact=True)
+        expect(effect).to_be_visible()
+        page.keyboard.press('Escape')
+        expect(effect).to_have_count(0)
         rule_action(page, 'Retire rule')
         confirm = page.get_by_role('dialog', name=f'Retire {NAME}')
         confirm.get_by_label(re.compile('^Reason')).fill('No longer needed')

@@ -9,11 +9,11 @@ import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed} from './planner_logic.js';
 import {attendance,benchFill,coverOf,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
-import {sayFinding as findingWords} from './findings.js';
+import {leftToChoose,sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
-import {applyCover,checkFirst,leftToChoose,needsCheck,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
+import {applyCover,checkFirst,needsCheck,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
 import type {ScheduleView} from './wb_view.js';
 import type {Row as Saved,WorkspaceData} from './types.js';
 

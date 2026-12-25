@@ -34,5 +34,3 @@ export const checkFirst=async(workspace:string)=>{const w=(await rotaWhole(works
 /** Saves exactly the plan shown; the server refuses it when the rota moved on since. */
 export const applyCover=(plan:CoverPlan,name:string)=>command<Row>('issues.resolve',{workspace_id:plan.workspace,action:'replace',keys:plan.keys,
   plan_hash:plan.hash,reason:`Cover for ${name} (${plural(plan.found,'duty','duties')})`},undefined,plan.revision);
-/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the cover is saved. */
-export const leftToChoose=(r:CoverRow):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');

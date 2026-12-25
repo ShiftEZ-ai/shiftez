@@ -43,10 +43,14 @@ def test_a_missing_team_lead_puts_those_who_can_lead_first(client_modules):
     assert run(client_modules, ids, people) == [['b', 'c', 'a'], ['d']]
 
 
-def test_the_plan_says_what_nobody_free_can_take_over(client_modules):
-    script = (f"const m=await import({json.dumps((client_modules / 'wb_cover.js').as_uri())});"
-              "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(r=>m.leftToChoose(r))));")
-    rows = [{}, {'team_lead': True}, {'left': ['team_lead']}, {'left': ['team_lead', 'trainee_ids']}]
+def test_the_plan_says_what_the_stand_in_takes_over_and_what_is_left(client_modules):
+    script = (f"const m=await import({json.dumps((client_modules / 'findings.js').as_uri())});"
+              "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(r=>[m.leftToChoose(r),m.takesOver(r)])));")
+    rows = [{}, {'team_lead': True, 'trainee_ids': ['a', 'b']}, {'trainee_ids': ['a']}, {'left': ['team_lead']},
+            {'left': ['team_lead', 'trainee_ids']}]
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)],
                          capture_output=True, text=True, check=True, timeout=15)
-    assert json.loads(out.stdout) == [[], [], ['the team lead'], ['the team lead', 'the supervisor']]
+    assert json.loads(out.stdout) == [
+        [[], ''], [[], 'leads the team · supervises 2 trainees'], [[], 'supervises 1 trainee'],
+        [['the team lead'], 'nobody free can be the team lead'],
+        [['the team lead', 'the supervisor'], 'nobody free can be the team lead or the supervisor']]

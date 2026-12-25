@@ -101,6 +101,7 @@ def test_home_review_of_a_rule_change_opens_its_proposal(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_new_line_picked_from_the_rules_list_opens_in_its_editor(browser, live_server, h):
     """SW3-B-15: "+ New line in <rule>" on the Rules list, then a choice, opens the rule page with that new (unsaved) line
     in its editor; it used to land on "This line is not available in the current rule" with the line gone."""

@@ -1,6 +1,6 @@
 /** The person hub's tabs (People › a person). Each tab reads its own permitted source; mutation forms, request
  *  decisions and rule sources stay with their canonical owners. Sections with nothing to say are left out. */
-import {isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
+import {formButton,isolate,el,button,field,select,note,empty,badge,statusBadge,armed,notify,roleLabel,grants,weekdayNames,dateUnits,formatDate,formatTime,toLocal,labelOf,tabs,type Child,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,holdsLists,alive,startsDay} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {get,command,newest,readOutcome,sessionChanged,sessionKey,ApiError} from './api.js';
 import {MEASURES} from './fairness.js';
@@ -358,7 +358,7 @@ function personWork(ctx:Context,p:Row,calendar:boolean):HTMLElement{
   const out=el('div',{class:'ph'}),box=el('div',{class:'ph'},range,out);
   const read=newest((path:string)=>get<CalendarResponse>(path)),name=(kind:string,id:string)=>labelOf(ctx.catalogues[kind]?.find(r=>r.id===id));
   const manage=permits(ctx,CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.PROGRAMME_LEAD);
-  const open=(kind:string,r:Row,label:string):Child=>manage?button(label,()=>catalogueForm(ctx,kind,r),'link-button'):label;
+  const open=(kind:string,r:Row,label:string):Child=>manage?formButton(label,()=>catalogueForm(ctx,kind,r),'link-button'):label;
   const who=(id:string,label:string)=>personLink(id,label,ctx.navigate);
   let serial=0;
   const draw=async()=>{

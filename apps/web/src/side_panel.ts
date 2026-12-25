@@ -127,7 +127,7 @@ export function panelHead(o:{title:Child;sub?:Child;subId?:string;lead?:Child;po
   if(p)paint(p);
   const back=o.back?backLink(o.back):null;
   const head=el('header',{class:'side-head'},o.lead||null,
-    el('div',{class:'side-head-text'},back,pos,el('h2',{id,class:'truncate'},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
+    el('div',{class:'side-head-text'},back,pos,el('h2',{id},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
     el('div',{class:'side-head-actions'},...arrows,panelResizeButton(),btn('Close panel','Close · Esc','close',o.close)));
   if(p)repaint.set(head,paint);
   return head;

@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import reads_settled, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock, reads_settled  # noqa: F401
 from .test_browser_p2_groups import display, person, group
 
 pytestmark = pytest.mark.browser
@@ -498,9 +498,9 @@ def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(brows
         context.close()
 
 
-def test_configuration_histories_share_one_view_with_by_and_restore(browser, live_server, h):
-    """SW3-D-07: Notifications › History reads like every configuration history (Version · Saved · By · … · Reason),
-    names who saved each version and restores an earlier one as a new version."""
+def test_the_settings_history_says_who_changed_what_and_restores_it(browser, live_server, h):
+    """SW3-D-07: History on a settings page is the one settings history at that page: from → to, the reason and who saved
+    it. An earlier save comes back as a new one, and an opened row shows its reason."""
     from .test_browser_pwa import policy
     policy(h)
     policy(h, revision=2, push_enabled=False, reason='Quiet for the pilot')
@@ -508,18 +508,20 @@ def test_configuration_histories_share_one_view_with_by_and_restore(browser, liv
     context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/notifications')
     try:
         page.locator('#main').get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Notifications history')
-        expect(history.locator('thead')).to_contain_text('VersionSavedBySettingsReason')
-        latest = history.locator('tbody tr').first
+        history = page.get_by_role('region', name='Settings history')
+        latest = history.locator('.sh-item').first
         expect(latest).to_contain_text(admin)
-        expect(latest).to_contain_text('Alerts off')
-        on = history.locator('tbody tr').filter(has_text='Department alerts for the test')
-        expect(on).to_contain_text('Alerts on')
-        on.get_by_role('button', name=re.compile('^Restore version ')).click()
-        confirm = page.get_by_role('dialog', name=re.compile('^Restore version '))
+        expect(latest.get_by_role('button', name=re.compile('^Alerts on phones and computers from On to Off .*Quiet for the pilot'))).to_be_visible()
+        expect(latest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
+        on = history.locator('.sh-item').filter(has_text='Department alerts for the test')
+        on.locator('.sh-row').click()
+        expect(on.locator('.sh-why')).to_have_text('Department alerts for the test')
+        on.get_by_role('button', name='Restore to this save', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Restore to this save')
+        expect(confirm).to_contain_text('All notification settings go back together.')
         confirm.get_by_label('Reason').fill('Back to alerts on')
         confirm.get_by_role('button', name='Restore', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Earlier notifications restored.')).to_be_visible()
+        expect(page.locator('.toast').filter(has_text='Earlier settings restored.')).to_be_visible()
         assert h.get('admin', '/api/admin/notifications/policy')['policy']['push_enabled'] is not False
     finally:
         context.close()
@@ -549,9 +551,9 @@ def test_leaving_unsaved_settings_for_another_section_names_that_section(browser
     "…to Configuration" (the page you are already on)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.get_by_label('Department name', exact=True).fill('Fictional unsaved department')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Tags', exact=True).click()
+        config_section(page, 'Tags').click()
         expect(page.get_by_role('dialog', name='Leave this page?')).to_contain_text('Your changes on this page are lost if you go to Tags.')
     finally:
         context.close()

@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
-                                        scope_applies, scope_has_duty_witness)
+                                        scope_applies)
 from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
@@ -429,6 +429,7 @@ def people_data(db, actor, day, *, last=None):
     work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
+    from .date_sets import data as date_set_data
     from .people import period_records
     last = last or day + timedelta(days=1)
     department = db.get(m.Department, actor.department_id)
@@ -451,6 +452,7 @@ def people_data(db, actor, day, *, last=None):
                           m.Person.organisation_id == department.organisation_id, m.Person.id.in_(first_membership)))
                       if person_active_on(p.active, p.inactive_from, first_membership[p.id])}
     data["tags"] = tag_data(db, [actor.department_id])
+    data["date_sets"] = date_set_data(db, [actor.department_id])  # without them no day is inside a line's date set
     from apps.api.snapshots import scheduling_inputs
     data.update(scheduling_inputs(db, [actor.department_id]))
     return with_tags(data), local_midnight(day, zone), local_midnight(last, zone)
@@ -470,19 +472,56 @@ def people_period(db, actor, first, last):
     return people_data(db, actor, first, last=last)
 
 
-def rules_for_person(db, actor, person_id, day):
+def sessions_past_midnight(db, actor, day, zone):
+    """Sessions that begin on this day and run into the next: in published rotas and the drafts this reader may see, and
+    recurring sessions, which also know the nights of a rota nobody has made yet."""
+    from packages.domain.recurrence import expand_dated, stored_series_definition
+    from packages.domain.time import aware, local_midnight
+    from .schedule import LIVE, current_publications
+    from .schedule_view import published_shifts
+    from ..snapshots import shift_records
+    a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+    rows = []
+    if actor.permits(*s.PERMISSIONS['schedule.read_team']):
+        publications = current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
+        rows += [row for row in published_shifts(db, publications, zone, a, b) if not row['cancelled']]
+        rows += shift_records(db, db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None),
+            m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
+    for series in db.scalars(select(m.RecurringSeries).where(
+            m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
+            or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))):
+        definition = stored_series_definition(series.definition)
+        rows += [{'id': series.id, '_quota_subject_context': True, 'assignment_type_id': series.assignment_type_id, 'location_id': series.location_id,
+                  'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
+                 for times in expand_dated(definition, day, day + timedelta(days=1), [])]
+    return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
+
+
+def rules_for_person(db, actor, person_id, day, *, partial=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
-    of a rule template, the rule's conditions, or another rule that replaces it for them."""
-    from packages.domain.conditions import active_rules
+    of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
+    because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
+    to try. A rule with an approved exception for them on that day still `applies`, with the `exception`, its days, and
+    `whole`: it holds the whole period the rule counts that day in, so the check lifts the rule. If not, the number still counts.
+    A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
+    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
-    from packages.domain.validation import index_person_rows, person_active_for_interval, within_dates
+    from packages.domain.time import aware, local_midnight, zone_info
+    from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
-    data, a, b = people_data(db, actor, day)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    nights = sessions_past_midnight(db, actor, day, zone)
+    # What the person holds is read to the end of the longest of those duties.
+    last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
+    data, a, _ = people_data(db, actor, day, last=last)
+    b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
-        return {"person_id": person.id, "day": day.isoformat(), "rules": []}
-    zone = data["organisation"]["timezone"]
+        return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -490,46 +529,102 @@ def rules_for_person(db, actor, person_id, day):
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
-    context_budget = data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
+        m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person.id,
+        m.PolicyException.status == 'approved').order_by(m.PolicyException.starts_on, m.PolicyException.seq))]
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
-    def matched(copy):
-        if not within_dates(copy, a, b, zone):
-            return False
-        scope = copy['definition']['scope']
-        return scope_has_duty_witness(data, scope, person.id, a, b, copy['department_id'], budget=context_budget)
+    duties, until, answers, incomplete = night_duties(data, nights, day, a, b), {}, {}, []
+    def matched(copy):  # None: not known
+        key = id(copy)  # the copies live as long as this request
+        if key not in answers:
+            try:
+                answers[key] = holds_on_day(data, copy, person.id, a, b)
+                if not answers[key] and (duty := night_duty(data, copy, person.id, duties)) is not None:
+                    answers[key], until[key] = True, duty['end'].astimezone(zone_info(zone))
+            except ScopeContextLimit:
+                if not partial:
+                    raise
+                answers[key] = None
+        return answers[key]
+    def unknown(copies):
+        return any(answers.get(id(c), False) is None for c in copies)
+    def night(copy):
+        end = until.get(id(copy))
+        return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
+    def lifted(copy):
+        found = exception_for(data, copy, person.id, a, b)
+        if found is None:
+            return {}
+        # The check lifts a limit only where the exception holds its whole counting period.
+        rule, end, lo, hi = copy['definition']['rule'], max(b, until.get(id(copy), b)), a, b
+        if rule['kind'] in ('max_hours', 'max_duties'):
+            # A duty counts in the period it begins in, its hours in every period they reach.
+            reach = end if rule['kind'] == 'max_hours' else b
+            if rule['window'] == 'rolling':  # forward from a duty's start and back from its end, by the clock
+                days = timedelta(days=rule['window_days'])
+                lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
+            else:
+                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
+        elif rule['kind'] == 'restriction':
+            hi = end
+        elif rule['kind'] == 'block_quota' and rule.get('ends_on') and not rule.get('repeat'):
+            lo, hi = (local_midnight(date.fromisoformat(str(rule[key])), zone) for key in ('starts_on', 'ends_on'))
+        else:
+            # Days in a row, a pair of duties, …: how far it reaches depends on the duties.
+            lo = hi = None
+        whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
+        return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
+        mine = [c for c in data["policies"] if c["id"] == policy["id"]]
+        left = {"policy_id": policy["id"], "name": policy["name"]}
         if policy["definition"]["rule"]["kind"] == "catalogue":
             # Number by number: each copy that holds is one number they get, from the line that sets it (a number their
             # own line leaves blank comes from a broader line, whose copy then holds for them too).
-            for c in (c for c in data["policies"] if c["id"] == policy["id"] and matched(c)):
+            for c in filter(matched, mine):
                 safety = s.safety_rule(c['definition'])
-                line = c["template_line"]
+                line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
-                               "why": f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
+                               **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+            if unknown(mine):
+                incomplete.append(left)
             continue
-        hit = next((c for c in data["policies"] if c["id"] == policy["id"] and matched(c)), None)
-        base = hit or next((c for c in plain if c["id"] == policy["id"] and matched(c)), None)
+        hit = next(filter(matched, mine), None)
+        whole = [c for c in plain if c["id"] == policy["id"]] if hit is None else []
+        base = hit or next(filter(matched, whole), None)
+        others = {o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])} if hit is None and base else ()
+        above = [c for c in data["policies"] if c["id"] in others]
+        winners = {c["id"] for c in above if matched(c)}
+        if unknown(mine + whole + above):
+            incomplete.append(left)
+            if hit is None:  # "Replaced" would be a guess
+                continue
         if base is None:
             continue
-        winners = [o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])
-                   and any(c["id"] == o["id"] and matched(c) for c in data["policies"])]
-        line = base.get("template_line")
-        why = ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
+        winners = [o["id"] for o in policies if o["id"] in winners]
+        line, (extra, words) = base.get("template_line"), night(base)
+        why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
-                       "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [], "why": why})
-    return {"person_id": person.id, "day": day.isoformat(), "rules": result}
+                       "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
+                       **extra, **(lifted(base) if hit is not None else {}), "why": why})
+    return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):
-    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses)."""
+    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses).
+
+    A saved line given both a first and a last day is counted over them. Any other line is counted on `day`, as the
+    Rules list counts it, moved to the nearest day it counts on when it has not begun or has ended. The reply names
+    the days it answers for."""
     from packages.domain.rule_map import reach
     require_catalogue_read(actor, 'policies')
     require((starts_on is None) == (ends_on is None), 'REACH_PERIOD', 'Choose both start and end dates', 422)
@@ -541,13 +636,18 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         line = next((line for line in rule.get('lines') or [] if line['id'] == line_id), None)
         require(line is not None, 'NOT_FOUND', 'Rule line not found', 404)
         first, last = when(rule, line)
-        starts_on = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
+        first = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
         ends = [date.fromisoformat(str(last)) if last else None, policy.ends_on]
         if workspace_id:
             workspace = scoped(db, m.Workspace, workspace_id, actor)
-            starts_on = max(starts_on, workspace.starts_on)
+            first = max(first, workspace.starts_on)
             ends.append(workspace.ends_on)
-        ends_on = min([end for end in ends if end is not None], default=starts_on + timedelta(days=1))
+        last = min((end for end in ends if end is not None), default=None)
+        if workspace_id or line.get('starts_on') and line.get('ends_on'):
+            starts_on, ends_on = first, last
+        elif day < first or last is not None and day >= last:
+            day = first if day < first else last - timedelta(days=1)
+            people = None
     details = details or workspace_id is not None or starts_on is not None or line_id is not None
     if details:
         require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
@@ -585,7 +685,13 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
     if line_id is not None:
         require(any(line.get('id') == line_id for p in validation_selected for line in p['definition']['rule'].get('lines') or []),
                 'NOT_FOUND', 'Rule line not found', 404)
-    effective_policies = selected if policy_id is not None else policies
+    effective_policies = policies
+    if policy_id is not None:
+        # The rules that replace it, and those that replace them, decide whom it still reaches.
+        effective_policies, ids = list(selected), {p['id'] for p in selected}
+        while more := [p for p in policies if p['id'] not in ids and p['status'] == 'active' and ids & set(p['definition'].get('overrides') or ())]:
+            effective_policies += more
+            ids |= {p['id'] for p in more}
     if not details:
         return {'reach': reach(data, effective_policies, a, b, policy_id=policy_id)}
     from zoneinfo import ZoneInfo

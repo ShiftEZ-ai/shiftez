@@ -74,7 +74,7 @@ Tests marked `cpu_budget` or `wall_benchmark` measure time, so no pull request o
 |---|---|---|---|
 | Core journeys | daily | `tests/cross_browser_smoke.py` in WebKit (phone, tablet) and Firefox (desktop) | A failed journey, a page or console error, a failed request |
 | Every screen | daily | `scripts/route_screens.py against` the commit of the last run that passed, however old. The first run of all compares with `main` of 24 hours before | A fault that the earlier commit does not have, a screen that could not be captured. A changed picture never does |
-| Screen walk | daily | `tests/ui_coverage_walk.py`: every page of each role at desktop and phone width, with its tabs, toolbar forms, row actions and popups opened. The `ui-coverage` artifact (JSON, kept for 7 days) lists the synthetic pages and controls it found, without pictures or field values | A page that does not load, a control that should open something and does not |
+| Screen walk | daily | `tests/ui_coverage_walk.py`, in two halves by role: every page of each role at desktop and phone width, with its tabs, toolbar forms, row actions and popups opened. The `ui-coverage-1` and `ui-coverage-2` artifacts (JSON, kept for 7 days) list the synthetic pages and controls found, without pictures or field values | A page that does not load, a control that should open something and does not, a page that reaches less than `tests/ui_coverage_floors.json` |
 | Load test | weekly | `scripts/performance_load_self.py`: `ramp` (a normal day with 200 staff, then the breaking point of saves and the saturation of reads) and `soak` (the normal day for 45 minutes) | On the normal day: wrong or lost data, any 5xx, an unexpected refusal. The other two parts only report timeouts. Times and growth are only reported |
 | Random rotas | weekly | The `tests/test_generated_*.py` files with `ROTA_HYPOTHESIS_PROFILE=thorough` and a fresh seed | Any failure. The report shows the case and the line that replays it |
 
@@ -308,7 +308,11 @@ CP-SAT search memory scales with worker count because each search worker maintai
 | 4 | ~1.49 GiB (1,530 MiB) | 3–4 GiB |
 | 8 | ~2.71 GiB (2,776 MiB) | 5–6 GiB |
 
-The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes. Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
+The recommended floors leave margin for allocator overhead, longer search budgets, and concurrent interactive or check lanes in a department of this size.
+
+**A larger department needs more.** For about 830 sessions with one search worker, set `WORKER_MEMORY` to at least 3 GiB. A real worker with a synthetic department of 160 people and 829 sessions peaked at about 2.4 GiB (2,430 MiB) in two runs, one of them under a hard 3 GiB limit. Two runs are no guarantee; #4257 tracks the peak and this recommendation.
+
+Applying `WORKER_CPUS`, `WORKER_MEMORY`, and `ROTA_SOLVER_WORKERS` on real staging or production hosts is a host-side operational step outside this repository; verify cgroup peak memory on the target host before raising `ROTA_SOLVER_WORKERS` above `1`.
 
 ## Load Testing
 

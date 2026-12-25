@@ -10,7 +10,7 @@ from playwright.sync_api import expect
 
 from apps.api import models as m
 from apps.api.db import transaction
-from .test_browser import form_submit, browser, live_server, sign_in, navigate, fill_catalogue, no_opening_hours  # noqa: F401
+from .test_browser import config_section, form_submit, browser, live_server, sign_in, navigate, fill_catalogue, no_opening_hours  # noqa: F401
 from .test_browser_requests import day, new_request, published
 
 pytestmark = pytest.mark.browser
@@ -151,14 +151,16 @@ def test_scheduling_timezone_is_a_searchable_list(browser, live_server, h):
         context.close()
 
 
-def test_empty_opening_hours_say_why_and_offer_the_one_action(browser, live_server, h):
+def test_empty_opening_hours_offer_the_one_action_and_say_why_on_demand(browser, live_server, h):
     no_opening_hours(h)
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
         navigate(page, 'configuration/opening-hours')
         state = page.locator('#main .empty-state')
         expect(state.get_by_role('heading')).to_have_text('No opening hours yet')
-        expect(state).to_contain_text('When clinics and services open, so sessions fit real hours.')  # the kind's purpose (C-02)
+        expect(state.locator('p')).to_have_count(0)  # the purpose waits behind the "?" (DESIGN.md, Quiet screens)
+        expect(page.get_by_role('button', name='About Opening hours', exact=True)).to_have_attribute(
+            'data-tip', 'When clinics and services open, so sessions fit real hours.')
         expect(page.locator('#main').get_by_role('button', name='Set opening hours', exact=True)).to_have_count(1)
         state.get_by_role('button', name='Set opening hours', exact=True).click()
         expect(page.get_by_role('dialog')).to_be_visible()
@@ -220,7 +222,7 @@ def test_a_new_recurring_session_keeps_its_usual_assignees_by_default_and_says_s
     context, page = sign_in(browser, live_server, 'admin', viewport=DESKTOP)
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name='Recurring sessions', exact=True).click()
+        config_section(page, 'Recurring sessions').click()
         page.get_by_role('button', name='New recurring session', exact=True).click()
         form = fill_catalogue(page, 'Usual assignees kept')
         form.get_by_label('Effective until (included)', exact=True).fill('2026-10-31')

@@ -106,7 +106,9 @@ let live:HTMLElement|null=null;
 /** The one polite live region for waits ("Loading Schedule…") and for news that is no longer a toast's (a result that
  *  lands after the person moved on, maintenance); the same words twice in a row are said once. */
 export function say(text:string){
-  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');document.body.append(live);}
+  if(!live||!live.isConnected){live=node('div','sr-only');live.id='loading-live';live.setAttribute('role','status');live.setAttribute('aria-live','polite');}
+  // An open window makes the rest of the page inert, so the region is in the top one (as dom.ts announce).
+  const windows=document.querySelectorAll('dialog:modal'),into=windows[windows.length-1]||document.body;if(live.parentElement!==into)into.append(live);
   if(live.textContent!==text)live.textContent=text;
   // SW3-D-10: said, then cleared, so a screen reader reading the page later never finds "Loading …" after the load.
   const region=live;setTimeout(()=>{if(region.textContent===text)region.textContent='';},LIVE_CLEAR_MS);

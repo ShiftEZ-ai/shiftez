@@ -67,25 +67,35 @@ def exception_actions(db, actor, exceptions, policies, *, identities=None):
     # Keep these rows alive so the canonical person_key resolver uses the identity map, not one query per exception.
     _identities = exception_identity_rows(db, actor, exceptions) if identities is None else identities
     policies_by_id = {p['id']: p for p in policies}
+    today = _local_today(db, actor.department_id).isoformat()
+
+    def open_row(row):
+        return row['status'] == 'proposed' or approver and row['status'] == 'ended' or row['status'] == 'approved' and row['ends_on'] > today
+
     # Retired versions are not in the operational policies list (21e096a0d): absent counts as retired.
-    retired = {r['policy_id'] for r in exceptions if r['status'] in {'proposed', 'ended'}
+    retired = {r['policy_id'] for r in exceptions if open_row(r)
                and (policies_by_id.get(r['policy_id']) or {'status': 'retired'})['status'] == 'retired'}
-    if approver and retired:
+    if retired:
         policies_by_id.update(effective_sources(db, actor, list(db.scalars(select(m.Policy).where(
             m.Policy.department_id == actor.department_id, m.Policy.id.in_(retired))))))
 
-    def can_approve(row, status='proposed'):
+    def rule_holds(row):
+        """The rule is still the version the exception was asked for, and allows one."""
         policy = policies_by_id.get(row['policy_id']) or {}
         definition = policy.get('definition') or {}
-        return bool(approver and row['status'] == status and policy.get('status') == 'active'
-                    and policy.get('revision') == row['policy_revision'] and definition.get('exception_allowed')
-                    and not s.safety_rule(definition)
+        return bool(policy.get('status') == 'active' and policy.get('revision') == row['policy_revision']
+                    and definition.get('exception_allowed') and not s.safety_rule(definition))
+
+    def can_approve(row, status='proposed'):
+        return bool(approver and row['status'] == status and rule_holds(row)
                     and (waived or independence.subject_independent(db, actor, (row['person_id'],), row['created_by'])))
 
     def proposer(row):
         return coordinator and independence.person_key(db, row['created_by']) == independence.person_key(db, actor.identity_id)
 
+    # `stale`: waiting or approved for a rule that has changed since, so it can no longer be approved or no longer applies.
     return [{**row, 'can_approve': can_approve(row),
+             'stale': row['status'] in {'proposed', 'approved'} and open_row(row) and not rule_holds(row),
              'can_end': bool(approver and row['status'] in {'approved', 'proposed'}
                              or row['status'] == 'proposed' and proposer(row)),
              'can_undo': bool(row.get('approved_by') and can_approve(row, 'ended')
@@ -363,6 +373,17 @@ def _check_active_short_code(db, actor, kind, value, row):
     require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
 
 
+# Who may work a duty type. Its form has no field for these, so a save there leaves them out: that never lifts them.
+PROGRAMME_LIMITS_OFF = {'programme_required': False, 'required_programme_ids': []}
+
+
+def with_programme_limits(definition, limits, supervised):
+    """A duty type's definition; the programme limits it leaves out are taken from `limits` and `supervised`."""
+    supervision = definition.get('supervision')
+    return {**limits, **definition, **({'supervision': {'programme_required': supervised, **supervision}}
+                                       if isinstance(supervision, dict) else {})}
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -393,6 +414,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
+    if kind == 'assignment_types' and row and isinstance(payload.value.get('definition'), dict):
+        payload.value = {**payload.value, 'definition': with_programme_limits(
+            payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
+            (row.definition.get('supervision') or {}).get('programme_required', False))}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
@@ -429,6 +454,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 db, actor, row, value.active, inactive_from)})
     if kind == 'event_types' and row and 'also_email' not in payload.value:
         value = value.model_copy(update={'also_email': row.also_email})
+    if kind == 'contact_types' and row and 'action_off' not in payload.value:
+        value = value.model_copy(update={'action_off': row.action_off})
     if kind == 'rotation_types' and row and 'leave_policy' not in payload.value:
         value = value.model_copy(update={'leave_policy': row.leave_policy})
     if kind == 'department_content':
@@ -458,6 +485,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
+        if kind == 'assignment_types':
+            # Undo must say "no limit": left out, it would keep the limit it takes back.
+            previous['definition'] = with_programme_limits(previous['definition'], PROGRAMME_LIMITS_OFF, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}

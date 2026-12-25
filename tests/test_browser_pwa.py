@@ -707,9 +707,9 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
         expect_loaded(page, 'configuration')
         expect(pane.locator('.lvl-card.on')).to_contain_text('Generic')
         pane.get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Notifications history')
-        expect(history.get_by_role('cell', name='Pilot alerts for the department', exact=True)).to_be_visible()
-        history.get_by_role('button', name='Close dialog').click()
+        history = page.get_by_role('region', name='Settings history')
+        expect(history.locator('.sh-item').filter(has_text='Pilot alerts for the department')).to_be_visible()
+        history.get_by_role('button', name='Close panel').click()
         pane.get_by_role('button', name='Undo last change', exact=True).click()
         dialog = page.get_by_role('dialog', name='Undo the last notifications change')
         dialog.get_by_label('Reason').fill('Generic was a mistake')
@@ -729,7 +729,7 @@ def test_admin_sets_the_department_policy_with_a_reason_history_and_undo(browser
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'configuration')
-        expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+        expect(page.locator('.config-nav [data-section=notifications]')).to_have_count(0)
     finally:
         context.close()
 
@@ -871,7 +871,7 @@ def test_operator_alone_saves_and_undoes_only_the_delivery_switches_with_impact_
         expect(save).to_be_disabled()
         # The operator holds no department policy: Configuration › Notifications is not theirs.
         navigate(page, 'configuration')
-        expect(page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Notifications', exact=True)).to_have_count(0)
+        expect(page.locator('.config-nav [data-section=notifications]')).to_have_count(0)
     finally:
         context.close()
 
@@ -1009,24 +1009,27 @@ def test_admin_chooses_the_icon_background_and_a_name_change_keeps_it(browser, h
     context, page = sign_in(browser, live_server, 'admin')
     try:
         sent = commands(context)
-        navigate(page, 'configuration/department')
+        navigate(page, 'configuration/name-and-logo')
         panel = page.locator('.brand-settings')
         group = panel.get_by_role('radiogroup', name='Icon background')
         expect(group.get_by_role('radio', name='White', exact=True)).to_have_attribute('aria-checked', 'true')
         group.get_by_role('radio', name='Dark', exact=True).click()
-        dialog = page.get_by_role('dialog', name='Icon background: Dark')
+        assert sent('branding.update') == []  # nothing is sent before Save
+        panel.get_by_role('button', name='Save settings', exact=True).click()
+        dialog = page.get_by_role('dialog', name='Save name and logo', exact=True)
+        expect(dialog).to_contain_text('Icon background: White → Dark')
         dialog.get_by_label('Reason').fill('A dark icon for the pilot')
-        dialog.get_by_role('button', name='Save', exact=True).click()
+        dialog.get_by_role('button', name='Save settings', exact=True).click()
+        expect(dialog).to_have_count(0)  # open, over the page, until the saved name and logo are drawn
         expect(page.get_by_text('Name and logo saved.')).to_be_visible()
         expect(panel.get_by_role('radiogroup', name='Icon background').get_by_role('radio', name='Dark', exact=True)).to_have_attribute('aria-checked', 'true')
         [chosen] = sent('branding.update')
         assert chosen['icon_background'] == '#16191b' and chosen['app_name'] == s.BRANDING_DEFAULTS['app_name']
-        panel.get_by_role('button', name='Edit', exact=True).click()
-        edit = page.get_by_role('dialog', name='Name and logo', exact=True)
-        edit.get_by_label('Short name', exact=True).fill('Rota pilot')
-        edit.get_by_label('Reason for the change', exact=True).fill('Pilot name')
-        edit.get_by_role('button', name='Save', exact=True).click()
-        expect(edit).to_have_count(0)
+        panel.get_by_label('Short name', exact=True).fill('Rota pilot')
+        panel.get_by_role('button', name='Save settings', exact=True).click()
+        dialog.get_by_label('Reason').fill('Pilot name')
+        dialog.get_by_role('button', name='Save settings', exact=True).click()
+        expect(dialog).to_have_count(0)
         settings = h.get('admin', '/api/admin/branding')['settings']
         assert (settings['short_name'], settings['icon_background']) == ('Rota pilot', '#16191b')
     finally:

@@ -13,8 +13,8 @@ from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS, GENERATION_WEIGHT_P
 from packages.domain.finding_causes import COVERAGE_CODES
 from .browser_seed import seeded
 from .test_browser import (
-    open_add_session, auto_result, auto_setup, browser, decide, live_server, minutes_words, navigate, open_rota,
-    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_run_created,
+    open_add_session, auto_result, auto_setup, browser, decide, holding, live_server, minutes_words, navigate, open_rota,
+    open_scheduling, open_session, restart_app, route_fetch, save_dialog, sign_in, wait_held, wait_run_created, wait_until,
 )
 from .test_browser_cp_sat import cp_server, _process_and_poll, _review, _finish, _job, _still, _apply
 from .browser_acceptance_support import shot
@@ -663,7 +663,7 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         expect(minutes).to_have_js_property('validationMessage', f"Between {minutes_words(AUTO_SCHEDULE_LIMITS['minimum_minutes'])} and {minutes_words(defaults['max_search_minutes'])}.")
         minutes.fill(chosen)
         expect(minutes).to_have_js_property('validationMessage', '')
-        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes (up to ×)', 'Maximum search time'):
+        for label in ('Coverage weight', 'Low strength (×)', 'Catch-up for declined wishes', 'Maximum search time'):
             expect(panel.get_by_label(label, exact=True)).to_have_count(0)
         panel.get_by_role('radio', name='Fairness first', exact=True).click()
         auto_setup(panel)
@@ -672,14 +672,12 @@ def test_run_priorities_are_presets_and_scoring_lives_in_configuration(browser, 
         shot(page, 'after-priorities-presets-1440-light', full_page=False)
         panel.get_by_role('button', name='Change scoring settings', exact=True).click()
         main = page.locator('#main')
-        # How it decides is the everyday tab (with the score weights); search time and its ceiling are under Timing,
-        # advisory strengths under Advanced.
-        expect(main.get_by_label('Fairness weight', exact=True)).to_be_visible()
-        expect(main.get_by_label('Search time', exact=True)).to_be_hidden()
-        main.get_by_role('tab', name='Timing', exact=True).click()
+        # Main choices holds the department's own mix, the search time and its ceiling; advisory strengths are Fine tuning.
+        expect(main.get_by_role('radiogroup').get_by_role('radio', name='Recommended', exact=True)).to_be_checked()
+        expect(main.get_by_label('Fairness weight', exact=True)).to_be_hidden()
         for label in ('Search time', 'Maximum search time'):
             expect(main.get_by_label(label, exact=True)).to_be_visible()
-        main.get_by_role('tab', name='Advanced', exact=True).click()
+        main.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(main.get_by_label('Low strength (×)', exact=True)).to_be_visible()
     finally:
         context.close()
@@ -994,27 +992,82 @@ def test_one_press_is_one_run_row_and_a_queued_run_says_queued(browser, cp_serve
         context.close()
 
 
+def test_a_check_older_than_the_rota_says_so_and_is_asked_again(browser, cp_server, h):
+    """Issue 4639: of two finished rota checks, the one from before a change to the rota never reads like today's; Check
+    again asks for a new one and leads to the Fix list, where the issues of now are."""
+    w = h.shift(h.workspace('Synthetic older check'), people=[])['workspace']
+    for day in (6, None):
+        w = h.detail(w)['workspace']
+        h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'}, revision=w['revision'])
+        process_one(h.app.state.engine)
+        if day:
+            h.shift(h.detail(w)['workspace'], f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00', people=[])
+    context, page = sign_in(browser, cp_server, 'coordinator', viewport=DESKTOP)
+    dialog = page.get_by_role('dialog', name='Full rota check results')
+    changed = dialog.get_by_text('Changed since this check.')
+    try:
+        open_rota(page, w['id'])
+        open_scheduling(page)
+        checks = page.locator('#auto-panel .run-list').get_by_role('button', name=re.compile('^Review '))
+        checks.first.click()
+        expect(dialog.get_by_role('heading', name='Rota check', exact=True)).to_be_visible()
+        expect(changed).to_have_count(0)
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        checks.nth(1).click()
+        expect(changed).to_be_visible()
+        with page.expect_request(lambda r: r.url.endswith('/api/commands') and (r.post_data_json or {}).get('kind') == 'workspace.validate') as asked:
+            dialog.get_by_role('button', name='Check again', exact=True).click()
+        assert asked.value.post_data_json['target_id'] == w['id']
+        expect(dialog).to_have_count(0)
+        panel = page.locator('.dock-panel').filter(has=page.get_by_role('heading', name='Fix list', exact=True))
+        expect(panel).to_contain_text('Checked just now', timeout=20000)
+        expect(panel).to_contain_text('2 sessions need cover')  # the one added since is there too
+    finally:
+        context.close()
+
+
 def test_applied_run_says_why_undo_is_gone(browser, cp_server, h):
     """SR-27: after Apply, a later edit takes the run's Undo away; Recent runs says so on that run instead of dropping it
-    silently, also when the rota check that followed Apply (BE-18) is listed above it."""
-    w = h.shift(h.workspace('Undo gone after an edit'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
+    silently, also when the rota check that followed Apply (BE-18) is listed above it.
+    The edit comes from elsewhere at the worst moment: the page has just asked for the draft (the check after Apply
+    ended) and the answer, from before the edit, arrives after it. No live update tells of the edit (the forked SQLite
+    server pushes none, and the page's own periodic check is held), so only opening the rota again can find it: a late
+    answer must not pass for a fresh one."""
+    w = h.shift(h.workspace('Later edit elsewhere'), start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[])['workspace']
     context, page, panel = _open(browser, cp_server, h, w, DESKTOP, 'light')
+    late, settled = [], []
+
+    def draft_read(route):
+        # The first read waits with its answer; any later one goes straight to the server.
+        if late:
+            route.continue_()
+        else:
+            late.append((route, route_fetch(route)))
+
     try:
         _run(page, h, panel)
+        page.route(f"**/api/workspaces/{w['id']}?view=schedule*", draft_read)
+        page.on('requestfinished', lambda request: settled.append(request))
+        page.on('requestfailed', lambda request: settled.append(request))
         _apply(page, h, panel, re.compile(r'^Apply \d+ changes?$'))
         expect(_undo(panel)).to_be_visible()
-        # Let the post-apply rota check (BE-18) finish before fast-forwarding keptReads so its response cannot refresh k.at after fast_forward.
-        expect(panel.locator('.run-list li').filter(has_text='Full rota check')).to_be_visible()
+        wait_held(page, late)
         h.shift(h.detail(w)['workspace'], start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[])
-        # The edit comes from elsewhere: the forked SQLite server pushes no pulse for it (_process_and_poll), and a kept
-        # reply younger than fresh_ms is shown without a check (api.ts keptReply). Age the kept draft so the reopened
-        # page reads it again, instead of racing the real clock.
-        page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
-        open_rota(page, w['id'])
-        auto_result(page.locator('#auto-panel'))  # Recent runs
-        row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
-        expect(row.locator('.run-no-undo')).to_have_text('Undo not available')
-        expect(row.get_by_role('button', name=re.compile('^Undo '))).to_have_count(0)
+        with holding(page) as held:
+            held.hold('**/api/pulse')
+            # A kept answer younger than fresh_ms is shown without a check (api.ts keptReply): this one was asked longer ago.
+            page.clock.fast_forward(WEB_KEPT_READS['fresh_ms'])
+            # Answered with its route still in place: removing a route sends every read it holds to the server.
+            route, before_the_edit = late[0]
+            route.fulfill(response=before_the_edit)
+            wait_until(page, lambda: route.request in settled, 'the held answer never reached the page')
+            open_rota(page, w['id'])
+            auto_result(page.locator('#auto-panel'))  # Recent runs
+            expect(page.locator('#auto-panel .run-list li').filter(has_text='Full rota check')).to_be_visible()  # listed above it
+            row = page.locator('#auto-panel .run-list li').filter(has_text='Auto-schedule')
+            expect(row.locator('.run-no-undo')).to_have_text('Undo not available')
+            expect(row.get_by_role('button', name=re.compile('^Undo '))).to_have_count(0)
     finally:
         context.close()
 

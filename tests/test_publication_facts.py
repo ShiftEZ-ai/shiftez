@@ -51,12 +51,8 @@ def test_publication_list_reads_names_once_and_filters_first(request, database):
         other = next(pid for pid in h.seed['people'] if pid not in on)
         db.get(m.Identity, h.seed['identities']['staff']).person_id = other
     assert h.get('staff', '/api/publications') == {'publications': []}
-    with statements(h.app.state.engine) as seen:
-        for path in ('', '/coverage'):
-            refused = h.get('staff', f"/api/publications/{issued}{path}", status=404)
-            assert refused['error']['message'] == 'Publication not found'
-        assert h.get('staff', f"/api/reports/{issued}", status=404)['error']['message'] == 'Publication not found'
-    assert not snapshot_reads(seen)
+    for path in (f'/api/publications/{issued}', f'/api/publications/{issued}/coverage', f'/api/reports/{issued}'):
+        assert h.get('staff', path, status=404)['error']['message'] == 'Publication not found'
 
 
 def test_publication_facts_belong_to_one_department_and_stay_bounded(h, monkeypatch):

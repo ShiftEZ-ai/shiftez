@@ -564,9 +564,14 @@ def _strength_copies(row, copies=None):
     filled = [{**line, 'numbers': {key: shown(key, number) for key, number in (line.get('numbers') or {}).items()}} for line in lines]
     if filled != lines:
         try:
-            return expand({**row, 'definition': {**definition, 'rule': {**definition['rule'], 'lines': filled}}}, outrank=False)
+            stood_in = expand({**row, 'definition': {**definition, 'rule': {**definition['rule'], 'lines': filled}}}, outrank=False)
         except ValueError:
             pass
+        else:  # the strength is read as that of "No limit", at each duty, not as the one of a number in its window
+            own = {line['id']: line['numbers'] for line in lines}
+            sources = {key: {**source, 'numbers': own.get(source['id'], source['numbers'])}
+                       for found in stood_in[:1] for key, source in found['_catalogue_sources'].items()}
+            return [{**found, '_catalogue_sources': sources} for found in stood_in]
     return expand(row, outrank=False) if copies is None else copies
 
 

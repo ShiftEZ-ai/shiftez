@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from packages.contracts.schemas import SESSION_SCOPE_FIELDS
+from packages.contracts.schemas import SESSION_SCOPE_FIELDS, Conditions
 from packages.domain import conditions
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
@@ -256,7 +256,9 @@ def test_every_field_that_can_be_counted_each_is_tried():
     A date alone cannot be counted each."""
     assert set(APART) - {'day sets and clinics'} | {'usual_assignee_ids', 'date'} == set(SESSION_SCOPE_FIELDS)
     with pytest.raises(ValueError, match='Count each applies only to listed absolute choices'):
-        blank(2, 2, 5, either(*({'field': 'date', 'op': 'is', 'value': on(day)} for day in (7, 12)), count='each'))
+        Conditions.model_validate(either(*({'field': 'date', 'op': 'is', 'value': on(day)} for day in (7, 12)), count='each'))
+    for where, first, _ in APART.values():  # what the tests below ask for can be written
+        assert all(Conditions.model_validate(tree if 'conditions' in tree else both(tree)) for tree in (where, first))
 
 
 @pytest.mark.parametrize('kind', [WEEK, 'a quota of the whole block', 'a limit a week'])

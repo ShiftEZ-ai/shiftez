@@ -785,8 +785,9 @@ and a desktop window narrowed below it gets the same rule at once.
     say the same about the same rule are one row (the same two limits at eleven clinics are one question, not eleven): what is
     wrong, its picture, and what one can do about all of them. Its single issues open in place, each with its lines as
     sentences, the server's own words when it sends them, and every fix it has. Of two limits that both apply, the one
-    that decides says "holds". Removing several is a proposal and says so ("Propose to remove 11…"); keeping is as easy, and
-    is remembered for everyone until a line changes. Lines for other dates match no one today: they are one quiet count
+    that decides says "holds". Only copies are removed several at once, as a proposal that says so ("Propose to
+    remove 11…"): a line without effect was judged beside the others, so it goes alone, with the words that it can count
+    again if people change group. Keeping is as easy, and is remembered for everyone until a line changes. Lines for other dates match no one today: they are one quiet count
     under the list, never a fault. Acknowledged ones keep who, when and why.
 - Filters (`conditionBuilder` in `conditions.ts`, the one builder; the approved rule line panel and reach popover mockups):
   Notion-style rows `[Where | And/Or menu] [icon field menu] [part menu] [operator menu] [value picker] … [⋯]`. The joiner column is a fixed

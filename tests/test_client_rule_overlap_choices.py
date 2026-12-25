@@ -358,3 +358,101 @@ def test_overlap_side_by_side_css_uses_tokens_and_responsive_stacking():
     narrow = css[css.index('.tf-row,.rt-issue{'):]
     assert re.match(r'[^@]*?\.rt-ilines-side\{grid-template-columns:minmax\(0,1fr\)\}', narrow), 'side by side lines stack where a group does'
     assert re.search(r'\.rc-overlap-box\s*\{[^}]*border\s*:\s*2px\s+dashed\s+Highlight', css)
+
+
+def test_only_copies_are_removed_several_at_once_and_a_line_without_effect_says_when_it_counts_again(client_modules):
+    """A line that applies to no one, or has no effect, was judged beside the others: it is removed alone, never with them."""
+    got = _run_node(client_modules, r"""
+        const tpl = gen.RULE_CATALOGUE_V2.find(e => e.id === 'workload_limit');
+        const lineA = {
+          id: 'line-a',
+          who: { match: 'all', conditions: [{ field: 'category_ids', op: 'any', values: ['cat-1'] }] },
+          where: { match: 'all', conditions: [{ field: 'service_ids', op: 'any', values: ['s-1'] }] },
+          numbers: { max: { value: 5, level: 'mandatory' } },
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          settings: {},
+        };
+        const lineB = {
+          id: 'line-b',
+          who: { match: 'all', conditions: [{ field: 'tags', op: 'any', values: ['tag-1'] }] },
+          where: { match: 'all', conditions: [{ field: 'service_ids', op: 'any', values: ['s-1'] }] },
+          numbers: { max: { value: 4, level: 'mandatory' } },
+          weekdays: [0, 1, 2, 3, 4, 5, 6],
+          settings: {},
+        };
+        const entry = {
+          ...tpl,
+          catalogue_version: 2,
+          rule: { id: 'pol-1', revision: 1, status: 'active', definition: { rule: { kind: 'catalogue', on: true, settings: {}, lines: [lineA, lineB] } } },
+          proposed: null,
+          reach: { 'line-a': 2, 'line-b': 2 },
+          people: 2,
+          overlaps: 1,
+        };
+        const overlapIssue = {
+          id: 'both:pol-1:line-a:line-b',
+          kind: 'both',
+          rule_id: 'pol-1',
+          catalogue_id: tpl.id,
+          lines: [0, 1],
+          line_ids: ['line-a', 'line-b'],
+          people: 2,
+          facts: {},
+          fixes: [{ kind: 'acknowledge', recommended: true, ops: [] }],
+          fingerprint: 'fp-both-1',
+          acknowledged: null,
+        };
+        const ackedIssue = {
+          ...overlapIssue,
+          id: 'both:pol-1:acked',
+          fingerprint: 'fp-both-acked',
+          acknowledged: { by: 'Dr. Elena Parker', by_id: 'coord-1', at: '2026-10-04T09:00:00Z', note: 'Reviewed separate team limits' },
+        };
+        const renderTree = (id, role, mode, issuesList) => {
+          localStorage.setItem(`rota.rules.tree.${id}.dept-1`, JSON.stringify({
+            mode, q: '', filters: {}, conditions: null, group: 'kind',
+            sort: null, then_sort: [], open: [], wrap: [], hidden: [], order: [], widths: {},
+            question_default: true,
+          }));
+          const navs = [];
+          const ctx = {
+            me: { identity_id: id, roles: [role], catalogue_version: 2, organisation: { id: 'org-1', week_start: 0, timezone: 'UTC' }, department: { id: 'dept-1', display_settings: { rule_catalogue: true } } },
+            permits: (...keys) => keys.some(k => ui.hasAccess([role], k)),
+            catalogues: {
+              people: [{ id: 'p-1', display_name: 'Staff 01' }, { id: 'p-2', display_name: 'Staff 02' }],
+              services: [{ id: 's-1', name: 'Clinic A' }],
+              categories: [{ id: 'cat-1', name: 'Senior' }],
+              tags: [{ id: 'tag-1', name: 'Tag Alpha' }],
+              locations: [], assignment_types: [], memberships: [],
+            },
+            navigate: p => navs.push(p),
+          };
+          const host = document.createElement('div');
+          document.body.append(host);
+          tree.rulesDatabase(ctx, host, {
+            day: '2026-10-04', catalogue_version: 2, families: [{ id: tpl.family, name: 'Workload' }],
+            entries: [entry], attention: issuesList, attention_counts: { rules: 1, lines: 2 },
+          }, { navigate: p => navs.push(p) }, role === 'coordinator', async () => {});
+          return { host, navs };
+        };
+
+        const several = kind => {
+          const lines = ['a', 'b', 'c'].map((id, i) => ({ ...lineB, id, numbers: { max: { value: 4 + (i > 1 ? 0 : 1), level: 'mandatory' } } }));
+          entry.rule.definition.rule.lines = lines;
+          const issue = (id, other) => ({ ...overlapIssue, id: kind + id, kind, line_ids: kind === 'shadowed' ? [id] : [id, other], lines: [lines.findIndex(l => l.id === id)],
+            facts: kind === 'shadowed' ? { winners: ['c'], numbers: ['max'] } : {}, fingerprint: id,
+            fixes: [{ kind: 'acknowledge', recommended: true, ops: [] }, { kind: 'remove', line_id: id, ops: [{ line_id: id, remove: true }] }] });
+          const { host } = renderTree('coord-1', 'coordinator', 'attention', [issue('a', 'c'), issue('b', 'c')]);
+          const more = host.querySelectorAll('.tf-more').filter(b => b.getAttribute('aria-expanded') === 'false');
+          more.forEach(b => b.click());
+          const said = { group: host.querySelectorAll('.tf-acts').flatMap(n => n.querySelectorAll('button').map(b => b.textContent.trim())),
+            again: host.querySelectorAll('.rt-what-text').map(n => n.textContent).filter(t => t.startsWith('It can count again')) };
+          host.remove();
+          return said;
+        };
+        console.log(JSON.stringify(Object.fromEntries(['duplicate', 'shadowed', 'no_effect'].map(k => [k, several(k)]))));
+        """)
+    assert got['duplicate'] == {'group': ['Propose to remove 2…', 'Keep all 2'], 'again': []}
+    for kind in ('shadowed', 'no_effect'):
+        assert not [b for b in got[kind]['group'] if 'remove' in b.lower()], (kind, got[kind])
+        assert got[kind]['again'] == ['It can count again if people change group or line 3 changes.'] * 2, kind

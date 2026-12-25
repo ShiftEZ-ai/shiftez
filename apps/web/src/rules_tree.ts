@@ -955,9 +955,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** The line each issue would lose: the one without effect, or the second copy. Null when one of them offers no removal. */
   function removals(xs:Issue[]):{x:Issue;f:Fix}[]|null{
     if(!['shadowed','no_effect','duplicate'].includes(shownKind(xs[0])))return null;
+    // Each was judged beside the others: taking several away at once is another question, so they go one by one.
+    if(shownKind(xs[0])!=='duplicate'&&xs.length>1)return null;
     const out=xs.flatMap(x=>{const idle=shownKind(x)==='duplicate'?'':x.line_ids[0],fs=x.fixes.filter(f=>f.kind==='remove'&&(!idle||(f.line_id??f.ops[0]?.line_id)===idle)),f=fs.find(y=>y.recommended)||fs[0];return f?[{x,f}]:[];});
     return out.length===xs.length?out:null;
   }
+  /** The lines an issue names beside its first, in words: "line 1", "line 1 or line 3". */
+  const otherLines=(x:Issue)=>{const e=byId.get(x.catalogue_id),ls=e?linesOf(e):[];return [...new Set([...x.line_ids.slice(1),...((x.facts.winners||[]) as string[])])].map(id=>`line ${ls.findIndex(l=>l.id===id)+1}`).join(' or ')||'the other line';};
   async function proposeRemoval(xs:Issue[]){
     const list=removals(xs);if(!list)return;
     let staged=0;for(const {x,f} of list)if(fix(x,f,false))staged++;
@@ -1049,7 +1053,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         :extraFixes.length?el('div',{class:'rt-fixes'},...extraFixes):'');
     issueActs.set(x.id,[...(issueActs.get(x.id)||[]),acts]);
     return el('li',{class:'rt-issue','data-issue':x.id},el('div',{class:'rt-issue-say'},
-      e&&named?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description)),acts);
+      e&&named?captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}):'',x.lines.length?lineCell:'',el('p',{class:'rt-what-text'},description),
+      ['no_effect','shadowed'].includes(shownKind(x))&&!a?el('p',{class:'rt-what-text muted'},`It can count again if people change group or ${otherLines(x)} changes.`):''),acts);
   }
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){

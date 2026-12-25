@@ -10,6 +10,7 @@ from apps.api.db import bind_organisation, transaction
 from apps.api.services.billing import period, status
 from packages.contracts import schemas as s
 from .governance_support import identity
+from .test_department_create import name_test_administrators, payload as department_payload, token
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401 (two organisations on SQLite and PostgreSQL)
 from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
 
@@ -47,6 +48,10 @@ def shift_dates(h, days):
                 setattr(row, key, value - timedelta(days=days))
 
 
+def today_of(h):
+    return date.fromisoformat(h.get("billing", "/api/billing")["today"])
+
+
 def people(h):
     return h.get("billing", "/api/billing")["usage"]["people"]["used"]
 
@@ -62,7 +67,7 @@ def test_without_a_subscription_nothing_is_limited(h):
 def test_a_trial_ends_on_its_day_without_becoming_a_paid_plan(h):
     plan = save_plan(h)
     reply = choose(h, plan, trial=True)
-    today = date.fromisoformat(h.get("billing", "/api/billing")["today"])
+    today = today_of(h)
     assert reply["status"] == "trial" and reply["subscription"]["trial_ends_on"] == str(today + timedelta(days=14))
     assert reply["subscription"]["period_starts_on"] is None
     add_person(h, "Fictional colleague in the trial")
@@ -103,6 +108,76 @@ def test_a_limit_stops_growth_and_nothing_else(h):
 
 def person_values(row):
     return {key: row[key] for key in ("display_name", "active")}
+
+
+def save_person(h, row, status=200, **changes):
+    value = {key: row[key] for key in ("display_name", "active", "inactive_from")} | changes
+    reply = h.command("admin", "catalogue.update", {"catalogue": "people", "value": value, "reason": REASON}, row["id"],
+                      row["revision"], status)
+    return reply["record"] if status == 200 else reply["error"]["code"]
+
+
+def test_someone_with_a_later_leaving_date_counts_as_added(h):
+    leaves = str(today_of(h) + timedelta(days=400))
+    dated = {"display_name": "Fictional dated leaver", "active": False, "inactive_from": leaves}
+    add = {"catalogue": "people", "value": dated, "reason": REASON}
+    former = save_person(h, add_person(h, "Fictional former colleague")["record"], active=False)
+    used = people(h)
+    choose(h, save_plan(h, limits={"people": used + 1, "departments": None}))
+    person = h.command("admin", "catalogue.create", add)["record"]
+    assert people(h) == used + 1
+    assert h.command("admin", "catalogue.create", add, status=409)["error"]["code"] == "PLAN_LIMIT_REACHED"
+    assert save_person(h, former, 409, inactive_from=leaves) == "PLAN_LIMIT_REACHED"
+    # Moving or clearing the leaving date of someone who already counts adds nobody.
+    person = save_person(h, person, inactive_from=str(today_of(h) + timedelta(days=500)))
+    save_person(h, person, active=True, inactive_from=None)
+    assert people(h) == used + 1
+
+
+def test_after_the_trial_a_slip_can_be_put_back_but_nobody_is_added(h):
+    leaves = str(today_of(h) + timedelta(days=60))
+    plan = save_plan(h)
+    leaving = save_person(h, add_person(h, "Fictional leaver")["record"], active=False, inactive_from=leaves)
+    colleague = add_person(h, "Fictional colleague switched off by mistake")["record"]
+    former = h.command("admin", "catalogue.create", {"catalogue": "people", "reason": REASON, "value": {
+        "display_name": "Fictional former colleague", "active": False}})["record"]
+    choose(h, plan, trial=True)
+    shift_dates(h, 14)
+    used = people(h)
+    save_person(h, leaving, active=True, inactive_from=None)
+    off = save_person(h, colleague, active=False)
+    assert people(h) == used - 1
+    save_person(h, off, active=True)
+    assert people(h) == used
+    # A leaving date of today is not enough: this person never counted.
+    former = save_person(h, former, inactive_from=str(today_of(h)))
+    assert save_person(h, former, 409, active=True) == "PLAN_ENDED"
+    assert people(h) == used
+
+
+def test_the_departments_limit_stops_another_department(h):
+    name_test_administrators(h)
+    plan = save_plan(h, limits={"people": None, "departments": 2})
+    choose(h, plan, trial=True)
+
+    def add_department(name, status=200):
+        value = department_payload(h, name=name, reason=REASON)
+        return h.command("operator", "department.create", value, expected_fingerprint=token(h, value), status=status)
+
+    add_department("Second department (test)")
+    assert add_department("Third department (test)", 409)["error"]["code"] == "PLAN_LIMIT_REACHED"
+    shift_dates(h, 14)
+    assert add_department("Third department (test)", 409)["error"]["code"] == "PLAN_ENDED"
+    assert h.get("billing", "/api/billing")["usage"]["departments"]["used"] == 2
+
+
+def test_an_installation_admin_sees_and_revokes_the_billing_manager_they_appointed(h):
+    row = h.command(s.INSTALLATION_ADMIN_ROLE, "role.grant", {"identity_id": h.seed["identities"]["staff"],
+        "role": s.BILLING_ROLE, "starts_on": "2020-01-01", "reason": REASON})["record"]
+    seen = h.get(s.INSTALLATION_ADMIN_ROLE, "/api/access")["bindings"]
+    assert row["id"] in {binding["id"] for binding in seen}
+    assert {binding["role"] for binding in seen} <= {s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}
+    h.command(s.INSTALLATION_ADMIN_ROLE, "role.revoke", {"reason": REASON}, row["id"], row["revision"])
 
 
 def test_a_plan_smaller_than_the_organisation_is_refused(h):

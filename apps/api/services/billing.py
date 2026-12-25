@@ -4,10 +4,11 @@
 - Status follows from dates and is never stored, so a trial ends on its day without a job, and never turns into a paid
   plan by itself.
 - A limit stops growth only: past it, or after a trial or plan has ended, nobody can be added, and everything already
-  there keeps working. An organisation without a subscription has no limits.
+  there keeps working. Growth is a person who counts today and did not before the change, whichever field did it. An organisation without a subscription has no limits.
 """
 from calendar import monthrange
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
+from itertools import pairwise
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import event, func, inspect, select
@@ -17,6 +18,8 @@ from apps.api import models as m
 from apps.api.auth import require_permission
 from apps.api.errors import require
 from packages.contracts import schemas as s
+from packages.domain.time import aware
+from packages.domain.validation import person_active_on
 from .common import expected, history
 from .independence import today as local_today
 from .people import active_people_on
@@ -176,47 +179,65 @@ def _choose(db, actor, command, row, day):
     return row, value.reason
 
 
-def _grew(target, resource):
-    session = object_session(target)
-    if session is not None:
-        session.info.setdefault('plan_growth', set()).add(resource)
+def _growth(target):
+    """What this change touched: each person's dates before it (None: not there before), and whether a department was added."""
+    return object_session(target).info.setdefault('plan_growth', {'people': {}, 'departments': False})
 
 
 @event.listens_for(m.Person, 'after_insert')
 def _person_added(_mapper, _connection, person):
-    if person.active is not False:
-        _grew(person, 'people')
+    _growth(person)['people'].setdefault(person.id, None)
 
 
 @event.listens_for(m.Person, 'after_update')
-def _person_returned(_mapper, _connection, person):
-    def before(key):
-        changed = inspect(person).attrs[key].history
-        return changed.deleted[0] if changed.deleted else getattr(person, key)
-
-    left, leaves = before('inactive_from'), person.inactive_from
-    # Setting a leaving date, or an earlier one, never counts as adding someone.
-    if person.active and (not before('active') or left is not None and (leaves is None or leaves > left)):
-        _grew(person, 'people')
+def _person_changed(_mapper, _connection, person):
+    changes = {key: inspect(person).attrs[key].history for key in ('active', 'inactive_from')}
+    if any(change.has_changes() for change in changes.values()):
+        _growth(person)['people'].setdefault(person.id, tuple(
+            change.deleted[0] if change.deleted else getattr(person, key) for key, change in changes.items()))
 
 
 @event.listens_for(m.Department, 'after_insert')
 def _department_added(_mapper, _connection, department):
-    _grew(department, 'departments')
+    _growth(department)['departments'] = True
+
+
+def _added_people(db, before, day):
+    """The people who count on this day and did not before the change. Read back, so a bulk item that was undone never counts."""
+    away = [key for key, dates in before.items() if dates is None or not person_active_on(*dates, day)]
+    return set(db.scalars(select(m.Person.id).where(m.Person.id.in_(away), active_people_on(day)))) if away else set()
+
+
+def _left_today(db, actor, people, day):
+    """Those of these people whose saved history shows them counted until a change made today."""
+    midnight = datetime.combine(day, time(), ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone))
+    versions = db.scalars(select(m.DefinitionHistory).where(
+        m.DefinitionHistory.department_id == actor.department_id, m.DefinitionHistory.kind == 'people',
+        m.DefinitionHistory.object_id.in_(people)).order_by(m.DefinitionHistory.object_id, m.DefinitionHistory.object_revision))
+    found = set()
+    for earlier, later in pairwise(versions):
+        left = earlier.snapshot.get('inactive_from')
+        if (earlier.object_id == later.object_id and aware(later.created_at) >= midnight
+                and person_active_on(earlier.snapshot['active'], date.fromisoformat(left) if left else None, day)):
+            found.add(later.object_id)
+    return found
 
 
 def require_room(db, actor):
     """Refuse a change that adds people or departments past the plan. Run once, after the change and before commit, with the change flushed."""
-    grown = db.info.pop('plan_growth', None)
-    if not grown or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
+    touched = db.info.pop('plan_growth', None)
+    if not touched or (row := _subscription(db, actor.organisation_id, lock=True)) is None:
         return
     day = local_today(db, actor.department_id)
+    people = _added_people(db, touched['people'], day)
+    current = status(row, day) in CURRENT
     who = f"Ask a {s.ROLE_LABELS[s.BILLING_ROLE]} to choose a plan"
     for key, label in s.PLAN_LIMITS.items():
-        if key not in grown:
+        if not (people if key == 'people' else touched[key]):
             continue
         noun = label.lower()
-        require(status(row, day) in CURRENT, 'PLAN_ENDED',
+        # After the plan has ended, someone switched off today can still be put back: a slip is not growth.
+        require(current or key == 'people' and people <= _left_today(db, actor, people, day), 'PLAN_ENDED',
                 f"The organisation's {'trial' if row.activated_on is None else 'plan'} has ended, so no {noun} can be added. {who}.", 409)
         limit = row.terms['limits'].get(key)
         if limit is not None:

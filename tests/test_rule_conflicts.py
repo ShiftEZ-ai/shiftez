@@ -415,6 +415,24 @@ def test_the_pair_is_said_in_the_check_to_the_approver_in_needs_attention_and_in
             assert conflict['reach']['sessions_count'] == 1
 
 
+@pytest.mark.parametrize('order,sentence', [
+    (('most', 'copy', 'least'), 'Cannot be met: line 3 at least 3; line 1 at most 2'),
+    (('least', 'copy', 'most'), 'Cannot be met: line 1 at least 3; line 2 at most 2')], ids=['the copy before it', 'the copy first of the two'])
+def test_a_copied_line_is_not_counted_and_the_others_keep_their_numbers(h, order, sentence):
+    """The same line twice is one limit. What is said numbers the lines as the person sees them, the copy among them, and a choice
+    changes the line itself."""
+    here = tree({'field': 'assignment_type_ids', 'op': 'any', 'values': [h.seed['type']]})
+    by = {'least': line('least', least=3, where=here), 'most': line('most', most=2, where=here), 'copy': line('copy', most=2, where=here)}
+    lines = [by[name] for name in order]
+    checked = h.client('coordinator').post('/api/rules/catalogue/people_per_session/check', json={'catalogue_version': 2, 'lines': lines}).json()
+    assert len(checked['duplicates']) == 1
+    [said] = [x for x in checked['warnings'] if x['kind'] == 'impossible']
+    limit = lines[min(order.index('most'), order.index('copy'))]['id']  # of two alike and both new, the later one is the copy
+    assert (said['message'], said['line'], said['line_id']) == (sentence, order.index('least'), by['least']['id'])
+    assert (said['other_id'], said['others']) == (limit, [{'line_id': limit, 'limit': 2}])
+    assert [[x['line_id'] for x in choice['lines']] for choice in said['choices']] == [[limit], [by['least']['id']]]
+
+
 def test_a_rule_of_many_lines_compares_each_two_conditions_once(monkeypatch):
     """100 lines that need people beside 100 that allow fewer, over 5 duty types: 25 answers, not one for each two lines."""
     from packages.domain.rule_conflicts import _Rule, _answer

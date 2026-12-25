@@ -169,6 +169,22 @@ def _local_stamp(day: date, clock: str, zone: str, choice: datetime | None) -> d
     return choice
 
 
+@lru_cache(maxsize=4096)
+def local_clock(day: date, clock: str, zone: str, *, end: bool = False) -> datetime:
+    """A time of day from a rule, on one day, read as local_midnight reads a whole day: a time the clocks skip is the
+    first that exists after it, a time that comes twice is the first of the two. An exact time a person typed goes
+    through local_stamp, which refuses both.
+
+    `end`: the end of the hours is the second of the two, so that the repeated hour stays protected; midnight stays the
+    end of its day."""
+    try:
+        return local_stamp(day, clock, zone)
+    except LocalTimeUnresolved as unresolved:
+        if not unresolved.candidates:
+            return unresolved.replacement
+        return unresolved.candidates[-1 if end and clock not in ('00:00', '24:00') else 0]
+
+
 def effective(record, start: datetime, end: datetime, zone: str) -> bool:
     return (getattr(record, "active", True)
             and local_midnight(record.starts_on, zone) <= aware(start)

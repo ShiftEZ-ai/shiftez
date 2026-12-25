@@ -1107,7 +1107,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             by_person, others = _winners(data, values)
             return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, a, b, zone)
                     and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)
-                    and (level is None or _inherited_level(data, level, person_id, a, b, shift=shift))}
+                    and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day)
+                                              for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
             return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
         if field == OVERRIDDEN:
@@ -1254,16 +1255,45 @@ def level_selector(value):
 
 
 def bind_level_window(scope, start, end):
-    """Quota windows resolve inherited strength over their own block without changing shared source descriptors."""
+    """Quota windows resolve inherited strength over their own block without changing shared source descriptors. The guard
+    of a line that takes over is bound to the same window, so that it takes over only where it is itself in force."""
     def tree(t):
         return {**t, 'conditions': [tree(c) if 'conditions' in c else
             {**{key: value for key, value in c.items() if key != 'value'},
              'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
                         for v in absolute_values(c) or []]} if c['field'] == COUNT_BUCKET else
             {**{key: value for key, value in c.items() if key != 'value'},
-             'values': [f"{v.split('@')[0]}@{start}@{end}" for v in absolute_values(c) or []]} if c['field'] == INHERITED_LEVEL else c
+             'values': [f"{v.split('@')[0]}@{start}@{end}" if '#' in v else v for v in absolute_values(c) or []]}
+            if c['field'] in (INHERITED_LEVEL, OUTRANKED) else c
             for c in t['conditions']]}
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
+
+
+def without_level(scope):
+    """The scope of a line whatever strength it takes at the moment: which work it counts, not when it is in force."""
+    def tree(t):
+        kept = []
+        for c in t['conditions']:
+            if 'conditions' in c:
+                if (inner := tree(c))['conditions'] or not c['conditions']:
+                    kept.append(inner)
+            elif c['field'] == COUNT_BUCKET:
+                kept.append({**{key: value for key, value in c.items() if key != 'value'},
+                             'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
+                                        for v in absolute_values(c) or []]})
+            elif c['field'] != INHERITED_LEVEL:
+                kept.append(c)
+        return {**t, 'conditions': kept}
+
+    def follows(t):
+        return any(follows(c) if 'conditions' in c else c['field'] == INHERITED_LEVEL
+                   or c['field'] == COUNT_BUCKET and any(INHERITED_LEVEL in v for v in absolute_values(c) or ())
+                   for c in t['conditions'])
+    conditions = scope.get('conditions')
+    if not conditions or not follows(conditions):
+        return scope
+    rest = tree(conditions)
+    return {**scope, 'conditions': rest if rest['conditions'] else None}
 
 
 def _source_points(sources, a, b, zone, cache=None):
@@ -1354,9 +1384,25 @@ def selector_scopes(policies, scopes, cache=None):
     return scopes
 
 
-def _inherited_level(data, value, person, a, b, *, shift=None):
+def _number_of(source, number):
+    """A line's number as its source descriptor holds it, or None where an incomplete descriptor names none."""
+    return (source.get('numbers') or {}).get(number)
+
+
+def _counted_from(data, line, level, shift):
+    """The days that name the weeks a duty is counted in: its own (None) and, for hours, the first day of a week it runs on into.
+    A narrower must replaces a broader one for that duty only as a must in both: otherwise its hours in one week would be missing."""
+    if not shift or not shift.get('end') or not line.get('inherit', {}).get(level_selector(level)[1], {}).get('hours'):
+        return (None,)
+    tz = zone_info(data['organisation']['timezone'])
+    last = (aware(shift['end']) - timedelta(microseconds=1)).astimezone(tz).date()
+    edge = last - timedelta(days=(last.weekday() - data['organisation'].get('week_start', 0)) % 7)
+    return (None, edge) if aware(shift['start']).astimezone(tz).date() < edge else (None,)
+
+
+def _inherited_level(data, value, person, a, b, *, shift=None, day=None):
     from .recurrence import usual_assignee_ids
-    from .rule_lines import LEVELS
+    from .rule_lines import LEVELS, strength_of
     from .validation import valid_dates
     key, number, wanted, window = level_selector(value)
     entry, zone = source_index(data.get('policies', []), data.get('_line_index_cache')), data['organisation']['timezone']
@@ -1365,14 +1411,23 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     setting = (mine or {}).get('inherit', {}).get(number)
     if setting is None:
         return False  # an incomplete source pool never grants an arbitrary inherited level
-    block = window or setting.get('block')
+    # "No limit" frees no more than it stands for: it is read at each duty. A number is one strength in its window.
+    # A descriptor without the number says nothing of "No limit": it is read as a number.
+    held = _number_of(mine, number)
+    unlimited = number != 'apply' and held is not None and held.get('value') is None
+    block = None if unlimited else window or setting.get('block')
     # Nonquota strengths follow this duty's clinic/department-specific skills. A quota still resolves one strongest
     # person/window level, rather than multiplying its budget for each clinic or duty type.
     context_shift = None if block else shift
     context = (context_shift['assignment_type_id'], tuple(sorted(context_shift.get('service_ids') or [])),
                context_shift.get('location_id'), usual_assignee_ids(context_shift)) if context_shift is not None else None
     tz = zone_info(zone)
-    duty_day = aware(context_shift.get('start') or a).astimezone(tz).date() if context_shift is not None else None
+    duty_day = (day or aware(context_shift.get('start') or a).astimezone(tz).date()) if context_shift is not None else None
+    # A limit per calendar week has one strength in each week, as a quota has in each window.
+    week = None
+    if duty_day is not None and setting.get('window') == 'week' and not unlimited:
+        first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation'].get('week_start', 0)) % 7)
+        week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
     cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b))
     if cache_key in cache:
         return wanted == cache[cache_key]
@@ -1401,7 +1456,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
         matched = [s for s in sources if valid_dates(s, lo, hi, zone)
                     and scope_matches_throughout(data, s['definition']['scope'], person, duty, lo, hi)]
         nearest = max((s['tier'] for s in matched), default=0)
-        resolved = max((s['numbers'][number].get('level', 'mandatory') for s in matched if s['tier'] == nearest),
+        resolved = max((strength_of(_number_of(s, number) or {}) for s in matched if s['tier'] == nearest),
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
@@ -1416,16 +1471,35 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
         budget = data.get('_quota_subject_context_budget')
         if budget is None:
             budget = timelines.setdefault('scope_context_budget', [SCOPE_CONTEXT_BUDGET])
-        levels = []
+        # A line speaks only on its own weekdays and hours: a part of the window without any says nothing of its strength.
+        # Where the whole window has none, the parts are read as they are: a must never vanishes.
+        clocks = {k: mine['definition']['scope'][k] for k in ('weekdays', 'start_time', 'end_time') if k in mine['definition']['scope']}
+        timed, levels, silent = not _val().every_day_all_day(clocks), [], []
         for lo, hi in zip(points, points[1:] + [b]):
             for start, end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=budget):
                 if (valid_dates(mine, start, end, zone)
                     and scope_matches_throughout(data, mine['definition']['scope'], person, duty, start, end)):
                     level = at(start, end, duty)
+                    if timed and not _val().scope_intervals(data, clocks, person, start, end):
+                        silent.append(level)
+                        continue
                     levels.append(level)
                     if level == LEVELS[-1]:  # One exact mandatory witness already establishes the strongest level.
                         cache[cache_key] = level
                         return wanted == level
+        levels = levels or silent
+    elif week is not None:
+        points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
+        dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
+        if dated:  # The line counts a duty by its date: ask for one like this on each day of the week.
+            data = {**data, '_bucket_keys_cache': None}
+            points |= {local_midnight(str(first + timedelta(days=n)), zone) for n in range(7)}
+        levels = []
+        for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
+            duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
+            if valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
+                levels.append(at(lo, hi, duty))
+        levels = levels or [at(a, b)]
     else:
         levels = [at(a, b)]
     resolved = max(levels, key=LEVELS.index) if levels else None
@@ -1545,6 +1619,48 @@ def scope_applies(data, scope, person_id, shift, a, b):
         if u:
             return a < b
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
+
+
+def _duty_facts(tree, required=True):
+    """What a tree reads of a duty that session_matches leaves open: (its clinics, place, type or skills, its day,
+    its usual people, anything else). It answers a session line that must hold (`required`: no any group around it) by itself."""
+    found = (False,) * 4
+    lines = (tree or {}).get('conditions') or ()
+    required = required and ((tree or {}).get('match', 'all') == 'all' or len(lines) == 1)
+    for line in lines:
+        if 'conditions' in line:
+            facts = _duty_facts(line, required)
+        elif required and line['field'] in SESSION_FIELDS:
+            continue
+        else:
+            field = line['field']
+            of_setup, of_day = field in SESSION_SETUP_FIELDS or field == 'capability_ids', field in {'date', 'date_set_ids'}
+            usual = field == 'usual_assignee_ids'
+            facts = of_setup, of_day or _has_relative(line.get('value')), usual, not (
+                of_setup or of_day or usual or field in PURE_PERSON_SCOPE_FIELDS)
+        found = tuple(map(max, found, facts))
+    return found
+
+
+def people_by_duty(data, scope, people, a, b):
+    """A reader of the people among `people` a scope applies to on a duty: `scope_applies` asked of each person, once
+    per set of duty facts the scope reads instead of once per duty. For one immutable read over [a, b)."""
+    from .recurrence import usual_assignee_ids
+    session_matches = _val().session_matches
+    tz = zone_info(data['organisation']['timezone'])
+    setup, day, usual, other = _duty_facts(scope_tree(scope))
+    found = {}
+
+    def read(shift):
+        if not session_matches(data, scope, shift):
+            return frozenset()
+        facts = (setup and (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')),
+                 day and aware(shift.get('start') or a).astimezone(tz).date(),
+                 usual and usual_assignee_ids(shift), other and shift['id'])
+        if facts not in found:
+            found[facts] = frozenset(pid for pid in people if scope_applies(data, scope, pid, shift, a, b))
+        return found[facts]
+    return read
 
 
 def _bound_bucket_tree(tree, key, path=''):

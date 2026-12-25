@@ -24,11 +24,12 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "legacy_prefix_guard")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
+ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
 FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
@@ -36,6 +37,9 @@ UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
 TEST_TREE = {f"tests/test_{name}.py" for name in (
     "timing_guard", "cpu_budget", "clock_guard", "route_handlers", "route_json", "wait_triggers")}
 WEB_TREE = {"tests/test_web_ssot_guards.py", "tests/test_web_preloads.py"}  # The client and the browser tests.
+# These read the stylesheets as text: a comment in app.css broke main (#4677), its own run had left the guard out.
+STYLES = {f"tests/test_{name}.py" for name in (
+    "css_cascade_layers_guard", "css_size_tokens_guard", "theme_colour_tokens_guard", "web_css_tokens")}
 SMOKE = "tests/test_browser_schedule_smoke.py"
 BUDGET = 16 * 60 * 4
 
@@ -93,7 +97,7 @@ def test_invariant_guards_are_found_by_marker(repository):
     guards = {path: found for path in repository.tests if (found := invariant_guards(repository.text[path])) is not None}
     assert {path for path, found in guards.items() if not found} == ALWAYS
     assert {path for path, found in guards.items() if found} == (
-        HEAVY | TEST_TREE | WEB_TREE | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
+        HEAVY | TEST_TREE | WEB_TREE | STYLES | API_DECLARATIONS | {SMOKE, UNDO_DECLARATIONS})
     for found in filter(None, guards.values()):
         for prefix in found:
             assert any(ROOT.glob(prefix.rstrip("/") + "*")), f"{prefix} guards nothing"
@@ -165,6 +169,13 @@ def test_declaration_guards_run_for_what_they_list_and_their_sweeps_never_as_gua
     # Minutes long, so they are chosen by closeness and never required.
     for sweep in ("api_get_role_privacy_sweep", "api_command_sweep_settings", "undo_registry"):
         assert invariant_guards(repository.text[f"tests/test_{sweep}.py"]) is None
+
+
+@pytest.mark.parametrize("budget", [0, BUDGET])
+@pytest.mark.parametrize("sheet", ["app.css", "schedule_teams.css"])
+def test_a_changed_stylesheet_always_runs_the_style_guards(repository, seed, sheet, budget):
+    chosen = select([f"apps/web/public/assets/{sheet}", "tests/test_browser_form_steps.py"], repository, seed, budget=budget)
+    assert {path for path in STYLES if chosen.get(path) == "full"} == STYLES
 
 
 def test_every_guard_that_scans_the_test_tree_is_an_invariant(repository):

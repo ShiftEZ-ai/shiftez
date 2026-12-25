@@ -483,6 +483,7 @@ and a desktop window narrowed below it gets the same rule at once.
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
+  The audit log's Organisation-wide group shows each change, with its values, to every audit reader of the organisation.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings

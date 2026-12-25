@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+from pydantic import ValidationError
 from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
@@ -25,7 +26,7 @@ from packages.domain.assignment_override import assignment_reason_allowed, ZERO_
 from apps.api import input_changes, models as m, snapshots
 from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require, unique_violation
+from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
 from apps.api.serialization import json_value, record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -353,8 +354,10 @@ def evaluate_complete(data, **options):
 def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None, shared_inputs=None, store=True, include_internal=False,
                _overlap_witness=None, _incremental=None, reuse=False, acquired_data=None, _overlap_before=None,
                _overlap_output=None, final_compute=False, creation_before=None, mandatory_rules=True,
-               current_mandatory=False, current_openings=False, edit_sources=None, _skip_rounds=False):
-    """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions."""
+               current_mandatory=False, current_openings=False, edit_sources=None, _skip_rounds=False, trial=None):
+    """Check the rota, or its published changes (read-only when store=False). `own` receives all owned sessions.
+
+    With a preview ``trial``, a draft's check is left to compute after the trial has rolled back: this returns None."""
     db.flush()
     data = acquired_data if acquired_data is not None else domain_snapshot(
         db, workspace, external_snapshot=external_snapshot, shared_inputs=shared_inputs, mandatory_rules=mandatory_rules,
@@ -398,6 +401,34 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     accepted_issues = (workspace.accepted_issues or []) if preparing else []
     evaluated_at = command_time(db).isoformat()
     fix_context = None
+    if amendment_scope:
+        trial = None  # carrying forward issued checks reads the changed rota itself
+    summary_cache = (db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache')
+
+    def complete(result, previous, accepted, context=None):
+        """The evidence every whole-rota check is stored and shown with."""
+        from packages.domain.finding_causes import DIAGNOSTIC_VERSION
+        from packages.domain.rota_summary import fix_list_context, remember_fix_list
+        from packages.domain.score import score_dependencies
+        if not amendment_scope:
+            result['diagnostic_version'] = DIAGNOSTIC_VERSION
+            result['score_dependencies'] = score_dependencies(defaults)
+        result['input_manifest'] = _check_manifest(data['input_manifest'])
+        result["evaluated_at"] = m.now().isoformat()
+        result['fix_list_context'] = context or fix_context or fix_list_context(full_data if amendment_scope else data)
+        remember_fix_list(previous, result, accepted_issues=accepted, summary_cache=summary_cache)
+        return result
+
+    def public(result):
+        return result if include_internal else {key: value for key, value in result.items() if key not in INTERNAL_CHECK_KEYS}
+
+    def hand_over():
+        if own is not None:
+            own.extend(s for s in data["shifts"] if s["id"] in original_focus)
+        if data_out is not None:
+            data_out.append({**(full_data if amendment_scope else data),
+                             **({'_overlap_witness': _overlap_witness} if _overlap_witness is not None else {}),
+                             **({'_changed_overlap_focus': checked['_partial']['shifts']} if '_partial' in checked else {})})
 
     def compute():
         nonlocal fix_context
@@ -412,6 +443,8 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result = evaluate_complete(validation_data, _skip_rounds=_skip_rounds)
         if not amendment_scope:
             result['score'] = schedule_score(checked, result, defaults)
+            if trial is not None:
+                return complete(result, previous_check, accepted_issues)
             if preparation is not None:
                 from packages.domain.finding_causes import DIAGNOSTIC_VERSION
                 from packages.domain.score import score_dependencies
@@ -441,9 +474,21 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
     # Rollback recreates metadata timestamps; only canonical scheduling fields bind the overlap baseline.
     overlap_before = ([shift_input(row) for row in _overlap_before['shifts']]
                       if _overlap_before is not None else None)
+    if trial is not None:
+        previous_check = workspace.validation
+
+        def conclude(db, workspace, result):
+            if creation_before is not None:
+                admit_assignment_change(db, None, workspace, creation_before, 'CREATE_INVALID', staffing_gaps_only=True,
+                                        evaluated=(result, full_data))
+            return public(result)
+        trial.conclusions.append(conclude)
     computed = command_compute(db, 'rota_check', checked, compute,
                                options={'defaults': defaults, 'overlap_before': overlap_before, 'skip_rounds': _skip_rounds}, final=final_compute,
-                               input_token=data['fingerprint'] if preparation else None)
+                               input_token=data['fingerprint'] if preparation else None, defer=trial is not None)
+    if trial is not None:
+        hand_over()
+        return None
     if _overlap_before is not None:
         result, overlap_flags = computed
         if _overlap_output is not None:
@@ -468,34 +513,19 @@ def revalidate(db, workspace, own=None, *, data_out=None, external_snapshot=None
         result["wishes"] = data["wishes"]
     if receipt is not None:
         result['wish_receipt'] = receipt
-    if not amendment_scope:
-        from packages.domain.finding_causes import DIAGNOSTIC_VERSION
-        from packages.domain.score import score_dependencies
-        result['diagnostic_version'] = DIAGNOSTIC_VERSION
-        result['score_dependencies'] = score_dependencies(defaults)
-    result['input_manifest'] = _check_manifest(data['input_manifest'])
-    result["evaluated_at"] = m.now().isoformat()
-    from packages.domain.rota_summary import fix_list_context, remember_fix_list
     reuse_fix_context = (not amendment_scope and preparation is not None and preparation['replay']
                          and 'fix_list_context' in result
                          and (preparation.get('kind') == 'shift.update'
-                              or (preparation.get('kind') == 'workspace.create'
+                              or (preparation.get('kind') in ('workspace.create', 'series.expand')
                                   and preparation['inputs'].get('fix_list_context_stamp') == _fix_list_context_stamp(data))))
-    if not reuse_fix_context:
-        result['fix_list_context'] = fix_context or fix_list_context(full_data if amendment_scope else data)
-    remember_fix_list(workspace.validation, result, accepted_issues=workspace.accepted_issues or [],
-                      summary_cache=(db.info.get('_planning_preparation') or db.info.get('_generation_plan') or {}).get('summary_cache'))
+    complete(result, workspace.validation, workspace.accepted_issues or [],
+             result['fix_list_context'] if reuse_fix_context else None)
     if reviewed_candidate and (workspace.validation or {}).get('review_item_decisions'):
         result['review_item_decisions'] = workspace.validation['review_item_decisions']
     if store:
         workspace.validation = result
-    if own is not None:
-        own.extend(s for s in data["shifts"] if s["id"] in original_focus)
-    if data_out is not None:
-        data_out.append({**(full_data if amendment_scope else data),
-                         **({'_overlap_witness': _overlap_witness} if _overlap_witness is not None else {}),
-                         **({'_changed_overlap_focus': checked['_partial']['shifts']} if '_partial' in checked else {})})
-    return result if include_internal else {key: value for key, value in result.items() if key not in INTERNAL_CHECK_KEYS}
+    hand_over()
+    return public(result)
 
 
 def complete_check(check, data, options):
@@ -942,6 +972,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
         select(func.count()).select_from(m.Shift).where(m.Shift.workspace_id == workspace.id))
     require(count <= MAX_SHIFTS, "WORKSPACE_LIMIT", f"A workspace is bounded to {MAX_SHIFTS} sessions")
     now, captured = [], []  # reuse the check's batched inputs for flags and both changed peers
+    trial = db.info.get('_preview_trial')
     overlap_witness = {}
     delta_scope = validation_job_id = None
     pending_reply = bool(db.info.get('_assignment_reply') and defer_assignments)
@@ -958,7 +989,7 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
                             _overlap_witness=overlap_witness, _incremental=incremental, _skip_rounds=True,
                             # Preview replies use content and findings, without per-session flags.
                             _overlap_before=None if db.info.get('_planner_preview') else before,
-                            _overlap_output=overlap_result,
+                            _overlap_output=overlap_result, trial=trial,
                             creation_before=before if staffed_creation else None,
                             final_compute=(db.info.get('_planning_preparation') or {}).get('kind')
                                 in {'shift.action', 'shift.copy', 'series.expand', 'shift.update',
@@ -1033,6 +1064,8 @@ def changed(db, actor, workspace, before, reason, *, content_changed=True, undoa
     if db.info.get('_planner_preview'):
         # Impact comparisons consume content only; the complete check still supplies actionable findings.
         from .series_conflicts import finding_actions
+        if trial is not None:
+            trial.before, trial.sessions = before, now
         return {'workspace': record(workspace, exclude=('validation',)),
                 'validation': finding_actions(db, actor, result),
                 'shifts': [row for row in now if was.get(row['id']) != row],
@@ -1914,6 +1947,19 @@ def zero_limit_trial_results(db, trials):
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
 
 
+def require_session_setup(typ, definition, start, end, zone, service_ids, attributes):
+    """What a duty type asks of each of its sessions, whoever works it. `definition`: the type's, validated."""
+    require(configured_duration_matches(typ.definition, start, end, zone),
+            'CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a separate duty type for shorter duties')
+    require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
+            'Update this duty type to count session units per complete assignment')
+    s.validate_attributes(definition, attributes)
+    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes),
+            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
+    require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
+
+
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
                 source: s.AssignmentSourceKind = 'manual', preserve_source=False, inputs=None, override_refusal=None,
                 override_blockers=MANUAL_PLACEMENT_BLOCKERS, source_people=(), existing_service_ids=None):
@@ -1965,15 +2011,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     definition = known['definition', typ.id]
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
-    require(configured_duration_matches(typ.definition, value.start, value.end, zone),
-            'CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a separate duty type for shorter duties')
-    require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
-            'Update this duty type to count session units per complete assignment')
-    s.validate_attributes(definition, value.attributes)
-    require(within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
-    require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
-    require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
+    require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
     overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
@@ -2159,6 +2197,37 @@ def prime_series_batch(db, actor, batch, series_rows):
         (m.Location, {row.location_id for row in series_rows}),
         (m.Service, {sid for definition in definitions for sid in definition.service_ids}),
         (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})), saved_people=True)
+
+
+def series_left_out(db, actor, series, definition, occurrences):
+    """The recurring session by name with the reason its sessions cannot be written, or None. The fault is in its own
+    set-up, so all its sessions are left out together and nothing chosen with it is held back."""
+    typ = scoped(db, m.AssignmentType, series.assignment_type_id, actor)
+    type_definition = s.TypeDefinition.model_validate(typ.definition)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    try:
+        for occurrence in occurrences:
+            s.ShiftInput(assignment_type_id=typ.id, location_id=series.location_id, service_ids=definition.service_ids,
+                         start=occurrence['start'], end=occurrence['end'])
+            require_session_setup(typ, type_definition, occurrence['start'], occurrence['end'], zone,
+                                  definition.service_ids, definition.attributes)
+    except Problem as refusal:
+        code, message = refusal.code, refusal.message
+    except ValidationError as refusal:
+        code, message = 'SCHEMA_INVALID', validation_issues(refusal.errors())[0]['message'].removeprefix('Value error, ')
+    except ValueError as refusal:
+        code, message = 'VALUE_INVALID', safe_message(str(refusal))
+    else:
+        return None
+    return {'series_id': series.id, 'name': series.name, 'code': code, 'message': s.FINDING_MESSAGES.get(code, message)}
+
+
+def require_added(count, left_out):
+    """With nothing added at all, what was left out is the refusal."""
+    if left_out and not count:
+        named = '. '.join(f"{row['name']}: {row['message']}" for row in left_out[:3])
+        more = f'. And {len(left_out) - 3} more' if len(left_out) > 3 else ''
+        raise Problem(422, left_out[0]['code'], f'No sessions were added. {named}{more}', {'left_out': left_out})
 
 
 def selected_series(db, actor, ids):
@@ -2353,19 +2422,24 @@ def create_workspace(db, actor, command, settings):
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
                                         complete_own_shifts=own_shifts is not None,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
-    skipped_people = []
+    skipped_people, left_out = [], []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
     for series in series_rows:
         require(series.active, 'SERIES_INACTIVE', 'Choose active recurring templates')
         definition = stored_series_definition(series.definition)
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
-        for occurrence in series_occurrences(template_data, series, definition, start, end):
+        occurrences = series_occurrences(template_data, series, definition, start, end)
+        if fault := series_left_out(db, actor, series, definition, occurrences):
+            left_out.append(fault)
+            continue
+        for occurrence in occurrences:
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
             row.occurrence_on = occurrence['occurrence_on']
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
+    require_added(setup['created'], left_out)
     flush_shift_batch(db, batch)
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
     if workspace.urgency == "urgent":
@@ -2393,6 +2467,7 @@ def create_workspace(db, actor, command, settings):
     workspace_value = attach_baseline(db, workspace, record(workspace, exclude=("validation",)), baseline=baseline)
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
+            'left_out': left_out,
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
 
 
@@ -2883,32 +2958,38 @@ def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_i
                      'draft_assignment_save': draft_assignment_save},
             input_token=data['fingerprint'] if preparation else None,
             defer=bool(preparation and preparation['kind'] == 'shift.update'))
+
+    def enforce(comparison, checked):
+        findings = comparison['new_or_worse_findings']
+        if code == 'SWAP_INVALID':
+            touched_ids = {row['id'] for row in admission.touched}
+            current_calendar = [f for f in checked['findings']
+                                if f.get('code') == 'CALENDAR_CLOSED' and f.get('shift_id') in touched_ids]
+            known_findings = {(f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) for f in findings}
+            findings.extend(f for f in current_calendar
+                            if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
+        findings = admission.blocking_findings(findings)
+        require(comparison['comparison_complete'], 'CHECK_INCOMPLETE', 'The edit could not be checked completely', 422)
+        refusal_code = ('PERSON_UNAVAILABLE' if code == 'EDIT_INVALID' and findings
+                        and all(assignment_reason_allowed(data, finding) for finding in findings) else code)
+        # Move and swap have no reason field: keep their own message there.
+        refusal_message = ('This edit introduces a conflict that a manual reason cannot override'
+                           if refusal_code == 'EDIT_INVALID' else message)
+        current_rule = next((f['rule_id'] for f in findings if (f.get('detail') or {}).get('live_zero')), None)
+        if current_rule:
+            refusal_message = (message or refusal_message) + f' (current department rule {current_rule})'
+        require(not findings, refusal_code, refusal_message or (findings[0]['message'] if findings else 'The edit introduces a blocking issue'),
+                422, refusal_details(findings))
+
     if computed is None:
-        # Only rollback preparation speculates; the writer enforces the captured admission before saving.
+        # Only rollback preparation speculates; the writer, or a preview once its trial still stands, enforces it.
+        if trial := db.info.get('_preview_trial'):
+            trial.conclusions.append(lambda _db, _workspace, verdict: enforce(*verdict))
         if actor is not None:
             retain_assignment_authority(db, workspace, before, actor, authority)
         return None
-    comparison, checked = computed
-    findings = comparison['new_or_worse_findings']
-    if code == 'SWAP_INVALID':
-        touched_ids = {row['id'] for row in admission.touched}
-        current_calendar = [f for f in checked['findings']
-                            if f.get('code') == 'CALENDAR_CLOSED' and f.get('shift_id') in touched_ids]
-        known_findings = {(f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) for f in findings}
-        findings.extend(f for f in current_calendar
-                        if (f.get('code'), f.get('shift_id'), f.get('start'), f.get('end')) not in known_findings)
-    findings = admission.blocking_findings(findings)
-    require(comparison['comparison_complete'], 'CHECK_INCOMPLETE', 'The edit could not be checked completely', 422)
-    refusal_code = ('PERSON_UNAVAILABLE' if code == 'EDIT_INVALID' and findings
-                    and all(assignment_reason_allowed(data, finding) for finding in findings) else code)
-    # Move and swap have no reason field: keep their own message there.
-    refusal_message = ('This edit introduces a conflict that a manual reason cannot override'
-                       if refusal_code == 'EDIT_INVALID' else message)
-    current_rule = next((f['rule_id'] for f in findings if (f.get('detail') or {}).get('live_zero')), None)
-    if current_rule:
-        refusal_message = (message or refusal_message) + f' (current department rule {current_rule})'
-    require(not findings, refusal_code, refusal_message or (findings[0]['message'] if findings else 'The edit introduces a blocking issue'),
-            422, refusal_details(findings))
+    enforce(*computed)
+    checked = computed[1]
     if actor is not None:
         retain_assignment_authority(db, workspace, before, actor, authority)
     if not admission.open_places:
@@ -3934,6 +4015,8 @@ def materialise_occurrence(db, actor, workspace, series, definition, occurrence,
 def expand_series(db, actor, command):
     value = s.SeriesExpand.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
+    if (db.info.get('_planning_preparation') or {}).get('kind') == 'series.expand':
+        snapshots.precondition_snapshot(db, workspace, for_series_expansion=True)
     held = snapshots.take_precondition(db, workspace)
     before = held.get('content') or workspace_content(db, workspace)
     require_change_authority(db, actor, workspace, before, session_definitions=True)
@@ -3948,7 +4031,7 @@ def expand_series(db, actor, command):
     template_data = held.get('data')
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
-    skipped_people, batch, created_ids = [], {'inputs': {'organisation': organisation}}, []
+    skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
@@ -3965,16 +4048,19 @@ def expand_series(db, actor, command):
         require(all(r.series_revision == series.revision for r in previous),
                 "SERIES_CHANGED", "The template changed. Use the reviewed following-occurrence update instead of duplicating old instances.", 409)
         existing = {r.occurrence_on for r in previous}
-        occurrences = series_occurrences(template_data, series, definition, start, end)
+        occurrences = [row for row in series_occurrences(template_data, series, definition, start, end)
+                       if row['occurrence_on'] not in existing]
+        if fault := series_left_out(db, actor, series, definition, occurrences):
+            left_out.append(fault)
+            continue
         for occurrence in occurrences:
             day = occurrence['occurrence_on']
-            if day in existing:
-                continue
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision, row.occurrence_on = series.revision, day
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             created_ids.append(row.id)
             count += 1
+    require_added(count, left_out)
     flush_shift_batch(db, batch)
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
@@ -3984,6 +4070,7 @@ def expand_series(db, actor, command):
                      external_snapshot=template_data, edit_sources=edit_sources,
                      session_count=len(before['shifts']) + count)
     result["created_count"] = count
+    result['left_out'] = left_out
     result['template_skipped'] = skipped_people
     if auto_closed:
         result['closed_shift_ids'] = [d['shift_id'] for d in auto_closed]
@@ -4023,7 +4110,7 @@ def reconcile_series(db, actor, command):
             "This slice contains manual changes, cancellations or assigned people. Explicitly acknowledge replacement before applying.", 409)
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
-    template_data = domain_snapshot(db, workspace)
+    template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)
     occurrences = series_occurrences(template_data, series, definition, start, end) if series.active else []
     planned = {row['occurrence_on']: row for row in occurrences}
     # Refuse ambiguity even if a future recurrence definition permits >1 per day.
@@ -4059,7 +4146,7 @@ def reconcile_series(db, actor, command):
             db.delete(row)
             removed += 1
     db.flush()
-    template_data, skipped_people = domain_snapshot(db, workspace), []
+    template_data, skipped_people = domain_snapshot(db, workspace) if removed else template_data, []
     if definition.usual_assignees_fixed and planned:
         from packages.domain.validation import index_person_rows
         template_data['_person_rows'] = index_person_rows(template_data)

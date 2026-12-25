@@ -181,7 +181,7 @@ def test_dashboard_draws_every_section_and_drills_down(browser, published_server
         expect(page.locator('.fx-scope')).to_contain_text('Staff 02(test)')
         expect(pop).to_be_visible()
         page.keyboard.press('Escape')
-        expect(page.get_by_role('button', name='Filter (1 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter, 1 active', exact=True)).to_be_visible()
         assert not errors, errors
     finally:
         context.close()

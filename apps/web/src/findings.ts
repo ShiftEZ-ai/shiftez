@@ -92,7 +92,7 @@ export function refusalText(message:string,details:unknown):string{
   return first&&generic?[prefix,generic.lead,first].filter(Boolean).map(end).join(' '):message;
 }
 
-/** How leave shows (Configuration › Department settings): the server only sends `leave` as far as the setting allows
+/** How leave shows (Configuration › Department details): the server only sends `leave` as far as the setting allows
  *  (apps/api/services/leave_disclosure.py); this only words what arrived. */
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];
@@ -100,8 +100,12 @@ let leaveDisplay='type',leaveViewer='';
 export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{leaveDisplay=typeof value==='string'?value:'type';leaveViewer=viewer||'';};
 /** The department's active leave types (GET /api/leave-types, every role), for the Type picker and colours. */
 let leaveTypeList:Row[]=[];
-export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;};
+let leaveTypesError:unknown=null;
+export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;leaveTypesError=null;};
 export const leaveTypes=()=>leaveTypeList;
+/** Why the leave types could not be read; null once they were (an empty list then means there are none). */
+export const setLeaveTypesUnread=(error:unknown)=>{leaveTypesError=error;};
+export const leaveTypesUnread=()=>leaveTypeList.length?null:leaveTypesError;
 /** A leave's type as this reader may see it: their own always; someone else's unless the department hides it. Only a
  *  recorded type (`leave_type_id`); the server's fallback words for other kinds ("Off duty") are not a type. */
 export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.person_id===leaveViewer||leaveDisplay!=='none')?String(r.leave_type_name):'';

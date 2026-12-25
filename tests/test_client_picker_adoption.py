@@ -894,3 +894,32 @@ console.log(JSON.stringify({{
         'hadBeforeReopen': True,
         'suppressedOnReopen': True,
     }
+
+
+def test_the_highlight_follows_the_pointer_and_the_arrow_keys(client_modules):
+    """The row under the pointer is the highlighted one, the only one, and the one Enter takes; the chosen row keeps its
+    tick alone. A finger scrolling the list moves nothing."""
+    result = run_node(client_modules, r"""
+const host = dom.el('div', {class: 'toolbar-host'});
+const field = dom.el('button', {type: 'button'}, 'Drafts');
+field._rect = {left: 100, top: 80, right: 200, bottom: 112, width: 100, height: 32};
+host.append(field);
+document.body.append(host);
+const picked = [];
+picker.openPicker(field, host, {label: 'Drafts', multiple: false, selected: new Set(['a']),
+  choices: ['a', 'b', 'c'].map(v => ({value: v, label: 'Fictional ' + v})), onPick: v => picked.push(v)});
+const rows = [...document.querySelectorAll('.picker-row')], search = document.querySelector('.picker-search');
+const over = (row, pointerType) => row.querySelector('.picker-label').dispatchEvent(
+  Object.assign(new FakeEvent('pointermove', {bubbles: true}), {pointerType}));
+const lit = () => rows.map(r => r.classList.contains('active'));
+const key = name => search.dispatchEvent(new FakeEvent('keydown', {key: name, bubbles: true}));
+const out = {};
+over(rows[2], 'mouse'); out.pointer = lit(); out.told = search.getAttribute('aria-activedescendant') === rows[2].getAttribute('id');
+over(rows[0], 'touch'); out.touch = lit();
+key('ArrowUp'); out.key = lit();
+out.chosen = rows.map(r => r.classList.contains('chosen'));
+key('Enter'); out.picked = picked;
+console.log(JSON.stringify(out));
+""")
+    assert result == {'pointer': [False, False, True], 'told': True, 'touch': [False, False, True],
+                      'key': [False, True, False], 'chosen': [True, False, False], 'picked': ['b']}

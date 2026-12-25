@@ -1,4 +1,4 @@
-import {el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
@@ -494,7 +494,7 @@ function smallestFix(c:Row,h:ClashHooks):HTMLElement|null{
   const ds=(c.decisions||[]) as Row[],safe=new Set(policies(c).filter(r=>r.safety).map(r=>r.rule_id));
   const ex=ds.find(d=>d.kind==='person_exception'&&!safe.has(d.rule_id)),allow=ex&&h.exception?.(ex);if(allow)return allow;
   const cap=ds.find(d=>d.kind==='propose_cap_change'&&!safe.has(d.rule_id));
-  if(cap)return button('Allow for this rota…',()=>adjustForRotaDialog(cap as unknown as AdjustScope,h.workspace,h),'secondary small');
+  if(cap)return formButton('Allow for this rota…',()=>adjustForRotaDialog(cap as unknown as AdjustScope,h.workspace,h),'secondary small');
   if(h.leaveOpen&&ds.some(d=>d.kind==='leave_open'))return button('Leave as open place',()=>h.leaveOpen!(),'secondary small');
   const open=ds.find(d=>d.kind==='open_rule');
   return open?button('Open rule',()=>h.openRule(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
@@ -669,7 +669,7 @@ export function factText(x:Row,person:(id:string)=>string):string{
   const what=String(x.description||x.summary||(rawKind==='wish'&&x.wish_kind?`${String(x.wish_kind).replaceAll('_',' ')} wish`:(rawKind==='shift'||rawKind==='shifts'?'session':rawKind.replaceAll('_',' '))));
   const who=String(x.person_name||(x.person_id?person(x.person_id):'')),by=x.actor?.display_name?String(x.actor.display_name):'';
   const verb=x.change==='added'?'added':x.change==='removed'?'removed':'changed',when=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
-  return by?`${by} ${verb} ${/^[aeiou]/i.test(what)?'an':'a'} ${what}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
+  return by?`${by} ${verb} ${aOrAn(what)}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
     :`${what.replace(/^./,c=>c.toUpperCase())} ${verb}${[who,when].filter(Boolean).length?': '+[who,when].filter(Boolean).join(', '):''}`;
 }
 /** People named by a conflicting/omitted placement bundle. */

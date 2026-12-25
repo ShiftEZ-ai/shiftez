@@ -842,21 +842,39 @@ def pick_calendar_layout(page, layout):
     close_popover(page)
 
 
+def config_section(page, section):
+    """Configuration's menu button for a section (its label or its kind), once its area is open: the menu folds the
+    areas that do not hold the section on screen."""
+    nav = page.get_by_role('navigation', name='Configuration sections')
+    expect(nav).to_be_visible()
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
+        const items = b?.closest('.config-area-items');
+        if (items?.hidden) items.previousElementSibling.click();
+        return b?.dataset.section || null; }""", section)
+    assert kind, f'no Configuration section {section!r} for this role'
+    return nav.locator(f'[data-section="{kind}"]')
+
+
 def open_config(page, section):
-    """Configuration › one section of its left navigation (settings pages carry no count)."""
+    """Configuration › one section of its menu (settings pages carry no count)."""
     navigate(page, 'configuration')
     shown = page.locator('.config-pane').first.element_handle()
-    page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name=section, exact=True).click()
+    config_section(page, section).click()
     # The section is drawn afresh even when it is the one shown: wait for the new pane, not the old one's heading.
     page.wait_for_function('pane => !pane.isConnected', arg=shown)
     expect(page.locator('.config-pane .section-head h2').first).to_have_text(section)
 
 
-def department_tab(page, name):
-    """Configuration › Department settings: open one of its tabs (General, Swaps, Announcements, Advanced)."""
-    tab = page.locator('.config-pane').get_by_role('tablist', name='Department settings').get_by_role('tab', name=name, exact=True)
-    tab.click()
-    expect(tab).to_have_attribute('aria-selected', 'true')
+def save_settings(page, reason='A fictional change', button='Save settings'):
+    """Save the settings section on screen: its save bar, then the dialog's reason and confirm."""
+    page.get_by_role('region', name='Unsaved changes').get_by_role('button', name=button, exact=True).click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('Reason', exact=True).fill(reason)
+    dialog.get_by_role('button', name=button, exact=True).click()
+    expect(dialog).to_have_count(0)
 
 
 # Each built-in Schedule view as View settings chooses it: a layout over a range (Year opens from its own link).
@@ -1070,7 +1088,7 @@ def press_escape(page):
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)
@@ -1383,7 +1401,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():
@@ -1448,14 +1466,14 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     admin_context,admin=sign_in(browser,live_server,"admin");contexts.append(admin_context)
     admin.on("pageerror",lambda error:errors.append(str(error)))
     navigate(admin,"configuration")
-    admin.get_by_role("button",name="Ranks",exact=True).click()
+    config_section(admin, 'Ranks').click()
     admin.get_by_role("button",name="New rank",exact=True).click()
     save_dialog(fill_catalogue(admin,category))
-    admin.get_by_role("button",name="Locations",exact=True).click()
+    config_section(admin, 'Locations').click()
     admin.get_by_role("button",name="New location",exact=True).click()
     dialog=fill_catalogue(admin,location);dialog.get_by_label("Location type",exact=True).select_option(label="Outpatient room")
     save_dialog(dialog)
-    admin.get_by_role("button",name="Duty types",exact=True).click()
+    config_section(admin, 'Duty types').click()
     admin.get_by_role("button",name="New duty type",exact=True).click()
     dialog=fill_catalogue(admin,type_name)
     dialog.get_by_label(category,exact=True).first.check()

@@ -341,18 +341,83 @@ def assert_precondition(db, actor, command):
             "Inputs changed since the impact preview. Refresh the preview before applying this change.", 409)
 
 
+def trial_evidence(db, actor, workspace):
+    """Everything a preview trial decides on, as revisions and rows a later transaction can compare cheaply.
+
+    Every scheduling input moves the organisation's input or availability revision (``snapshots.snapshot_input_specs``),
+    a rota's own content moves its revision, and a new baseline its hint: ``preparation_stamp`` has them all. Who may
+    change the rota also depends on the reader, the rota's access and the department's planning settings. Occurrences
+    that lapse with the clock alone are compared apart (``PreviewTrial.events``)."""
+    from apps.api.snapshots import preparation_stamp
+    from .planning_groups import settings_definition
+    from .workspace_access import access_record
+    return {'actor': actor, 'access': access_record(db, workspace), 'stamp': preparation_stamp(db, workspace),
+            'settings': settings_definition(db, workspace.department_id)}
+
+
+def trial_stands(db, actor, workspace, trial):
+    """Whether repeating the trial now would read exactly what it read."""
+    from apps.api.snapshots import currency_match, prepared_event_currency_matches
+    current, held = trial_evidence(db, actor, workspace), trial.evidence
+    return (currency_match(current['stamp'], held['stamp'])
+            and all(current[key] == held[key] for key in ('actor', 'access', 'settings'))
+            and all(prepared_event_currency_matches(db, events) for events in trial.events))
+
+
+def preview_reply(source_fingerprint, before, after, validation, counts, left_out=None):
+    return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
+        "source_fingerprint": source_fingerprint, "validation": validation,
+        "impact": difference(before["shifts"], after), "counts": counts,
+        # Recurring sessions that would not be added (planning.series_left_out): said before the save, not only after it.
+        **({} if left_out is None else {"left_out": left_out}),
+        "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
+        copy_containers=False)
+
+
+def trial_sessions(before, result):
+    """The rota as a trial left it: every draft mutation returns the sessions its single validation pass read."""
+    removed = set(result['removed_shift_ids'])
+    after = {row['id']: row for row in before['shifts'] if row['id'] not in removed}
+    after.update((row['id'], row) for row in result['shifts'])
+    return sorted(after.values(), key=lambda row: (aware(row['start']), row['id']))
+
+
+def conclude_trial(db, actor, workspace, trial, checks):
+    """The reply of a trial that still stands: its checks have computed since it rolled back."""
+    from .series_conflicts import finding_actions
+    # Checks an earlier pass computed were already consumed by the trial; the deferred ones follow them in order.
+    for conclude, check in zip(trial.conclusions, checks[-len(trial.conclusions):], strict=True):
+        validation = conclude(db, workspace, check)
+    result, before = trial.reply, trial.before
+    # The trial's own rows are gone, so a conflict names the session it saw, not the stored one.
+    validation = finding_actions(db, actor, validation, trial=(workspace.id, trial.sessions))
+    return preview_reply(result['source_fingerprint'], before, trial_sessions(before, result), validation, result['counts'],
+                         result['left_out'])
+
+
 def preview(db, actor, command, plan=None, *, replay=False):
     """Run the SAME bounded mutation and validation in an always-rolled-back savepoint.
 
     With a preparation ``plan``, each check computes after this transaction ends (see
-    ``planning_preparation.prepare_then_replay``) and the replay reuses it."""
+    ``planning_preparation.prepare_then_replay``). A trial whose last checks were all that was left
+    (``SINGLE_TRIAL_KINDS``) is concluded once it provably still stands; any other is replayed, which refuses it as stale
+    if the rota or an input moved."""
     from . import planning, planning_preparation
     require_role(actor, "coordinator")
     require(command.kind in PREVIEW_KINDS, "PREVIEW_UNSUPPORTED", "Only supported draft mutations can be previewed")
-    assert_precondition(db, actor, command)
-    workspace = scoped(db, m.Workspace, workspace_id(command), actor)
+    if replay and (trial := plan and plan.get('trial')):
+        workspace = scoped(db, m.Workspace, workspace_id(command), actor)
+        if trial_stands(db, actor, workspace, trial):
+            return conclude_trial(db, actor, workspace, trial, list(plan['restored_checks'].values()))
     # A preparation pass only collects checks; its reply and impact would be discarded.
     preparing = plan is not None and not replay
+    flags = ('_planner_preview', '_planning_preparation', '_preview_trial', '_snapshot_events')
+    previous = {key: db.info[key] for key in flags if key in db.info}
+    if once := preparing and command.kind in planning_preparation.SINGLE_TRIAL_KINDS:
+        # Kept across passes: a later pass may reuse a snapshot an earlier one read.
+        db.info['_snapshot_events'] = plan.setdefault('snapshot_events', [])
+    assert_precondition(db, actor, command)
+    workspace = scoped(db, m.Workspace, workspace_id(command), actor)
     before = None if preparing else workspace_content(db, workspace)
     # A session edit binds to its cheap assignment stamp where one is issued; the save then checks it in the writer.
     source_fingerprint = (command.kind == 'shift.update' and assignment_stamp(db, workspace, command.payload.get('shift_id'))
@@ -363,27 +428,30 @@ def preview(db, actor, command, plan=None, *, replay=False):
         "shift.create": lambda db, actor, cmd: planning.save_shift(db, actor, cmd),
         "shift.update": lambda db, actor, cmd: planning.save_shift(db, actor, cmd, update=True),
         "workspace.undo": planning.undo, "workspace.redo": planning.redo}
-    savepoint = db.begin_nested()
-    flags = ('_planner_preview', '_planning_preparation')
-    previous = {key: db.info[key] for key in flags if key in db.info}
+    savepoint, trial = db.begin_nested(), None
     try:
         db.info['_planner_preview'] = True
         if plan is not None:
             planning_preparation.bind(db, plan, replay=replay)
+        if once:
+            trial = db.info['_preview_trial'] = planning_preparation.PreviewTrial(
+                trial_evidence(db, actor, workspace), plan['snapshot_events'])
         result = methods[command.kind](db, actor, command)
+        counts = {k: v for k, v in result.items() if k.endswith("_count")}
+        if trial is not None and trial.before is not None and trial.conclusions:
+            trial.reply = {'source_fingerprint': source_fingerprint, 'counts': counts, 'left_out': result.get('left_out'),
+                           **{key: result[key] for key in ('shifts', 'removed_shift_ids')}}
+            plan['trial'] = trial
+            *pending, last = db.info['_planning_preparation']['pending_checks']
+            raise planning_preparation.ComputePreparation(*last, final=True, pending=pending)
         if preparing:
             return None
         if plan is not None:
             require(db.info['_planning_preparation']['next_check'] == len(plan['checks']), 'STALE_INPUTS',
                     'The rota or its scheduling inputs changed during the preview; preview again', 409,
                     {'recoverable': True})
-        # Every draft mutation returns the sessions its single validation pass read.
-        removed = set(result['removed_shift_ids'])
-        after = {row['id']: row for row in before['shifts'] if row['id'] not in removed}
-        after.update((row['id'], row) for row in result['shifts'])
         # The trial's after-state is saved before rollback; comparing it needs no lock.
-        after = sorted(after.values(), key=lambda row: (aware(row['start']), row['id']))
-        validation, counts = result["validation"], {k: v for k, v in result.items() if k.endswith("_count")}
+        after, validation = trial_sessions(before, result), result["validation"]
     finally:
         try:
             savepoint.rollback()
@@ -391,8 +459,4 @@ def preview(db, actor, command, plan=None, *, replay=False):
             for key in flags:
                 db.info.pop(key, None)
             db.info.update(previous)
-    return json_value({"preview": True, "committed": False, "source_revision": before["workspace"]["revision"],
-        "source_fingerprint": source_fingerprint, "validation": validation,
-        "impact": difference(before["shifts"], after), "counts": counts,
-        "message": "Nothing has been saved. Apply with the same revision and source fingerprint to revalidate atomically."},
-        copy_containers=False)
+    return preview_reply(source_fingerprint, before, after, validation, counts, result.get('left_out'))

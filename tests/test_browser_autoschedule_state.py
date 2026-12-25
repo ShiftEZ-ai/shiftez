@@ -394,10 +394,12 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
 
         # Let each check settle through its status response before a live update can refresh the rota separately.
         with holding(page) as held:
-            held.hold(re.compile(r'/api/events(?:\?|$)'))
+            live = re.compile(r'/api/events(?:\?|$)')
+            held.hold(live)
             joined = _joins(page)
             panel.get_by_role('button', name='Apply 1 change', exact=True).click()
             expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
+            wait_held(page, held[live])  # the live stream the page opened to follow this check
             _finish_rota_check(page, h, w['id'], joined)
             expect(ready).to_be_visible()
 
@@ -909,12 +911,15 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
     claim about the rota: its progress shows, never "Rota changed" or "Older run"."""
     w, job = _queued_generation_rota(h)
 
+    preparing = []
+
     def unprepared(route):
         reply = route_fetch(route)
         body = reply.json()
         for j in body.get('jobs') or [body.get('job') or {}]:
             if j.get('id') == job['id']:
                 j.update(input_fingerprint=None, currency='preparing')
+                preparing.append(route)
         route.fulfill(response=reply, json=body)
 
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
@@ -923,6 +928,8 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+        wait_held(page, preparing)
+        reads_settled(page)  # the page has read the run as not compared yet
         expect(panel).not_to_contain_text('Rota changed')
         expect(panel).not_to_contain_text('Older run')
     finally:

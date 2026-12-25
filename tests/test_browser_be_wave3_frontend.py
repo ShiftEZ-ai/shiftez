@@ -55,10 +55,10 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
           document.body.append(list);
           candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
         }""", result)
-        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
-        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
-        expect(row.get_by_text('11 more reasons', exact=True)).to_be_visible()
-        expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
+        group = page.locator('#fill-reasons-fixture .wk-blocked-group').filter(has_text=name)
+        expect(group.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        expect(group.get_by_text('11 more reasons', exact=True)).to_be_visible()
+        expect(group.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -182,8 +182,7 @@ def test_several_people_on_leave_are_saved_without_then_assigned_in_the_fill_pan
 def test_retire_approval_count_is_configured_validated_and_undone(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        page.get_by_role('tab', name='Governance', exact=True).click()
+        open_config(page, 'Approvals & bulk changes')
         count = page.get_by_role('spinbutton', name='Approvals to retire or restore a rule', exact=True)
         expect(count).to_have_value('1')
         expect(count).to_have_attribute('min', '1')

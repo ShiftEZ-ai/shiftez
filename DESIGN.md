@@ -284,6 +284,19 @@ on a desktop, **Write notes** and **Feature rollouts** (nobody, some organisatio
 Notes written ahead of an update appear to everyone else once that version runs. A new feature reads
 `is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one.
 
+### Details panel
+
+Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
+duty type, location, rank, programme, cohort, rotation type, skill or tag, with what belongs to it in tabs (Overview, Sessions,
+People, Rules; a day: Clinics, On duty, Away). A rule and
+rule line (`details_rules.ts`) say what they ask, whom they cover, their exceptions and history, read only: changing one stays on
+Rules. A person and a session open their own panels through the same call.
+A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
+"‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
+Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
+
 ### Phone scope
 
 On a phone the product is for employees. "Phone" is the one breakpoint, `@media (max-width:720px)`

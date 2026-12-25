@@ -79,9 +79,9 @@ def test_bulk_access_changes_prune_mailbox_consent_once(h, monkeypatch, kind):
         connection_id = connection.id
     calls = []
     original = mailboxes.prune
-    def prune(db, settings):
+    def prune(*args):
         calls.append(1)
-        return original(db, settings)
+        return original(*args)
     monkeypatch.setattr(mailboxes, "prune", prune)
     h.command("admin", "bulk.apply", {"item_kind": kind, "items": [
         {"target_id": target_id, "expected_revision": revision, "payload": {}}], "reason": REASON})
@@ -91,7 +91,7 @@ def test_bulk_access_changes_prune_mailbox_consent_once(h, monkeypatch, kind):
 
 
 def test_bulk_without_access_changes_does_not_prune_mailboxes(h, monkeypatch):
-    def unexpected_prune(db, settings):
+    def unexpected_prune(*args):
         pytest.fail("Unrelated bulk edits do not prune mailboxes")
 
     monkeypatch.setattr(mailboxes, "prune", unexpected_prune)

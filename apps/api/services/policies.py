@@ -291,6 +291,10 @@ def policy_references(db, actor, definition, *, reference_rows=None):
         condition_references(db, actor, definition.rule.supervisor_conditions, reference_rows=reference_rows)
     elif isinstance(definition.rule, s.MinimumCover):
         direct_people = definition.rule.when_person_ids
+    elif isinstance(definition.rule, s.TogetherApart):
+        direct_people = definition.rule.person_ids
+    elif isinstance(definition.rule, s.BalanceGoal):
+        direct_people = list(definition.rule.person_amounts)
     if direct_people:
         condition_reference_rows(db, actor, Line(conditions=[Line(field="person_ids", values=direct_people)]),
                                  tags=False, reference_rows=reference_rows)
@@ -302,8 +306,11 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.MinimumCover, s.TeamLeadRequirement)):
         for tree in definition.rule.selection_order:
             condition_references(db, actor, tree, reference_rows=reference_rows)
-    if isinstance(definition.rule, s.StaffingCombinations):
-        for tree in definition.rule.groups:
+    if isinstance(definition.rule, s.SupervisionContinuity):
+        condition_references(db, actor, definition.rule.supervisor_conditions, reference_rows=reference_rows)
+    if isinstance(definition.rule, (s.StaffingCombinations, s.DutyAlternation)):
+        for tree in (definition.rule.groups if isinstance(definition.rule, s.StaffingCombinations)
+                     else definition.rule.priority_groups):
             condition_references(db, actor, tree, reference_rows=reference_rows)
     if isinstance(definition.rule, s.BalanceGoal):
         condition_references(db, actor, definition.rule.partners, reference_rows=reference_rows)
@@ -348,6 +355,9 @@ def policy_references(db, actor, definition, *, reference_rows=None):
     if isinstance(definition.rule, (s.BlockQuota, s.DutyRun)):
         for type_id in definition.rule.assignment_type_ids:
             scoped(db, m.AssignmentType, type_id, actor)
+    if isinstance(definition.rule, s.ShiftSuccession):
+        for type_id in definition.rule.type_order + definition.rule.from_type_ids + definition.rule.to_type_ids:
+            scoped(db, m.AssignmentType, type_id, actor)
     if isinstance(definition.rule, s.HandoverOverlap):
         scoped(db, m.Service, definition.rule.service_id, actor)
         scoped(db, m.AssignmentType, definition.rule.from_type_id, actor)
@@ -360,13 +370,19 @@ def policy_references(db, actor, definition, *, reference_rows=None):
             scoped(db, m.AssignmentType, type_id, actor)
     # Keep the complete reference union alive while scoped() applies the usual
     # organisation/department checks in each line's original order.
-    references = [Line(field=field, values=values) for row in definition.per_person
-                  for field, values in [('person_ids', [row.person_id] if row.person_id else []),
+    chosen = [row.settings or s.LineSettings() for row in definition.per_person]
+    # Every person, rank and rule a line names, its own settings included.
+    line_people = [([row.person_id] if row.person_id else []) + (own.when_person_ids or []) + (own.supervisor_ids or [])
+                   for row, own in zip(definition.per_person, chosen, strict=True)]
+    references = [Line(field=field, values=values) for row, people in zip(definition.per_person, line_people, strict=True)
+                  for field, values in [('person_ids', people), ('category_ids', row.category_ids),
                       ('programme_ids', [row.programme_id] if row.programme_id else []),
                       ('service_ids', row.service_ids), ('assignment_type_ids', row.assignment_type_ids)]]
     condition_reference_rows(db, actor, Line(conditions=references), tags=False, reference_rows=reference_rows)
-    for row in definition.per_person:
-        for cls, ids in [(m.Person, [row.person_id] if row.person_id else []), (m.Programme, [row.programme_id] if row.programme_id else []),
+    for row, people, own in zip(definition.per_person, line_people, chosen, strict=True):
+        condition_references(db, actor, own.supervisor_conditions, reference_rows=reference_rows)
+        for cls, ids in [(m.Person, people), (m.Category, row.category_ids + (own.trainee_category_ids or [])
+                          + (own.overflow_category_ids or [])), (m.Policy, own.required_policy_ids or []), (m.Programme, [row.programme_id] if row.programme_id else []),
                          (m.Service, row.service_ids), (m.AssignmentType, row.assignment_type_ids)]:
             for rid in ids:
                 scoped(db, cls, rid, actor, department_people=reference_rows.get(m.Person))

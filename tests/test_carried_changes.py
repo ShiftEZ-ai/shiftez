@@ -11,7 +11,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services.carried_changes import ENDINGS, carry
+from apps.api.services.carried_changes import ENDINGS, carry, edited_since_sent
 from apps.worker.main import deliver_notifications
 
 from .governance_support import identity
@@ -152,6 +152,36 @@ def test_a_removed_session_never_passes_its_change_to_its_twin():
     twin = session('twin', 'bob')
     going, ended = carried([REPLACE, ], [A, twin], [twin])
     assert not going and ended[0]['ended']['code'] == 'removed' and ended[0]['ended']['sessions'] == []
+
+
+def in_draft(row, *people, **values):
+    """The session in the copy of the rota that was sent: another id, the same lineage."""
+    return {**copy.deepcopy(row), 'id': 'sent-' + row['id'], 'participants': [
+        p if isinstance(p, dict) else person(p) for p in people] or copy.deepcopy(row['participants']), **values}
+
+
+@pytest.mark.parametrize('draft, edited', [
+    ([in_draft(A, 'cy'), in_draft(B)], set()),
+    ([in_draft(A, 'dee'), in_draft(B)], {'c1'}),
+    ([in_draft(A, person('cy', override_reason='Agreed with Cy')), in_draft(B)], {'c1'}),
+    ([in_draft(A, person('cy', end='2026-10-05T10:00:00+00:00')), in_draft(B)], {'c1'}),
+    ([in_draft(A, 'cy', locked=True), in_draft(B)], {'c1'}),
+    ([in_draft(A, 'cy'), in_draft(B, 'bob', 'eve')], {'c2'}),
+    ([in_draft(A, 'cy'), in_draft(B), session('added', 'eve')], {'c1', 'c2'}),
+    ([in_draft(A, 'cy')], {'c2'}),
+], ids=['as-sent', 'person', 'reason', 'hours', 'locked', 'other-change', 'added-session', 'removed-session'])
+def test_every_edit_in_a_reopened_draft_is_seen(draft, edited):
+    other = waiting('add', [B], [{**B, 'participants': [person('bob')]}], person_id='bob', ident='c2')
+    assert edited_since_sent([REPLACE, other], [A, B], draft).keys() == edited
+
+
+def test_an_edit_to_a_session_nobody_changed_ends_all_changes_of_that_draft():
+    assert edited_since_sent([REPLACE], [A, B], [in_draft(A, 'cy'), in_draft(B, 'eve')]).keys() == {'c1'}
+
+
+def test_a_reason_that_the_reopening_cleared_is_no_edit():
+    sent = {**REPLACE, 'after': [session('s', person('cy', override_reason='Given for Ann'))]}
+    assert not edited_since_sent([sent], [A, B], [in_draft(A, 'cy'), in_draft(B)])
 
 
 # ---- Through the commands a coordinator, an approver and the staff use -----------------------------------------------
@@ -296,6 +326,48 @@ def test_a_sent_change_goes_back_to_the_list_when_the_rota_changes_first(h, stat
     assert not pending(h, new)['changes'][0]['send_again']
     final = h.lifecycle(approved(h, again), 'publish')['publication_id']
     assert on(h, final) == [{two, three}, {two}]
+
+
+def place(h, draft, shift, person_id, reason):
+    """One person on this session of a reopened draft, as its editor saves it."""
+    duty = next(row for row in h.detail(draft)['shifts'] if row['start'] == shift['start'])
+    return h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+        'participants': [{'person_id': person_id, 'start': duty['start'], 'end': duty['end']}], 'override_reason': reason},
+        revision=draft['revision'])['workspace']
+
+
+@pytest.mark.parametrize('edit', [None, 'person', 'person-on-leave', 'other-session', 'sent-again'])
+def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
+    """The list keeps the change as it was first sent; what was typed in its reopened draft must not vanish behind it."""
+    one, two, three = h.seed['people'][:3]
+    pub, shifts = issued(h)
+    prepare(h, pub, shifts[0], 'replace')
+    draft = h.lifecycle(send(h, pub), 'reopen')['workspace']
+    if edit == 'person-on-leave':
+        h.command('coordinator', 'availability.record', {'person_id': two, 'start': shifts[0]['start'], 'end': shifts[0]['end'],
+                  'kind': 'actual_absence', 'private_reason': 'Synthetic leave'})
+        draft = h.detail(draft)['workspace']
+    if edit:
+        shift, person_id = (shifts[1], three) if edit == 'other-session' else (shifts[0], two)
+        draft = place(h, draft, shift, person_id, 'Agreed with this person')
+    if edit == 'sent-again':
+        h.lifecycle(draft, 'submit')
+    new = h.publish(h.workspace('Another change', base=pub))['publication_id']
+    assert on(h, new) == [{one}, {two}]
+    change, = pending(h, new)['changes']
+    (reader, title, message), = overtaken_notice(h, new)
+    assert reader == h.seed['identities']['coordinator']
+    assert h.detail(draft)['workspace']['archived_at']
+    if edit is None:
+        assert change['status'] == 'draft' and change['send_again'] and title == 'Send your changes again'
+        assert change['sessions'][0]['after_person_ids'] == [three]
+        return
+    assert (change['status'], change['ended']['code']) == ('withdrawn', 'edited')
+    assert title == 'A change you prepared ended' and ENDINGS['edited'] in message and 'Agreed' not in message
+    # Yours is what the planner last put there, beside who is on the session now.
+    assert change['sessions'][0]['after_person_ids'] == [three if edit == 'other-session' else two]
+    assert change['ended']['sessions'][0]['person_ids'] == [one]
 
 
 @pytest.mark.parametrize('twin', [False, True])

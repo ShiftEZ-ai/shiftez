@@ -1383,7 +1383,7 @@ and a desktop window narrowed below it gets the same rule at once.
   through and the person joining has a dashed ring until it is published.
 - When another change of the rota is published first, a waiting change goes on as what it changes (who goes, who comes),
   on the session as it is now: its row says "Session changed since". One that was sent is sent again, said once above the
-  list. One that no longer applies ends: a box above the list gives the reason, YOURS beside NOW and one press to take it
+  list. One that no longer applies, or was edited in its reopened draft, ends: a box above the list gives the reason, YOURS beside NOW and one press to take it
   away, the top bar shows "N ended", and its author gets one notice that names the duty and nobody.
 
 ## Print and export

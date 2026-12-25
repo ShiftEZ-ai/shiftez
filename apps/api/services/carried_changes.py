@@ -9,6 +9,7 @@ from apps.api import models as m
 from packages.domain.participation import replaced_participants
 from packages.domain.time import aware
 
+from . import schedule, swaps
 from .common import history, outbox
 from .planning_preparation import command_id
 from .published_changes import _duty_changed, mark_edited, pairs, slot
@@ -24,6 +25,7 @@ ENDINGS = {
     'person_changed': 'The hours or role of the person it changes are different now',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
+    'edited': 'It was edited after it was reopened, and an edit cannot go along',
     'together': 'Another change to the same session ended',
 }
 PROVENANCE = ('source', 'source_run_id', 'source_actor_id', 'source_at', 'override_reason')
@@ -33,6 +35,34 @@ def waiting(row, published_workspace_id):
     """Changes that another publication of their rota overtakes: not sent, returned, in review or approved."""
     return [c for c in row.changes if c['status'] in WAITING
             and (c['status'] == 'draft' or c['workspace_id'] != published_workspace_id)] if row else []
+
+
+def _written(row):
+    return swaps.semantic_content([row]), row.get('cancellation_reason')
+
+
+def _reasons(row):
+    return {(p['person_id'], p['override_reason']) for p in row['participants'] if p.get('override_reason')}
+
+
+def edited_since_sent(changes, issued, draft):
+    """The sent `changes` as their reopened draft holds them now: change id -> its sessions there, for the edited ones.
+
+    The list keeps a change as it was sent. A draft can be reopened and edited by hand; what was typed there stands in no
+    change. An edit to a session that none of them changed, or a session added or removed, belongs to all of them."""
+    def key(row):
+        return row.get('lineage_id') or row['id']
+
+    held = {key(row): row for row in issued}
+    held.update({key(row): row for change in changes for row in change['after']})
+    now = {key(row): row for row in draft}
+    # A reason that is gone was cleared by the reopening; only one typed since is an edit.
+    edited = {ident for ident in held.keys() | now.keys() if ident not in held or ident not in now
+              or _written(held[ident]) != _written(now[ident]) or _reasons(now[ident]) - _reasons(held[ident])}
+    touched = {change['id']: {key(row) for row in change['after']} for change in changes}
+    everywhere = bool(edited - set().union(*touched.values()))
+    return {change['id']: [{**now.get(key(row), row), 'id': row['id']} for row in change['after']]
+            for change in changes if everywhere or touched[change['id']] & edited}
 
 
 def _leaves(change):
@@ -92,10 +122,10 @@ def _joins(change, matched):
     return [(target, people[0]), *((source, person) for person in people[1:])] if people else []
 
 
-def _endings(changes, matched):
+def _endings(changes, matched, edited):
     """change id -> reason. Changes to one session are sent, undone and carried together, so they also end together: the
     cover for an absence never stays behind as a second person."""
-    ended = {c['id']: code for c in changes if (code := _ending(c, matched))}
+    ended = {c['id']: code for c in changes if (code := 'edited' if c['id'] in edited else _ending(c, matched))}
     while True:
         sessions = {ident for c in changes if c['id'] in ended for ident in _sessions(c)}
         more = {c['id']: 'together' for c in changes if c['id'] not in ended and sessions & set(_sessions(c))}
@@ -143,12 +173,13 @@ def _apply(db, change, matched, current):
     return before, list(after.values())
 
 
-def carry(db, changes, previous, published, rows):
-    """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`."""
+def carry(db, changes, previous, published, rows, *, sent=frozenset(), edited=frozenset()):
+    """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`. `sent` and `edited`:
+    ids of the changes that were sent for approval, and of those edited by hand since."""
     matched = {old['id']: (old, new) for old, new in pairs(previous, published) if old and new}
     copies = {new['id']: row for new, row in pairs(published, rows) if new and row}
     matched = {ident: pair for ident, pair in matched.items() if pair[1]['id'] in copies}
-    ended = _endings(changes, matched)
+    ended = _endings(changes, matched, edited)
     current = {ident: copies[new['id']] for ident, (_, new) in matched.items()}
     applied = {}
     for change in changes:
@@ -175,8 +206,7 @@ def carry(db, changes, previous, published, rows):
         before, after = applied[change['id']]
         going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after,
                       'session_changed': bool(change.get('session_changed')) or any(_duty_changed(*pair) for pair in pairs_of),
-                      'send_again': bool(change.get('send_again') or change.get('return_note'))
-                                    or change['status'] in {'submitted', 'approved'}})
+                      'send_again': bool(change.get('send_again')) or change['id'] in sent})
     return going, over
 
 
@@ -200,8 +230,19 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
         from apps.api.snapshots import project_series_shifts, workspace_shifts
         successor = published_changes.new_workspace(db, actor, publication)
         previous = db.get(m.Publication, workspace.base_publication_id)
+        # A reopened change is a draft again, but it still has the copy of the rota that it was sent with.
+        candidates = sorted({c['workspace_id'] for c in changes} - {row.workspace_id})
+        sent = {c['id'] for c in changes if c['workspace_id'] in candidates}
+        edited, editors = {}, {}
+        for ident in candidates:
+            own = edited_since_sent([c for c in changes if c['workspace_id'] == ident],
+                                    schedule.in_force_snapshot(db, previous)['shifts'], workspace_shifts(db, ident))
+            edited.update(own)
+            editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
+        # The list shows an edited change as its planner left it.
+        changes = [{**c, 'after': edited.get(c['id'], c['after'])} for c in changes]
         going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
-                            workspace_shifts(db, successor.id))
+                            workspace_shifts(db, successor.id), sent=sent, edited=edited.keys())
         latest = {sh['id']: sh for change in going for sh in change['after']}
         published_changes.restore_rows(db, actor, successor, list(latest.values()))
         origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}
@@ -221,19 +262,19 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
                        for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
-        for ident in sorted({c['workspace_id'] for c in changes} - {row.workspace_id}):
+        for ident in candidates:
             set_aside(db, actor, db.get(m.Workspace, ident), reason)
-        tell_authors(db, actor, publication, over, [carried[c['id']] for c in changes
-                                                     if c['status'] != 'draft' and not carried[c['id']].get('ended')])
+        tell_authors(db, actor, publication, over, [c for c in going if c['id'] in sent], editors)
         planning.revalidate(db, successor)
     set_aside(db, actor, db.get(m.Workspace, row.workspace_id), reason)
 
 
-def tell_authors(db, actor, publication, ended, resend):
-    """One notice for each author: what ended, and what has to be sent again. It names duties, never people."""
-    for author in sorted({c['actor_id'] for c in [*ended, *resend]}):
+def tell_authors(db, actor, publication, ended, resend, editors):
+    """One notice for each author, and for who edited a change last: what ended, and what has to be sent again. It names
+    duties, never people."""
+    for author in sorted({c['actor_id'] for c in [*ended, *resend]} | set(editors.values())):
         duties = [{'type': sh['type_snapshot']['name'], 'start': sh['start'], 'end': sh['end'], 'message': c['ended']['message']}
-                  for c in ended if c['actor_id'] == author for sh in c['before'][:1]]
+                  for c in ended if author in {c['actor_id'], editors.get(c['id'])} for sh in c['before'][:1]]
         outbox(db, actor, f'changes-overtaken:{publication.id}:{author}', 'review', {
             'action': 'changes_overtaken', 'recipient_id': author, 'publication_id': publication.id, 'ended': duties,
             'send_again': sum(c['actor_id'] == author for c in resend)})

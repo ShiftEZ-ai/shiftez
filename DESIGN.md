@@ -143,6 +143,11 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   This goes beyond the minimum on purpose: SC 1.4.3 exempts text in inactive components, but a disabled control shows its
   reason and that reason must be legible, so never "optimise" it back to opacity. Information that fades
   (undone, ended, cancelled, out-of-month, a read-only strength) is `--muted` too, with its words or line-through.
+- **What waits turns grey, never pale** (#4700). An answer still on screen while the next one is read is true and is read:
+  it loses its hue (`filter:grayscale(1)` after 300 ms, with the progress cursor), so every text keeps its contrast (lowest
+  5.6:1; at 55 % opacity it was 2.3:1). `aria-busy` and the waiting line say it in words.
+- **A page's heading is never inside a button** (#4700). Where the page's name is also the button that changes it (the
+  draft on the Schedule and the Fix list), the `h1` stands beside the button for screen readers.
 - **A cancelled or ended item drops its hue; the words name it**. `--muted` fails on the darker
   duty hues (3.13:1 on rank11 light, 2.78:1 on rank12 dark), so a closed, removed or leaving chip, bar or agenda item
   turns neutral: `--sub` fill, `--muted` text (5.37:1 light, 6.35:1 dark), line-through, and its words ("· closed",
@@ -697,7 +702,7 @@ and a desktop window narrowed below it gets the same rule at once.
   the wait began, however many presses follow each other. Only its newest redraw is drawn. Until it is drawn the part
   counts as out of date (`behind`) and never passes for current: Submit, Approve and Publish are closed at once, beside
   any other reason they have (`addStepHold`, reason `redraw`), and from 0.3 s on the footer says "Updating…" and the checks' counts are
-  dimmed. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
+  grey. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
   the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
   (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
   a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to

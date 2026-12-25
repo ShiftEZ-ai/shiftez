@@ -420,3 +420,11 @@ def test_audit_log_kind_chips_use_shared_badge_tones_only():
     extra_badge_classes = set(re.findall(r'\.badge\.([a-z0-9-]+)', ALL_CSS)) - allowed - {'qualifier', 'rc-level', 'rt-att'}
     assert not extra_badge_classes, f'unexpected off-palette badge classes in CSS: {sorted(extra_badge_classes)}'
     assert '.audit-row .role-chip' not in ALL_CSS and '.ov-changes .role-chip' not in ALL_CSS
+
+
+def test_what_waits_for_an_answer_stays_readable():
+    """#4700: a view, list or count still on screen while the next answer is read turns grey, never pale."""
+    waiting = [(s.strip(), b) for s, b in re.findall(r'([^{}]*(?:\[aria-busy|\.page-behind)[^{}]*)\{([^{}]*)\}', CSS)]
+    assert not [s for s, b in waiting if re.search(r'(?<![-\w])opacity\s*:', b)]
+    for part in ('.schedule-view[aria-busy="true"]', '.dt-body[aria-busy="true"]', '.page-behind :is(.fix-pills'):
+        assert any(part in s and 'filter:grayscale(1)' in b for s, b in waiting), part

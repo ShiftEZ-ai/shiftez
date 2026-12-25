@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from packages.web_assets import WEB
 from scripts.preload_web import module_names
-from .test_browser import browser, live_server, bundle_file  # noqa: F401
+from .test_browser import browser, live_server, bundle_file, route_fetch  # noqa: F401
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -220,7 +220,7 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         }''')
 
         def released(route):
-            reply = route.fetch()
+            reply = route_fetch(route)
             route.fulfill(response=reply, body=reply.text().replace('name="rota-web-commit" content="', 'name="rota-web-commit" content="abcdef1'))
         context.route(live_server + '/', released)
         page.reload()
@@ -229,6 +229,17 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
             for(let i = 0; i < 100; i++){const text = await (await cache.match('/')).text(); if(text.includes('content="abcdef1'))return true; await new Promise(r=>setTimeout(r,50));}
             return false;}''')
         assert kept
+        # The page of a release with other files stays out: offline, this worker could not serve the files it names.
+        text = "async () => (await (await (await caches.open((await caches.keys())[0])).match('/')).text())"
+        before = page.evaluate(text)
+        context.unroute(live_server + '/')
+
+        def other_files(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, body=re.sub(r'/assets/[0-9a-f]{64}/', '/assets/' + 'b' * 64 + '/', reply.text()))
+        context.route(live_server + '/', other_files)
+        page.evaluate("async () => {await (await fetch('/')).text(); await new Promise(r=>setTimeout(r,500));}")
+        assert page.evaluate(text) == before
     finally:
         context.close()
 

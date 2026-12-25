@@ -32,9 +32,11 @@ stores.set('rota-shell-v1',cache());stores.set('rota-shell-old',cache());stores.
 const caches={async open(n){if(!stores.has(n))stores.set(n,cache());return stores.get(n);},
   async keys(){return [...stores.keys()];},async delete(n){return stores.delete(n);}};
 let offline=false,skipped=false,claimed=false;
+// The page the server sends names this worker's bundle, until a release changes it.
+const own=`network /assets/${JSON.parse(process.argv[2]).find(p=>p.endsWith('/app.js')).split('/')[2]}/`;let sent=own;
 vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{URL,Response,caches,location:{origin},
   self:{addEventListener:(n,f)=>handlers[n]=f,skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;}}},
-  fetch:async r=>{network.push(key(r));if(offline)throw new Error('offline');return new Response('network');}});
+  fetch:async r=>{network.push(key(r));if(offline)throw new Error('offline');return new Response(key(r)===origin+'/'?sent:'network');}});
 async function lifecycle(name){let done;handlers[name]({waitUntil:p=>done=p});await done;}
 // One file fails: the install fails but keeps the rest, so the retry (the next page load) fetches only that file.
 const all=JSON.parse(process.argv[2]);failing.add(all[5]);
@@ -54,8 +56,11 @@ assert.equal(request('/', 'POST'),undefined);
 const module=files.find(p=>p.endsWith('/app.js'));offline=true;
 assert.equal(await (await request(module)).text(),module);assert.equal(network.length,0);
 assert.equal(await (await request('/')).text(),'/');
-offline=false;assert.equal(await (await request('/')).text(),'network');await Promise.all(pending);
-offline=true;assert.equal(await (await request('/')).text(),'network');
+offline=false;assert.equal(await (await request('/')).text(),own);await Promise.all(pending);
+offline=true;assert.equal(await (await request('/')).text(),own);
+// A newer release's page is shown, but not kept: this cache lacks the files it names.
+offline=false;sent='newer /assets/other/';assert.equal(await (await request('/')).text(),sent);await Promise.all(pending);
+offline=true;assert.equal(await (await request('/')).text(),own);sent=own;
 kept.entries.delete(key(module));await assert.rejects(request(module),/offline/);
 offline=false;assert.equal(await (await request(module)).text(),'network');await Promise.all(pending);
 offline=true;assert.equal(await (await request(module)).text(),'network');
@@ -63,8 +68,8 @@ const put=kept.put;kept.put=async()=>{throw new Error('quota');};kept.entries.de
 offline=false;assert.equal(await (await request(module)).text(),'network');await Promise.all(pending);kept.put=put;
 // A cache write that never finishes holds neither the page nor the next navigation: both answer from the network.
 const waiting=pending.length;kept.put=()=>new Promise(()=>{});kept.entries.delete(key(module));
-assert.equal(await (await request('/')).text(),'network');assert.equal(await (await request(module)).text(),'network');
-assert.equal(await (await request('/')).text(),'network');assert.equal(pending.length,waiting+3);kept.put=put;
+assert.equal(await (await request('/')).text(),own);assert.equal(await (await request(module)).text(),'network');
+assert.equal(await (await request('/')).text(),own);assert.equal(pending.length,waiting+3);kept.put=put;
 assert([...kept.entries.keys()].every(k=>!new URL(k).pathname.startsWith('/api')));
 console.log(JSON.stringify({shell,files:files.length}));
 '''

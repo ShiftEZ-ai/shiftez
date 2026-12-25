@@ -37,6 +37,8 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_WITH_ARTICLE: dict[RoleName, str] = {
+    role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_TIMEOUT_MESSAGES = {
@@ -135,6 +137,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
+    "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -239,9 +242,9 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -8451,6 +8454,90 @@ class AccountInvite(Schema):
     reason: Reason
 
 
+def check_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+
+
+class PlatformFirstAdmin(Schema):
+    display_name: Name
+    username: Username
+    email: Email
+
+
+class PlatformOrganisationCreate(Schema):
+    """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
+    request finds the organisation it already made."""
+    id: ID
+    name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    week_start: int = Field(ge=0, le=6, strict=True)
+    department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    first_admin: PlatformFirstAdmin
+    reason: Reason
+
+
+class PlatformOrganisationAdmin(Schema):
+    """The administrator invited when the organisation was created: the only person the platform page names."""
+    display_name: str
+    username: str
+    accepted_at: AwareDatetime | None
+    invite_expires_at: AwareDatetime | None
+
+
+class PlatformOrganisation(Schema):
+    id: ID
+    name: str
+    timezone: str
+    week_start: int
+    created_at: AwareDatetime
+    paused_at: AwareDatetime | None
+    paused_reason: str | None
+    departments: int
+    sign_ins: int
+    last_sign_in_at: AwareDatetime | None
+    # The organisation this operator is signed in to: it cannot be paused from here.
+    own: bool
+    first_admin: PlatformOrganisationAdmin | None
+
+
+class PlatformOrganisationList(Schema):
+    organisations: list[PlatformOrganisation]
+    total: int
+
+
+class PlatformOrganisationEvent(Schema):
+    id: ID
+    action: str
+    actor: str
+    reason: str
+    created_at: AwareDatetime
+
+
+class PlatformDepartmentAdmin(Schema):
+    id: ID
+    display_name: str
+
+
+class PlatformOrganisationDetail(Schema):
+    organisation: PlatformOrganisation
+    events: list[PlatformOrganisationEvent]
+    # Who may be the first administrator of a department added here (department.create). None: none can be added here.
+    department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformOrganisationChanged(Schema):
+    organisation: PlatformOrganisation
+    # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
+    one_time_link: str | None = None
+
+
 class AccountTestClassification(Schema):
     is_test: bool = Field(strict=True)
     reason: Reason
@@ -10599,6 +10686,8 @@ class BrandingStatus(Schema):
     branding: BrandingPublic
     settings: BrandingSettings
     can_edit: bool
+    # Whom to ask when can_edit is false.
+    editor_role: RoleName
     can_undo: bool
 
 

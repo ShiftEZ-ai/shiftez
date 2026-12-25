@@ -86,6 +86,7 @@ MAX_SUBJECTS = 2000
 MAX_SHIFTS = 10000
 MAX_PARTICIPANTS = 40000
 MAX_ROWS = 10000
+DATE_FIELDS = {'date', 'date_set_ids'}
 MAX_SUBJECT_CONTEXTS = SCOPE_CONTEXT_BUDGET  # one report-wide ceiling, not multiplied by people or quota windows
 DEPARTMENT_PRORATION_TEXT = ("Partial minimums and targets use department weekend days or the selected operating calendar "
                              "override and round up; maxima are unchanged.")
@@ -893,55 +894,99 @@ def planned_spans(data, start, stop):
     return spans
 
 
-def freed_days(data, policy, pid, present, dates, cache, budget):
-    """Presence without the days another line took over, and how many of the line's own days are left: (days, kept, own).
+def freed_days(data, policy, pid, present, spans, cache):
+    """Presence without the days another line took over, and how many of the line's own days are left: (days, (kept, own)).
 
     "No minimum" for somebody, or a nearer line, frees days of a line. A line for some weekdays or dates counts on those
     days only, so freeing any other day takes nothing away from it: its amount follows the share of its own days that is
     left. Leave and a late start stay measured by the department's days, and a day away is no longer there to be freed.
-    None: nothing is freed, or the line counts on every day, where the department's days are the measure for both.
-    `dates` reads presence for a scope the way the caller read `present`.
+    A line that counts on every day of these `spans` means the same as one without weekdays or dates and is measured the
+    same way, by the department's days without the freed ones: (days, None). None: nothing changes.
     """
-    from .conditions import quota_day_scope, without_replacements
+    from .conditions import chosen_scope, quota_day_scope, without_replacements
     scope = policy['definition']['scope']
     own_scope = without_replacements(scope)
-    dated = has_session_lines(scope_tree(own_scope), {'date', 'date_set_ids'})
-    weekdays = scope.get('weekdays')
-    if own_scope is scope or not dated and (weekdays is None or len(set(weekdays)) == 7):
+    weekdays = set(range(7) if scope.get('weekdays') is None else scope['weekdays'])
+    dated = own_scope is not scope and has_session_lines(scope_tree(chosen_scope(own_scope)), DATE_FIELDS)
+    if own_scope is scope or not dated and len(weekdays) == 7:
         return None
-    there = dates(quota_day_scope(own_scope))
+    # Presence with the replacements was found within the report's budget. The questions here look at no more duties than
+    # that one did, and are not taken from the budget: a report that was complete without them stays complete.
+    there = {day for a, b in spans for day in departmental_dates(data, pid, quota_day_scope(own_scope), a, b)}
     if not dated and len(there) == len(present):
         return None
-    own = [day for day in there if _counts_on(data, own_scope, day, cache)]
-    if dated:  # Which line holds can hang on the date itself: ask on each of these days.
-        own = [day for day in own if _holds_on(data, own_scope, pid, day, budget)]
-        kept = sum(_holds_on(data, scope, pid, day, budget) for day in own)
-        if kept == len(own) and len(there) == len(present):
-            return None
-    else:
-        kept = len(set(own).intersection(present))
-    return there, kept, len(own)
+    listed = _date_reader(data, own_scope.get('conditions'), cache)
+
+    def counts(day):  # A night belongs to the day it starts on.
+        return day.weekday() in weekdays and listed(day)
+    own = {day for day in there if counts(day)}
+    kept = _kept_days(data, scope, pid, sorted(own), cache) if dated else own.intersection(present)
+    if all(counts(date.fromisoformat(a) + timedelta(days=n)) for a, b in spans
+           for n in range((date.fromisoformat(b) - date.fromisoformat(a)).days)):
+        return kept, None
+    if len(kept) == len(own) and len(there) == len(present):
+        return None
+    return there, (len(kept), len(own))
 
 
-def _counts_on(data, scope, day, cache):
-    """Whether a line's weekdays, hours and dates let it count something on this day, whoever it is for."""
+def _date_reader(data, conditions, cache):
+    """Whether these conditions let a line count something on a day, whoever it is for and whatever the duty is."""
     from .conditions import scope_applies
-    from .validation import scope_intervals_exist, session_scope
-    clocks = {k: scope[k] for k in ('weekdays', 'start_time', 'end_time') if k in scope}
-    key = ('counts_on', json.dumps(clocks, sort_keys=True), json.dumps(scope.get('conditions'), sort_keys=True), day)
+    if not conditions:
+        return lambda day: True
+    known = cache.setdefault(('counts_on', json.dumps(conditions, sort_keys=True)), {})
+
+    def read(day):
+        if day not in known:
+            zone = data['organisation']['timezone']
+            a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+            known[day] = scope_applies(data, {'conditions': conditions}, None, {'_date_projection': True, 'start': a, 'end': b}, a, b)
+        return known[day]
+    return read
+
+
+def _kept_days(data, scope, pid, days, cache):
+    """Those of a line's own days on which no other line takes it over.
+
+    Which line holds can hang on the date itself, so it is asked with the date known, and once for all days that cannot
+    differ: they lie between the same two dates on which a record of the person or a line begins or ends, and every date
+    condition of the line and of those it gives way to answers alike on them."""
+    from .conditions import _condition_points, _has_relative, and_scope_conditions, quota_day_scope, selector_scopes
+    if not days:
+        return set()
+    zone, department = data['organisation']['timezone'], data['workspace']['department_id']
+    key = ('freed_days_lines', json.dumps(scope, sort_keys=True))
     if key not in cache:
-        zone = data['organisation']['timezone']
-        a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
-        cache[key] = scope_intervals_exist(data, clocks, None, a, b) and scope_applies(
-            data, session_scope({'conditions': scope.get('conditions')}), None, {'_date_projection': True, 'start': a, 'end': b}, a, b)
-    return cache[key]
+        scopes = selector_scopes(data.get('policies', []), [scope], data.get('_line_index_cache'))
+        dates = list({json.dumps(line, sort_keys=True): line for item in scopes for line in _date_lines(item.get('conditions'))}.values())
+        cache[key] = scopes, [_date_reader(data, {'match': 'all', 'conditions': [line]}, cache) for line in dates], any(
+            _has_relative(line.get('value')) for line in dates)
+    scopes, readers, relative = cache[key]
+    a, b = local_midnight(days[0], zone), local_midnight(days[-1] + timedelta(days=1), zone)
+    points = sorted({point for item in scopes for point in _condition_points(data, item.get('conditions'), pid, a, b)})
+    asked, answers, kept = quota_day_scope(scope), {}, set()
+    for day in days:
+        start = local_midnight(day, zone)
+        alike = (bisect_right(points, start), *(read(day) for read in readers), *([day] if relative else []))
+        if alike not in answers:
+            on_day = and_scope_conditions(asked, [{'field': 'date', 'op': 'on_or_after', 'value': day.isoformat()}])
+            answers[alike] = duty_witness(data, on_day, pid, start, local_midnight(day + timedelta(days=1), zone), department)
+        if answers[alike]:
+            kept.add(day)
+    return kept
 
 
-def _holds_on(data, scope, pid, day, budget):
-    zone = data['organisation']['timezone']
-    asked = {k: v for k, v in scope.items() if k not in {'weekdays', 'start_time', 'end_time', 'capability_ids'}}
-    return duty_witness(data, asked, pid, local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone),
-                        data['workspace']['department_id'], budget=budget)
+def _date_lines(node):
+    """The date conditions anywhere in a tree, those of "Count: Each" included."""
+    from .conditions import COUNT_BUCKET, _bucket_descriptor
+    for line in (node or {}).get('conditions') or ():
+        if 'conditions' in line:
+            yield from _date_lines(line)
+        elif line['field'] == COUNT_BUCKET:
+            for value in absolute_values(line) or []:
+                yield from _date_lines(_bucket_descriptor(value)[0])
+        elif line['field'] in DATE_FIELDS:
+            yield line
 
 
 def _explicit_days(data, policy, pid, cache, budget):
@@ -970,11 +1015,10 @@ def _explicit_days(data, policy, pid, cache, budget):
     reasons, present = {}, set()
     for a, b in spans:
         present.update(departmental_dates(data, pid, scope, a, b, budget=budget, reasons=reasons))
-    freed = None if session_based else freed_days(
-        data, policy, pid, present,
-        lambda own: {day for a, b in spans for day in departmental_dates(data, pid, own, a, b, budget=budget)}, cache, budget)
+    freed = None if session_based else freed_days(data, policy, pid, present, spans, cache)
+    left = None
     if freed:
-        present = set(freed[0])
+        present, left = freed
     inside = [(date.fromisoformat(a), date.fromisoformat(b)) for a, b in spans]
     if session_based:
         working, calendar_id, excluded = None, None, []
@@ -1038,7 +1082,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     # Both exact sides and their findings share the same read-only date evidence.
     cache[key] = ([day.isoformat() for day in sorted(counted)], len(working),
                   [{'date': day.isoformat(), 'reason': reason} for day, reason in sorted(excluded)],
-                  calendar_id, first, last, None, freed and freed[1:])
+                  calendar_id, first, last, None, left)
     return cache[key]
 
 
@@ -1111,11 +1155,10 @@ def window_proration(data, policy, pid, amount, cache, budget):
     if basis not in {'countable_session_days', 'eligible_duty_days'}:
         key = ('proration_freed', pid, json.dumps(policy['definition']['scope'], sort_keys=True), start, stop)
         if key not in cache:
-            cache[key] = freed_days(data, policy, pid, present,
-                                    lambda own: departmental_dates(data, pid, own, start, stop, budget=budget), cache, budget)
+            cache[key] = freed_days(data, policy, pid, present, [(start, stop)], cache)
         freed = cache[key]
         if freed:
-            present, freed = freed[0], freed[1:]
+            present, freed = freed
     if not freed and weekdays is None and basis == DEFAULT_QUOTA_PRORATION_BASIS and len(present) == (hi-lo).days:
         return amount, None  # Full windows retain even fractional configured amounts.
     working, calendar_id = None, None

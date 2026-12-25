@@ -1650,21 +1650,28 @@ def _bound_bucket_tree(tree, key, path=''):
     return {**tree, 'conditions': bound}
 
 
+def chosen_scope(scope):
+    """The scope of one choice of "Count: Each", without what only its other choices ask for."""
+    def opened(node):
+        if 'conditions' in node:
+            return {**node, 'conditions': [opened(child) for child in node['conditions']]}
+        return node if node.get('field') != COUNT_BUCKET else {'match': 'any', 'conditions': [
+            _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]}
+    return {**scope, 'conditions': opened(scope['conditions'])} if scope.get('conditions') else scope
+
+
 def quota_day_scope(scope):
     """Duty dates, clocks and skills select counted work, not departmental presence."""
     duty_fields = {'date', 'date_set_ids', 'weekdays', 'start_time', 'end_time', 'capability_ids'}
     def project(node):
         if 'conditions' not in node:
-            if node.get('field') == COUNT_BUCKET:
-                return project({'match': 'any', 'conditions': [
-                    _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]})
             return None if node.get('field') in duty_fields else node
         children = [project(child) for child in node.get('conditions', [])]
         if node.get('match', 'all') == 'any' and None in children:
             return None
         kept = [child for child in children if child is not None]
         return {**node, 'conditions': kept} if kept or not children else None
-    result = {k: v for k, v in scope.items() if k not in duty_fields}
+    result = {k: v for k, v in chosen_scope(scope).items() if k not in duty_fields}
     if result.get('conditions'):
         result['conditions'] = project(result['conditions'])
     return result

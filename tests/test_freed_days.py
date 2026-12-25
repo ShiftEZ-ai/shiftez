@@ -13,6 +13,7 @@ from fractions import Fraction
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition, QuotaProration
+from packages.domain import quotas
 from packages.domain.conditions import COUNT_BUCKET, OUTRANKED, active_rules, counting_views, without_replacements
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
@@ -166,6 +167,107 @@ def test_each_day_set_loses_only_its_own_days():
     for advice, expected in (((9, None), {early: 4, late: 6}), ((10, None), {early: 2, late: 6}), ((SATURDAY, None), {late: 4}),
                              ((None, SUNDAY), {early: 6, late: 4})):
         assert choices(data, where(minimum(6, advice, weekdays=EVERY), each)) == expected, advice
+
+
+def freed(value, first, last, weekdays=EVERY, **how):
+    """Everyone at least `value`, a must; "No minimum" for their rank, a must as well, on the days from `first` up to `last`."""
+    return as_minimum(rule(WEEK, [(1, value, MUST, None, None), (2, None, MUST, first, last)], weekdays=weekdays, **how))
+
+
+def with_dates(data, **listed):
+    data['date_sets'] = {uid(name): {'id': uid(name), 'name': name, 'department_id': None, 'active': True, 'starts_on': '2020-01-01', 'ends_on': None, 'revision': 1,
+                                     'entries': [{'id': uid(f'{name}-{d}'), 'name': f'{name} {d}', 'first_day': on(d), 'last_day': on(d)} for d in days]}
+                         for name, days in listed.items()}
+    return data
+
+
+def in_set(name):
+    return {'field': 'date_set_ids', 'op': 'any', 'values': [uid(name)]}
+
+
+@pytest.mark.parametrize(('days', 'clinic', 'listed'), [
+    ((FRIDAY, SUNDAY), 7, 7),  # no working day of the clinic's choice is freed, and no listed day
+    ((9, 10), 6, 5),           # Wednesday: four of five working days are left, and two of three listed days
+])
+def test_a_day_set_in_one_choice_says_nothing_about_the_other_choices(days, clinic, listed):
+    each = [{'match': 'any', 'count': 'each', 'conditions': [clinics(CLINIC), in_set('early')]}]
+    data = with_dates(two_clinics([]), early=[7, 8, 9])
+    assert choices(data, where(freed(7, *days), each, lines=(0, 1))) == {'0': clinic, '1': listed}
+
+
+@pytest.mark.parametrize('dates', [{'field': 'date', 'op': 'on_or_after', 'value': on(1)}, in_set('all'), in_set('week')],
+                         ids=['from a day before it', 'a set of all days', 'a set of the days of this week'])
+@pytest.mark.parametrize('settings', [{}, {'proration_bounds': 'minimum', 'rounding': 'up'}], ids=['', 'explicit'])
+def test_dates_that_hold_every_day_of_the_period_change_nothing(dates, settings):
+    data = with_dates(world([]), all=range(28), week=range(7, 14))
+    for days in ((FRIDAY, SUNDAY), (7, 10), (SUNDAY, 14)):
+        policy = freed(7, *days)
+        for line in policy['definition']['rule']['lines']:
+            line['settings']['block_quota'].update(settings)
+        plain, dated = (rows(data, one)[on(7)] for one in (policy, where(copy.deepcopy(policy), [dates], lines=(0, 1))))
+        assert (dated['amount'], dated['display']) == (plain['amount'], plain['display']), days
+        assert dated['amount'] == (7 if days == (FRIDAY, SUNDAY) else 3 if days == (7, 10) else 6)
+
+
+def test_a_night_belongs_to_the_day_it_starts_on():
+    """22:00 to 06:00 from Friday to Sunday: three nights, and Monday morning is none of its own."""
+    for days, expected in (((7, 8), 10), ((8, 9), 10), ((FRIDAY, SATURDAY), 7), ((FRIDAY, 14), 0)):
+        assert (amount(world([]), freed(10, *days, weekdays=WEEKEND, clock=('22:00', '06:00'))) or 0) == expected, days
+
+
+def whole_rule(name, value, weekdays, replaces=(), starts_on=None, ends_on=None, conditions=None, **settings):
+    base = minimum(value, (None, None))['definition']['rule']['lines'][0]['settings']['block_quota']
+    definition = PolicyDefinition.model_validate({
+        'scope': {'weekdays': list(weekdays), **({'conditions': {'match': 'all', 'conditions': conditions}} if conditions else {})}, 'overrides': list(replaces),
+        'rule': {'kind': 'block_quota', 'comparison': 'minimum', 'amount': value, 'starts_on': base['starts_on'], 'ends_on': base['ends_on'],
+                 'metric': 'duties', 'window_alignment': 'calendar_week', **settings}}).model_dump(mode='json')
+    return {**stored(name, {'kind': 'max_duties', 'maximum': 1}), 'kind': 'block_quota', 'definition': definition,
+            'starts_on': on(starts_on) or '2020-01-01', 'ends_on': on(ends_on)}
+
+
+@pytest.mark.parametrize('settings', [{}, {'proration_bounds': 'minimum', 'rounding': 'up'}], ids=['', 'explicit'])
+def test_two_rules_replaced_on_the_same_day_keep_their_own_days(settings):
+    """Both give way on Friday only. One counts Fridays, the other does not: neither takes the other's answer."""
+    weekend, early = whole_rule('weekend', 6, WEEKEND, **settings), whole_rule('early', 5, (0, 1, 2), **settings)
+    friday = whole_rule('friday', 1, EVERY, [weekend['id'], early['id']], FRIDAY, SATURDAY)
+    for order in ((weekend, early, friday), (early, weekend, friday)):
+        report = evaluate({**world([]), 'policies': copy.deepcopy(list(order))})['quota_report']
+        assert {row['policy_id']: row['amount'] for row in report['rows'] if row['starts_on'] == on(7) and row['policy_id'] != friday['id']} == {
+            weekend['id']: 4, early['id']: 5}
+
+
+def test_a_rule_replaced_on_listed_dates_loses_those_days_only():
+    """The dates stand in the other rule: Friday and Saturday lie between the same dates of all records and differ all the same."""
+    data = with_dates(world([]), friday=[FRIDAY])
+    first = whole_rule('first', 3, WEEKEND, conditions=[{'field': 'date', 'op': 'on_or_after', 'value': on(1)}])
+    second = whole_rule('second', 1, EVERY, [first['id']], conditions=[in_set('friday')])
+    report = evaluate({**data, 'policies': [first, second]})['quota_report']
+    assert [row['amount'] for row in report['rows'] if row['policy_id'] == first['id']] == [3, 2, 3, 3]
+
+
+def test_asking_by_date_uses_nothing_of_the_shared_limit(monkeypatch):
+    """A skill held at one clinic makes each question look at possible duties, which one limit counts for the whole report."""
+    data, skill = with_dates(two_clinics([]), listed=[11, 12, 13, 18, 19, 20]), uid('skill')
+    data['capabilities'][skill] = {'id': skill, 'name': 'Synthetic skill', 'active': True, 'starts_on': '2020-01-01', 'ends_on': None}
+    data['grants'] = [{'id': uid('grant'), 'person_id': uid('p0'), 'capability_id': skill, 'service_id': CLINIC, 'department_id': data['department']['id'],
+                       'starts_on': '2020-01-01', 'ends_on': None, 'active': True, 'revoked': False}]
+    for part in ('services', 'locations'):
+        for row in data[part].values():
+            row['department_id'] = data['department']['id']
+    asked, budgets, witness, share = [], [], quotas.duty_witness, quotas.window_proration
+    monkeypatch.setattr(quotas, 'duty_witness', lambda *a, **k: asked.append(a[3]) or witness(*a, **k))
+    monkeypatch.setattr(quotas, 'window_proration', lambda *a: budgets.append(a[-1]) or share(*a))
+
+    def left(policy):
+        policy['definition']['rule']['lines'][1]['who'] = {'conditions': [{'field': 'capability_ids', 'op': 'any', 'values': [skill]}]}
+        asked.clear(), budgets.clear()
+        report = evaluate({**copy.deepcopy(data), 'policies': [policy]})['quota_report']
+        assert report['complete']
+        return budgets[0][0], len(asked)
+    plain, few = left(freed(7, SATURDAY, None))
+    dated, more = left(where(freed(7, SATURDAY, None), [in_set('listed')], lines=(0, 1)))
+    assert dated == plain < quotas.MAX_SUBJECT_CONTEXTS
+    assert more <= few + 8  # the line alone and its listed days, before and from Saturday: not one question a day
 
 
 @pytest.mark.parametrize('schedule', [cp_sat, greedy])

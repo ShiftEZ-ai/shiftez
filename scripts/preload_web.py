@@ -50,7 +50,8 @@ def add_preloads(dist: Path) -> None:
     html = index.read_text(encoding="utf-8")
     if 'src="/assets/startup.js"' in html:
         inline_loading_clock(dist / "assets")
-    links = "".join(f'<link rel="modulepreload" href="/assets/{name}">' for name in module_names(dist))
+    # Low: over one slow connection some 160 modules, all asked for at once, kept the logo waiting behind them for 13 s.
+    links = "".join(f'<link rel="modulepreload" fetchpriority="low" href="/assets/{name}">' for name in module_names(dist))
     index.write_text(html.replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
     stamp_commit(dist)
     version_assets(dist)

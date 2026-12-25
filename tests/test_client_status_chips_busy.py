@@ -204,7 +204,7 @@ def test_schedule_rota_health_clears_stale_checking_flag_when_idle_stale_or_stal
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     snippet = cut(
         source,
-        r'\n(\s*const activeSummary = .*?\n\s*const idleSummary = .*?\n\s*const withWords = .*?\n\s*rotaHealth = .*?TERMS\.needsCheck\);)\n',
+        r'\n(\s*const activeSummary = .*?\n\s*const idleSummary = .*?\n\s*const withWords = .*?\n\s*rotaHealth = .*?: needsCheck\(\);)\n',
     )
     got = node(r"""
 const seen = {};
@@ -226,16 +226,18 @@ const w = {archived_at: null};
 const outdated = false, reading = false;
 let wholeBusy = null, rotaHealth = null;
 const checkJob = {status: 'running'}, checkSync = false, provisional = {status: 'running'};
-for (const kind of ['counts', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
-  const passed = [];
+// Year reads no sessions: `holds` is its compact read's answer (checkHolds).
+for (const name of ['counts', 'counts out of date', 'stale', 'stalled', 'checking', 'provisional', 'waiting']) {
+  const passed = [], kind = name.split(' ')[0], holds = name === 'counts';
   const health = s => { passed.push(s); return el('div', {class: 'fix-pills'}); };
 """ + snippet + r"""
-  seen[kind] = passed.map(s => ({checking: s.checking, stale: !!s.stale, check_status: s.check_status ?? null}));
+  seen[name] = passed.map(s => ({checking: s.checking, stale: !!s.stale, check_status: s.check_status ?? null}));
 }
 console.log(JSON.stringify(seen));
 """)
     assert got == {
         'counts': [{'checking': False, 'stale': False, 'check_status': 'failed'}],
+        'counts out of date': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'stale': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'stalled': [{'checking': False, 'stale': True, 'check_status': 'failed'}],
         'checking': [{'checking': True, 'stale': False, 'check_status': 'running'}],

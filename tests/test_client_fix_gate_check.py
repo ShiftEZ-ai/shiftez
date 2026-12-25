@@ -115,6 +115,12 @@ out.stoppedRefused = inspect(f.fixGate({...base, checking: false, check_status: 
   {kind: 'stopped', words: 'Check stopped', refused: true, describedBy: r.CHECK_STOPPED_WHY, checkAgain: () => {}}));
 out.clearButWarn = inspect(f.fixGate({...base, must: 0, submit_blocked: false}, undefined, undefined, 'submit',
   {kind: 'unstarted', words: r.CHECK_NOT_STARTED, checkAgain: () => {}}));
+out.kinds = ['idle', 'waiting', 'running', 'results', 'unstarted', 'stopped', 'stale', 'results-failed'].map(k => [r.gateBusy(k), r.gateWarns(k)]);
+// One rule for the footer, the Fix list and Year; an amendment's own changes are what its health was counted for.
+out.holds = [{workspace: {validation_current: true}}, {workspace: {base_publication_id: 'p1'}, health: {fresh: true}},
+  {workspace: {validation_current: false}, health: {fresh: true}}, {workspace: {base_publication_id: 'p1'}, health: {fresh: false}},
+  {workspace: null}, null, undefined].map(d => r.checkHolds(d));
+out.clearButRunning = ['running', 'queued'].map(check_status => inspect(f.fixGate({...base, must: 0, submit_blocked: false, checking: true, check_status})));
 out.runningDisablesButton = inspect(f.fixGate(base, undefined, undefined, 'submit',
   {kind: 'stopped', words: 'Check stopped', running: true, checkAgain: () => {}}));
 
@@ -164,8 +170,15 @@ out.after = {calls, disabled: !!btn.disabled, busy: btn.attrs['aria-busy'] ?? nu
 
     assert 'warn' in out['clearButWarn']['cls'].split()
     assert 'ok' not in out['clearButWarn']['cls'].split()
-    assert 'ready to submit' not in out['clearButWarn']['text']
+    assert 'Nothing' not in out['clearButWarn']['text'] and 'filled' not in out['clearButWarn']['text']
+    assert out['kinds'] == [[False, False], *[[True, False]] * 3, *[[False, True]] * 4]  # [busy, warns]: every kind is one or idle
+    assert out['holds'] == [True, True, False, False, False, False, False]
     assert out['clearButWarn']['spinners'] == 0 and out['clearButWarn']['hasRetry']
+
+    # A check still running says nothing yet: no tick, no "Nothing must be fixed", no "4 of 6 places filled" of the last one.
+    for waits, words in zip(out['clearButRunning'], ('Checking the rota', 'Waiting to check')):
+        assert 'ok' not in waits['cls'].split() and waits['spinners'] == 1
+        assert words in waits['text'] and 'Nothing' not in waits['text'] and 'filled' not in waits['text']
 
     assert out['runningDisablesButton']['retryDisabled'] is True
     assert out['runningDisablesButton']['retryBusy'] == 'true'

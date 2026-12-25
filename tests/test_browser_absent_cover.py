@@ -77,6 +77,7 @@ def test_leave_recorded_after_the_check_is_said_in_every_view_and_in_the_session
         shot(page, 'away-day-today', full_page=False)
         navigate(page, week + '&look=new')
         page.locator(f'#schedule-view .pchip.absent[data-shift="{shift["id"]}"]').click()
+        page.locator('.wk-panel').get_by_role('button', name='Whole session', exact=True).click()  # a name opens its own part first
         panel = page.locator('.wk-session').first
         expect(panel).to_contain_text(re.compile(r'1 open place: .* away'))
         expect(panel).not_to_contain_text('Covered')
@@ -90,7 +91,7 @@ def test_a_double_booking_is_marked_in_month_on_a_phone(browser, live_server, h)
     person = h.seed['people'][0]
     w = h.lifecycle(h.shift(h.workspace('Twice at once'), people=[person])['workspace'], 'validate')['workspace']
     first, = h.detail(w)['shifts']
-    w = h.shift(w, people=[person], service_ids=[h.seed['services'][1]], start=first['start'], end=first['end'])['workspace']
+    w = h.shift(w, people=[person], service=1, start=first['start'], end=first['end'])['workspace']
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:
         navigate(page, f"schedule/month/2026-10-04?edit={w['id']}")

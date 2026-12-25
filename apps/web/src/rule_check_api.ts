@@ -149,6 +149,10 @@ export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale
   !!s?.checking&&!s.check_stop&&!s.stale&&(!s.check_status||s.check_status==='queued'||s.check_status==='running');
 /** Its check runs, stopped or is out of date: nothing it counted says that all is well. */
 export const summaryWaits=(s:{checking?:boolean;check_stop?:unknown;stale?:boolean})=>!!(s.checking||s.check_stop||s.stale);
+/** Whether a rota's last check answers for it as it is now: the ONE question the footer, the Fix list and Year ask of the
+ *  rota as read (whole, a window or compact). An amendment's check is current when its own changes were checked. */
+export const checkHolds=(d?:{workspace?:{validation_current?:unknown;base_publication_id?:unknown}|null;health?:{fresh?:unknown}|null}|null)=>
+  !!d?.workspace&&(d.workspace.validation_current===true||!!d.workspace.base_publication_id&&d.health?.fresh===true);
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";
 /** What the Fix list gate says of a rota's check: the ONE model shared by `fixGate`, the Fix list page and the
@@ -162,6 +166,8 @@ export type FixGateCheckKind='idle'|'waiting'|'running'|'unstarted'|'stopped'|'s
 export interface FixGateCheck{kind:FixGateCheckKind;words:string;refused?:boolean;describedBy?:string;running?:boolean;owner?:string;checkAgain?:(button?:HTMLButtonElement)=>unknown;retryResults?:()=>unknown}
 /** A gate kind shown with a spinner (the list under it is busy). */
 export const gateBusy=(kind?:FixGateCheckKind|null)=>kind==='waiting'||kind==='running'||kind==='results';
+/** A gate kind that says the last check's answer is not the rota's (stopped, never started, out of date, not read). */
+export const gateWarns=(kind?:FixGateCheckKind|null)=>!!kind&&kind!=='idle'&&!gateBusy(kind);
 /** The footer and gate controls that say a save's check results are being read; Retry hands the focus to the next one. */
 export const CHECK_RESULTS_FOCUS='check-results';
 export interface FixGateCheckLive{manual?:boolean;autoChecking?:boolean;stalled?:boolean;unstarted?:boolean;stopped?:boolean;refused?:boolean;

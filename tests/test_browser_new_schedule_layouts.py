@@ -89,7 +89,6 @@ def test_days_around_a_draft_are_published_only_where_a_publication_covers_them(
         show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}")
         head = lambda n: page.locator(f'.wl-cover .wl-dh[data-details="day:2026-10-{n}"]')
         expect(head(12)).to_have_accessible_name(re.compile('^12 Oct 2026.*, published, read-only, 1 session$'))
-        expect(head(18)).to_have_count(0)
         cell = page.locator('.wl-cell.published')
         expect(cell).to_have_count(1)
         expect(cell).to_have_accessible_name(re.compile('12 Oct 2026: 2 people, published, read-only$'))

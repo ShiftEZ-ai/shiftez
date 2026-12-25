@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts.schemas import JOB_STOPS
-from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
+from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock, reads_settled
 from .test_be18_command_latency import edit, optional_type, worker_up
 from .browser_acceptance_support import shot
 
@@ -598,7 +598,7 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
     from .test_browser_new_schedule_layouts import show_new
     first, second = h.seed['people'][:2]
     w = h.shift(h.workspace(), people=[first])['workspace']
-    w = h.shift(w, people=[first], start='2026-10-05T09:00:00+02:00', end='2026-10-05T11:00:00+02:00')['workspace']  # the same person twice
+    w = h.shift(w, people=[first], start='2026-10-04T09:00:00+02:00', end='2026-10-04T11:00:00+02:00')['workspace']  # the same person twice
     w = h.shift(w, people=[second], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')['workspace']
     shift = h.detail(w)['shifts'][0]
     context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, todays_look=False)
@@ -615,7 +615,7 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
         expect(left).to_have_count(0)
         expect(marks).to_have_count(0)
         expect(grid).not_to_contain_text('0/0')
-        page.wait_for_timeout(1500)  # the page has asked whether a check runs, and been told that one does
+        reads_settled(page)  # the page has asked whether a check runs, and been told that one does
         expect(checking.first).to_be_visible()
         expect(left).to_have_count(0)
         shot(page, 'reader-while-checking', full_page=False)

@@ -805,7 +805,8 @@ def create_policy(db, actor, command, catalogue=False):
     # Catalogue rules are proposed through the catalogue (one waiting version each, its checks): rule.propose.
     require(catalogue or value.definition.rule.kind != "catalogue", "USE_RULE_CATALOGUE", "Propose catalogue rules from the rule catalogue", 422)
     require_policy_version(db, actor, value.definition.model_dump(mode='json'))
-    checked = check_policy(db, actor, value.definition)
+    # The writer is held here: only what admits the rule, never the editor's preview of whom it reaches.
+    checked = check_policy(db, actor, value.definition, preview=False)
     require(checked['compatible'], "SOLVER_RULE_INCOMPATIBLE",
             "Adjust the highlighted rule settings before saving", 422, checked['issues'])
     values = value.model_dump()
@@ -2572,8 +2573,8 @@ def duplicate_groups(db, actor):
     if not grouped:
         # Phase 3, once phases 1 and 2 are in force: tables whose lines have their own settings, and ended rules.
         from packages.domain.rule_groups import simplify
-        rotas = [(w.starts_on, w.ends_on) for w in db.scalars(select(m.Workspace).where(shared_clause(),
-            m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None)))]
+        rotas = [(first, last) for first, last in db.execute(select(m.Workspace.starts_on, m.Workspace.ends_on).where(
+            shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None)))]
         more, also = simplify(rows, labels, week_start, held, today=independence.today(db, actor.department_id), rotas=rotas, services=services)
         taken = {i for c in more + also for i in c["rule_ids"]}
         changes = [c for c in changes if not set(c["rule_ids"]) & taken] + also

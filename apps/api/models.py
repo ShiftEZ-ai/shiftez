@@ -114,7 +114,18 @@ class Organisation(Record, Base):
     share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
+    # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_reason: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
+
+
+class OrganisationSettings(Record, Base):
+    """The settings one organisation changed from their defaults; no row means none (services/organisation_settings.py).
+    Beside the organisation, not on it: that row is a scheduling input everyone reads, and none of these are."""
+    __tablename__ = "organisation_settings"
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), unique=True)
+    values: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}", nullable=False)
 
 
 class OrganisationFeatureFlag(Record, Base):

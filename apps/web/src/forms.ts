@@ -7,6 +7,7 @@ import {choiceBox,compareSessions,typedText} from './duty_choice.js';
 import {helpButton,attachHelp,icon,popover,menuItem,multiPick,type Choice,type IconName,emptyLine,CAPABILITY,departmentToday} from './dom.js';
 import {formButton,WEEKDAYS,weekOrder,weekdayOptions,weekdayNames,routineReason,inlineCheck,el,field,area,select,check,multi,button,iconButton,formDialog,formInto,showDialog,note,notify,labelOf,table,dateUnits,formatDate,formatTime,toLocal,spanLabel,confirmAction,roleLabel,statusBadge,type Field} from './dom.js';
 import {whenPressEnds,formValues,nowLoaded,alive,unavailableNote,isolate,autoCode,plural,announce,suggested,rankColour,markFields,reportError,syncProblem,startsDay,PROBLEM_HUES,COLOUR_NAMES} from './dom.js';
+import {readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {readOutcome,command,get,instant,plainWords,request,rotaMeta,sessionChanged} from './api.js';
 import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
@@ -15,7 +16,7 @@ import {configurationImpact,notifyPublishedImpact,type Impacts} from './configur
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
-import {leaveTypes,leaveTypeName,warningLines} from './findings.js';
+import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
@@ -1546,9 +1547,16 @@ export const LEAVE_RECORD_KINDS=['recorded_leave','actual_absence'];
 /** The one leave Type control: the shared picker over the department's active types, required. */
 export function leaveTypePicker(current?:Row){
   const value=String(current?.leave_type_id||'');
-  const choices:Choice[]=leaveTypes().map(t=>({value:String(t.id),label:String(t.name),hint:t.counts_as_unavailable===false?'Does not block duties':undefined}));
+  const active=():Choice[]=>leaveTypes().map(t=>({value:String(t.id),label:String(t.name),hint:t.counts_as_unavailable===false?'Does not block duties':undefined})),choices=active();
   if(value&&!choices.some(c=>c.value===value))choices.push({value,label:leaveTypeName(current!)||'Archived leave type'});
-  return select('Type',choices,value);
+  const type=select('Type',choices,value);
+  // Nothing to choose says why: the types could not be read (with Retry), or there are none yet (#1379).
+  const say=(error:unknown):HTMLElement=>{const said=error?readFailed('leave types',error,()=>void get<{leave_types:Row[]}>('/api/leave-types',{fresh:true}).then(r=>{setLeaveTypes(r.leave_types);
+      for(const c of active())if(c.value!==value)type.input.append(el('option',{value:c.value,...(c.hint?{'data-hint':c.hint}:{})},c.label));
+      if(active().length)said.remove();else said.replaceWith(say(null));},e=>{if(!sessionChanged(e))said.replaceWith(say(e));}),'leave types')
+    :el('small',{class:'hint'},'No leave types yet. An admin adds them in Configuration › Leave types.');return said;};
+  if(!leaveTypes().length)type.wrap.append(say(leaveTypesUnread()));
+  return type;
 }
 /** Prefill: the planner opens this for a person and day it already knows. */
 /** Record leave for a person (staff ask for leave from Requests › New request). `_requestOnly` is kept for callers. */

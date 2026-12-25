@@ -11095,7 +11095,8 @@ function subscriptionPanel(visit:FeedVisit){
   }
   visit.draw=draw;visit.paint=paint;return box;
 }
-/** The same subscription panel in a window, for Schedule tools and search: read first, so focus lands on its first control. */
+/** The same subscription panel in a window, for Schedule tools and search: open at once, saying that it loads; the focus
+ *  goes to its first control once that is there, unless the person moved it meanwhile. */
 function subscriptionDialog(){
   if(!me?.person_id||feedReaderStale)return;
   feedDialog?.stop();
@@ -11113,13 +11114,13 @@ function subscriptionDialog(){
   const handle={current:visit.current,stop};
   feedDialog=handle;page.addEventListener('abort',stop,{once:true});
   const panel=visit.panel=subscriptionPanel(visit);
-  void visit.draw?.().then(()=>{
-    if(!visit.current())return;
-    closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
-      _body.append(panel);
-      onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
-    }).close;
-  }).catch(error=>{stop();reportError(error);});
+  closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
+    _body.append(panel);
+    onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
+  }).close;
+  const at=document.activeElement;
+  void visit.draw?.().then(()=>{if(visit.current()&&document.activeElement===at)panel.querySelector<HTMLElement>('button,input,a')?.focus({preventScroll:true});})
+    .catch(error=>{stop();reportError(error);});
 }
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */
@@ -13106,7 +13107,7 @@ function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
     el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
   item.append(more);
   observeSize(words,()=>{if(!item.classList.contains('open'))more.hidden=words.scrollHeight<=words.clientHeight+1;});
@@ -13197,7 +13198,7 @@ async function inboxPage(target:HTMLElement){
   inboxSnapshot=inboxSig(page.notifications);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
-    unread?(phoneQuery.matches?iconButton:(label:string,_:IconName,run:()=>void)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
+    unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
   const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
@@ -14437,6 +14438,12 @@ window.setInterval(()=>{
   if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
+// Back from the background: a phone may have ended the stream without a word, so one that said nothing for longer than
+// its own beat is opened again, and the state is asked for at once (never waiting for the next check above).
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!me||resuming()||Date.now()-streamSeen<45_000||Date.now()-lastPoll<5_000)return;
+  streamLost=true;listen();lastPoll=Date.now();void onPulse();
+});
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
 let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=false;

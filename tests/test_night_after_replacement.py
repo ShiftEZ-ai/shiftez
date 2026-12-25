@@ -1,0 +1,74 @@
+"""The last night of a replaced rota stays with that rota, and is shown until it ends: once, to the people who see it on
+any other night. Rota A holds a night from 7 to 8 Oct; rota B replaces A from 8 Oct."""
+import json
+
+import pytest
+
+from packages.domain import time as clock
+
+NIGHT = ('2026-10-07T20:00:00+02:00', '2026-10-08T08:00:00+02:00')
+
+
+@pytest.fixture
+def at():
+    before = clock._offset
+    clock.pin_clock('2026-10-07T17:00:00+00:00')
+    yield clock.pin_clock
+    clock._offset = before
+
+
+@pytest.fixture
+def rotas(h, at):
+    own, colleague, _ = h.seed['people']
+    w = h.shift(h.workspace('Rota A'), *NIGHT, people=[own])['workspace']
+    w = h.shift(w, *NIGHT, people=[colleague], service=1)['workspace']
+    # On a replaced day: it belongs to nobody once B is in force.
+    w = h.shift(w, '2026-10-08T09:00:00+02:00', '2026-10-08T12:00:00+02:00', people=[own])['workspace']
+    first = h.publish(w)['publication_id']
+    night, = (r for r in h.detail(w)['shifts'] if r['start'].startswith('2026-10-07') and r['participants'][0]['person_id'] == own)
+    b = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
+                                                      'replaces_publication_id': first})['workspace']
+    b = h.shift(b, '2026-10-08T13:00:00+02:00', '2026-10-08T17:00:00+02:00', people=[colleague])['workspace']
+    second = h.publish(b)['publication_id']
+    return first, second, night
+
+
+def shown(h, role, start, end, extra=''):
+    body = h.get(role, f'/api/schedule/sessions?start={start}&end={end}{extra}')
+    return sorted((r['start'][:13], r['publication_id']) for r in body['shifts'])
+
+
+def test_the_night_is_shown_on_the_morning_it_ends_and_once_in_a_window_with_both_rotas(h, rotas):
+    first, second, _ = rotas
+    night, day = ('2026-10-07T18', first), ('2026-10-08T11', second)
+    for start, end in (('2026-10-08', '2026-10-09'), ('2026-10-08', '2026-10-15'), ('2026-10-07', '2026-10-15')):
+        assert shown(h, 'coordinator', start, end) == [night, night, day]
+        assert shown(h, 'staff', start, end) == [night]
+        assert shown(h, 'staff', start, end, '&include_colleagues=true') == [night, night, day]
+    # Over: the day after shows neither the night nor its rota.
+    after = h.get('coordinator', '/api/schedule/sessions?start=2026-10-09&end=2026-10-15')
+    assert after['shifts'] == [] and [s['id'] for s in after['sources']] == [second]
+
+
+def test_a_night_closed_in_the_old_rota_brings_nothing_back(h, at):
+    w = h.shift(h.workspace('Rota A'), *NIGHT, people=[h.seed['people'][0]])['workspace']
+    shift = h.detail(w)['shifts'][0]
+    w = h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [shift['id']], 'action': 'cancel',
+                                                  'reason': 'Synthetic closed night'}, revision=w['revision'])['workspace']
+    first = h.publish(w)['publication_id']
+    b = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
+                                                      'replaces_publication_id': first})['workspace']
+    second = h.publish(b)['publication_id']
+    body = h.get('coordinator', '/api/schedule/sessions?start=2026-10-08&end=2026-10-15')
+    assert body['shifts'] == [] and [s['id'] for s in body['sources']] == [second]
+
+
+def test_a_reported_absence_stays_with_the_coordinator_until_the_night_ends(h, rotas, at):
+    first, _, night = rotas
+    h.command('staff', 'request.create', {'kind': 'absence_report', 'publication_id': first,
+        'assignment_id': night['participants'][0]['id'], 'reason': 'Synthetic report', 'category': 'sick'})
+    seen = {}
+    for moment in ('2026-10-07T21:00:00+00:00', '2026-10-07T22:30:00+00:00', '2026-10-08T05:59:00+00:00', '2026-10-08T06:01:00+00:00'):
+        at(moment)
+        seen[moment[8:16]] = 'absence_reported' in json.dumps(h.get('coordinator', '/api/home'))
+    assert seen == {'07T21:00': True, '07T22:30': True, '08T05:59': True, '08T06:01': False}

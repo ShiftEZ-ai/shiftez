@@ -211,6 +211,64 @@ def test_replace_picks_reviews_and_sends_with_urgent_only_when_a_route_is_active
         context.close()
 
 
+def test_whoever_replaces_somebody_shows_their_own_role_and_a_trainee_their_chosen_supervisor(browser, live_server, h):
+    """The real server, not `FakeChanges`: a colleague replaces a trainee, and on another duty a trainee replaces that colleague."""
+    first, second = h.seed['people'][:2]  # both may supervise
+    colleague, trainee = (h.configure('people', {'display_name': name})['record']['id'] for name in ('Fictional Colleague', 'Fictional Trainee'))
+    for person, category in ((colleague, h.seed['category']), (trainee, h.seed['trainee_category'])):
+        h.command('coordinator', 'membership.create', {'person_id': person, 'category_id': category, 'starts_on': '2020-01-01'})
+        h.command('credentialer', 'eligibility.create', {'person_id': person, 'service_id': h.seed['services'][0], 'starts_on': '2020-01-01'})
+    typ = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 3}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+    day = local_today()
+    w = h.workspace('Paired duties rota', day.isoformat(), (day + timedelta(days=14)).isoformat())
+    days = day + timedelta(days=1), day + timedelta(days=3)
+    for on, person, fields in ((days[0], trainee, {'participation': 'trainee', 'supervisor_person_id': first}), (days[1], colleague, {})):
+        start, end = (f'{on.isoformat()}T{hour}:00:00+02:00' for hour in (13, 16))
+        w = h.shift(w, start=start, end=end, typ=typ, people=[{'person_id': p, 'start': start, 'end': end, **more}
+                    for p, more in ((person, fields), (first, {}), (second, {}))])['workspace']
+    publication = h.publish(w)['publication_id']
+    shifts = [s['id'] for s in sorted(h.get('coordinator', '/api/publications/' + publication)['snapshot']['shifts'], key=lambda s: s['start'])]
+    context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
+
+    def replace(index, leaving):
+        show(page, f'schedule/week/{days[index].isoformat()}')
+        page.locator(f'#schedule-view .pchip[data-shift="{shifts[index]}"][data-person="{first}"]:visible').first.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_role('button', name=f'Change {leaving} on this session').click()
+        page.get_by_role('menuitem', name='Replace…').click()
+        expect(panel.get_by_role('heading', name=f'Replace {leaving}')).to_be_visible()
+        return panel, panel.locator('.change-summary')
+
+    try:
+        panel, summary = replace(0, 'Fictional Trainee')
+        panel.get_by_role('button', name='Assign Fictional Colleague').click()
+        expect(panel.get_by_text('Passes every check')).to_be_visible()
+        expect(summary).to_contain_text('Fictional Colleague')
+        expect(summary).not_to_contain_text('· Trainee')  # neither the role nor the supervisor of the person who left
+        expect(summary).not_to_contain_text('supervised by')
+
+        panel, summary = replace(1, 'Fictional Colleague')
+        card = panel.locator('.wk-cand').filter(has_text='Fictional Trainee')
+        expect(card.get_by_role('button', name=re.compile('^Assign'))).to_have_count(0)  # two may supervise: one is chosen first
+        card.get_by_label('Who supervises Fictional Trainee', exact=True).select_option(second)
+        card.get_by_role('button', name=re.compile('^Assign Fictional Trainee')).click()
+        expect(panel.get_by_text('Passes every check')).to_be_visible()
+        expect(summary).to_contain_text('Fictional Trainee · Trainee · supervised by Staff 02(test)')
+
+        page.locator('.pc-chip').click()
+        rows = page.locator('.dock-panel.pc-panel .pc-changes li')
+        expect(rows).to_have_count(2)
+        expect(rows.filter(has_text='Fictional Trainee → Fictional Colleague')).not_to_contain_text('supervised by')
+        expect(rows.filter(has_text='Fictional Colleague → Fictional Trainee')).to_contain_text('· Trainee · supervised by Staff 02(test)')
+        made = {c['person_id']: (c['role'], c['supervisor_person_id'])
+                for c in h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']}
+        assert made == {colleague: ('staff', None), trainee: ('trainee', second)}
+    finally:
+        context.close()
+
+
 def test_replace_review_names_must_fix_findings_and_blocks_sending(browser, live_server, h):
     tomorrow, _ = published(h)
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)

@@ -5,6 +5,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from packages.domain.time import aware
 from .test_added_person_starts_without_overtime import seat
 from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send, undo  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
@@ -141,3 +142,43 @@ def test_a_trainee_who_replaces_a_trainee_gets_a_supervisor_by_name_only(rota): 
     assert seat(h, named['workspace'], person)['supervisor_person_id'] == supervisor
     assert (named['change']['role'], named['change']['supervisor_person_id'], named['change']['must_fix']) == ('trainee', supervisor, [])
     assert send(h, publication_id, named)['workspace']['status'] == 'submitted'
+
+
+def listed(h, publication_id, duty, coming, leaving=None):
+    """That person as the list of people says, before any change is made."""
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Look for cover'}, target=publication_id)
+    copy = next(s for s in ready['shifts'] if aware(s['start']) == aware(duty['start']))
+    reply = h.client('coordinator').post('/api/planner/fill-options', json={
+        'workspace_id': ready['workspace']['id'], 'expected_revision': ready['workspace']['revision'], 'shift_id': copy['id'], 'person_id': coming,
+        **({'replace_assignment_id': next(p['id'] for p in copy['participants'] if p['person_id'] == leaving)} if leaving else {})})
+    assert reply.status_code == 200, reply.text
+    [row] = reply.json()['candidates']
+    return row
+
+
+@pytest.mark.parametrize('new', ['colleague', 'supervisor'])
+def test_the_list_asks_no_supervisor_for_somebody_who_replaces_a_trainee(rota, new):  # noqa: F811
+    h = rota
+    trainee, _, person, publication_id, duty = paired(h, new)
+    row = listed(h, publication_id, duty, person, trainee)
+    assert (row['status'], row['findings'], row.get('supervision')) == ('ok', [], None)
+
+
+def test_the_list_offers_a_trainee_who_replaces_a_trainee_with_the_supervisor_the_change_takes(rota):  # noqa: F811
+    h = rota
+    trainee, supervisor, person, publication_id, duty = paired(h, 'trainee')
+    proposal = listed(h, publication_id, duty, person, trainee)['supervision']['proposal']
+    assert (proposal['participation'], proposal['supervisor_person_id']) == ('trainee', supervisor)
+
+
+@pytest.mark.parametrize('joins', ['added', 'instead of the supervisor'])
+def test_the_list_counts_a_trainee_as_one_wherever_they_come(rota, joins):  # noqa: F811
+    """A limit of one duty as a trainee, and they have one already: the list says so, as the change does."""
+    h = rota
+    new = h.seed['people'][2]
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'maximum', 'amount': 1, 'participation': ['trainee']}, {'person_id': new})
+    publication_id, one, _ = supervised(h, new='trainee', per_supervisor=2)
+    leaving = None if joins == 'added' else sorted(h.seed['people'][:2])[1]
+    row = listed(h, publication_id, one, new, leaving)
+    assert (row['status'], 'QUOTA_ABOVE_MAXIMUM' in {f['code'] for f in row['findings']}) == ('blocked', True)

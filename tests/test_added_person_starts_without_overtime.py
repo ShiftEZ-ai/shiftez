@@ -91,3 +91,15 @@ def test_the_duty_as_it_was_published_decides_not_the_duty_type_of_today(rota, s
     h = rota
     _, added = added_to_extra_cover(h, {'overtime': True}, switch)
     assert seat(h, added['workspace'], h.seed['people'][2])['overtime'] is overtime
+
+
+@pytest.mark.parametrize('first, blocked', [({'overtime': True}, True), ({}, False)], ids=['overtime there', 'ordinary work there'])
+def test_the_list_counts_the_overtime_the_change_will_give(rota, first, blocked):  # noqa: F811
+    from .test_added_person_has_own_role import listed
+    h = rota
+    new = h.seed['people'][2]
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'maximum', 'amount': 0, 'overtime': 'only'}, {'person_id': new})
+    publication_id, one, _ = published(h, first, extra_type(h, requirements=[{'minimum': 1}], extra_cover=True)['id'])
+    row = listed(h, publication_id, one, new)
+    assert ('QUOTA_ABOVE_MAXIMUM' in {f['code'] for f in row['findings']}, row['status'] == 'blocked') == (blocked, blocked)

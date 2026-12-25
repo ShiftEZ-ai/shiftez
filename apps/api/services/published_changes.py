@@ -836,23 +836,18 @@ def command(db, actor, command, settings):
         require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
         # A role and a supervisor were decided for the person who was there: this one gets their own role on this duty, and
         # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
-        from packages.domain.validation import participation_for, trainee_intervals
+        from packages.domain.validation import joining_fields, trainee_intervals
         data = domain_snapshot(db, workspace)
-        role = participation_for(data, value.person_id, source, aware(source['start']), aware(source['end']))
+        joining = joining_fields(data, source, value.person_id, selected)
         if selected:
             source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                 'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
-                'participation': role,
-                # Only extra cover, by the duty as it was issued, keeps overtime with the place: the limits on overtime then
-                # count the new person too.
-                'overtime': bool(source['participants']) and issued_type_definition(source).get('extra_cover', False)
-                and source['participants'][0]['overtime'],
                 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
         seat = next(p for p in source['participants'] if p['person_id'] == value.person_id)
-        seat.update(participation=role, supervisor_person_id=value.supervisor_person_id)
+        seat.update(**joining, supervisor_person_id=value.supervisor_person_id)
         require(value.supervisor_person_id is None or trainee_intervals(data, source, seat) and value.supervisor_person_id in {
             p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
             'Only a trainee gets a named supervisor, and only somebody on this duty', 422)

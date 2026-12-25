@@ -73,6 +73,7 @@ class DutyCapacity:
                     fixed[pid].append((shift, p, aware(p['start']), aware(p['end'])))
         self.reserved = {pid: merge_intervals((a, b) for _, _, a, b in rows) for pid, rows in fixed.items()}
         self.fixed_days = {pid: workload_day_groups(rows, self.zone.key) for pid, rows in fixed.items()}
+        self.policies = policies
         self.limits = defaultdict(list)
         for policy in policies:
             self.check()

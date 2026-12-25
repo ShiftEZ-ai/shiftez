@@ -1,0 +1,220 @@
+"""A minimum that a mandatory maximum makes impossible names that maximum, in the finding, the Fix list and before a search."""
+import copy
+
+import pytest
+
+from packages.contracts.schemas import FindingCause, FindingFixHint, ReadinessShortfall
+from packages.domain.cp_sat import generate
+from packages.domain.finding_causes import quota_shortfalls
+from packages.domain.rota_summary import rota_summary, with_fix_list_context
+from packages.domain.validation import evaluate, finding_observations
+from .test_finding_causes import cause_data, cause_snapshot, finding, quota, type_definition, uid  # noqa: F401 - pytest fixtures
+from .test_planning_context import post
+from .test_rule_catalogue_api import approve, line, person, propose
+
+DAYS = ('2026-10-05', '2026-10-06', '2026-10-07', '2026-10-08')
+
+
+def sessions(data, *days):
+    """One open session a day, and none besides."""
+    type_definition(data, requirements=[])
+    first = data['shifts'][0]
+    data['shifts'][:] = [{**copy.deepcopy(first), 'id': uid('session-' + day), 'start': f'{day}T08:00:00+02:00',
+                          'end': f'{day}T12:00:00+02:00'} for day in days]
+    data['focus_ids'][:] = [s['id'] for s in data['shifts']]
+
+
+def limit(data, pid, amount, *, name='Weekly cap', row=0, **changes):
+    """A maximum in a rule of its own."""
+    rule = quota(data, pid, comparison='maximum', amount=amount, **changes)
+    rule.update(id=uid('maximum ' + name), name=name, template_line={'id': uid('line ' + name), 'line': row, 'slot': 'max'})
+    return rule
+
+
+def cause_of(data):
+    frozen = copy.deepcopy(data)
+    result = finding(data)
+    assert data == frozen
+    return result['cause'], result['fix_hints']
+
+
+@pytest.mark.parametrize('most, free', [(0, 4), (1, 4), (3, 4)])
+def test_a_maximum_in_another_rule_is_named_with_the_way_to_both_lines(cause_data, most, free):
+    data, pid = cause_data
+    sessions(data, *DAYS[:free])
+    minimum, maximum = quota(data, pid, amount=4), limit(data, pid, most)
+    cause, hints = cause_of(data)
+    assert (cause['code'], cause['required'], cause['possible'], cause['actual']) == ('maximum_below_minimum', 4, most, 0)
+    assert cause['maximum'] == {
+        'rule_id': maximum['id'], 'rule_name': 'Weekly cap', 'line': 0, 'line_id': maximum['template_line']['id'], 'slot': 'max',
+        'metric': 'duties', 'amount': most, 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'periods': 1, 'period_days': 7,
+        'text': f"At least 4 here, {f'at most {most} from' if most else 'none allowed by'} Weekly cap, line 1"}
+    assert [(h['action'], h['prefill']['rule_id'], h['prefill']['line_id']) for h in hints] == [
+        ('open_rule', minimum['id'], None), ('open_rule', maximum['id'], maximum['template_line']['id'])]
+
+
+@pytest.mark.parametrize('open_days', [(), DAYS[:1], DAYS[:3]])
+def test_more_sessions_are_not_asked_for_when_they_cannot_help(cause_data, open_days):
+    data, pid = cause_data
+    sessions(data, *open_days)
+    quota(data, pid, amount=4)
+    limit(data, pid, 3)
+    cause, hints = cause_of(data)
+    assert cause['code'] == 'maximum_below_minimum' and cause['possible'] == len(open_days)
+    assert {h['action'] for h in hints} == {'open_rule'}
+
+
+def test_a_maximum_that_leaves_room_is_not_named(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=2)
+    limit(data, pid, 2)
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['possible']) == ('unfilled', 4) and 'maximum' not in cause
+
+
+def test_an_advisory_maximum_is_not_named(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=2)
+    limit(data, pid, 0)['definition']['severity'] = 'advisory'
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['possible']) == ('unfilled', 4) and 'maximum' not in cause
+
+
+@pytest.mark.parametrize('changes', [
+    pytest.param({'scope': {'weekdays': [2]}}, id='other-days'),
+    pytest.param({'metric': 'session_units'}, id='other-unit'),
+    pytest.param({'overtime': 'exclude'}, id='overtime-stays-free'),
+    pytest.param({'starts_on': '2026-10-11', 'ends_on': '2026-10-18'}, id='another-week'),
+])
+def test_a_maximum_that_does_not_count_the_same_work_is_not_named(cause_data, changes):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=2, overtime='include')
+    limit(data, pid, 0, **{'overtime': 'include', **changes})
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['possible']) == ('unfilled', 4) and 'maximum' not in cause
+
+
+@pytest.mark.parametrize('amount, code, possible', [(3, 'unfilled', 3), (4, 'maximum_below_minimum', 3)])
+def test_dates_that_overlap_in_part_leave_the_other_days_free(cause_data, amount, code, possible):
+    """Two sessions before the maximum starts and two under it: with at most 1 there, 3 can be reached and 4 cannot."""
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=amount)
+    limit(data, pid, 1, starts_on='2026-10-07', ends_on='2026-10-14')
+    cause, _ = cause_of(data)
+    assert cause['code'] == code
+    if code == 'unfilled':
+        assert 'maximum' not in cause
+    else:
+        assert cause['possible'] == possible
+        assert cause['maximum']['text'] == 'At least 4 here, at most 1 from Weekly cap, line 1 (7–13 Oct 2026)'
+
+
+def test_a_weekly_maximum_is_added_up_over_a_longer_minimum(cause_data):
+    data, pid = cause_data
+    data['workspace']['ends_on'] = '2026-10-18'
+    sessions(data, '2026-10-05', '2026-10-06', '2026-10-12', '2026-10-13')
+    quota(data, pid, amount=3, ends_on='2026-10-18')
+    limit(data, pid, 1, ends_on='2026-10-18', window_alignment='calendar_week')
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['possible'], cause['maximum']['periods']) == ('maximum_below_minimum', 2, 2)
+    assert cause['maximum']['text'] == 'At least 3 here, at most 1 a week from Weekly cap, line 1'
+
+
+def test_the_tightest_maximum_is_named(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=4)
+    limit(data, pid, 3)
+    limit(data, pid, 1, name='Stricter cap', row=4)
+    cause, _ = cause_of(data)
+    assert cause['maximum']['text'] == 'At least 4 here, at most 1 from Stricter cap, line 5'
+
+
+def test_a_personal_record_is_not_shown_as_a_rule(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=2)
+    limit(data, pid, 0, name='Private reason')['_fact_source'] = True
+    cause, hints = cause_of(data)
+    assert cause['maximum']['text'] == 'At least 2 here, none allowed by a personal record'
+    assert all(cause['maximum'][key] is None for key in ('rule_id', 'rule_name', 'line', 'line_id', 'slot'))
+    assert len(hints) == 1 and 'Private reason' not in str((cause, hints))
+
+
+def test_the_same_is_said_before_the_search_and_the_search_relaxes_nothing(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    minimum, maximum = quota(data, pid, amount=2), limit(data, pid, 1)
+    [row] = quota_shortfalls(data)
+    ReadinessShortfall.model_validate(row)
+    assert (row['code'], row['rule_ids'], row['required'], row['possible']) == ('MINIMUM_ABOVE_MAXIMUM', [minimum['id']], 2, 1)
+    assert row['maximum'] == cause_of(data)[0]['maximum']
+    result = generate(data, time_budget_seconds=10, workers=1, feasibility_only=True, deterministic=True)
+    assert (result['status'], result['solver_status']) == ('requirements_conflict', 'INFEASIBLE')
+    [issue] = [i for i in result['precheck_issues'] if i['code'] == 'MINIMUM_ABOVE_MAXIMUM']
+    assert issue['classification'] == 'blocking'
+    assert issue['samples'] == [{'person_id': pid, 'rule_id': minimum['id'], 'maximum_rule_id': maximum['id']}]
+
+
+def test_no_shortfall_is_claimed_where_the_search_finds_a_rota(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    quota(data, pid, amount=3)
+    limit(data, pid, 1, starts_on='2026-10-07', ends_on='2026-10-14')
+    assert quota_shortfalls(data) == []
+    result = generate(data, time_budget_seconds=10, workers=1, feasibility_only=True, deterministic=True)
+    assert result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+
+
+def weekly_rule(h, *lines, starts=DAYS):
+    rule = approve(h, propose(h, 'duties_per_week', list(lines))['record'])
+    w = h.workspace('Minimum and maximum', '2026-10-04', '2026-10-11')
+    for day in starts:
+        w = h.shift(w, start=f'{day}T08:00:00+02:00', end=f'{day}T12:00:00+02:00', people=[])['workspace']
+    return rule, h.snapshot(w), w
+
+
+@pytest.mark.parametrize('least, most', [(2, 0), (3, 2)])
+def test_a_group_minimum_and_one_persons_maximum_in_one_rule(h, least, most):
+    who, other = h.seed['people'][:2]
+    everyone, own = line(numbers={'min': {'value': least}}), line(who=person(who), numbers={'max': {'value': most}})
+    rule, data, w = weekly_rule(h, everyone, own)
+    checked = evaluate(data)
+    below = {f['person_id']: f for f in finding_observations(checked) if f['code'] == 'QUOTA_BELOW_MINIMUM'}
+    cause = below[who]['cause']
+    FindingCause.model_validate(cause)
+    for hint in below[who]['fix_hints']:
+        FindingFixHint.model_validate(hint)
+    assert (cause['code'], cause['possible']) == ('maximum_below_minimum', most)
+    assert cause['maximum']['text'] == f"At least {least} here, {'at most 2 from' if most else 'none allowed by'} line 2"
+    assert (cause['maximum']['rule_id'], cause['maximum']['line_id']) == (rule['id'], own['id'])
+    assert 'maximum' not in below[other]['cause']
+    # The Fix list says it once for this person and leads to each line.
+    [card] = [c for c in rota_summary(with_fix_list_context(checked, data), data['shifts'])['fix_list']['causes']
+              if c['person_ids'] == [who]]
+    assert card['sentence'].rstrip('.') == cause['maximum']['text']
+    assert card['action']['kind'] == 'open_line'
+    assert {(row['line_id'], row['comparison']) for row in card['rule_lines']} == {
+        (everyone['id'], 'minimum'), (own['id'], 'maximum')}
+
+
+def test_readiness_says_it_before_auto_schedule(h):
+    who = h.seed['people'][0]
+    everyone, own = line(numbers={'min': {'value': 2}}), line(who=person(who), numbers={'max': {'value': 0}})
+    _, _, w = weekly_rule(h, everyone, own)
+    [row] = [r for r in post(h, w, 'readiness')['shortfalls'] if r['person_ids'] == [who]]
+    assert (row['code'], row['maximum']['text']) == ('MINIMUM_ABOVE_MAXIMUM', 'At least 2 here, none allowed by line 2')
+
+
+@pytest.mark.skip(reason='waits for #4634, which decides that this minimum does not count')
+def test_a_minimum_that_does_not_count_for_an_excluded_rotation_is_not_named():
+    """Whole period excluded: no QUOTA_BELOW_MINIMUM, so nothing stands against anything."""
+
+
+@pytest.mark.skip(reason='waits for #4634, which prorates the minimum over the days that remain')
+def test_a_partly_excluded_week_names_the_reduced_minimum():
+    """The sentence carries the prorated number, not the configured one."""

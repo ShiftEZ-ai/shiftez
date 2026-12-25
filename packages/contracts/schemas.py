@@ -5283,6 +5283,7 @@ class SessionSummary(Schema):
 
 FindingCauseCode = Literal['no_candidate_sessions', 'no_eligible_people', 'capacity_short',
                            'person_unavailable', 'empty_population', 'partial_window', 'unfilled', 'above_limit',
+                           'maximum_below_minimum',
                            'allocation_order_skipped']
 
 
@@ -5331,8 +5332,26 @@ class QuotaProration(Schema):
     remaining: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
 
 
+class OpposingMaximum(Schema):
+    """The one mandatory maximum that keeps a person below a minimum. Where it stands is left out for a person's own
+    record. `text` says both sides, the same on every screen."""
+    rule_id: str | None = None
+    rule_name: str | None = None
+    line: int | None = Field(default=None, ge=0)
+    line_id: str | None = None
+    slot: str | None = None
+    metric: QuotaMetric
+    amount: float = Field(ge=0)
+    starts_on: date
+    ends_on: date
+    periods: int = Field(default=1, ge=1)  # `amount` holds in each of them, `period_days` long.
+    period_days: int = Field(ge=1)
+    text: str
+
+
 class FindingCause(Schema):
     code: FindingCauseCode
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
     eligible_people_basis: Literal['potential_cover_known_records'] | None = None
     sessions_found: int = Field(ge=0)
     eligible_people: int = Field(ge=0)
@@ -5418,6 +5437,8 @@ class FindingFixPrefill(Schema):
     person_id: str | None = None
     shift_ids: list[str] = Field(default_factory=list)
     rule_id: str | None = None
+    line: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    line_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     scope: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -5433,7 +5454,7 @@ class FindingSeriesMatch(Schema):
 
 class FindingFixHint(Schema):
     action: Literal['add_sessions', 'open_eligibility', 'open_leave', 'open_rotation',
-                    'open_rota', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
+                    'open_rota', 'open_rule', 'raise_capacity', 'run_auto_schedule', 'review_assignments']
     prefill: FindingFixPrefill
     matching_series: list[FindingSeriesMatch] = Field(default_factory=list)
 
@@ -10199,6 +10220,7 @@ class AutoschedulePrecheckReference(Schema):
     shift_id: ID | None = None
     person_id: ID | None = None
     rule_id: ID | None = None
+    maximum_rule_id: ID | None = Field(default=None, exclude_if=lambda value: value is None)  # What stands against it.
 
 
 class AutoschedulePrecheckIssue(Schema):
@@ -10374,7 +10396,8 @@ class ReadinessRecordIssue(Schema):
 
 
 class ReadinessShortfall(Schema):
-    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL']
+    code: Literal['RECURRING_SESSIONS_ENDED', 'SUPERVISED_MINIMUM_SHORTFALL', 'PERSON_MINIMUM_SHORTFALL',
+                  'MINIMUM_ABOVE_MAXIMUM']
     failure_class: FailureClass = 'configuration'
     rule_ids: list[ID]
     person_ids: list[ID]
@@ -10385,6 +10408,7 @@ class ReadinessShortfall(Schema):
     metric: QuotaMetric
     required: float
     possible: float
+    maximum: OpposingMaximum | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PeriodReadiness(Schema):

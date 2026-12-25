@@ -506,6 +506,7 @@ export type AutoschedulePrecheckReference = {
   "shift_id"?: string | null;
   "person_id"?: string | null;
   "rule_id"?: string | null;
+  "maximum_rule_id"?: string | null;
 };
 
 export type AutoscheduleProgress = {
@@ -2648,7 +2649,8 @@ export type FillOptionsResult = {
 };
 
 export type FindingCause = {
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
+  "maximum"?: OpposingMaximum | null;
   "eligible_people_basis"?: "potential_cover_known_records" | null;
   "sessions_found": number;
   "eligible_people": number;
@@ -2666,7 +2668,7 @@ export type FindingCause = {
 
 export type FindingCauseGroup = {
   "key": string;
-  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "allocation_order_skipped";
+  "code": "no_candidate_sessions" | "no_eligible_people" | "capacity_short" | "person_unavailable" | "empty_population" | "partial_window" | "unfilled" | "above_limit" | "maximum_below_minimum" | "allocation_order_skipped";
   "severity": string;
   "count": number;
   "finding_keys": Array<string>;
@@ -2676,7 +2678,7 @@ export type FindingCauseGroup = {
 };
 
 export type FindingFixHint = {
-  "action": "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "open_rota" | "raise_capacity" | "run_auto_schedule" | "review_assignments";
+  "action": "add_sessions" | "open_eligibility" | "open_leave" | "open_rotation" | "open_rota" | "open_rule" | "raise_capacity" | "run_auto_schedule" | "review_assignments";
   "prefill": FindingFixPrefill;
   "matching_series"?: Array<FindingSeriesMatch>;
 };
@@ -2693,6 +2695,8 @@ export type FindingFixPrefill = {
   "person_id"?: string | null;
   "shift_ids"?: Array<string>;
   "rule_id"?: string | null;
+  "line"?: number | null;
+  "line_id"?: string | null;
   "scope"?: Record<string, unknown>;
 };
 
@@ -4020,6 +4024,21 @@ export type OperatingCalendarInput = {
   "name": string;
   "description"?: string;
   "definition": OperatingCalendarDefinition;
+};
+
+export type OpposingMaximum = {
+  "rule_id"?: string | null;
+  "rule_name"?: string | null;
+  "line"?: number | null;
+  "line_id"?: string | null;
+  "slot"?: string | null;
+  "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
+  "amount": number;
+  "starts_on": string;
+  "ends_on": string;
+  "periods"?: number;
+  "period_days": number;
+  "text": string;
 };
 
 export type OrganisationSettingsHolder = {
@@ -5452,7 +5471,7 @@ export type ReadinessRecordIssue = {
 };
 
 export type ReadinessShortfall = {
-  "code": "RECURRING_SESSIONS_ENDED" | "SUPERVISED_MINIMUM_SHORTFALL" | "PERSON_MINIMUM_SHORTFALL";
+  "code": "RECURRING_SESSIONS_ENDED" | "SUPERVISED_MINIMUM_SHORTFALL" | "PERSON_MINIMUM_SHORTFALL" | "MINIMUM_ABOVE_MAXIMUM";
   "failure_class"?: "data" | "configuration" | "code";
   "rule_ids": Array<string>;
   "person_ids": Array<string>;
@@ -5463,6 +5482,7 @@ export type ReadinessShortfall = {
   "metric": "duties" | "session_units" | "scheduled_hours" | "reserved_hours" | "workload_credit" | "training_credit" | "lead_turns" | "weekends";
   "required": number;
   "possible": number;
+  "maximum"?: OpposingMaximum | null;
 };
 
 export type ReadingContext = {

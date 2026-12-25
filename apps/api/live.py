@@ -29,9 +29,7 @@ _changes: OrderedDict[str, deque] = OrderedDict()
 _sequence = 0
 _evicted_version = 0
 _process = ''  # this history's own name: a position of another one is only found by its last commit (`position`)
-_commit = ''
 _deaf = False  # the listener's connection is lost: what is committed now is not heard here
-_commits: OrderedDict[str, int] = OrderedDict()  # commit -> the sequence before the first change heard of it
 _history_size = Settings.live_history_size
 _history_topics = Settings.live_history_topics
 _stop = threading.Event()
@@ -49,16 +47,15 @@ def attach(loop):
 
 
 def _clear_history():
-    global _sequence, _evicted_version, _process, _commit, _deaf
+    global _sequence, _evicted_version, _process, _deaf
     for event in _events.values():
         event.set()
     _events.clear()
     _waiters.clear()
     _versions.clear()
     _changes.clear()
-    _commits.clear()
     _sequence = _evicted_version = 0
-    _process, _commit, _deaf = secrets.token_hex(8), '', False
+    _process, _deaf = secrets.token_hex(8), False
 
 
 def _schedule(loop, lifetime, callback, *args):
@@ -84,25 +81,27 @@ def sequence():
     return _sequence
 
 
-def position():
+def position(topic):
     """What this process has heard so far, for a later stream to continue from (`continued`). PostgreSQL gives every API
-    process the same commits in the same order, so another one finds the place by the last commit heard here."""
-    return f'{_process}.{_sequence}.{_commit}'
+    process the same commits in the same order, so another one finds the place by the last commit heard here on `topic`,
+    the department's own. Only the server reads it: it is opaque to the page (`/api/events`)."""
+    commit = next((commit for *_, commit in reversed(_changes.get(topic, ())) if commit), '')
+    return f'{_process}.{_sequence:020}.{commit:>20}'
 
 
 def continued(topics, position):
-    """The changes on these topics since `position`, or None where nothing proves that they are all known: another start
-    of the server, a commit not heard here (yet), a gap in the history, a connection lost now or since."""
+    """The changes on these topics, the department's first, since `position`; None where nothing proves that they are all
+    known: another start of the server, a commit not heard here (yet), a gap in the history, a connection lost now or since."""
     if _deaf:
         return None
-    process, _, rest = position.partition('.')
-    number, _, commit = rest.partition('.')
-    if process == _process and number.isdecimal() and int(number) <= _sequence:
+    process, number, commit = position.split('.')
+    if process == _process:
         start = int(number)
-    elif commit in _commits:
-        start = _commits[commit]
     else:
-        return None
+        # Before the first change heard of that commit: one is named twice, never missed.
+        start = next((at - 1 for _, at, _, heard in _changes.get(topics[0], ()) if heard and heard == commit.strip()), None)
+        if start is None:
+            return None
     return changes_since(topics, tuple(min(start, value) for value in version(topics)))
 
 
@@ -271,22 +270,13 @@ def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
         *(job_topic(department, job_id) for job_id in job_ids if job_id not in ended))
 
 
-def _hear(commit):
-    """A change of this commit follows. A place found by it starts before the first one: one is named twice, never missed."""
-    global _commit
-    _commit = commit
-    _commits.setdefault(commit, _sequence)
-    while len(_commits) > _history_topics:
-        _commits.popitem(last=False)
-
-
-def _bump(topic, change=None):
+def _bump(topic, change=None, commit=None):
     global _sequence, _evicted_version
     previous = _versions.get(topic, _evicted_version)
     _sequence += 1
     _versions[topic] = _sequence
     ring = _changes.setdefault(topic, deque(maxlen=_history_size))
-    ring.append((previous, _sequence, change))
+    ring.append((previous, _sequence, change, commit))
     _changes.move_to_end(topic)
     while len(_changes) > _history_topics:
         expired, _ = _changes.popitem(last=False)
@@ -337,13 +327,12 @@ def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, work
     loop, lifetime = _loop, _stop
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
                      health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
-    if isinstance(commit, str) and commit.isdecimal():
-        _schedule(loop, lifetime, _hear, commit)
-    _schedule(loop, lifetime, _bump, department_id, change)
+    commit = commit if isinstance(commit, str) and commit.isdecimal() else None
+    _schedule(loop, lifetime, _bump, department_id, change, commit)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
     if department_id.startswith('generation:') and department_id.count(':') == 2:
-        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change)
+        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change, commit)
 
 
 def receive(payload):
@@ -488,7 +477,7 @@ def changes_since(topics, seen, through=None):
         ring = _changes.get(topic)
         if start > end or not ring or ring[0][0] > start:
             return None
-        for _, number, change in ring:
+        for _, number, change, _ in ring:
             if start < number <= end:
                 if change is None:
                     return None

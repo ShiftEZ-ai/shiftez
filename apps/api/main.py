@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 import copy
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import re
@@ -47,6 +46,7 @@ from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
+from .data_crypto import decrypt_secret, encrypt_secret
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, purpose_key, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
@@ -1201,18 +1201,22 @@ def create_app(settings: Settings | None = None, engine=None):
 
         cursor_key = purpose_key(settings, b'live-stream-position:v1')
 
+        def whose(state):
+            return json.dumps([identity, state['department_id'], state['roles']])
+
         def cursor(place, state):
-            """`place` sealed for this person, department and roles: nobody else goes on from it, and nobody makes one up."""
-            whose = json.dumps([place, identity, state['department_id'], state['roles']]).encode()
-            return f"{place}.{hmac.new(cursor_key, whose, 'sha256').hexdigest()[:32]}"
+            """`place`, opaque to the page and bound to this person, department and roles: only they go on from it."""
+            return encrypt_secret(place, whose(state), settings, cursor_key)
 
         def continues(topics):
             """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
             nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
-            place = since.rpartition('.')[0] if isinstance(since, str) else ''
             followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
-            if (not place or not hmac.compare_digest(cursor(place, actor_state).encode(), since.encode())
-                    or topics != (actor_state['department_id'], *followed)):
+            if not isinstance(since, str) or topics != (actor_state['department_id'], *followed):
+                return None
+            try:
+                place = decrypt_secret(since, whose(actor_state), settings, cursor_key)
+            except RuntimeError:  # not given to this person for this department and these roles
                 return None
             changes = live_updates.continued(topics, place)
             # Access changed meanwhile, if only to what it was: the page starts from what may be read now.
@@ -1231,7 +1235,7 @@ def create_app(settings: Settings | None = None, engine=None):
             for _ in range(3):
                 # Captured together before reading, as in the loop below. A change heard during the read has moved its
                 # counters already: read again, so that a stream that goes on names what they count.
-                changes, place, initial_version = continues(topics), live_updates.position(), live_updates.sequence()
+                changes, place, initial_version = continues(topics), live_updates.position(topics[0]), live_updates.sequence()
                 heard = live_updates.version(topics)
                 state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
                 if changes is None or live_updates.version(topics) == heard:
@@ -1275,7 +1279,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 current_seen = live_updates.version(topics)
                 advanced = current_seen != seen
                 changes = live_updates.changes_since(topics, seen, current_seen) if advanced else None
-                seen, place = current_seen, live_updates.position()  # Capture before reading so concurrent commits wake the next wait.
+                seen, place = current_seen, live_updates.position(topics[0])  # Capture before reading so concurrent commits wake the next wait.
                 try:
                     state = await run_in_threadpool(pulse_state, request, workspace_id, changes,
                                                     tuple(job for job in job_ids if job not in ended), kept=True)

@@ -1,5 +1,6 @@
 """A new live stream goes on from the last pulse a page got on the one it replaces, or names nothing (issue 4482)."""
 import asyncio
+import base64
 import json
 import multiprocessing
 from datetime import date
@@ -10,6 +11,8 @@ from sqlalchemy.orm import Session
 from starlette.requests import Request
 
 from apps.api import live, models as m
+from apps.api.auth import purpose_key
+from apps.api.data_crypto import decrypt_secret, encrypt_secret
 from apps.api.db import transaction
 from tests.governance_support import identity
 from tests.test_event_stream_keep_cursor import BOTH, LEAVE, _access_goes, _also_staff, _ends, _job, _parse_sse, _tell_department, _tell_job
@@ -119,7 +122,7 @@ def test_a_change_heard_while_the_first_pulse_is_read_is_named_in_it(h, monkeypa
 @BOTH
 @pytest.mark.parametrize('how', ['a role lost', 'a role gained', 'another person', 'another department', 'a restart', 'a listener reconnect',
                                  'a gap', 'a write nobody named', 'a lost connection', 'access changed', 'no job', 'nonsense', 'no cursor',
-                                 'a made-up place', 'a future place', 'a sealed place of another'])
+                                 'a changed place', 'a cut place', 'a place of another key'])
 def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
     _also_staff(h)
     job = _job(h, h.workspace())
@@ -163,14 +166,16 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
             live._hears(False)
         elif how == 'access changed':  # a role lost and given back: the roles are what they were
             live._bump(h.seed['department_id'], {'scope': 'access', 'id': None})
-        elif how in ('a made-up place', 'a future place'):
-            _tell_department(h)
-            await told()
-            process, number, commit, seal = since.split('.')
-            since = '.'.join((process, '0' if how == 'a made-up place' else str(int(number) + 99), commit, seal))
-        elif how == 'a sealed place of another':
-            identity(h, 'second', ['coordinator', 'staff'])
-            since = f"{since.rpartition('.')[0]}.{(await streams.first(None, [], 'second'))[0]['cursor'].rpartition('.')[2]}"
+        elif how == 'a changed place':
+            sealed = bytearray(base64.urlsafe_b64decode(since))
+            sealed[30] ^= 1
+            since = base64.urlsafe_b64encode(sealed).decode()
+        elif how == 'a cut place':
+            since = since[:20]
+        elif how == 'a place of another key':
+            who_for = json.dumps([h.seed['identities']['coordinator'], h.seed['department_id'], ['coordinator', 'staff']])
+            assert decrypt_secret(since, who_for, h.settings, purpose_key(h.settings, b'live-stream-position:v1'))
+            since = encrypt_secret(live.position(h.seed['department_id']), who_for, h.settings, b'k' * 32)
         elif how == 'no job':
             jobs = []
         elif how == 'nonsense':
@@ -193,10 +198,10 @@ def test_a_role_changed_while_the_stream_opens_names_nothing(h, monkeypatch):
     async def scenario(streams):
         since = (await streams.first())[0]['cursor']
 
-        def then_the_role(*_):
+        def then_the_role(topic):
             monkeypatch.setattr(live, 'position', place)
             _also_staff(h)
-            return place()
+            return place(topic)
         monkeypatch.setattr(live, 'position', then_the_role)
         pulse, _ = await streams.first(since, [job])
         assert 'staff' in pulse['roles'] and pulse['changes'] is None
@@ -218,6 +223,67 @@ def test_each_page_of_a_person_goes_on_from_its_own_position(h, monkeypatch):
         first, _ = await streams.first(one['cursor'], [job])
         second, _ = await streams.first(heard['cursor'], [job])
         assert [[c['id'] for c in pulse['changes']] for pulse in (first, second)] == [['both', 'later'], ['later']]
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_the_position_is_opaque_to_the_page(h, monkeypatch):
+    """Each is new and equally long, also where nothing happened between two of them."""
+    async def scenario(streams):
+        identity(h, 'second', ['coordinator', 'staff'])
+        (one, following), (two, _) = await streams.first(), await streams.first(None, [], 'second')
+        cursors = [one['cursor'], two['cursor'], (await streams.first())[0]['cursor']]
+        for n in range(12):
+            live.receive(_commit(10 ** n, 'x', h.seed['department_id'] if n == 11 else 'elsewhere'))
+        await told()
+        _, heard = await following()
+        cursors.append(heard['cursor'])
+        assert len(set(cursors)) == 4 and len({len(cursor) for cursor in cursors}) == 1
+        place = live.position(h.seed['department_id'])
+        assert place.endswith('100000000000')
+        for cursor in cursors:
+            readable = cursor.encode() + base64.urlsafe_b64decode(cursor)
+            assert not [part for part in place.split('.') if part.strip().encode() in readable]
+        assert 'commit' not in json.dumps(heard)
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_a_position_rests_on_the_departments_own_commits(h, monkeypatch):
+    """On an open stream, on a new one, and on one of another API process: only these count."""
+    job, here = _job(h, h.workspace()), h.seed['department_id']
+
+    async def scenario(streams):
+        first, _ = await streams.first()
+        live.receive(_commit(7, 'x', 'elsewhere'))
+        await told()
+        same, following = await streams.first(first['cursor'], [job])
+        assert same['changes'] == []
+        waits, wait = [], live.wait
+
+        async def told_first(topics, seen, _timeout):
+            waits.append(topics)
+            live.receive(_commit(7 + len(waits), 'x', 'elsewhere'))
+            await told()
+            await wait(topics, seen, 0)
+            if len(waits) == 3:
+                _tell_department(h)
+                await told()
+        monkeypatch.setattr(live, 'wait', told_first)
+        event, pulse = await following()
+        assert event == 'pulse' and pulse['changes'] == [LEAVE] and len(waits) == 3
+        monkeypatch.setattr(live, 'wait', wait)
+        # From another process: no commit of this department was heard yet, or the one that both know.
+        for own, names in (([], None), ([7], ['x'])):
+            for others in ((), (8,), (8, 9)):
+                heard = [_commit(n, 'x', here if n in own else 'elsewhere') for n in (*own, *others)]
+                await _process(heard)
+                since = (await streams.first())[0]['cursor']
+                await _process([_commit(6, 'x', 'elsewhere'), *heard])
+                changes = (await streams.first(since, [job]))[0]['changes']
+                assert (changes and [change['id'] for change in changes]) == names, others
+                while streams.open:  # a sign-in may keep only so many
+                    await streams.open.pop().aclose()
 
     on_streams(h, monkeypatch, scenario)
 
@@ -262,7 +328,7 @@ def test_another_api_process_goes_on_from_the_last_commit_both_heard():
     async def continued(there, here):
         try:
             await _process(there)
-            place = live.position()
+            place = live.position('department')
             await _process(here)
             changes = live.continued(('department',), place)
             return changes if changes is None else [c['id'] for c in changes]
@@ -295,16 +361,39 @@ def test_a_notification_carries_its_commit_and_an_exact_repetition_goes_once(h):
     assert notes == [{'department_id': h.seed['department_id'], 'scope': 'availability', 'id': ident, 'commit': commit} for ident in 'ab']
 
 
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_what_is_taken_back_to_a_savepoint_is_not_announced(h):
+    """The rest of the transaction is one commit, with the number it had before the savepoint."""
+    import psycopg
+    from sqlalchemy.engine import make_url
+    url = make_url(h.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f'LISTEN {live.CHANNEL}')
+        with transaction(h.app.state.engine, write=True) as db:
+            say = lambda ident: live.signal(db, h.seed['department_id'], scope='availability', id=ident)
+            say('before')
+            back = db.begin_nested()
+            say('taken back')
+            back.rollback()
+            with db.begin_nested():
+                say('kept')
+            say('after')
+            commit = db.scalar(text('SELECT pg_current_xact_id()::text'))
+        notes = [json.loads(note.payload) for note in conn.notifies(timeout=5, stop_after=3)]
+    assert [(note['id'], note['commit']) for note in notes] == [(ident, commit) for ident in ('before', 'kept', 'after')]
+
+
 def _api_process(url, topic, pipe):
     """What one API process hears over its own connection; it answers `position`, or `continued` from another's."""
     async def serve():
         live.attach(asyncio.get_running_loop())
         live.listen(url)
-        while live.sequence() == 0:  # its connection is there (`invalidate`)
-            await asyncio.sleep(0.01)
+        if live.sequence() == 0:  # until its connection is there (`invalidate` wakes every topic)
+            await live.wait((topic,), live.version((topic,)), 30)
+        assert live.sequence()
         pipe.send('ready')
         while asked := await asyncio.to_thread(pipe.recv):
-            pipe.send(live.position() if asked == 'position' else live.continued((topic,), asked))
+            pipe.send(live.position(topic) if asked == 'position' else live.continued((topic,), asked))
         live.detach(asyncio.get_running_loop())
     asyncio.run(serve())
 

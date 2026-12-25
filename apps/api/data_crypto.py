@@ -25,32 +25,33 @@ def configured_data_key(settings) -> bytes | None:
     return data_key_from_secret(settings.fmuc_data_key)
 
 
-def _cipher(settings):
-    key = configured_data_key(settings)
+def _cipher(settings, key=None):
+    key = key or configured_data_key(settings)
     if key is None:
         raise RuntimeError("FMUC_DATA_KEY requires a 32-byte key before storing or using secrets")
     return AESGCM(key)
 
 
-def encrypt(value: str, context: bytes, settings) -> bytes:
+def encrypt(value: str, context: bytes, settings, key: bytes | None = None) -> bytes:
+    """`key`: one purpose's own (auth.purpose_key) instead of the data key."""
     nonce = secrets.token_bytes(12)
-    return nonce + _cipher(settings).encrypt(nonce, value.encode(), context)
+    return nonce + _cipher(settings, key).encrypt(nonce, value.encode(), context)
 
 
-def decrypt(value: bytes, context: bytes, settings) -> str:
+def decrypt(value: bytes, context: bytes, settings, key: bytes | None = None) -> str:
     try:
-        return _cipher(settings).decrypt(value[:12], value[12:], context).decode()
+        return _cipher(settings, key).decrypt(value[:12], value[12:], context).decode()
     except (InvalidTag, ValueError, UnicodeError):
         raise RuntimeError("Stored secret cannot be decrypted; restore the data key or reconnect") from None
 
 
-def encrypt_secret(value: str, context: str, settings) -> str:
-    return base64.urlsafe_b64encode(encrypt(value, context.encode(), settings)).decode()
+def encrypt_secret(value: str, context: str, settings, key: bytes | None = None) -> str:
+    return base64.urlsafe_b64encode(encrypt(value, context.encode(), settings, key)).decode()
 
 
-def decrypt_secret(value: str, context: str, settings) -> str:
+def decrypt_secret(value: str, context: str, settings, key: bytes | None = None) -> str:
     try:
         envelope = base64.b64decode(value, altchars=b"-_", validate=True)
     except (ValueError, binascii.Error):
         raise RuntimeError("Stored secret cannot be decrypted; restore the data key or reconnect") from None
-    return decrypt(envelope, context.encode(), settings)
+    return decrypt(envelope, context.encode(), settings, key)

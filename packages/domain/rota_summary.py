@@ -501,7 +501,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         rules = ', '.join(sorted(rule_names))
         need, have = ('needs', 'has') if len(pids) == 1 else ('need', 'have')
         people_subject = people if len(pids) == 1 else f'{len(pids)} people' if pids else 'These duties'
-        metrics = {row['detail'].get('metric') for row in evidence}
+        # A quota's finding names its measure; a limit's is in its code.
+        metrics = {row['detail'].get('metric') or {'MAX_DUTIES': 'duties', 'MAX_HOURS': 'scheduled_hours'}.get(row.get('code')) for row in evidence}
         quantity = ('worked weekends' if metrics == {'weekends'} else
                     'clinic time' if metrics <= {'session_units', 'scheduled_hours', 'reserved_hours', None}
                     else 'duties and clinic time' if metrics & {'session_units', 'scheduled_hours', 'reserved_hours'} else 'duties')
@@ -509,7 +510,8 @@ def fix_list(check, places, accepted_issues=(), *, context=None):
         # SW3-A-15: a double booking has no rule template; it is two duties at once, not a mix of duties.
         quota_phrase = (f'{have} two duties at the same time' if codes == {'TIME_OVERLAP'} else
                         f'{need} more {quantity}' if codes <= {'QUOTA_BELOW_MINIMUM', 'QUOTA_BELOW_TARGET'} else
-                        f'{have} too ' + ('much' if quantity == 'clinic time' else 'many') + f' {quantity}' if codes <= {'QUOTA_ABOVE_MAXIMUM', 'QUOTA_ABOVE_TARGET'} else
+                        f'{have} too ' + ('much' if quantity == 'clinic time' else 'many') + f' {quantity}' if codes <= {'QUOTA_ABOVE_MAXIMUM', 'QUOTA_ABOVE_TARGET', 'MAX_HOURS', 'MAX_DUTIES'} else
+                        f'{have} work recorded outside the rota that cannot be matched to this line' if codes == {'EXTERNAL_CLASSIFICATION_UNKNOWN'} else
                         f'{need} a different mix of duties and clinic time')
         sessions_subject = f'{len(sids)} session' + ('s' if len(sids) != 1 else '')
         extra_cover = all(row.get('code') == 'OPEN_EXTRA_COVER' for row in evidence)

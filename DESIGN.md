@@ -684,14 +684,17 @@ and a desktop window narrowed below it gets the same rule at once.
   loading · m:ss"; on failure it reads “Couldn’t load <section>.” + Retry, on timeout “Didn’t load in 1:00.” + Retry;
   Still loading in muted text, its clock said once; a failure ending in error tone, a timeout ending in warning tone; it takes its room
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
-  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
-  generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
-  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
+  when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
+  bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
+  `startup.ts` asks for the branding before the styles and the app's code, and the module preloads give way to the logo.
+  Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
+  organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
+  words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
-  start, keeps the same centred column with "<short name> can’t be reached", the reason and its buttons. The frame
+  start, keeps the same column with "<short name> can’t be reached", the reason and its buttons. The frame
   comes first once signed in and each Home card loads, fails and retries on its own. A live update that changes the
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
@@ -1365,6 +1368,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- Paper counts places as the screen does (`staffingTally`): "4/3 over", never capped at what is needed. On Week and Month
+  a word breaks only where it cannot fit: a heading's in its column, a person's past 22 letters. No word prints over the next day.
 - Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the

@@ -1,4 +1,4 @@
-import {shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
@@ -215,7 +215,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       sync=()=>{};
       foot.replaceChildren();
       box.append(empty('No programmes yet','Create a programme, add its trainees, then plan their rotations.',
-        board.can_plan?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
+        board.can_plan?formButton('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
       return;
     }
     const toolbar=collectionToolbar({key:'rotation-board',label:'Rotation board',
@@ -246,7 +246,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
     if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
       deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
-      !deps.mine&&board.can_plan?button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+      !deps.mine&&board.can_plan?formButton('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.
@@ -378,7 +378,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           el('p',{},'This historical rotation was recorded for reference with an existing leave conflict.'))]:[]),
         ...clashes.map(o=>el('section',{class:'rb-card err'},el('h3',{},icon('alert'),`Overlaps ${rotationName(o.other)} · ${plural(dayNumber(o.end)-dayNumber(o.start),'day')}`),
         el('p',{},`${span(o.start,o.end)} are in both. A trainee is on one rotation at a time: change the dates of one of them.`),
-        board.can_plan?el('div',{class:'actions'},withStar(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
+        board.can_plan?el('div',{class:'actions'},withStar(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
       // Dates: the months around the rotation (one before, one after), it and the days it shares with another.
       const from=plusMonths(r.starts_on,-1),until=plusMonths(lastIncludedDate(r.ends_on),2);
       const overview=()=>el('div',{class:'rb-overview'},el('h3',{},'Dates'),
@@ -391,7 +391,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         change?(()=>{const v=change.proposed||{};
           return el('section',{class:'rb-card wait'},el('h3',{},icon('clock'),'Change waiting'),
             el('p',{},[named('rotation_types',v.rotation_type_id),named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
-            decides(change)?el('div',{class:'actions'},button('Approve',()=>decide(change,true,close),'primary small'),button('Decline',()=>decide(change,false,close),'secondary small'))
+            decides(change)?el('div',{class:'actions'},formButton('Approve',()=>decide(change,true,close),'primary small'),formButton('Decline',()=>decide(change,false,close),'secondary small'))
               :el('p',{class:'muted'},own?'Waiting for your programme lead.':'A programme lead decides it in Requests.'));})():null);
       const count=(text:string,n:number)=>el('span',{},text,' ',el('span',{class:'tab-count'},String(n)));
       const tabList:[string,Child,()=>Node][]=[['overview','Overview',overview],
@@ -400,10 +400,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       if(!deps.mine)tabList.push(['history','History',()=>historyOf(r)]);
       body.append(tabs('Rotation',tabList));
       const acts:HTMLElement[]=[];
-      if(own&&!change)acts.push(button('Request a change',()=>{close();changeDialog(r);},'primary'));
+      if(own&&!change)acts.push(formButton('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
-        acts.push(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',()=>coverConfirmation('Remove rotation','','Remove',
+        acts.push(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
+        const remove=formButton('Remove',()=>coverConfirmation('Remove rotation','','Remove',
           reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
           async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);
@@ -458,7 +458,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       const leave=leaveOf(p.id);
       if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?statusBadge('waiting','Waiting'):null))));
       if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
-      if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
+      if(board.can_plan)body.append(el('div',{class:'actions'},formButton('Plan rotations',()=>planDialog([p.id]),'secondary'),formButton('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot
         body.append(notes);drawNotes(p,notes);}
     }});
@@ -484,7 +484,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       try{({notes}=await get<{notes:Row[]}>(`/api/people/${p.id}/trainee-notes`));}
       catch(e){if(!sessionChanged(e)&&host.isConnected)list.replaceChildren(readFailed('the notes',e,()=>void drawList()));return;}
       list.replaceChildren(...notes.map(n=>el('article',{class:'rb-note'},el('p',{},n.body),el('small',{class:'muted'},`${n.author_name} · ${formatDate(n.updated_at||n.created_at,deps.zone)}`),
-        n.mine?el('div',{class:'actions'},button('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
+        n.mine?el('div',{class:'actions'},formButton('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
           return async()=>{await command('trainee_note.update',{body:t.input.value},n.id,n.revision);notify('Note saved.');await refresh();};}),'ghost small'),
           button('Delete',async()=>{await command('trainee_note.delete',{},n.id,n.revision);notify('Note deleted.');await refresh();},'ghost small danger')):null)));
     }

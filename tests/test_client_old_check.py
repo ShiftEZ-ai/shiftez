@@ -41,7 +41,7 @@ SETUP = """
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
-  if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'}];}
+  if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});}
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
   if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
     Object.assign(data.workspace.validation.coverage[0],{status:'gap',required:2,places_needed:2,places_filled:2,places_open:0,scheduled:2,available_eligible:2});}
@@ -358,6 +358,19 @@ def test_the_list_counts_what_else_is_wrong_after_the_whole_of_what_it_names(cli
     assert 'Absent · needs cover · 2 more' in listed, listed[:600]
 
 
+def test_a_coverage_cell_names_every_problem_the_worst_first(client_modules):
+    """A double booking beside an open place: both looks say both, in the cell and in its accessible name (QA, #5014)."""
+    def said(**state):
+        return {view: drawn(client_modules, [view], **state)[view]['said'] for view in ('coverage', 'todayCoverage')}
+    for view, text in said(booked=True, cover='open').items():
+        assert re.search(r'Double-booked · 2 open', text), (view, text[:900])  # in the cell
+        assert re.search(r'1 of 3 places filled, Double-booked, 2 open places|: Double-booked · 2 open 1/3', text), (view, text[:900])  # its name
+    for view, text in said(booked=True).items():
+        assert 'Double-booked' in text and ' open' not in text, (view, text[:900])
+    for view, text in said(booked=True, away=True).items():
+        assert '1 away · Double-booked · 1 open' in text, (view, text[:900])
+
+
 def test_a_locked_session_says_so_in_every_layout(client_modules):
     """Auto-schedule keeps it as it is: the Week's padlock stands on it wherever a layout draws the session; People's
     short codes have it in their name."""
@@ -372,7 +385,7 @@ def test_a_locked_session_says_so_in_every_layout(client_modules):
 
 def test_coverage_names_a_missing_supervisor_beside_the_open_place_and_its_heads_have_room(client_modules):
     said = drawn(client_modules, ['coverage'], short=True)['coverage']
-    assert any('1 open place, Role gap' in cell for cell in said['cells']), said['cells']
+    assert any('Role gap, 1 open place' in cell for cell in said['cells']), said['cells']
     # Two weeks of days leave no room beside the date: what is to fix stands under it, whole.
     assert [True, False] not in said['heads'] and [False, True] in said['heads']
 

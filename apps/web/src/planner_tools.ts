@@ -435,13 +435,15 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       const roleOnly=checked&&gaps>0&&t.need>0&&!t.short;
       const isShort=gaps>0||t.short,isOver=checked&&!isShort&&t.over;
       const labels:string[]=checked&&hooks.checks!==false?[...new Set(items.flatMap(s=>coverageProjection(coverageNow(data.workspace).filter(r=>r.shift_id===s.id),findingsOf.get(s.id)||[],hooks.fresh!==false&&!old.has(String(s.id))).labels))]:['Unknown'];
-      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))],gone=hooks.checks===false?[]:items.flatMap(s=>awayOf(s)||[]);
+      const awayWords=[...new Set(items.map(usualAbsenceWords).filter(Boolean))],gone=hooks.checks===false?[]:items.flatMap(s=>awayOf(s)||[]),booked=items.some(s=>clashesOf(s).length);
+      if(booked)labels.unshift('Double-booked');
       if(awayWords.length||gone.length)labels.push(...awayWords,...new Set(gone.map(x=>x.words)));
-      if(gone.length)awayWords.push(`${gone.reduce((n,x)=>n+x.count,0)} away`);
       const stateWords=labels.join(' | ');
       // The cell leads with its gap in words; a covered one is a quiet tick and count (planner_logic coverageCell).
       const says=coverageCell(t,labels,gaps,checked),filled=staffed(items,t,gaps);
-      const shown=[says.lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
+      // Somebody away or in two places comes before the gap, and never drops it.
+      const lead=[gone.length?`${gone.reduce((n,x)=>n+x.count,0)} away`:'',booked?'Double-booked':'',says.lead].filter(Boolean).join(' · ');
+      const shown=[lead,[filled,says.note,...awayWords].filter(Boolean).join(' · ')].filter(Boolean).join(' ');
       const what=(checked&&t.need?staffingWords(t):checked&&!t.old?`${items.length-gaps} of ${items.length} sessions staffed`:plural(items.length,'session'))+(stateWords?` · ${stateWords}`:'')+(roleOnly?' · a team lead, skill or supervisor is missing':'');
       const td=(n=>isWeekend(day)?markWeekend(key,n):n)(el('td',{class:isWeekend(day)?'weekend':''})),issue=items.some(s=>broken.has(s.id));
       // The cell is the drawn mark of its state and its issue (dom.ts legend `mark`).
@@ -449,13 +451,13 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
       const kind=!items.length?'none':isShort||says.kind==='role'?'short':says.kind==='advisory'?'advisory':isOver?'over':says.kind==='covered'?'full':'full unchecked';
       const state=(n:HTMLElement)=>{if(issue)key.mark(n,'issue:error',issueGlyph('error'),SEVERITY_WORDS.error);
         if(!items.length)return key.mark(n,'none',el('span',{class:'cov-key none','aria-hidden':'true'}),'No session');
-        if(says.kind==='covered')return key.mark(n,'full',el('span',{class:'cov-key full','aria-hidden':'true'},icon('check')),'Covered');
+        if(says.kind==='covered')return lead?n:key.mark(n,'full',el('span',{class:'cov-key full','aria-hidden':'true'},icon('check')),'Covered');
         if(says.kind==='unchecked')return key.mark(n,'unchecked',el('span',{class:'cov-key unchecked','aria-hidden':'true'},'n/n'),'Places filled, not checked');
         return key.mark(n,says.kind==='role'?'short-role':says.kind,el('span',{class:'cov-key '+kind,'aria-hidden':'true'}),({role:'Role gap: needs a team lead, skill or supervisor',short:'Open: needs people',advisory:'Advisory gap',over:'Overfilled'})[says.kind]);};
       if(!items.length){td.append(state(el('span',{class:'cov-cell none','aria-label':`${row.name}, ${formatDate(day,zone)}: no sessions`},'—')));}
       else{
         const cell=state(tag(el('button',{type:'button',class:'cov-cell '+kind+(issue?' issue':''),'data-session':items.map(s=>s.id).join(' '),'data-person':items.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':`${row.name}, ${formatDate(day,zone)}: ${shown}, ${what}${issue?', must fix':''}${gaps&&fill?'. Select to fill.':''}`,'data-tip':what},
-          ...(says.lead?[el('strong',{},says.lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
+          ...(lead?[el('strong',{},lead),' ']:says.kind==='covered'?[icon('check')]:[]),el('span',{},[filled,says.note,...awayWords].filter(Boolean).join(' · ')),issue?issueGlyph('error'):'',t.old?waitMark(data.workspace,key,t.old):''),{kind:'row',type:items[0].assignment_type_id,location:items[0].location_id,label:row.name,shifts:items.map(s=>s.id)},{own:true}));
         const open=items.filter(s=>gapIds.has(s.id));
         cell.addEventListener('click',()=>{if(open.length===1&&fill){fill(open[0]);return;}popover(cell,(panel,close)=>{panel.classList.add('cov-popover');panel.append(el('div',{class:'popover-head'},el('strong',{},row.name),el('small',{},formatDate(day,zone)+' · '+what)),
           ...(fill&&open.length?[el('div',{class:'cov-fill'},...open.map(s=>button(`Fill ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,()=>{close();fill(s);},'primary small')))]:[]),

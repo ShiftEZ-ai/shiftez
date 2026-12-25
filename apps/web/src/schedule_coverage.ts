@@ -3,7 +3,7 @@
 import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
-import {coverageCell,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
+import {COVERAGE_CODES,coverageRowsOf,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
 import {markToday,markWeekend} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markAround,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
@@ -14,29 +14,30 @@ export interface CoverColumn{key:string;/** A day column draws the day's own hea
 export interface CoverageOptions{columns:readonly CoverColumn[];/** On paper: no widths to drag. */still?:boolean;/** The column a session is in ('' is none shown). */columnOf:(session:Row)=>string;
   /** Closed groups, and what a press on a group does. */shut?:(group:string)=>boolean;toggle?:(group:string)=>void;place:(session:Row)=>string;totals?:boolean;/** The view's own rows; unset, each duty at its time and place. */lines?:(sessions:readonly Row[])=>CoverLine[]}
 export type CoverTone='bad'|'short'|'over'|'ok'|'unchecked'|'closed'|'published';
-export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/** Sessions changed since their check. */old:number;/** Published sessions beside the draft's, which its numbers leave out. */beside?:number;/** What its name and card add when the numbers alone would not say it. */word:string}
+export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/** Sessions changed since their check. */old:number;/** Published sessions beside the draft's, which its numbers leave out. */beside?:number;/** What the numbers alone would not say, the worst first (troublesOf's order) and nothing left out. */words:readonly string[]}
+const openWord=(n:number)=>`${n} open`;
 const ofDraft=(sessions:readonly Row[])=>sessions.filter(s=>!s.context);
 /** One cell: its sessions added up. An open place on one session is never hidden by extra people on another. */
 export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,given:readonly Row[]):CoverSum{
   // Around a draft: who is on the published sessions, which the draft's check does not judge and its sums never take in.
   const sessions=ofDraft(given);
   if(!sessions.length&&given.length){const f=factsOf(b),on=given.map(s=>f.of(s)).filter(x=>x.state!=='closed');
-    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',word:on.length?'published, read-only':'Closed'};}
+    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',words:[on.length?'published, read-only':'Closed']};}
   const facts=factsOf(b),live=sessions.filter(s=>facts.of(s).state!=='closed'),all=live.map(s=>facts.of(s)),t=facts.tally(live);
   const open=all.reduce((n,f)=>n+f.open,0),must=all.filter(f=>f.state==='fix'),known=all.some(f=>f.known);
-  const said=live.flatMap((s,i)=>coverageProjection(coverageRowsOf(b.data.workspace,s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels),kind=coverageCell(t,said,0,known).kind;
-  const role=kind==='role'||must.some(f=>f.trouble?.kind==='lead'||f.trouble?.kind==='supervisor'),clash=must.some(f=>f.clashes);
+  const said:string[]=live.flatMap((s,i)=>coverageProjection(coverageRowsOf(b.data.workspace,s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels);
+  const troubles=all.flatMap(f=>f.troubles),away=troubles.filter(x=>x.kind==='away').length,role=said.includes('Mandatory qualification gap')||troubles.some(x=>x.kind==='lead'||x.kind==='supervisor');
+  // A broken rule of another kind than the gap the cell names already.
+  const other=must.some(f=>f.troubles.some(x=>x.kind==='rule'&&!f.must.some(m=>COVERAGE_CODES.has(m.code)&&m.message===x.words)));
+  const words=[away?`${away} away`:'',troubles.some(x=>x.kind==='clash')?'Double-booked':'',role?'Role gap':'',open?openWord(open):'',other?'To fix':'',said.includes('Advisory gap')?'Advisory gap':''].filter(Boolean);
   // People on a session whose places are not known now would fill another's: they count only when nothing is known.
   const base={have:all.reduce((n,f)=>n+(f.known||!known?f.have:0),0),need:t.need,open,old:t.old,beside:given.length-sessions.length};
-  if(!live.length)return {...base,tone:'closed',word:'Closed'};
-  // Every place filled and still something to fix: the numbers look right, so the cell says what is not; beside an open
-  // place its name and card do.
-  if(must.length)return {...base,tone:'bad',word:role?'Role gap':clash?'Double-booked':open?'':'To fix'};
-  if(open)return {...base,tone:'short',word:role?'Role gap':''};
-  if(role||kind==='advisory')return {...base,tone:'short',word:role?'Role gap':'Advisory gap'};
-  if(t.old)return {...base,tone:'unchecked',word:waitSays(b.data.workspace,t.old)};
-  if(!known||all.some(f=>f.state==='unchecked'))return {...base,tone:'unchecked',word:'Not checked'};
-  return {...base,tone:t.need&&t.have>t.need?'over':'ok',word:''};
+  if(!live.length)return {...base,tone:'closed',words:['Closed']};
+  if(must.length)return {...base,tone:'bad',words:words.length?words:['To fix']};
+  if(words.length)return {...base,tone:'short',words};
+  if(t.old)return {...base,tone:'unchecked',words:[waitSays(b.data.workspace,t.old)]};
+  if(!known||all.some(f=>f.state==='unchecked'))return {...base,tone:'unchecked',words:['Not checked']};
+  return {...base,tone:t.need&&t.have>t.need?'over':'ok',words:[]};
 }
 export type CoverLine={key:string;duty:Shown;time:string;start:number;place:string;sessions:Row[]};
 /** A group's rows: each duty at each time and place, by start. */
@@ -55,7 +56,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   for(const s of shown){const k=o.columnOf(s),l=inColumn.get(k);if(l)l.push(s);else inColumn.set(k,[s]);}
   const weak=(c:CoverColumn)=>!!c.day&&b.shadeWeekends&&isWeekend(c.day);
   const table=el('table',{class:'wl-cover '+b.density}),groups=b.groups(shown);table.style.setProperty('--cols',String(o.columns.length));
-  const words=(c:CoverSum)=>[c.need?`${c.have} of ${c.need} places filled`:plural(c.have,'person','people'),c.open?plural(c.open,'open place'):'',c.word,c.old&&c.tone!=='unchecked'?waitWords(b,c.old):'',c.beside?`${plural(c.beside,'published session')} not counted`:''].filter(Boolean).join(', ');
+  const words=(c:CoverSum)=>[c.need?`${c.have} of ${c.need} places filled`:plural(c.have,'person','people'),...c.words.map(w=>w===openWord(c.open)?plural(c.open,'open place'):w),c.old&&c.tone!=='unchecked'?waitWords(b,c.old):'',c.beside?`${plural(c.beside,'published session')} not counted`:''].filter(Boolean).join(', ');
   const list=(anchor:HTMLElement,sessions:Row[],title:string)=>popover(anchor,(panel,close)=>{
     panel.append(el('strong',{class:'wl-pop-title'},title),...sessions.map(s=>{
       const f=facts.of(s),row=el('button',{type:'button',class:'wl-pop-row'},el('b',{},`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`),el('span',{class:'grow'},(s.participants as Row[]).map(p=>b.name(String(p.person_id))).join(', ')||'No one yet'),f.trouble?el('span',{class:f.state==='fix'?'err':'warn'},troublesOn(b,f)):null,lockOf(b,[s]),waitOf(b,[s]));
@@ -71,7 +72,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     const sum=coverSum(b,sessions),title=`${row}, ${c.label}`,away=[...new Set(sessions.map(usualAbsenceWords).filter(Boolean))];
     const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
       sum.tone==='bad'?wbIcon('triangle-alert',12):sum.tone==='short'?wbIcon('circle-alert',12):null,sum.tone==='closed'?el('span',{},'Closed'):el('b',{class:'wl-n'},number(sum)),
-      sum.open||sum.word&&!['closed','unchecked'].includes(sum.tone)?el('small',{class:'wl-cell-word'},sum.open?`${sum.open} open`:sum.word):null,lockOf(b,sessions),waitOf(b,sum.old));
+      sum.words.length&&!['closed','unchecked'].includes(sum.tone)?el('small',{class:'wl-cell-word'},sum.words.join(' · ')):null,lockOf(b,sessions),waitOf(b,sum.old));
     counted(btn,sum,sessions);
     btn.addEventListener('click',()=>{if(sessions.length===1&&!(b.fill&&facts.of(sessions[0]).open))b.open('session',String(sessions[0].id));else list(btn,sessions,title);});
     hoverCard(btn,()=>[el('strong',{},title),el('p',{},words(sum)),...away.map(w=>el('p',{},w)),...sessions.flatMap(s=>{const f=facts.of(s);return f.trouble?[el('p',{class:f.state==='fix'?'err':''},troublesOn(b,f))]:[];})]);

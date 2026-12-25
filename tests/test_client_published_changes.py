@@ -213,3 +213,19 @@ process.exit(0);
     assert diff['sharedChangedNodes'] == 1
     assert diff['changedNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'changed in this amendment'}
     assert diff['anyAriaDescription'] == 0
+
+
+def test_the_approver_reads_who_supervises_somebody_who_joins(client_modules):
+    """Somebody takes a trainee's duty: whom they are named to there is part of what the approver decides."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const taken=words([seat('A'),seat('T','A')],[seat('A'),seat('X','A')]);
+assert.match(taken,/Staff T → Staff X/);
+assert.match(taken,/Staff X: supervised by Staff A/);
+assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
+""")

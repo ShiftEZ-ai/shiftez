@@ -1,5 +1,5 @@
 """A swap two people agreed goes on when another change of the rota is published, or ends and says why, once."""
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -10,7 +10,7 @@ from apps.api.services import reviews, swaps
 from apps.worker import main as worker
 from packages.domain.time import aware
 from .clock_support import freeze_clock
-from .governance_support import identity, swap_automation, transition
+from .governance_support import add_department_people, identity, swap_automation, transition
 from .test_open_offer_continuation import change_published_by_a_person, continued, give, published_shifts, swap_published_automatically
 from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swaps_sqlite_pool, audience_ready, both, h, payload,  # noqa: F401
                               pg)
@@ -635,3 +635,81 @@ def test_of_two_agreements_for_one_duty_the_published_one_ends_the_other(both, m
         assert swaps.DUTY_REASSIGNED in notice['message']
     assert ended_notices(h, not_in_it) == []
     assert watched(h) == 0
+
+
+def trainees_agreed_swap(h, *, rank='category'):  # noqa: F811
+    """A trainee gives their duty to a fourth colleague, agreed and in review. Then another person takes the supervisor's
+    place on that duty, and with it the trainee. Returns the swap and who is who."""
+    _base_source_pair(h)
+    old, new, trainee = h.seed['people']
+    with transaction(h.app.state.engine, write=True) as db:
+        colleague = m.Person(organisation_id=h.seed['organisation_id'], display_name='Fictional fourth colleague')
+        add_department_people(h, db, [colleague])
+        base = {'department_id': h.seed['department_id'], 'person_id': colleague.id, 'starts_on': date(2020, 1, 1)}
+        db.add_all([m.Membership(category_id=h.seed[rank], **base), m.Eligibility(service_id=h.seed['services'][0], **base)])
+        taker = colleague.id
+    identity(h, 'staff_four', ['staff'], taker)
+    typ = h.configure('assignment_types', {'name': 'Synthetic supervised clinic', 'starts_on': '2020-01-01', 'definition': {
+        'supervision': {'trainee_category_ids': [h.seed['trainee_category']], 'capability_id': h.seed['supervisor_capability'],
+                        'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
+    seat = {'start': '2026-11-03T08:00:00+01:00', 'end': '2026-11-03T12:00:00+01:00'}
+    w = fast_shift(h, fast_workspace(h, start='2026-11-01', end='2026-11-08'), *seat.values(), typ=typ['id'], people=[
+        {**seat, 'person_id': old, 'participation': 'supervisor'},
+        {**seat, 'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': old}])['workspace']
+    publication = fast_publish(h, w)['publication_id']
+    seats = {p['person_id']: p['id'] for p in published_shifts(h, publication)[0]['participants']}
+    row = give(h, publication, seats[trainee], 'staff_three', taker)
+    row = transition(h, transition(h, row, 'accept', 'staff_four')['swap'], 'confirm', 'staff_three')['swap']
+    assert row['status'] == 'reviewing'
+    audience_ready(h)
+
+    def another_supervisor():
+        latest = change_published_by_a_person(h, publication, seats[old], assignment_id=seats[old], person_id=new)
+        assert supervisors(h, latest) == {new: None, trainee: new}
+    return row, another_supervisor, new, taker
+
+
+def supervisors(h, publication):  # noqa: F811
+    return {p['person_id']: p['supervisor_person_id'] for p in published_shifts(h, publication)[0]['participants']}
+
+
+def test_a_trainees_swap_goes_on_when_only_the_supervisor_changed(both):  # noqa: F811
+    h = both  # noqa: F811
+    row, another_supervisor, new, taker = trainees_agreed_swap(h)
+    another_supervisor()
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    assert swap['id'] != row['id'] and swap['status'] == 'reviewing' and ended_notices(h, 'staff_three') == []
+    # The approver reads the supervisor of today, never the one the two agreed under.
+    session, = h.get('approver', '/api/workspaces/' + swap['workspace_id'])['change_diff']['sessions']
+    assert {p['person_id']: p['supervisor_person_id'] for p in session['after']['participants']} == {new: None, taker: new}
+    approve(h, swap)
+    done = h.get('staff_three', '/api/swaps/' + swap['id'])['swap']
+    assert done['status'] == 'published' and supervisors(h, done['result_publication_id']) == {new: None, taker: new}
+
+
+def test_a_trainees_swap_ends_when_the_taker_may_not_be_paired_with_the_new_supervisor(h):  # noqa: F811
+    row, another_supervisor, new, _ = trainees_agreed_swap(h, rank='trainee_category')
+    # The new supervisor may have the trainee's rank, not the taker's.
+    h.policy({'kind': 'supervision_limit', 'mode': 'allowed_ranks', 'trainee_category_ids': [h.seed['category']]}, {'person_id': new})
+    another_supervisor()
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role in ('staff_three', 'staff_four', 'approver'):
+        notice, = ended_notices(h, role)
+        assert swaps.NOT_A_PAIR in notice['message']
+
+
+def test_a_trainees_swap_never_goes_on_without_a_supervisor(h):  # noqa: F811
+    row, another_supervisor, new, _ = trainees_agreed_swap(h)
+    another_supervisor()
+    with transaction(h.app.state.engine, write=True) as db:  # before the worker looks, the new one may no longer supervise
+        for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == new,
+                m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])):
+            grant.revoked = True
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    assert swap['status'] == 'withdrawn' and swap['workspace_id'] is None
+    for role in ('staff_three', 'staff_four', 'approver'):
+        notice, = ended_notices(h, role)
+        assert swaps.NO_SUPERVISOR in notice['message']

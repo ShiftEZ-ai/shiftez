@@ -52,6 +52,11 @@ DUTIES_APART = "Its two duties are now in two different rotas."
 DUTY_UNAVAILABLE = "A duty in it is closed or locked."
 PERSON_UNAVAILABLE = "One of the two people can no longer take part in swaps."
 ONE_NOT_FREE = "One of the two people is not free at that time."
+NOT_A_PAIR = "The trainee and the supervisor on one of its duties may not be paired."
+NO_SUPERVISOR = "The trainee on one of its duties would have no supervisor."
+# The findings a swap can end with that need their own words here: neither says which of the two is the trainee.
+ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, **dict.fromkeys(("SUPERVISION_RANK", "ATTACHMENT_PAIRING"), NOT_A_PAIR),
+               **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 NOT_DECIDED = "It was not approved and published before its first duty began."
 STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
@@ -1195,8 +1200,8 @@ def check_agreed(db, swap_id):
         row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     if result["eligible"]:
         return {"refusal": None}
-    finding = staff_refusal(result["findings"])[0]
-    return {"refusal": ONE_NOT_FREE if finding["code"] == COLLEAGUE_NOT_FREE else finding["message"]}
+    findings = staff_refusal(result["findings"])
+    return {"refusal": next((ENDED_WORDS[f["code"]] for f in findings if f["code"] in ENDED_WORDS), findings[0]["message"])}
 
 
 def settle_agreed(db, swap_id, result, error=None):

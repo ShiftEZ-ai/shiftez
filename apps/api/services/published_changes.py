@@ -1223,15 +1223,17 @@ def followed_duties(previous, publication, wanted):
     why the others have none).
 
     A duty is the same while its session and this person's own part in it are unchanged. Who else works in that session may
-    change: the swap is checked again before it is published."""
+    change, their supervisor too: the swap is checked again before it is published, the pairing rules included."""
+    def own_part(shift, part):
+        return swaps.semantic_content([{**shift, 'participants': [{**part, 'supervisor_person_id': None}]}])
     same, ended = {}, dict.fromkeys(wanted, swaps.DUTY_CLOSED)
     for old, new in pairs(previous.snapshot['shifts'], publication.snapshot['shifts']):
         for part in old['participants'] if old else ():
             if part['id'] not in ended or new is None or new['cancelled'] or new.get('closed'):
                 continue
             own = [p for p in new['participants'] if p['person_id'] == part['person_id']]
-            content = swaps.semantic_content([{**old, 'participants': [part]}])
-            matches = [p['id'] for p in own if swaps.semantic_content([{**new, 'participants': [p]}]) == content]
+            content = own_part(old, part)
+            matches = [p['id'] for p in own if own_part(new, p) == content]
             if len(matches) == 1:
                 same[part['id']] = matches[0]
                 del ended[part['id']]

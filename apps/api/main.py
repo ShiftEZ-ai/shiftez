@@ -5,7 +5,6 @@ from zoneinfo import ZoneInfo
 import copy
 import base64
 import hashlib
-import hmac
 import json
 import logging
 import re
@@ -52,6 +51,7 @@ from .auth import (authenticate, password_login, password_login_enabled, login_e
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
+from .data_crypto import decrypt_secret, encrypt_secret
 from .version import __version__, build
 from .rate_limit import enforce, session_identity
 from .errors import Problem, integrity_problem, problem_payload, require, safe_message, validation_issues
@@ -1203,18 +1203,25 @@ def create_app(settings: Settings | None = None, engine=None):
 
         cursor_key = purpose_key(settings, b'live-stream-position:v1')
 
+        def whose(state):
+            return 'live-stream-position:' + json.dumps([identity, state['department_id'], state['roles']])
+
         def cursor(place, state):
-            """`place` sealed for this person, department and roles: nobody else goes on from it, and nobody makes one up."""
-            whose = json.dumps([place, identity, state['department_id'], state['roles']]).encode()
-            return f"{place}.{hmac.new(cursor_key, whose, 'sha256').hexdigest()[:32]}"
+            """`place` encrypted for this person, department and roles: nobody else goes on from it, nobody makes one up, and
+            nobody reads it: it counts what every organisation does. Always the same length, as that would tell as well."""
+            return encrypt_secret(place.ljust(live_updates.POSITION_LENGTH), whose(state), settings, cursor_key)
 
         def continues(topics):
             """What changed since the cursor. Every stream listens to its department; of any other topic the cursor says
             nothing, so only the jobs followed may join it: one that has ended is named below, whenever that was."""
-            place = since.rpartition('.')[0] if isinstance(since, str) else ''
+            if not isinstance(since, str):
+                return None
+            try:
+                place = decrypt_secret(since, whose(actor_state), settings, cursor_key).rstrip()
+            except RuntimeError:  # not a cursor, or one of another person, department, role or key
+                return None
             followed = tuple(live_updates.job_topic(actor_state['department_id'], job) for job in job_ids)
-            if (not place or not hmac.compare_digest(cursor(place, actor_state).encode(), since.encode())
-                    or topics != (actor_state['department_id'], *followed)):
+            if topics != (actor_state['department_id'], *followed):
                 return None
             changes = live_updates.continued(topics, place)
             # Access changed meanwhile, if only to what it was: the page starts from what may be read now.

@@ -84,6 +84,9 @@ def sequence():
     return _sequence
 
 
+POSITION_LENGTH = 62  # holds the longest `position`: 16 for the process, 20 for each 64-bit number, two dots
+
+
 def position():
     """What this process has heard so far, for a later stream to continue from (`continued`). PostgreSQL gives every API
     process the same commits in the same order, so another one finds the place by the last commit heard here."""

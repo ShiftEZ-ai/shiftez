@@ -119,7 +119,7 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.locator('#main .wk-grid')).to_be_visible()
         expect(filters).to_be_visible()
         expect(filters.locator('.cond-line .pick-button').first).to_contain_text(person)
-        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         close_popover(page)
         # The scheduling disclosure survives the same rerender used by polling; planner tools stay one menu away.
         pick_view(page,'Week')

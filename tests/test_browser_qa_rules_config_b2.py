@@ -189,7 +189,7 @@ def test_auto_schedule_settings_save_from_the_bottom_on_a_phone(browser, live_se
         pane = page.locator('.config-pane')
         bar = pane.get_by_role('region', name='Unsaved changes')
         expect(bar).to_be_hidden()
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         field = pane.get_by_label('People tried first for each place', exact=True)
         field.scroll_into_view_if_needed()
         field.fill('5')

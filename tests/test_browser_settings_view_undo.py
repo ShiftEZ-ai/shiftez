@@ -2,7 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import (browser, condition, live_server, sign_in, navigate, toolbar, save_dialog,
+from .test_browser import (browser, condition, config_section, live_server, sign_in, navigate, toolbar, save_dialog,
                            view_settings, choose_radio, close_popover)  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rules_logic import ending_rules, view as rules_view
@@ -15,7 +15,7 @@ def test_display_defaults_undo_restores_saved_settings_and_reloaded_controls(bro
     context, page = sign_in(browser, live_server, 'admin')
     try:
         navigate(page, 'configuration')
-        page.get_by_role('button', name='Names & codes', exact=True).click()
+        config_section(page, 'Names & codes').click()
         page.get_by_role('radiogroup', name='Show names as').get_by_text('Short code', exact=True).click()
         page.get_by_role('region', name='Unsaved changes').get_by_role('button', name='Save defaults', exact=True).click()
         dialog = page.get_by_role('dialog')
@@ -31,7 +31,7 @@ def test_display_defaults_undo_restores_saved_settings_and_reloaded_controls(bro
         assert restored['rule_catalogue'] == before.get('rule_catalogue', False)
         page.reload()
         navigate(page, 'configuration')
-        page.get_by_role('button', name='Names & codes', exact=True).click()
+        config_section(page, 'Names & codes').click()
         expect(page.get_by_role('radiogroup', name='Show names as').locator('input[value="full"]')).to_be_checked()
     finally:
         context.close()

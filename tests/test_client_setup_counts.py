@@ -31,7 +31,7 @@ def test_one_counts_read_for_the_deferred_steps_shared_while_in_flight(client_mo
     assert 'include=operating_calendars' in got['asked'][0] and 'include=policies' in got['asked'][0]
     assert 'include=services' not in got['asked'][0]
     steps = {s[0]: s[1:] for s in got['steps']}
-    assert [s[0] for s in got['steps'][:3]] == ['location_types', 'locations', 'services']
+    assert [s[0] for s in got['steps'][:7]] == ['hours', 'location_types', 'locations', 'services', 'roles', 'types', 'people']
     # One calendar exists but s2 has none: Opening hours is not done (boot's services answer it exactly).
     assert steps['hours'] == [1, False]
     assert steps['rules'] == [3, True] and steps['types'] == [1, True] and steps['location_types'] == [1, True]
@@ -91,3 +91,13 @@ def test_a_limit_counts_for_a_rota_only_on_days_they_share(client_modules):
     got = run(client_modules, {'rules': [rule]},
               f"Promise.resolve({json.dumps(spans)}.map(([a,b])=>m.workLimits(i.rules,a,b).length))")
     assert got == [0, 1, 1, 0]
+
+
+def test_hours_open_on_a_weekday_a_day_of_its_own_or_a_date_set(client_modules):
+    module = (client_modules / 'resource_forms.js').as_uri()
+    window = [{'start_time': '08:00', 'end_time': '16:00'}]
+    shut = {'week': [{'weekday': 0, 'windows': []}], 'overrides': [{'on': '2026-12-25', 'windows': []}], 'date_set_rules': []}
+    cases = [shut, {}, {**shut, 'week': [{'weekday': 0, 'windows': window}]},
+             {**shut, 'overrides': [{'on': '2026-12-26', 'windows': window}]}, {**shut, 'date_set_rules': [{'windows': window}]}]
+    got = run(client_modules, {'cases': cases}, f"import({json.dumps(module)}).then(r=>i.cases.map(d=>!!r.everOpen(d)))")
+    assert got == [False, False, True, True, True]

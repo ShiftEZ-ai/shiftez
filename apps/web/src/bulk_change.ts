@@ -1,4 +1,4 @@
-import {disabledWhy,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
+import {disabledWhy,missingProblem,holdAfterPress,holdOnRefusal,unavailableNote,el,icon,button,notify,armed,note,select,field,area,multiPick,badge,statusBadge,menu,opens,phoneQuery,plural,routineReason,departmentDateTime,EMPTY_DASH,type Choice,type Child,type Tone} from './dom.js';
 import {coverLines,type Impacts} from './configuration_impact.js';
 import {working} from './loading.js';
 import {maybeSavedKind,savedAfterAll,SAVED_AFTER_ALL,STILL_UNCONFIRMED,bulkSessionOutcomes,unavailableSessionGroup,UnavailableChange,sessionRefusal,readOutcome,request,command,instant,applyUndone,sessionChanged,sessionKey,ApiError,onSessionReset} from './api.js';
@@ -686,12 +686,14 @@ function widget(collection:string,key:string,f:FieldSpec,how:string,optional=fal
     const time=node.querySelector<HTMLInputElement>('input[role=spinbutton]')!;  // left blank: the whole day
     return {node,read:async()=>{const v=dateValue(input);return !v&&optional?undefined:instant(v,!!allDay&&!time.value.trim());}};
   }
-  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(`Choose ${label.toLowerCase()}.`);}return v;}};}
+  if(f.kind==='date'){const input=el('input',{'aria-label':label,required:!optional,placeholder:optional?label+' (optional)':label}) as HTMLInputElement,node=dateInput(input);if(LAST_DAY.has(key))lastDayIncluded(input);return {node,read:async()=>{const v=dateValue(input);if(!v){if(optional)return undefined;throw new Error(missingProblem(input)+'.');}return v;}};}
   if(type==='boolean'){const options=[{value:'true',label:'Yes'},{value:'false',label:'No'}];
     const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':String(f.schema?.default??true),!optional);
     s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>optional&&s.input.value===''?undefined:s.input.value==='true'};}
   const options=choicesOf(collection,key,f);
-  if(options.length){const s=select(label,optional?[{value:'',label:'Not set'},...options]:options,optional?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
+  // An action's own choice (Give rank: which rank) is asked, never made: the first of several would be given unseen.
+  const ask=!optional&&!!action&&options.length>1;
+  if(options.length){const s=select(label,optional?[{value:'',label:'Not set'},...options]:ask?[{value:'',label:'Choose…'},...options]:options,optional||ask?'':options[0].value,!optional);s.input.setAttribute('aria-label',label);return {node:s.input,read:async()=>s.input.value||(optional?undefined:s.input.value)};}
   const t=field(label,type==='integer'||type==='number'?'number':'text','',{required:!!f.required,...(f.schema?.maxLength?{maxLength:f.schema.maxLength}:{})});t.input.setAttribute('aria-label',label);
   t.input.required=!optional&&!!f.required;return {node:t.input,read:async()=>t.input.value===''&&optional?undefined:type==='integer'||type==='number'?Number(t.input.value):t.input.value};
 }

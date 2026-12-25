@@ -3066,6 +3066,8 @@ export function validationSummary(form: HTMLFormElement): string {
 export function missingProblem(c: Control): string {
   const name = fieldName(c);
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
+  // A date's label is often one small word ("From"): the message says which date.
+  if (c.classList?.contains('date-text')) { const edge = /^(effective )?(from|until|to)\b/i.exec(name)?.[2].toLowerCase(); if (edge) return edge === 'from' ? 'Choose a start date' : 'Choose an end date'; }
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
   const article = noun ? (/^[aeiou]/i.test(noun) ? 'an ' : 'a ') + noun : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');

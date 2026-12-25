@@ -461,7 +461,11 @@ and a desktop window narrowed below it gets the same rule at once.
   hours limits are advice only". That blocks nothing: with only this left the department is ready, the step sits under
   **Worth adding**, and no count, badge or Home card asks for it. The auto-schedule result says the same line beside its
   outcome. Which rules limit work is the server's word (`work_limit` on each rule row).
-- The opening hours form shades the weekend, and its copy button names the days it fills.
+- The opening hours form shades the weekend, its copy button names the days it fills, and hours in force open on at least
+  one day; the list names the open days.
+- The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
+  types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
+- An action that needs a choice asks for it ("Choose…"), never takes the first of several.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
 - Sign-in (`sign_in_config.ts`) is the

@@ -129,3 +129,15 @@ document.querySelectorAll('[role=option]').find(o=>o.textContent==='Waiting for 
 assert.deepEqual(JSON.parse(asked).conditions,{match:'all',conditions:[{field:'stage',op:'none',values:['waiting']}]});
 assert.match(main.textContent,/Declined/);
 """)
+
+
+def test_give_rank_asks_which_rank_and_from_when(client_modules):
+    """The first of several ranks is never chosen for the reader; one choice only stays chosen (Add to programme above)."""
+    run(client_modules, FORM + r"""
+bulk.setBulkContext({...bulk.bulkContext(),choices:(field,key)=>key==='category_id'?[{value:'r1',label:'Consultant'},{value:'r2',label:'Resident'}]:undefined});
+await open('people',[{id:'person-1'}]);await choose('Give rank');
+const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
+assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose…','Consultant','Resident']]);
+const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
+assert.deepEqual([dom.missingProblem(rank),dom.missingProblem(from)],['Choose a rank','Choose a start date']);
+""")

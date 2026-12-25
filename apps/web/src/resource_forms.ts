@@ -35,6 +35,8 @@ function windowsBuilder(label:string,initial:OpeningWindow[]=[],words:WindowWord
   return {wrap,read,set};
 }
 
+/** Whether these hours ever open: on a weekday, on a day of its own, or on a date set. */
+export const everOpen=(d:Partial<OperatingCalendarDefinition>)=>[...d.week||[],...d.overrides||[],...d.date_set_rules||[]].some(x=>x.windows?.length);
 export function operatingCalendarFields(ctx:Context,row?:Row){
   const definition:OperatingCalendarDefinition=row?.definition||{timezone:ctx.me.organisation.timezone};
   const zone=field('Opening calendar timezone','text',definition.timezone,{required:true,maxlength:100});zone.wrap.classList.add('span-2');

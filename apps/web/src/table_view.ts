@@ -1182,7 +1182,14 @@ function roveRows(tbody:HTMLElement){
   });
   return ()=>sync();  // rows appended later join the one Tab stop
 }
-function save(id:string,v:View){if(!tableAccount)return;try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
+/** A filter given for one visit (openOnce): what the list had before, kept on this device meanwhile and back in the list
+ *  once the reader goes elsewhere. A filter they change themselves is theirs and stays. */
+const oneVisit=new Map<string,{page:string;given:string;was:Pick<View,'filters'|'conditions'|'q'|'viewId'|'preset'>}>();
+const pageOf=(hash:string)=>hash.split('?')[0];
+const lasting=(id:string,v:View):View=>{const o=oneVisit.get(id);return o&&JSON.stringify(v.filters)===o.given?{...v,...o.was}:v;};
+if(typeof window!=='undefined')window.addEventListener?.('hashchange',()=>{for(const [id,o] of oneVisit)if(pageOf(location.hash)!==o.page){
+  const v=views.get(id);if(v)Object.assign(v,lasting(id,v));oneVisit.delete(id);}});
+function save(id:string,shown:View){if(!tableAccount)return;const v=lasting(id,shown);try{localStorage.setItem('rota.table.'+tableAccount+id,JSON.stringify({filters:v.filters,conditions:v.conditions||null,group:v.group,then:v.then,wrap:v.wrap,order:v.order,sort:v.sort,then_sort:v.then_sort||[],timeline:v.timeline||null,layout:v.layout,hidden:v.hidden,collapsed:v.collapsed,widths:v.widths||{},group_sort:v.group_sort||[],viewId:v.viewId,chosen:v.chosen,preset:v.preset||''}));}catch{/* not persisted */}}
 /** What a page that draws its own list keeps beside the tables' states: account-scoped in memory and on this device,
  *  and gone with them at sign-out. Null: nothing kept. */
 const pageStates=new Map<string,string>();
@@ -1206,6 +1213,9 @@ const pendingFilters=new Map<string,Record<string,string[]>>(),pendingConditions
 export function openFiltered(id:string,filters:Record<string,string[]>,q='',conditions:Conditions|null=null){
   pendingFilters.set(id,filters);pendingSearch.set(id,q);pendingConditions.set(id,conditions);
 }
+/** Open a list filtered for this visit only (the Setup guide's "Not set"): the list is as it was on the next one. */
+const pendingOnce=new Set<string>();
+export function openOnce(id:string,filters:Record<string,string[]>){openFiltered(id,filters);pendingOnce.add(id);}
 /** Open a list on a day ('' = today), e.g. a child list on its parent list's As of: applied on that list's next draw. */
 export function openAsOf(id:string,day:string){pendingAsOf.set(id,day);}
 /** A list's current filters, including ones queued by openFiltered (for pages that filter on the server). */
@@ -1245,7 +1255,7 @@ export const sameColumns=(id:string,c:Partial<TableColumns>|undefined)=>JSON.str
 /** The list's columns become `c`'s (none: the defaults, every column shown in its own order, one line, natural widths). */
 export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){const n=columnsOf(id,c),next={...n,widths:n.widths||{}};
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
-const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
+const clearTableMemory=()=>{views.clear();oneVisit.clear();pendingOnce.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
 onSessionReset(clearTableMemory);
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
@@ -1344,6 +1354,8 @@ export function dataTable<T>(spec:TableSpec<T>){
   const preset=pendingFilters.get(spec.id);// An explicit preset (Home's "Active") is the whole filter: no condition from an earlier visit stays under it.
   // A day given on purpose (the parent list's, a link's) wins over the one a named view brings back on its first read.
   const givenDay=pendingAsOf.has(spec.id);if(givenDay){v.as_of=pendingAsOf.get(spec.id)!;pendingAsOf.delete(spec.id);v.page=0;}
+  if(preset&&pendingOnce.delete(spec.id))oneVisit.set(stateId,{page:pageOf(location.hash),given:JSON.stringify(preset),was:{filters:v.filters,conditions:v.conditions,q:v.q,viewId:v.viewId,preset:v.preset}});
+  else if(preset)oneVisit.delete(stateId);
   if(preset){pendingFilters.delete(spec.id);v.filters={...preset};v.conditions=pendingConditions.get(spec.id)??null;pendingConditions.delete(spec.id);v.q=pendingSearch.get(spec.id)||'';v.search_options=undefined;pendingSearch.delete(spec.id);v.page=0;v.viewId='';v.preset=pin?.label||'';}
   // A list paged on the server draws every row it has loaded: one pager, the page's own (no Previous / Next here).
   const size=()=>spec.serverPaged?Math.max(1,spec.rows.length):spec.pageSize||50,facetCols=spec.columns.filter(c=>c.facet),typedCols=spec.columns.filter(c=>c.filter),sortableCols=spec.columns.filter(c=>c.sort!==false&&(c.sort||c.text)),drawable=spec.columns.filter(c=>!c.hidden);

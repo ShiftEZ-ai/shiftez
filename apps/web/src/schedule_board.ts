@@ -5,7 +5,7 @@ import {shiftPlace} from './schedule_item.js';
 import {dressSessions,issuesMark,markMore,sessionCard,sessionEntries,withMenu} from './schedule_dress.js';
 import {clashMark} from './double_booking.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,troublesOn,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import type {SessionState} from './schedule_facts.js';
 import type {Row} from './types.js';
@@ -25,12 +25,12 @@ export function boardLayout(host:HTMLElement,b:LayoutBoard,o:{/** The view's own
   const facts=factsOf(b),limit=o.still?Infinity:o.limit??BOARD_CARDS,root=el('div',{class:'wl-board '+b.density,role:'list','aria-label':'Board'});
   const card=(s:Row,siblings:string[],column:string)=>{
     const f=facts.of(s),type=b.duty(s),place=shiftPlace(b.ctx,s),day=f.day,notice=ownDutyNotice(s,b.ctx.me.person_id,!!s.context||b.data.workspace.status==='published'),time=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`;
-    const open=el('button',{type:'button',class:'wl-card-open','data-ctip':type.name,'data-details':'session:'+s.id,'aria-label':[type.name,place,formatDate(day,b.zone),time,f.trouble?troublesOn(b,f):f.state==='closed'?'closed':'',waitWords(b,[s])].filter(Boolean).join(', ')},
+    const open=el('button',{type:'button',class:'wl-card-open','data-ctip':type.name,'data-details':'session:'+s.id,'aria-label':[type.name,place,formatDate(day,b.zone),time,f.trouble?troublesOn(b,f):f.state==='closed'?'closed':'',lockWords(b,[s]),waitWords(b,[s])].filter(Boolean).join(', ')},
       type.icon()?el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()):null,el('b',{class:'truncate'},type.name),el('span',{class:'wl-card-when'},`${weekdayName(day)} ${dayNumber(day)} · ${time}`));
     open.addEventListener('click',()=>b.open('session',String(s.id),siblings));
     // Sessions of one duty at one time differ by where they are; a column of that place has said it.
     const words=o.written?.(s)||'',issues=issuesMark(b,[s],type.name),clash=b.hooks&&clashMark(s,()=>b.hooks!.refresh(),()=>b.hooks!.live?.().shifts.find(x=>x.id===s.id)||s);
-    const n=el(o.still?'div':'li',{class:`wl-card duty-${b.tint(s)}${f.state==='fix'?' bad':f.state==='closed'?' closed':''}`,'data-session':String(s.id)},el('div',{class:'wl-card-top'},open,waitOf(b,[s]),issues),words?el('p',{class:'wl-card-place'},words):place&&place!==column&&place!==type.name?el('p',{class:'wl-card-place truncate'},place):null,
+    const n=el(o.still?'div':'li',{class:`wl-card duty-${b.tint(s)}${f.state==='fix'?' bad':f.state==='closed'?' closed':''}`,'data-session':String(s.id)},el('div',{class:'wl-card-top'},open,lockOf(b,[s]),waitOf(b,[s]),issues),words?el('p',{class:'wl-card-place'},words):place&&place!==column&&place!==type.name?el('p',{class:'wl-card-place truncate'},place):null,
       (t=>t.length?el('p',{class:'err'},troublesOn(b,{...f,troubles:t})):null)(f.troubles.filter(t=>!['open','lead','supervisor'].includes(t.kind))),clash||null,notice?el('strong',{},notice):null,
       f.state==='closed'?el('p',{class:'muted'},'Closed'):el('div',{class:'wl-card-people'},...sessionPeople(b,s,o.still?{still:true}:{limit:6})));
     dressSessions(b,n,[s],{menu:false});if(b.hooks)hoverCard(open,()=>sessionCard(b,s));withMenu(b,open,'Actions for '+type.name,()=>sessionEntries(b,[s]));

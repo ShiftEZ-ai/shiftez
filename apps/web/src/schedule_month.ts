@@ -11,7 +11,7 @@ import {dayCard,dayEntries,dressSessions,issuesMark,markAdded,markMore,markGone,
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {dutyCode,ITEM_DRAWS,itemParts,itemWords,propertiesOf,shiftPlace,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
-import {factsOf,markYou,troubleOn,troublesOn,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,markYou,troubleOn,troublesOn,lockOf,lockWords,waitOf,waitWords,dayNumber,weekdayOf,weekdayName,fixCount,dayCount,dayKeys,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 export type MonthShow='names'|'diff'|'marks'|'rows';
@@ -56,9 +56,9 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   interface Said{tip:string;go:()=>void;/** What the line stands for. */sessions:readonly Row[];person?:string;bad?:boolean;cls?:string;/** Kept on the card when it is full. */wanting?:boolean;/** Open places its words do not name, and closed sessions it stands for beside the others. */open?:number;closed?:number;marks?:readonly (HTMLElement|null)[]}
   // A pointer finds every line; the keyboard has one stop per day, then the lines of that day with Tab.
   const line=(shown:Shown|null,words:string,more:string,x:Said):Line=>{
-    const waits=waitWords(b,x.sessions);if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
+    const locks=lockWords(b,x.sessions),waits=waitWords(b,x.sessions);if(locks)x={...x,tip:`${x.tip} · ${locks}`};if(waits)x={...x,tip:`${x.tip} · ${waits}`,wanting:true};
     const n=el('button',{type:'button',class:`wl-line ${x.bad?'bad':''} ${x.cls||''}`.trim(),tabindex:-1,...(b.hooks?{'data-ctip':words}:{'data-tip':x.tip}),'aria-label':x.tip},
-      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'truncate'},words),more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,waitOf(b,x.sessions));
+      shown?.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'truncate'},words),more?el('span',{class:/^\+/.test(more)?'wl-more':'wl-more truncate'},more):null,...(x.marks||[]),x.closed?el('span',{class:'wl-more'},`${x.closed} closed`):null,x.open&&shows('open')?openMark(b,x.open):null,lockOf(b,x.sessions),waitOf(b,x.sessions));
     n.addEventListener('click',e=>{e.stopPropagation();x.go();});
     dressSessions(b,n,x.sessions,{person:x.person,title:shown?.name});
     // The day says its Could improve once; a view that chose its own properties has them on every line too.

@@ -11,7 +11,7 @@ import {ABSENCE_CODES,isClosed} from './planner_logic.js';
 import {routeHash} from './routes.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {wishWords} from './wishes.js';
-import {factsOf,troublesOn,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,troublesOn,lockWords,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 const peopleOf=(s:Row)=>(s.participants||[]) as Row[];
@@ -124,7 +124,7 @@ export function sessionCard(b:LayoutBoard,given:Row,person?:string):Node[]{
   const s=asNow(b,given),f=factsOf(b).of(given),hue='duty-'+b.tint(s),place=shiftPlace(b.ctx,s),when=[formatDate(f.day,b.zone),timesOf(b,s),place].filter(Boolean).join(' · ');
   const p=person?peopleOf(s).find(x=>String(x.person_id)===person):undefined,{adds,gone}=proposedOn(b,s),clashes=clashesOf(s,person);
   const issues=issuesOf(b,[given],person),star=p&&wishStar(b,p);
-  const lines=[s.context?line('na','Published, read-only'):null,f.state==='closed'?line('na','Closed'):null,s.context?null:waitLine(b,[given]),
+  const lines=[s.context?line('na','Published, read-only'):null,f.state==='closed'?line('na','Closed'):null,lockWords(b,[s])?line('na','Locked','auto-schedule keeps it as it is'):null,s.context?null:waitLine(b,[given]),
     ...clashes.map(c=>line('err','Double-booked',clashText(c,!person))),
     ...(p?workOf(b,s,person!):[]),star?line(star.words.startsWith('goes')?'warn':'ok',star.words[0].toUpperCase()+star.words.slice(1)):null,
     p||f.state==='closed'?null:f.need?line(f.have<f.need?'warn':f.old?'na':'ok',`${f.have} of ${f.need} places filled`,f.open?plural(f.open,'open place'):''):null,
@@ -147,7 +147,7 @@ export function sessionsCard(b:LayoutBoard,sessions:readonly Row[],title:string,
   return [el('div',{class:'hc-head'},el('div',{},el('strong',{},title),el('small',{},[day?formatDate(day,b.zone):'',plural(sessions.length,'session'),t.need?`${t.have} of ${t.need} places filled`:''].filter(Boolean).join(' · ')))),
     el('ul',{class:'hc-lines'},...list.slice(0,CARD_SESSIONS).map(given=>{const s=asNow(b,given),f=facts.of(given),said=troublesOn(b,f),{adds,gone}=proposedOn(b,s);
       return line(f.state==='fix'?'err':f.trouble?'warn':f.state==='closed'||f.old?'na':'info',[b.duty(s).name,timesOf(b,s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · '),
-        [f.state==='closed'?'Closed':said,f.old?waitWords(b,1):'',...peopleOf(s).map(p=>b.fullName(String(p.person_id))+(gone.has(String(p.id))?' (proposed removal)':'')),...adds.map(id=>`${b.fullName(id)} (proposed)`)].filter(Boolean).join(' · ')||'No one yet');}),
+        [f.state==='closed'?'Closed':said,lockWords(b,[s]),f.old?waitWords(b,1):'',...peopleOf(s).map(p=>b.fullName(String(p.person_id))+(gone.has(String(p.id))?' (proposed removal)':'')),...adds.map(id=>`${b.fullName(id)} (proposed)`)].filter(Boolean).join(' · ')||'No one yet');}),
       rest.length?line(fix?'err':open?'warn':'na',[`And ${rest.length} more`,fix?`${fix} to fix`:'',open?`${open} with open places`:''].filter(Boolean).join(' · ')):null)];
 }
 

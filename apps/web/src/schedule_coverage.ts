@@ -7,7 +7,7 @@ import {coverageCell,coverageNow,coverageProjection,isWeekend,usualAbsenceWords,
 import {markToday,markWeekend} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markPublished,outsideDraft,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
-import {factsOf,troublesOn,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 export interface CoverColumn{key:string;/** A day column draws the day's own head. */day?:string;head:string;sub?:string;label:string}
@@ -25,9 +25,10 @@ export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row
   // People on a session whose places are not known now would fill another's: they count only when nothing is known.
   const base={have:all.reduce((n,f)=>n+(f.known||!known?f.have:0),0),need:t.need,open,old:t.old};
   if(!live.length)return {...base,tone:'closed',word:'Closed'};
-  // Every place filled and still something to fix: the numbers look right, so the cell says what is not.
-  if(must.length)return {...base,tone:'bad',word:open?'':role?'Role gap':clash?'Double-booked':'To fix'};
-  if(open)return {...base,tone:'short',word:''};
+  // Every place filled and still something to fix: the numbers look right, so the cell says what is not; beside an open
+  // place its name and card do.
+  if(must.length)return {...base,tone:'bad',word:role?'Role gap':clash?'Double-booked':open?'':'To fix'};
+  if(open)return {...base,tone:'short',word:role?'Role gap':''};
   if(role||kind==='advisory')return {...base,tone:'short',word:role?'Role gap':'Advisory gap'};
   if(t.old)return {...base,tone:'unchecked',word:waitSays(b.data.workspace,t.old)};
   if(!known||all.some(f=>f.state==='unchecked'))return {...base,tone:'unchecked',word:'Not checked'};
@@ -53,7 +54,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   const words=(c:CoverSum)=>[c.need?`${c.have} of ${c.need} places filled`:plural(c.have,'person','people'),c.open?plural(c.open,'open place'):'',c.word,c.old&&c.tone!=='unchecked'?waitWords(b,c.old):''].filter(Boolean).join(', ');
   const list=(anchor:HTMLElement,sessions:Row[],title:string)=>popover(anchor,(panel,close)=>{
     panel.append(el('strong',{class:'wl-pop-title'},title),...sessions.map(s=>{
-      const f=facts.of(s),row=el('button',{type:'button',class:'wl-pop-row'},el('b',{},`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`),el('span',{class:'grow'},(s.participants as Row[]).map(p=>b.name(String(p.person_id))).join(', ')||'No one yet'),f.trouble?el('span',{class:f.state==='fix'?'err':'warn'},troublesOn(b,f)):null,waitOf(b,[s]));
+      const f=facts.of(s),row=el('button',{type:'button',class:'wl-pop-row'},el('b',{},`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`),el('span',{class:'grow'},(s.participants as Row[]).map(p=>b.name(String(p.person_id))).join(', ')||'No one yet'),f.trouble?el('span',{class:f.state==='fix'?'err':'warn'},troublesOn(b,f)):null,lockOf(b,[s]),waitOf(b,[s]));
       row.addEventListener('click',()=>{close();b.open('session',String(s.id),sessions.map(x=>String(x.id)));});
       return el('div',{class:'wl-pop-line'},row,f.open&&b.fill?withIcon(button('Fill',()=>{close();b.fill!(s);},'secondary small',{'aria-label':`Fill ${plural(f.open,'open place')}, ${formatTime(s.start,b.zone)}`}),'plus'):null);}));
   },{label:title,placement:'below'});
@@ -64,9 +65,9 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     const td=el('td',{class:weak(c)?'weekend':''});if(weak(c))markWeekend(key,td);if(c.day&&outsideDraft(b,c.day))markPublished(key,td);
     if(!sessions?.length){td.append(el('span',{class:'sr-only'},'No session'));return td;}
     const sum=coverSum(b,sessions),title=`${row}, ${c.label}`,away=[...new Set(sessions.map(usualAbsenceWords).filter(Boolean))];
-    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,...away].join(', ')},
+    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
       sum.tone==='bad'?wbIcon('triangle-alert',12):sum.tone==='short'?wbIcon('circle-alert',12):null,sum.tone==='closed'?el('span',{},'Closed'):el('b',{class:'wl-n'},number(sum)),
-      sum.open||sum.word&&!['closed','unchecked'].includes(sum.tone)?el('small',{class:'wl-cell-word'},sum.open?`${sum.open} open`:sum.word):null,waitOf(b,sum.old));
+      sum.open||sum.word&&!['closed','unchecked'].includes(sum.tone)?el('small',{class:'wl-cell-word'},sum.open?`${sum.open} open`:sum.word):null,lockOf(b,sessions),waitOf(b,sum.old));
     counted(btn,sum,sessions);
     btn.addEventListener('click',()=>{if(sessions.length===1&&!(b.fill&&facts.of(sessions[0]).open))b.open('session',String(sessions[0].id));else list(btn,sessions,title);});
     hoverCard(btn,()=>[el('strong',{},title),el('p',{},words(sum)),...away.map(w=>el('p',{},w)),...sessions.flatMap(s=>{const f=facts.of(s);return f.trouble?[el('p',{class:f.state==='fix'?'err':''},troublesOn(b,f))]:[];})]);

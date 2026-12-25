@@ -31,6 +31,8 @@ SETUP = """
   const data={workspace:{id:'w',name:'Draft',revision:2,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'}],
     coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
   if(input.never)data.workspace.validation=null;
+  if(input.locked)shifts[0].locked=true;
+  if(input.short){data.workspace.validation.findings=[{code:'SUPERVISION_GAP',severity:'error',message:'No supervisor',shift_id:'broke'}];Object.assign(data.workspace.validation.coverage[0],{status:'gap',places_filled:0,places_open:1});}
   // The two changed sessions with cover of their own: numbers no other session here has.
   if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
     for(const s of shifts.slice(0,2)){s.participants=staff.slice(0,on).map(p=>({id:s.id+p.id,person_id:p.id,start:s.start,end:s.end,participation:'staff'}));
@@ -65,7 +67,8 @@ READ = """
   const out={};
   for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
     const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
-    out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,
+    out[name]={clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,locks:root.querySelectorAll('.wl-lock,.wk-lock').length,
+      cells:root.querySelectorAll('.wl-cell').map(n=>n.getAttribute('aria-label')),heads:root.querySelectorAll('.wl-dh').map(n=>[!!n.querySelector('.wl-dh-top .wl-fix'),!!n.querySelector('.wl-dh-row .wl-fix')]),
       ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
   return out;
 """
@@ -222,6 +225,25 @@ def test_a_rota_never_checked_does_not_look_checked(never, layout):
     assert 'error' not in state, state
     assert '0/0' not in state['said'] and not re.search(r'\b0 (people|of)', state['said']), state['said'][:600]  # people are on duty; the numbers are not known
     assert state['bars'] == 0 and state['fine'] == 0, state
+
+
+def test_a_locked_session_says_so_in_every_layout(client_modules):
+    """Auto-schedule keeps it as it is: the Week's padlock stands on it wherever a layout draws the session; People's
+    short codes have it in their name."""
+    layouts = ['grid', 'matrix', 'month', 'hours', 'board', 'boardStatus', 'coverage', 'people', 'peopleCodes']
+    locked, free = drawn(client_modules, layouts, locked=True), drawn(client_modules, layouts)
+    for layout in layouts:
+        assert 'error' not in locked[layout], locked[layout]
+        assert free[layout]['locks'] == 0, layout
+        assert locked[layout]['locks'] == (0 if layout.startswith('people') else 1), layout
+        assert re.search(r'\block', locked[layout]['said'], re.I) and not re.search(r'\block', free[layout]['said'], re.I), layout
+
+
+def test_coverage_names_a_missing_supervisor_beside_the_open_place_and_its_heads_have_room(client_modules):
+    said = drawn(client_modules, ['coverage'], short=True)['coverage']
+    assert any('1 open place, Role gap' in cell for cell in said['cells']), said['cells']
+    # Two weeks of days leave no room beside the date: what is to fix stands under it, whole.
+    assert [True, False] not in said['heads'] and [False, True] in said['heads']
 
 
 def test_an_empty_check_is_no_check(client_modules):

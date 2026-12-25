@@ -234,7 +234,7 @@ def test_a_waiting_session_is_counted_only_when_its_places_are_from_after_the_ch
     coverage is the old check's. Whatever is counted equals what the finished check then finds."""
     freeze_clock(monkeypatch)
     h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
-             {'service_ids': [h.seed['services'][1]]}, severity='advisory')
+             {'service_ids': [h.seed['services'][1]]})
     w = h.workspace()
     # Two on days of their own, and two at the same time that share the cover of their service.
     for day, service in (('05', 0), ('06', 0), ('07', 1), ('07', 1)):

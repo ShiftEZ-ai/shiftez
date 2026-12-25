@@ -3,7 +3,7 @@
 import {el,formatDate,formatTime,groupToggle,LEGEND_ORDER,plural} from './dom.js';
 import {markToday,markWeekend,roving,scheduleWidths} from './planner_week.js';
 import {sessionCode} from './schedule_item.js';
-import {dayHead,dayNumber,dayNumbers,factsOf,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
+import {dayHead,dayNumber,dayNumbers,factsOf,lockOf,lockWords,waitOf,waitWords,weekdayName,type LayoutBoard} from './schedule_layout.js';
 import {dayIssues,dressSessions,markMore,markPublished,outsideDraft} from './schedule_dress.js';
 import {carryIssues} from './issue_marker.js';
 import {sessionPeople} from './schedule_people.js';
@@ -45,7 +45,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const personal=at.length>0||byColumn,who=personal?about(s,at,column):null,time=formatTime(s.start,b.zone),type=b.duty(s),own=rows==='person',day=facts.of(s).day,
       // A column that is not a day (a weekday of several weeks, a rank) says which day each one is.
       when=o.columns[0]?.day?time:`${weekdayName(day)} ${dayNumber(day)} ${time}`;
-    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}${facts.of(s).old&&waitWords(b,1)?', '+waitWords(b,1):''}`;
+    const label=`${type.name}, ${formatDate(day,b.zone)} ${time}–${formatTime(s.end,b.zone)}${[lockWords(b,[s]),facts.of(s).old?waitWords(b,1):''].filter(Boolean).map(w=>', '+w).join('')}`;
     // One person's row names the duty; every other row names the people, after the duty's time.
     const open=el('button',{type:'button',class:own?`mx-duty duty-${b.tint(s)}`:'mx-time','data-details':'session:'+s.id,'aria-label':label,...(b.hooks?{'data-ctip':label}:{'data-tip':label})},
       ...(own?[type.icon(),el('span',{class:'truncate'},v.cells==='codes'?sessionCode(b.ctx,s):type.name),o.columns[0]?.day?null:el('small',{},`${weekdayName(day)} ${dayNumber(day)}`)]:[when]));
@@ -54,7 +54,7 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     if(person){dressSessions(b,open,[s],{person,cell:false});if(b.hooks)carryIssues(open,dayIssues(b,[s],person),{title:b.fullName(person),key:b.legend});}else dressSessions(b,open,[s],{cell:false});
     // A row of one person's value cannot hold the session's open places: they belong to nobody yet.
     const names=own?[]:who?sessionPeople(coded,{...s,participants:who} as Row,{teams:false,gaps:at.some(([,key])=>key===''),still:o.still}):sessionPeople(coded,s,{limit:o.still?undefined:v.teamRows,still:o.still});
-    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null,waitOf(b,[s])),
+    return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':'')+(s.context?' wl-ctx':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null,lockOf(b,[s]),waitOf(b,[s])),
       'c:'+type.key,el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
   }
   /** How many of a cell or a heading: places filled of those needed, or, for people's own values, their duties. An open

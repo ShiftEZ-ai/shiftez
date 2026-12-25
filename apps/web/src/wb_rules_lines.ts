@@ -218,10 +218,13 @@ const hasValue=(k:string,n:Setting)=>k==='apply'||n?.value!=null;
 const standsIn=(k:string,w:Setting,o:Setting)=>!hasValue(k,o)||hasValue(k,w)&&rank(w,9)<=rank(o,0);
 /** Whether the other line's must would be lost to a weaker number, or to none, if the first line won. */
 export const losesAMust=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).some(([k,v])=>!!v&&hasValue(k,v)&&rank(v,0)===0&&(!w.numbers[k]||!standsIn(k,w.numbers[k],v)));
+const same=(a:unknown,b:unknown)=>JSON.stringify(a??null)===JSON.stringify(b??null);
 /** Leaving the winner's people out of the other line is safe only when the winner says everything that line says for
- *  them: each of its numbers, at least as strongly, counted the same way, on all its days and hours, for as long as it holds. */
+ *  them: each of its numbers, at least as strongly, counted the same way, at the same places and duty types, on all its
+ *  days and hours, for as long as it holds. The server finds "both apply" at one same place only, but an edit made here
+ *  since then may have moved one of the lines, and the finding stands until the next check has answered. */
 export const saysAll=(w:RuleLine,o:RuleLine)=>Object.entries(o.numbers).every(([k,v])=>!v||!!w.numbers[k]&&standsIn(k,w.numbers[k],v))
-  &&JSON.stringify(w.settings||{})===JSON.stringify(o.settings||{})&&(w.apply_max_deficit??null)===(o.apply_max_deficit??null)
+  &&placeKey(w)===placeKey(o)&&same(w.measure,o.measure)&&same(w.period,o.period)&&same(w.settings||{},o.settings||{})&&same(w.source_bindings||{},o.source_bindings||{})&&same(w.apply_max_deficit,o.apply_max_deficit)
   &&daysOf(o).every(d=>daysOf(w).includes(d))&&(wholeDay(w)||w.start_time===o.start_time&&w.end_time===o.end_time)
   &&(!w.starts_on||!!o.starts_on&&o.starts_on>=w.starts_on)&&(!w.ends_on||!!o.ends_on&&o.ends_on<=w.ends_on)&&w.calendar_entry_id==null;
 /** The people a who names as one simple condition, which another line can leave out; null when it is more than that. */

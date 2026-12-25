@@ -8,6 +8,8 @@ import pytest
 from .test_client_rules_checkbox_reason import PREAMBLE
 
 MUST, WISH = 'mandatory', 'high'
+CLINIC = {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': ['clinic-1']}]}
+DUTY = {'match': 'all', 'conditions': [{'field': 'assignment_type_ids', 'op': 'any', 'values': ['duty-1']}]}
 
 
 def number(value, level=MUST):
@@ -62,7 +64,14 @@ def test_a_number_wins_only_over_one_it_can_stand_in_for(client_modules):
     ({'starts_on': '2026-10-01'}, {'starts_on': '2026-11-01'}, True),
     ({'settings': {'max_duties': {'include_overtime': False}}}, {}, False),
     ({'calendar_entry_id': 'entry-1'}, {}, False),
+    ({'where': CLINIC}, {'where': CLINIC}, True),
+    ({'where': CLINIC}, {}, False),  # the winner at one clinic, the other line at all
+    ({}, {'where': CLINIC}, False),
+    ({'where': DUTY}, {'where': CLINIC}, False),
+    ({'where': DUTY}, {}, False),  # one duty type against all
+    ({'measure': 'duties'}, {'measure': 'scheduled_hours'}, False),
+    ({'period': {'kind': 'calendar_month'}}, {'period': {'kind': 'calendar_week'}}, False),
 ])
-def test_it_also_holds_for_all_the_days_and_counts_the_same_way(client_modules, winner, loser, wins):
+def test_it_also_holds_at_the_same_places_for_all_the_days_and_counts_the_same_way(client_modules, winner, loser, wins):
     pair = tuple({'id': i, 'numbers': {'max': number(n)}, **more} for i, n, more in (('w', 5, winner), ('o', 4, loser)))
     assert answers(client_modules, [pair]) == [[wins, False]]

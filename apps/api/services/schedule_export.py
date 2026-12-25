@@ -327,13 +327,13 @@ def fix_list_export(db, actor, workspace_id, *, export_format="csv", group_versi
                     remediation_type=None, sort="priority", revision=None, fingerprint=None, stylesheet_url=None,
                     correlation_id=None):
     """Export the complete reconciled Fix-list diagnostics under the exact Fix-list read authority."""
-    from .rota_summary import workspace_summary
+    from .rota_summary import workspace_fix_list
 
     require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
     workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
         defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
-    result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)["fix_list"]
+    result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
     require(revision is None or revision == result["revision"], "STALE_REVISION",
             "The Fix list changed; refresh it before exporting", 409)
     require(fingerprint is None or fingerprint == result["fingerprint"], "STALE_INPUTS",

@@ -72,8 +72,8 @@ def approval_reply(db, actor, result, *, current_fingerprint=None):
         'health': {**health(workspace), 'fresh': fresh},
     }
     if saved['purpose'] == 'integrated':
-        from .rota_summary import workspace_summary
-        combined = workspace_summary(db, actor, workspace)['fix_list']
+        from .rota_summary import workspace_fix_list
+        combined = workspace_fix_list(db, actor, workspace)
         detail.update(review_items=combined['review_items'], planning_context=combined['planning_context'],
                       linked_summary=combined['planning_context']['held'])
     else:
@@ -123,9 +123,9 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
     metadata['validation_current'] = health['fresh'] and current_check(db, workspace, current)
     review_items, extra = check['review_items'], {}
     if metadata.get('purpose') == 'integrated':
-        from .rota_summary import workspace_summary
+        from .rota_summary import workspace_fix_list
         # The same grouped review owner as the whole read, so group scope and Submit authority show on first paint.
-        combined = workspace_summary(db, actor, workspace)['fix_list']
+        combined = workspace_fix_list(db, actor, workspace)
         review_items = combined['review_items']
         extra = {'planning_context': combined['planning_context']}
     return {'view': 'compact', 'workspace': metadata, **extra,

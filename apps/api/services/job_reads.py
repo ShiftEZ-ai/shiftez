@@ -558,8 +558,8 @@ def complete_validation_delta(db, job, workspace, *, actor=None):
                 reviewer_involved=reviews.contributed(db, workspace, actor.identity_id),
             )
             if access_record(db, workspace)['purpose'] == 'integrated':
-                from .rota_summary import workspace_summary
-                combined = workspace_summary(db, actor, workspace)['fix_list']
+                from .rota_summary import workspace_fix_list
+                combined = workspace_fix_list(db, actor, workspace)
                 extra.update(
                     review_items=combined['review_items'],
                     planning_context=combined['planning_context'],

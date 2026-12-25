@@ -2687,7 +2687,7 @@ def create_app(settings: Settings | None = None, engine=None):
                                view: Literal['full', 'lean', 'detail'] = 'full',
                                revision: int | None = Query(None, ge=0),
                                fingerprint: str | None = Query(None, max_length=128)):
-        from .services.rota_summary import workspace_summary
+        from .services.rota_summary import workspace_fix_list
         from .services.conditional_reads import conditional_response, revision_etag
         from .services.workspace_reads import fast_etag
         with transaction(engine) as db:
@@ -2705,7 +2705,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 return cached
             response.headers.update(cached)
             db.refresh(workspace, attribute_names=("validation", "review_snapshot"))
-            result = workspace_summary(db, actor, workspace, group_version_id=group_version_id)['fix_list']
+            result = workspace_fix_list(db, actor, workspace, group_version_id=group_version_id)
             causes = result['causes']
             require(view != 'detail' or cause_id is not None, 'CAUSE_REQUIRED',
                     'A cause id is required for detail view', 422)
@@ -3361,8 +3361,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.acknowledged_gaps import review_items
             data['review_items'] = review_items(workspace)
             if data['workspace'].get('purpose') == 'integrated':
-                from .services.rota_summary import workspace_summary
-                combined = workspace_summary(db, actor, workspace)['fix_list']
+                from .services.rota_summary import workspace_fix_list
+                combined = workspace_fix_list(db, actor, workspace)
                 data['planning_context'] = combined['planning_context']
                 data['review_items'] = combined['review_items']
                 data['linked_summary'] = combined['planning_context']['held']

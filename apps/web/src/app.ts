@@ -87,9 +87,10 @@ import {applyEditDelta,applyCommittedShiftRows,exactEditDelta,applyDecision,appl
 import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drift.js';
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
-import {DEPARTMENT_SECTIONS,SETTINGS} from './settings_defs.js';
+import {DEPARTMENT_SECTIONS,NAME_MODES,SETTINGS} from './settings_defs.js';
+import {historyButton} from './settings_history.js';
 import {departmentSection,displaySection,sessionsSection,type SettingsHost} from './settings_pages.js';
-import {areaList,forgetAreas,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
+import {areaList,forgetAreas,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
@@ -1397,7 +1398,7 @@ const sectionLabel=(p:Row)=>{const s=String(p.directory_section||'');return /^[a
 // The Names default (department, or the person's own choice) as a label; a view's Person label replaces it.
 // The names default (department, or the person's own choice) as the contract maps it to a label (NAME_LABEL_DEFAULTS).
 const NAME_LABEL=NAME_LABEL_DEFAULTS as unknown as Record<NameMode,PersonLabel>;
-const nameModeLabels:Record<NameMode,string>={code:'Short code',short:'Initial + family name',full:'Full name',number:'Staff number'};
+const nameModeLabels:Record<NameMode,string>=NAME_MODES;
 /** The department's display settings; with person labels on (an admin flag), its own Person label is the default (D75). */
 const displaySettings=()=>((me?.department as Row|undefined)?.display_settings||{}) as Row;
 const labelsDesigned=()=>displaySettings().person_labels_enabled===true;
@@ -2951,7 +2952,9 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       // A live update drew the same page again before this frame: the focus it opens with goes to the #main that stands now.
       const now=pageStep()===opened&&document.querySelector<HTMLElement>('#main');if(now)focusRedrawnMain(now);}));} // focus() alone scrolled main's top under the sticky top bar
     else if(typingIn){const box=[...main.querySelectorAll<HTMLInputElement>('input[type=search]')].find(n=>n.getAttribute('aria-label')===typingIn.label);if(box){box.focus();box.setSelectionRange(typingIn.at,typingIn.at);}}
-    else if(navKey!==null)[...main.querySelectorAll<HTMLElement>('.config-nav button')].find(b=>b.textContent===navKey)?.focus({preventScroll:true});
+    else if(navKey!==null){const b=[...main.querySelectorAll<HTMLElement>('.config-nav button')].find(b=>b.textContent===navKey);
+      // The menu folded into its row again: focus is on the row that opens it.
+      (b?.getClientRects().length?b:main.querySelector<HTMLElement>('.config-here')||b)?.focus({preventScroll:true});}
     else if(focus){const group=root.querySelectorAll(`[role=${focus.group}]`)[focus.index];[...group?.querySelectorAll<HTMLElement>(`[role=${focus.role}]`)||[]].find(n=>(n.getAttribute('aria-label')||n.textContent)===focus.label)?.focus();}
     // Any other control (a row button, a toolbar button): the same control in the redrawn page gets focus back; when it
     // is gone (the row approved away) the page keeps focus instead of dropping it to the document.
@@ -8660,7 +8663,7 @@ function namesPage(target:HTMLElement,mySerial:number){
   const paintNames=()=>{namesTitle.textContent=designing?'Person label':isAdmin?SETTINGS.names.names_default.label:'Show names as';labelFields.hidden=!designing;namesPart.hidden=designing;};paintNames();
   const designSwitch=isAdmin?check(SETTINGS.names.person_labels_enabled.label,designing):null;
   designSwitch?.input.addEventListener('change',()=>{designing=designSwitch.input.checked;paintNames();touch();});
-  target.append(sectionHead(kindLabel('names'),''),conflict,
+  target.append(sectionHead(kindLabel('names'),'',saveDefaults?historyButton('names',{done:settingsSaved,dirty:()=>!saveDefaults.disabled}):null),conflict,
     el('div',{class:'names-top'},
       // maintenance: the switch to design the department's Person label sits with the names default it replaces, not below the people list.
       el('section',{class:'panel'},namesHead,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart,isAdmin?labelFields:''),
@@ -8682,20 +8685,7 @@ function namesPage(target:HTMLElement,mySerial:number){
   // Every collision counts: "SCL" on three people is 3 people sharing 1 code (each of their rows says Needs a look).
   const shared=[...used.values()].filter(n=>n>1),dups=shared.length,sharing=shared.reduce((a,n)=>a+n,0);
   target.append(el('section',{class:'panel'},el('div',{class:'names-head'},el('h3',{},'People'),dups?el('span',{class:'nt-status warn'},`${sharing} people share ${plural(dups,'code')}`):el('span',{class:'nt-status edited'},'Every code is unique')),table.root,),
-    ...(designed?[displayHistory()]:[]),
     saveDefaults?saveBar(saveDefaults,discardSettings):'');
-}
-/** Every saved version of the department's display settings (row-versioned, D75): who, when, what changed, and Restore,
- *  which saves that version again as a new one (nothing is overwritten). */
-function displayHistory(){
-  const box=el('section',{class:'panel'},el('h3',{},'History'),skeleton('lines','Loading history…'));
-  void get<{versions:Row[]}>('/api/department/display/versions?limit=20').then(r=>{
-    const restore=(v:Row)=>formButton('Restore',()=>confirmAction(`Restore revision ${v.revision}`,'Saves that version of the names and labels again. The current one stays in History.',async reason=>{
-      const d=me!.department as Row,result=await command('department.display.restore',{version_id:v.id,reason},d.id,d.revision);notify(`Revision ${v.revision} restored.`);await settingsSaved(result);},'Restore'),'ghost small');
-    box.replaceChildren(el('h3',{},'History'),r.versions.length?table(['Revision','Saved by','When','Changed',''],r.versions.map((v,i)=>[String(v.revision),String(v.actor_display_name||'An administrator'),
-      formatDate(String(v.created_at).slice(0,10),zone()),((v.changed_fields||[]) as string[]).join(', ')||'—',i?restore(v):el('span',{class:'muted'},'Current')])):emptyLine('No saved versions yet.'));
-  },e=>{if(!sessionChanged(e))box.replaceChildren(el('h3',{},'History'),readFailed('the history',e));});
-  return box;
 }
 /** Extra table columns per configuration list: [heading, value, class]. */
 function catalogueColumns(kind:string):[string,(row:Row)=>Node|string,string?][]{
@@ -8752,6 +8742,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
     const beforeSkip=before.previousElementSibling;
     if(beforeSkip?.matches('a.skip-link'))beforeSkip.textContent=`Skip to ${sectionLabel(shown)}`;
     before.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const on=b.dataset.section===shown;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    before.querySelector('.config-here')?.replaceWith(menuRow(shown,sectionLabel(shown)));before.querySelector('.config-side')?.classList.remove('menu-open');
     revealConfigNav(before);
     const old=before.querySelector<HTMLElement>('.config-pane');
     if(old&&old.dataset.kind!==shown){old.setAttribute('aria-busy','true');delayed(()=>{if(!old.isConnected)return;const sk=skeleton(configSectionShape(shown),`Loading ${kindLabel(shown)}…`);sk.classList.remove('sk-wait');old.replaceChildren(sk);});}  // the wait has passed: shown at once
@@ -8771,7 +8762,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   const grouped=kinds.every(k=>CONFIG_GROUPS.some(([,list])=>list.includes(k)));
   const navItems=grouped?areaList(kinds,shown,navButton):kinds.map(navButton);
   const finder=grouped?settingsSearch():undefined;
-  const {skip,layout,nav,pane}=configSectionLayout({navLabel:grouped?'Configuration sections':'Sections',navItems,sectionKind:shown,sectionLabel:sectionLabel(shown),finder});
+  const {skip,layout,nav,pane}=configSectionLayout({navLabel:grouped?'Configuration sections':'Sections',navItems,sectionKind:shown,sectionLabel:sectionLabel(shown),finder,here:grouped?menuRow(shown,sectionLabel(shown)):undefined});
   target.append(skip,layout);
   if(kinds.includes('setup'))syncSetupProgress();
   observeSize(nav,()=>revealConfigNav(nav));

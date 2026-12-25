@@ -48,7 +48,7 @@ def expect_tabs(tabs, names):
 # Side panel tabs per role.
 TABS = {
     'staff': [],
-    'admin': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'Access'],
+    'admin': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History', 'Access'],
     'coordinator': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
     'credentialer': ['Overview', 'Schedule'],
     'approver': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],

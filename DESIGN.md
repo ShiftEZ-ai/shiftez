@@ -1422,8 +1422,8 @@ and a desktop window narrowed below it gets the same rule at once.
   while waiting); it opens "Changes to <month>", a docked list with one row per change (kind chip, what, when and
   where, state badge, its one fix such as "Find someone", Undo). "Send N changes for approval" stays disabled while a
   Must fix remains, the footer saying why; an urgent change may go alone. Undo is final: a reopened draft that still
-  holds the change cannot be sent, approved or published; the message says to archive it and send the kept changes
-  from the list. On the grid the person leaving is struck
+  holds the change cannot be sent, approved or published, nor can a later list that it came back into; the message names
+  the one way that works in that state. On the grid the person leaving is struck
   through and the person joining has a dashed ring until it is published.
 
 ## Print and export

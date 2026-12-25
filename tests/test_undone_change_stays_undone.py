@@ -101,7 +101,7 @@ def refused(h, workspace, action, role='coordinator'):
                     set(db.scalars(select(m.Publication.id))), set(db.scalars(select(m.Availability.id))))
     before = stored()
     error = step(h, workspace, action, role, status=409)['error']
-    assert error['code'] == 'CHANGE_TAKEN_BACK' and 'still holds a change that was taken back' in error['message']
+    assert error['code'] == 'CHANGE_TAKEN_BACK' and 'was sent with a change that was taken back' in error['message']
     assert stored() == before
     return error['message']
 
@@ -250,7 +250,7 @@ def sent_by_the_older_version(h, publication_id, monkeypatch, *actions):
     """The older version did not look for changes taken back: it marked them as sent again and went on."""
     draft = sent_and_undone(h, publication_id, 'add')
     with monkeypatch.context() as older:
-        older.setattr(published_changes, 'taken_back', lambda *_: set())
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
         for action in actions:
             step(h, draft, action, 'approver' if action == 'approve' else 'coordinator')
     return draft
@@ -262,7 +262,7 @@ def test_a_draft_sent_before_the_update_is_stopped_and_the_kept_change_goes_out(
     h, publication_id = rota
     draft = sent_by_the_older_version(h, publication_id, monkeypatch, *actions)
     assert statuses(h, publication_id) == [{'approve': 'submitted', 'publish': 'approved'}[then]] * 2
-    assert 'Return or withdraw it' in refused(h, draft, then, 'approver')
+    assert {'approve': 'Return it.', 'publish': 'Withdraw it in the list of changes.'}[then] in refused(h, draft, then, 'approver')
     listed(h, publication_id, 'publication.changes.withdraw', {})
     assert statuses(h, publication_id) == ['withdrawn', 'draft']
     assert schedule(h, finish(h, send(h, publication_id))) == KEPT
@@ -292,6 +292,153 @@ def test_a_change_the_older_version_made_unsent_again_is_not_sent_from_the_list(
     assert statuses(h, publication_id) == ['withdrawn', 'published']
 
 
+def unsent_again_by_the_older_version(h, publication_id, monkeypatch, kind):
+    """The older version made a taken-back change unsent again when its returned set was withdrawn. The kept one is unsent too."""
+    configure_urgent(h)
+    undone, kept = change(h, publication_id, kind), keep(h, publication_id)
+    step(h, send(h, publication_id), 'reopen', 'approver')
+    undo(h, publication_id, undone)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        older.setattr(published_changes, 'active_change', lambda _: True)
+        listed(h, publication_id, 'publication.changes.withdraw', {})
+    assert statuses(h, publication_id) == ['draft', 'draft']
+    return undone, kept
+
+
+def carried_by_the_older_version(h, publication_id, monkeypatch):
+    """The kept change was published alone; the next publication's list and its draft hold the one taken back."""
+    undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        following = finish(h, send(h, publication_id, change_ids=[kept], urgency='urgent'))
+    assert schedule(h, following) == KEPT and statuses(h, following) == ['draft']
+    return undone, following
+
+
+def send_refused(h, publication_id, **more):
+    error = listed(h, publication_id, 'publication.changes.submit', more, status=409)['error']
+    assert error['code'] == 'CHANGE_TAKEN_BACK' and 'Undo it in the list of changes' in error['message']
+    return error['message']
+
+
+@both_databases
+def test_a_change_the_older_version_made_unsent_again_ends_with_its_publication(rota, monkeypatch):
+    h, publication_id = rota
+    _, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')
+    following = finish(h, send(h, publication_id, change_ids=[kept], urgency='urgent'))
+    assert schedule(h, following) == KEPT
+    assert statuses(h, publication_id) == ['withdrawn', 'published'] and statuses(h, following) == []
+    change(h, following, 'add', day=1, person=0)
+    assert schedule(h, finish(h, send(h, following))) == [('P0',), ('P0', 'P1'), ('P0',)]
+
+
+@both_databases
+def test_a_change_the_older_version_carried_on_is_not_sent_from_the_next_list(rota, monkeypatch):
+    h, publication_id = rota
+    undone, following = carried_by_the_older_version(h, publication_id, monkeypatch)
+    change(h, following, 'add', day=1, person=0)
+    assert 'The change on 6 October' in send_refused(h, following)
+    undo(h, following, undone)
+    assert schedule(h, finish(h, send(h, following))) == [('P0',), ('P0', 'P1'), ('P0',)]
+    assert statuses(h, following) == ['withdrawn', 'published']
+
+
+@pytest.mark.parametrize('action', ['approve', 'publish'])
+def test_a_carried_change_the_older_version_sent_is_stopped_and_the_others_go_out(rota, monkeypatch, action):
+    h, publication_id = rota
+    undone, following = carried_by_the_older_version(h, publication_id, monkeypatch)
+    change(h, following, 'add', day=1, person=0)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        draft = send(h, following)
+        if action == 'publish':
+            step(h, draft, 'approve', 'approver')
+    if 'Return it.' in refused(h, draft, action, 'approver'):
+        step(h, draft, 'reopen', 'approver')
+    else:
+        listed(h, following, 'publication.changes.withdraw', {})
+    send_refused(h, following)
+    undo(h, following, undone)
+    assert schedule(h, finish(h, send(h, following))) == [('P0',), ('P0', 'P1'), ('P0',)]
+
+
+def test_a_later_change_on_top_of_a_carried_one_never_takes_it_along(rota, monkeypatch):
+    h, publication_id = rota
+    undone, following = carried_by_the_older_version(h, publication_id, monkeypatch)
+    later = change(h, following, 'add', person=1)
+    other = change(h, following, 'add', day=1, person=0)
+    send_refused(h, following)
+    third = finish(h, send(h, following, change_ids=[other], urgency='urgent'))
+    assert schedule(h, third) == [('P0',), ('P0', 'P1'), ('P0',)] and statuses(h, third) == ['draft', 'draft']
+    send_refused(h, third)
+    error = listed(h, third, 'publication.change.undo', {'change_id': undone}, status=409)['error']
+    assert error['code'] == 'CHANGE_HAS_DEPENDENTS'
+    undo(h, third, later)
+    undo(h, third, undone)
+    change(h, third, 'add', person=1)
+    assert schedule(h, finish(h, send(h, third))) == [('P0', 'P1'), ('P0', 'P1'), ('P0',)]
+
+
+@both_databases
+@pytest.mark.parametrize('sent_by', ['older', 'this'])
+def test_an_absence_taken_back_before_the_draft_was_sent_is_not_stored_or_told(rota, monkeypatch, sent_by):
+    h, publication_id = rota
+    unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'sick')
+    change(h, publication_id, 'replace')
+    if sent_by == 'older':
+        with monkeypatch.context() as older:
+            older.setattr(published_changes, 'taken_back', lambda *_: {})
+            draft = send(h, publication_id)
+        assert 'Return it.' in refused(h, draft, 'approve', 'approver')
+        step(h, draft, 'reopen', 'approver')
+    new = finish(h, send(h, publication_id))
+    assert schedule(h, new) == [('P2',), ('P1',), ('P0',)]
+    assert statuses(h, publication_id) == ['withdrawn', 'published', 'published']
+    assert told(h) == ONE_ABSENCE
+
+
+def test_alone_in_the_list_a_change_made_unsent_again_only_asks_for_undo(rota, monkeypatch):
+    h, publication_id = rota
+    undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')
+    undo(h, publication_id, kept)
+    send_refused(h, publication_id)
+    send_refused(h, publication_id, change_ids=[undone], urgency='urgent')
+    undo(h, publication_id, undone)
+    assert statuses(h, publication_id) == ['withdrawn', 'withdrawn'] and schedule(h, publication_id) == PUBLISHED
+
+
+@pytest.mark.parametrize('actions,then,way', [(['submit'], 'approve', 'Return it.'), (['submit', 'approve'], 'publish', 'Leave it.')])
+def test_a_restored_draft_that_the_list_no_longer_holds_names_a_way_that_works(rota, actions, then, way):
+    h, publication_id = rota
+    undone = change(h, publication_id, 'add')
+    keep(h, publication_id)
+    draft = send(h, publication_id)
+    listed(h, publication_id, 'publication.changes.withdraw', {})
+    for action in ['restore', *actions]:
+        step(h, draft, action, 'approver' if action == 'approve' else 'coordinator')
+    undo(h, publication_id, undone)
+    assert way in refused(h, draft, then, 'approver')
+    if then == 'approve':
+        step(h, draft, 'reopen', 'approver')
+    assert schedule(h, finish(h, send(h, publication_id))) == KEPT
+
+
+def test_a_change_taken_out_of_the_draft_by_hand_is_refused_with_a_way_that_works(rota):
+    h, publication_id = rota
+    draft = sent_and_undone(h, publication_id, 'add')
+    detail = h.detail(draft)
+    shift = min(detail['shifts'], key=lambda row: row['start'])
+    h.command('coordinator', 'shift.update', {
+        'workspace_id': draft['id'], 'shift_id': shift['id'], 'override_reason': 'Synthetic step by hand', 'attributes': {},
+        **{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end')},
+        'participants': [{'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}]},
+        revision=detail['workspace']['revision'])
+    assert 'What was edited in this draft itself is not in the list' in refused(h, draft, 'submit')
+    step(h, draft, 'archive')
+    assert schedule(h, finish(h, send(h, publication_id))) == KEPT
+
+
 @pytest.mark.parametrize('behind', [0, 30], ids=['one moment', 'undone by a server whose clock is behind'])
 def test_a_change_taken_back_is_found_whatever_the_clock_says(rota, monkeypatch, behind):
     h, publication_id = rota
@@ -302,7 +449,7 @@ def test_a_change_taken_back_is_found_whatever_the_clock_says(rota, monkeypatch,
     draft = send(h, publication_id)
     moment[0] -= timedelta(seconds=behind)
     with monkeypatch.context() as older:
-        older.setattr(published_changes, 'taken_back', lambda *_: set())
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
         step(h, draft, 'reopen')
         undo(h, publication_id, change_id)
         step(h, draft, 'submit')
@@ -313,7 +460,7 @@ def test_a_change_taken_back_is_found_whatever_the_clock_says(rota, monkeypatch,
 
 @pytest.mark.parametrize('before', [5, 50])
 def test_a_long_list_reads_no_more_of_its_history(rota, monkeypatch, before):
-    """Every version holds the whole list. Only the versions since the draft was sent count, not one for each change."""
+    """Every version holds the whole list. Only the versions since the first draft was sent count, not one for each change."""
     h, publication_id = rota
     undo(h, publication_id, change(h, publication_id, 'add'))
     with transaction(h.app.state.engine, write=True) as db:
@@ -343,5 +490,5 @@ def test_a_long_list_reads_no_more_of_its_history(rota, monkeypatch, before):
     draft, again = versions(lambda: send(h, publication_id))
     _, approved = versions(lambda: step(h, draft, 'approve', 'approver'))
     new, published = versions(lambda: step(h, draft, 'publish')['publication_id'])
-    assert (first, withdrawn, again, approved, published) == (0, 2, 4, 2, 3)
+    assert (first, withdrawn, again, approved, published) == (0, 2, 4, 6, 7)
     assert schedule(h, new) == KEPT

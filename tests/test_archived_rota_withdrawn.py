@@ -84,6 +84,32 @@ def test_whoever_has_a_duty_tonight_hears_of_the_archive_and_of_the_way_back(rot
     assert change['removed'] == [] and [aware(d['start']).hour for d in change['added']] == [16]  # 18:00 here
 
 
+def test_the_persons_own_pages_the_feed_and_who_is_on_say_the_same_as_the_notice(rotas):  # noqa: F811
+    h = rotas
+    me = h.get('staff', '/api/me')['person_id']
+    w = h.publish(rota(h, 'October rota', '10-03', '10-10', (3, '18:00', '23:00')))['workspace']
+    [duty] = h.detail(w)['shifts']
+    assert [p['person_id'] for p in duty['participants']] == [me]
+    feed = h.command('staff', 'calendar_feed.create', {})['path']
+    today = 'start=2026-10-03&end=2026-10-04'
+
+    def shown():
+        card = h.get('staff', f'/api/people/{me}/card')
+        return {'own schedule': [s['id'] for s in h.get('staff', '/api/schedule/sessions?' + today)['shifts']],
+                'who is on, for a colleague': [s['id'] for s in h.get('staff', f'/api/schedule/sessions?{today}&include_colleagues=true')['shifts']],
+                'who is on, for a planner': [s['id'] for s in h.get('coordinator', '/api/schedule/sessions?' + today)['shifts']],
+                'own card': [duty['id']] * (duty['id'] in str(card)),
+                'calendar feed': [duty['id']] * h.client('staff').get(feed).text.count('BEGIN:VEVENT')}
+    theirs, gone = {key: [duty['id']] for key in shown()}, {key: [] for key in shown()}
+    assert shown() == theirs
+    archived = archive(h, w)
+    deliver(h)
+    assert 'Now: No duty' in inbox(h)[0][1] and shown() == gone
+    h.lifecycle(archived, 'restore')
+    deliver(h)
+    assert inbox(h)[0][1].startswith('Was: No duty') and shown() == theirs
+
+
 def test_a_waiting_notice_of_an_archived_rota_is_not_sent(rotas):  # noqa: F811
     h = rotas
     _, _, w = two_people(h)

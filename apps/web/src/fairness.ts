@@ -265,9 +265,9 @@ export const goalOptionLabel=(goal:Row,label:string,all:Row[])=>{
 type Saved={fairness:View};
 let drawSerial=0;
 // maintenance: answers are kept per URL across rebuilds of the page (api.ts keptRead). The rota list and the goals follow the
-// rota in focus, a draft too: any change drops them. Every other answer counts published rotas only: a draft's own change
+// rota in focus, a draft too, and so do a goal's own figures: any change drops them. Every other answer counts published rotas only: a draft's own change
 // (scope workspace, an auto-schedule's jobs) keeps it. shortcut: 24 newest answers in each; past that, the oldest read again.
-const FOLLOWS_DRAFTS=/^\/api\/(?:home\/rotas\?|fairness\/goals(?:\?|$))/;
+const FOLLOWS_DRAFTS=/^\/api\/(?:home\/rotas\?|fairness\/goals(?:\?|$)|fairness\/distribution\?(?:.*&)?goal_id=)/;
 const DRAFT_READS:KeptReadOptions={keepScopes:[],cap:24},PUBLISHED_READS:KeptReadOptions={keepScopes:['workspace','jobs'],cap:24};
 const readsOf=(path:string)=>FOLLOWS_DRAFTS.test(path)?DRAFT_READS:PUBLISHED_READS;
 /** The page's one read of a URL: kept, or shared while on its way. (Exported for tests/test_client_fairness_reads.py.) */
@@ -829,12 +829,15 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const lead=auto&&leadGoal(visibleGoals((g.goals||[]) as Row[]).shown.filter(x=>!measured||x.metric===view.metric));
       // Only planners may name a rota; everybody else gets the published one the cards show, asked for the same way.
       return [auto?String(lead&&lead.goal_id||''):goalPick||'',planner?g.workspace?.id:undefined];},()=>[goalPick||'']);
+    // Whom the general guide counts, so nobody a goal leaves out disappears unsaid (null: that read failed, and its own part says so).
+    const everyone=planner&&need('distribution')&&(auto||goalPick)?read(plain).catch(()=>null):null;
     if(need('distribution'))compared.then(async([goal,workspace])=>{
       if(!live())return;
       let d:Row;
       try{d=await read(goal?'/api/fairness/distribution?'+query({...common,goal_id:goal,workspace_id:workspace}):grouped);}
       catch(error){if(!goal||(error as ApiError).status!==404)throw error;if(live()){goalPick='';draw(true);}return;}  // the goal is gone: back to the general guide
-      done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[])),
+      const counted=new Set(((d.people||[]) as Row[]).map(r=>r.person_id)),left=goal?((await everyone)?.people||[]).filter((r:Row)=>!counted.has(r.person_id)).length:0;
+      done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[]),left),
         ()=>{const a=fairnessAnswer(d,planner);return a&&answerLine(a);});
       if(bring&&live()){bring=false;slots.distribution.scrollIntoView({block:'start'});slots.distribution.querySelector<HTMLElement>('.fx-fold')?.focus({preventScroll:true});}
     }).catch(fail('distribution'));
@@ -845,8 +848,10 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       .then(([o,l])=>done('trends',()=>trendsSection(o,l,first,last),()=>[o,l].map(d=>[inAll(d),d]).filter(([n])=>n).map(([n,d])=>countUnit(n as number,(d as Row).unit)).join(' · '))).catch(fail('trends'));
     if(need('exposure'))read('/api/fairness/exposure?'+query({rows:tree(view.rows),cols:tree(view.cols),pairing:view.pairing,...work,starts_on:first,ends_on:last}))
       .then(x=>done('exposure',()=>exposureSection(x,first,last),()=>{const most=Math.max(0,...((x.cells||[]) as number[][]).flat());return most?`Most together: ${plural(most,'session')}`:'';})).catch(fail('exposure'));
+    // A goal's figures are asked for once the goals have answered: one on its way for these dates may be this draw's too.
+    const aimed='/api/fairness/distribution?'+query(common)+'&goal_id=',mayAim=!!(auto||goalPick);
     for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){const kept=new Set([...wanted].map(p=>answers.get(p)));
-      for(const [path,a] of answers)if(!a.done&&!kept.has(a)){a.stop.abort();answers.delete(path);}}
+      for(const [path,a] of answers)if(!a.done&&!kept.has(a)&&!(mayAim&&path.startsWith(aimed))){a.stop.abort();answers.delete(path);}}
   };
   const change=(patch:Partial<View>)=>{view={...view,...patch};draw();};
   const drillFor=(person:Row,extra:{metric?:string;other_person_id?:string;other_name?:string;pairing?:string;workspace_id?:string;goal_id?:string}={},first?:string,last?:string)=>{
@@ -1006,11 +1011,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const score=(goal:Row)=>goal.score!=null&&rowsOf(goal).length?el('span',{class:'fx-goal-mark'},el('strong',{class:'fx-goal-score'},num(goal.score,0)),el('small',{class:'muted'},'/ 100')):null;
     const side=(goal:Row)=>el('span',{class:'fx-goal-side'},trendOf(goal),score(goal));
     // A goal's name shows everyone against it, in the list below (a goal of pairs has no such list).
-    const heading=(goal:Row)=>{const words={class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`};
-      if(goal.pairs?.length||!goal.people?.length||view.hidden.includes('distribution'))return el('h3',words,title(goal));
-      const b=el('button',{type:'button',class:'fx-goal-open','aria-label':shownName([title(goal)],'Compare everyone with this goal')},el('span',words,title(goal)));
-      b.addEventListener('click',()=>{goalPick=String(goal.goal_id);bring=true;open.add('distribution');draw(true);});return el('h3',{},b);};
-    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},heading(goal),el('span',{class:'sr-only'},levelWords(goal.strength||'medium')),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
+    // Its strength is in the name's tip, by pointer and by keyboard; where the name opens nothing, behind a "?".
+    const heading=(goal:Row):HTMLElement[]=>{const tip=`${title(goal)} · ${levelWords(goal.strength||'medium')}`;
+      if(goal.pairs?.length||!goal.people?.length||view.hidden.includes('distribution'))return [el('div',{class:'fx-title'},el('h3',{class:'clamp-2','data-ctip':tip},title(goal)),helpButton('About '+title(goal),levelWords(goal.strength||'medium'),'page-info'))];
+      const b=el('button',{type:'button',class:'fx-goal-open','data-tip':tip,'aria-label':shownName([title(goal)],'Compare everyone with this goal')},el('span',{class:'clamp-2'},title(goal)));
+      b.addEventListener('click',()=>{goalPick=String(goal.goal_id);bring=true;open.add('distribution');draw(true);});return [el('h3',{'data-ctip':tip},b)];};
+    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},...heading(goal),el('span',{class:'sr-only'},levelWords(goal.strength||'medium')),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
 
     const main=leadGoal(shown);
     const lead=(goal:Row)=>{
@@ -1064,7 +1070,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   }
 
   // ---- distribution ----
-  function distributionSection(d:Row,first:string,last:string,groupNote='',goals:Promise<Row[]>=Promise.resolve([])):Child[]{
+  function distributionSection(d:Row,first:string,last:string,groupNote='',goals:Promise<Row[]>=Promise.resolve([]),left=0):Child[]{
     const goal=d.basis==='goal';if(goal)groupNote='';  // a goal owns its scope and groups
     let rows=((d.people||[]) as Row[]).map(r=>goal?{...r,value:r.actual}:r);let only:Row|null=null;
     const pick=select('Compare with',[{value:'',label:'General guide (not a goal)'}],'');pick.wrap.hidden=true;
@@ -1153,7 +1159,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
         return b;}));
     }
     paint();repaint=paint;
-    return [h,groupsBox,list,key.root,
+    const out=left?el('p',{class:'fx-left-out muted'},plural(left,'person is','people are')+' not in this goal',button('Show everyone',()=>{goalPick='';bring=true;draw(true);},'ghost small')):null;
+    return [h,out,groupsBox,list,key.root,
       // Overtime shares by offered hours: the table shows the hours each share was worked out from.
       asTable(`${measureLabel(d.metric)} as a table`,['Person',...(basis?[basis[0]]:[]),d.unit,'Expected','Band'],rows.map(r=>[r.name,...(basis?[num(r[basis[1]],basis[2])]:[]),num(r.value),num(r.expected),r.low!=null?`${num(r.low)}–${num(r.high)}`:'—']))];
   }

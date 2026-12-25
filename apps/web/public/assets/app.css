@@ -4085,6 +4085,8 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-section{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .fx-section[aria-busy=true]{min-height:120px}
+/* Whom a goal does not count, and the way to everyone. */
+.fx-left-out{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:0;font-size:var(--text-sm)}
 /* A part of Look closer: one row with its answer until its heading, a button, opens it (no arrow: DESIGN › Disclosure). */
 .fx-section.folded{position:relative;min-height:0;padding-block:var(--space-3)}.fx-section.folded:hover:has(.fx-fold){background:var(--hover)}
 .fx-section.folded>:not(.fx-head),.fx-section.folded>.fx-head>:is(.field,.fx-head-tools,small){display:none}

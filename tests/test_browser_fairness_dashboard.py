@@ -634,6 +634,13 @@ def test_big_department_renders_quickly(big_department_dashboard):
     sessions together (not 153 x 153 cells) and says so."""
     page, _ = big_department_dashboard
     expect(page.locator('.fx-page [role=alert]')).to_have_count(0)
+    # The goal counts the 150 who can work its sessions, and says that three are not in it; everybody is one press away.
+    dist = section(page, 'distribution')
+    expect(dist.locator('.fx-drow')).to_have_count(150)
+    expect(dist.locator('.fx-left-out')).to_contain_text('3 people are not in this goal')
+    dist.get_by_role('button', name='Show everyone', exact=True).click()
+    expect(section(page, 'distribution').get_by_label('Compare with', exact=True)).to_have_value('')
+    expect(page.locator('.fx-left-out')).to_have_count(0)
     expect(page.locator('.fx-drow')).to_have_count(153)
     expect(page.locator('table.fx-heat tbody tr')).to_have_count(30)
     expect(page.locator('table.fx-heat thead th.fx-col:not(.fx-total)')).to_have_count(30)
@@ -1113,6 +1120,18 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         # What a goal counts for: on the lead goal behind its "?", on a smaller card in its name's tip.
         expect(said.get_by_role('button', name='About this goal')).to_have_attribute('data-tip', re.compile('advisory · '))
         expect(goals.locator('.fx-goal:not(.lead) h3').first).to_have_attribute('data-ctip', re.compile(' · Advisory'))
+        # The strength opens by pointer and by keyboard, whether or not the name is cut.
+        name = goals.locator('.fx-goal:not(.lead) h3').first.get_by_role('button')
+        name.hover()
+        expect(page.get_by_role('tooltip')).to_contain_text('Advisory')
+        page.mouse.move(1, 1)
+        expect(page.get_by_role('tooltip')).to_have_count(0)
+        name.focus()
+        page.keyboard.press('Shift+Tab')
+        page.keyboard.press('Tab')
+        expect(name).to_be_focused()
+        expect(page.get_by_role('tooltip')).to_contain_text('Advisory')
+        page.keyboard.press('Escape')
         expect(said.locator('strong')).to_have_text(re.compile(rf'^{len(over)} of {len(rows)} over the limit$|outside the goal'))
         # One dot per person, over what the goal allows; the share and the limit stand where they fall, not in a sentence.
         expect(lead.locator('.fx-dot[data-tip]')).to_have_count(len(rows))

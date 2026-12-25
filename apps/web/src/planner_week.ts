@@ -27,7 +27,7 @@ import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
-import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,warningLines,moreReasons} from './findings.js';
+import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,cutWords,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
 import {scheduleEmpty,SCHED_VIEWS} from './schedule.js';
 import {wishWords} from './wishes.js';
@@ -2314,7 +2314,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
       }
       return out;
     };
-    const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1:0;
+    const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
       const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
@@ -2323,7 +2323,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
-        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(reasonLines(c),others(c),nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
+        reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?'Short break before this session. No rule blocks it, but check it is reasonable.':undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},'Does not close the gap alone')):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text,...findingMetaTags(f)))),
         choose?supervisorPick(c,plan!):'');
     };
@@ -2354,7 +2354,7 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
             const reasons=reasonLines(c),offered=f.kind!=='NOT ELIGIBLE'&&breakable(c),alsoId=`wk-also-${++alsoSerial}`;
             // The heading says the first reason; it stands here again only to say it holds more than once.
             const more=reasons[0]&&reasons[0].text!==say(f)?reasons:reasons.slice(1);
-            const also=!more.length?'':offered?el('span',{class:'wk-blocked-also',id:alsoId},...more.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`))):moreReasons(reasons,more.length,nameOf(c));
+            const also=!more.length&&!reasonsCut(c)?'':offered?el('span',{class:'wk-blocked-also',id:alsoId},...more.map(r=>el('small',{},r===reasons[0]?r.text:`${r.finding.severity==='warning'?'Warning':'Also'}: ${r.text}`)),...(reasonsCut(c)?[el('small',{},`Warnings: ${cutWords(reasonsCut(c))}`)]:[])):moreReasons(c,1,nameOf(c));
             if(offered)anyway.setAttribute('aria-describedby',more.length?`${id} ${alsoId}`:id);
             return el('li',{},avatar(nameOf(c),'muted'),el('span',{class:'wk-blocked-text'},el('span',{},el('strong',{},nameOf(c))),
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).

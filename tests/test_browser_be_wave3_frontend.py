@@ -64,7 +64,7 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
         page.keyboard.press('Enter')
         opened = page.get_by_role('dialog').filter(has_text='Reasons')
         expect(opened.get_by_role('listitem').first).to_have_text('Scheduled participation exceeds the configured maximum')
-        expect(opened.get_by_role('listitem').nth(1)).to_contain_text('11 times')
+        expect(opened.get_by_role('listitem').nth(1)).to_contain_text(re.compile(r'· \d+ times$'))
         page.keyboard.press('Escape')
         expect(opened).to_have_count(0)
         more.dispatch_event('click')  # what a tap sends

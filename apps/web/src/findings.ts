@@ -30,20 +30,23 @@ export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WOR
 export type ReasonLine={finding:Row;text:string};
 /** Every reason once, in the server's order; the same words of several rules or periods say how often. */
 export function reasonLines(c:Row):ReasonLine[]{
-  const findings=c.findings as Row[],cut=Number(c.findings_total||0)-findings.length,by=new Map<string,Row[]>();
-  for(const f of findings){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
-  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
-  // The server sends every rule that blocks; only advice past its limit is counted here.
-  return cut>0?[...lines,{finding:{id:'',revision:0,severity:'warning'},text:`${cut} more not listed`}]:lines;
+  const by=new Map<string,Row[]>();
+  for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  return [...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
 }
-/** Warnings in words: up to three, else the first two and a "+N" that opens them all (mouse, keyboard and touch). */
+/** Advice the server found but did not send (past its limit; what blocks is always sent). */
+export const reasonsCut=(c:Row)=>Math.max(0,Number(c.findings_total||0)-(c.findings as Row[]).length);
+export const cutWords=(cut:number)=>`${cut} more, not listed here. The rota’s check lists them once this is saved.`;
+/** Warnings in words: up to three, else the first two and "+N more" that opens them all (mouse, keyboard and touch). */
 export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):HTMLElement[]{
-  const all=reasonLines(c),few=all.length>3?all.slice(0,2):all;
-  return [...few.map(line),...(all.length>few.length?[moreReasons(all,all.length-few.length,who,['warning','warnings'])]:[])];
+  const all=reasonLines(c),few=all.length+reasonsCut(c)>3?all.slice(0,2):all;
+  return [...few.map(line),...(all.length+reasonsCut(c)>few.length?[moreReasons(c,few.length,who,['warning','warnings'])]:[])];
 }
-/** The "+2 more" beside someone's shown reasons: it opens every one of them in words. */
-export const moreReasons=(all:ReasonLine[],hidden:number,who:string,noun:[string,string]=['reason','reasons'])=>{
-  const more=overflowMore(hidden,noun,{all:all.length,of:`for ${who}`,title:noun[1][0].toUpperCase()+noun[1].slice(1),list:()=>all.map(r=>r.text)});
+/** The "+2 more" beside the `shown` first reasons: the true number that is not shown; it opens every one the server sent. */
+export const moreReasons=(c:Row,shown:number,who:string,noun:[string,string]=['reason','reasons'])=>{
+  const all=reasonLines(c),cut=reasonsCut(c),total=all.length+cut,said=cut?`show ${all.length} of ${total}`:`show all ${total}`;
+  const more=overflowMore(total-shown,noun,{all:total,of:`for ${who}`,action:said,title:noun[1][0].toUpperCase()+noun[1].slice(1),
+    list:()=>[...all.map(r=>r.text),...(cut?[cutWords(cut)]:[])],attrs:{'data-tip':said[0].toUpperCase()+said.slice(1)}});
   more.append(' more');return more;};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};

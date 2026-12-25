@@ -4813,7 +4813,14 @@ b.tl-more{color:var(--accent-text)}
 .why-rows{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--radius-md)}
 .why-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-0-5) var(--space-2-5);padding:var(--space-2) var(--space-2-5);border-bottom:1px solid var(--line)}
 .why-row:last-child{border-bottom:0}
-.why-row>:nth-child(2){grid-row:span 2;align-self:center}
+.why-row>:nth-child(3){grid-column:2;grid-row:1/span 2;align-self:center}
+/* Several things stop them: one line each, an exception beside the rule it admits. */
+.why-row.many{grid-template-columns:minmax(0,1fr)}
+.why-row.many>:nth-child(n){grid-column:1;grid-row:auto;align-self:start;justify-self:stretch}
+.why-stops{list-style:none;margin:0;padding:0;display:grid;gap:var(--space-1)}
+.why-stops>li{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2-5);padding-top:var(--space-1);border-top:1px solid var(--line-soft)}
+.why-stops>li>:last-child{flex:none}.why-stops>li>.why-text{flex:1;min-width:0}
+.why-warns{padding-left:0}
 .why-code{margin-left:var(--space-1-5);font-size:var(--text-xs)}
 .why-text{color:var(--ink-2);overflow-wrap:anywhere}
 /* Phones: the session panel is a bottom sheet over the schedule (side-panel sheets below); the ringed session scrolls clear of it. */

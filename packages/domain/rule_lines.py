@@ -22,7 +22,7 @@ from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
-from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
+from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
@@ -2408,14 +2408,7 @@ def _replaced_throughout(direct, lines, sources, policy, line):
         for person in named[w]:
             spans.setdefault(person, []).append(held(lines[w]))
 
-    def throughout(days):
-        until = first
-        for start, end in sorted(days):
-            if start > until:
-                return False
-            until = max(until, end)
-        return until >= last
-    people = {person for person, days in spans.items() if throughout(days)}
+    people = {person for person, days in spans.items() if covers_throughout(days, first, last)}
     return {w for w in direct if people.issuperset(named[w])}, sorted(people)
 
 

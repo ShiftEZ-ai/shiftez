@@ -2,7 +2,9 @@
 import json
 from contextlib import contextmanager
 
-from packages.domain import rule_lines
+import pytest
+
+from packages.domain import conditions, rule_lines
 from tests.test_be18_command_latency import edit
 from tests.test_blank_strength_stored import breaches, finished_run, numbered, refused_at_apply, rota, stored
 from tests.test_generation_superseded_apply import _superseded_apply_sqlite_pool, h  # noqa: F401
@@ -14,18 +16,32 @@ RULE = 'Synthetic weekly duties'
 
 @contextmanager
 def earlier_build(patch):
-    """The numbers before #4887 and its reading: one own line, whatever its dates, removed the person from the broader line."""
+    """The numbers before #4887 and its reading: one own line, whatever its dates, removed the person from the broader line, in either format."""
     def lost(direct, lines, *_):
         return direct, sorted({person for w in direct for person in rule_lines.named_people(lines[w])})
     with numbered(patch, 'manual-core-90', 'cp-sat-90', 'bounded-greedy-70') as past:
         past.setattr(rule_lines, '_replaced_throughout', lost)
+        past.setattr(conditions, '_listed_throughout', lambda rule, rows: sorted({row['person_id'] for row in rows if row.get('person_id')}))
         past.setattr(rule_lines, '_expanded', lambda text, *more: tuple(rule_lines._expand(json.loads(text), *more)))  # this reading is never kept
         yield
 
 
-def limits(h):  # noqa: F811
+@pytest.fixture(params=['catalogue', 'older format'])
+def limits(request):
+    return older_limits if request.param == 'older format' else catalogue_limits
+
+
+WEEKS = {'metric': 'duties', 'starts_on': '2026-08-31', 'ends_on': '2026-12-07', 'window_alignment': 'calendar_week'}
+
+
+def older_limits(h):  # noqa: F811
+    return add_policy(h, {'kind': 'block_quota', 'comparison': 'maximum', 'amount': 2, **WEEKS}, name=RULE, approved_by=h.seed['identities']['approver'],
+                      definition={'per_person': [{'person_id': h.seed['people'][0], 'amount': 5, 'ends_on': '2026-10-01'}]})
+
+
+def catalogue_limits(h):  # noqa: F811
     """Everyone at most two duties a week beside a minimum of none; one person had five until the week before."""
-    week = {'block_quota': {'metric': 'duties', 'starts_on': '2026-08-31', 'ends_on': '2026-12-07', 'window_alignment': 'calendar_week'}}
+    week = {'block_quota': WEEKS}
     must = lambda value: {'value': value, 'level': 'mandatory'}  # noqa: E731
     lines = [line(settings=week, numbers={'max': must(2), 'min': must(0)}),
              line(who=person(h.seed['people'][0]), settings=week, numbers={'max': must(5), 'min': must(0)}, ends_on='2026-10-01')]
@@ -44,7 +60,7 @@ def last_duty_to_someone_else(h, draft):  # noqa: F811
     return edit(h, draft, last, [{'person_id': h.seed['people'][1], 'start': last['start'], 'end': last['end']}])['workspace']
 
 
-def test_a_published_rota_keeps_its_answer_and_a_follow_up_is_solved_by_a_change(h, monkeypatch):  # noqa: F811
+def test_a_published_rota_keeps_its_answer_and_a_follow_up_is_solved_by_a_change(h, limits, monkeypatch):  # noqa: F811
     rule = limits(h)
     with earlier_build(monkeypatch):
         first = steps(h, rota(h, [h.seed['people'][0]]))
@@ -59,7 +75,7 @@ def test_a_published_rota_keeps_its_answer_and_a_follow_up_is_solved_by_a_change
     assert h.get('coordinator', f"/api/publications/{publication['id']}")['original_validation'] == before['original_validation']
 
 
-def test_an_open_draft_says_the_breach_and_a_change_solves_it(h, monkeypatch):  # noqa: F811
+def test_an_open_draft_says_the_breach_and_a_change_solves_it(h, limits, monkeypatch):  # noqa: F811
     rule = limits(h)
     with earlier_build(monkeypatch):
         draft = rota(h, [h.seed['people'][0]])
@@ -72,7 +88,7 @@ def test_an_open_draft_says_the_breach_and_a_change_solves_it(h, monkeypatch):  
     assert steps(h, last_duty_to_someone_else(h, draft))['status'] == 'published'
 
 
-def test_an_open_draft_goes_out_with_a_reason_and_a_second_person(h, monkeypatch):  # noqa: F811
+def test_an_open_draft_goes_out_with_a_reason_and_a_second_person(h, limits, monkeypatch):  # noqa: F811
     limits(h)
     with earlier_build(monkeypatch):
         draft = rota(h, [h.seed['people'][0]])
@@ -91,7 +107,7 @@ def test_an_open_draft_goes_out_with_a_reason_and_a_second_person(h, monkeypatch
     assert h.lifecycle(approved, 'publish')['workspace']['status'] == 'published'
 
 
-def test_a_finished_result_of_the_earlier_build_is_never_applied(h, monkeypatch):  # noqa: F811
+def test_a_finished_result_of_the_earlier_build_is_never_applied(h, limits, monkeypatch):  # noqa: F811
     limits(h)
     with earlier_build(monkeypatch):
         draft = rota(h, [])

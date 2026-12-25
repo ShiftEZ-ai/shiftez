@@ -1,31 +1,29 @@
 /** What the Schedule's layouts (Month, Day by the hour, Year, Coverage, List, two drafts) say about a session or a day,
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
-import {coverOf} from './planner_week.js';
+import {coverOf,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {absentFrom,findingAppliesTo,findingsNow,isClosed,knownAbsences,outOfDate,staffingTally,type StaffingTally} from './planner_logic.js';
+import {ABSENCE_CODES,absentFrom,findingAppliesTo,findingsNow,isClosed,knownAbsences,outOfDate,staffingTally,type StaffingTally} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
 export type SessionState='fix'|'open'|'improve'|'ok'|'closed'|'unchecked';
 /** The one thing to say about a session that needs someone, most urgent first. */
 export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor'}|{kind:'open';count:number}|{kind:'rule';words:string};
-export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;/** Changed since the last check (planner_logic outOfDate): never said to be fine. */old:boolean;trouble:Trouble|null}
+export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;/** Changed since the last check (planner_logic outOfDate): never said to be fine. */old:boolean;trouble:Trouble|null;/** All of it, `trouble` first. */troubles:readonly Trouble[]}
 export interface ScheduleFacts{of(session:Row):SessionFacts;tally(sessions:readonly Row[]):StaffingTally;byDay(sessions:readonly Row[]):Map<string,Row[]>;
   /** Sessions with something that must be fixed (an open place a rule requires is a finding too). */toFix(sessions:readonly Row[]):number}
 
 const LEAD=new Set(['LEAD_GAP','LEAD_NOT_QUALIFIED']),SUPERVISOR=new Set(['SUPERVISION_GAP','SUPERVISION_LEVEL','SUPERVISION_PAIRING']);
 const people=(s:Row)=>(s.participants||[]) as Row[];
 
-/** The trouble a session leads with. Someone away or in two places comes before the open place it causes. */
-export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trouble|null{
-  const gone=people(s).find(p=>f.away.has(String(p.person_id)));
-  if(gone)return {kind:'away',person:String(gone.person_id)};
-  const clash=clashesOf(s)[0];
-  if(clash?.person_id)return {kind:'clash',person:String(clash.person_id)};
-  if(f.must.some(x=>LEAD.has(x.code)))return {kind:'lead'};
-  if(f.must.some(x=>SUPERVISOR.has(x.code)))return {kind:'supervisor'};
-  if(f.open)return {kind:'open',count:f.open};
-  return f.must[0]?{kind:'rule',words:f.must[0].message}:null;
+/** Everything that needs someone on a session, each thing once, the most urgent first: someone away or in two places
+ *  comes before the open place it causes. A place that names only the first says that there is more. */
+export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trouble[]{
+  const booked=new Set(clashesOf(s).map(c=>String(c.person_id||'')).filter(Boolean));
+  const said=(x:Finding)=>LEAD.has(x.code)||SUPERVISOR.has(x.code)||f.open>0&&OPEN_PLACE_CODES.has(x.code)||ABSENCE_CODES.includes(x.code)&&f.away.has(String(x.person_id))||x.code==='TIME_OVERLAP'&&booked.has(String(x.person_id));
+  return [...people(s).filter(p=>f.away.has(String(p.person_id))).map((p):Trouble=>({kind:'away',person:String(p.person_id)})),...[...booked].map((person):Trouble=>({kind:'clash',person})),
+    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor'} as const]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
+    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message}))];
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
@@ -43,7 +41,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
     const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c&&(!old||c.required>0),old};
     const urgent=must.length||clashes||away.size;
     const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
-    const facts:SessionFacts={...base,state,trouble:closed?null:troubleOf(s,base)};
+    const troubles=closed?[]:troublesOf(s,base),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};
     known.set(s,facts);return facts;
   };
   return {of,

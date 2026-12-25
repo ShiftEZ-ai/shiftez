@@ -8,7 +8,7 @@ import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,planned,troubleOn,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,planned,troublesOn,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import type {Row} from './types.js';
@@ -88,7 +88,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
       const bars=lanes.map(lane=>el('div',{class:'wl-lane'},...lane.map(({s,from,to},n)=>{
         const f=facts.of(s),type=b.duty(s),times=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`,published=!!s.context,d=published?undefined:differ?.get(String(s.id));
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');
-        const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troubleOn(b,f),published?'':waitWords(b,[s]),change.toLowerCase(),notice].filter(Boolean).join(', ');
+        const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troublesOn(b,f),published?'':waitWords(b,[s]),change.toLowerCase(),notice].filter(Boolean).join(', ');
         const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<6&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
           type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&timeFirst&&(o.still||wide>11)?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
         head.addEventListener('click',()=>b.open('session',String(s.id),sessions.map(x=>String(x.id))));
@@ -101,7 +101,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         key.mark(bar,'c:'+type.key,el('span',{class:`wl-ico duty-${type.hue}`,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
         if(under.length&&!published)key.mark(bar,'draft',el('span',{class:'wl-session key','aria-hidden':'true'}),'Draft',LEGEND_ORDER.layer);
         if(published)key.mark(bar,'under',el('span',{class:'wl-session under key','aria-hidden':'true'}),'Published',LEGEND_ORDER.layer);
-        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troubleOn(b,f)+(f.must.length>1&&!published?` · ${f.must.length} to fix in all`:''))]:[]),
+        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troublesOn(b,f))]:[]),
           el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
           el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
         if(!published&&!o.still){dressSessions(b,bar,[s],{menu:false});withMenu(b,head,'Actions for '+type.name,()=>sessionEntries(b,[s]));}

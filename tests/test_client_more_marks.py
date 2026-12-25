@@ -33,6 +33,8 @@ SCRIPT = """
     lay.drawLayout(host,{ctx:s.ctx,data:s.data,sessions:s.shifts,days:[day],today:day,zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks:s.hooks});return host;};
   const week=(s,more={})=>{Object.assign(pw.weekView,more);return pw.weekGrid(s.ctx,s.data,s.shifts,s.period,()=>{},s.hooks);};
   const people=(s,more={},axes={})=>{Object.assign(pw.weekView,{look:{heading:()=>null,table:{everyone:()=>false,leave:()=>false,day(){},chip(){},people:()=>0}}},more);return sg.scheduleGrid(s.ctx,s.data,s.shifts,[day],{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'codes',...axes},0,s.hooks);};
+"""
+DRAWN = """
   const DRAW={
     week:k=>week(scene(k,{each:12})),
     weekTeam:k=>{pw.weekView.teamRows=2;return week(scene(k,{each:5,team:true}));},
@@ -61,10 +63,10 @@ CASES = {'week': ('rule', 'away'), 'weekTeam': ('rule', 'away'), 'monthBands': (
          'boardTeam': ('rule', 'clash', 'away'), 'boardSearch': ('rule', 'clash', 'away')}
 
 
-def draw(client_modules):
+def draw(client_modules, script=SCRIPT + DRAWN):
     names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'pp': 'planner_people', 'sg': 'schedule_grid', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view'}
     imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
-    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SCRIPT}}})();console.log(JSON.stringify(got));process.exit(0);'
+    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{script}}})();console.log(JSON.stringify(got));process.exit(0);'
     run = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'kinds': ['none', *WORDS]})], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-3000:]
     return json.loads(run.stdout)
@@ -83,3 +85,30 @@ def test_more_carries_the_worst_of_what_it_hides(drawn, layout, kind):
     for n in more:
         assert n[{'waiting': 'clock', 'open': 'gap'}.get(kind, 'must')], more
         assert re.search(WORDS[kind], n['said'], re.I), more
+
+
+CLINIC_DAY = """
+  const s=scene('none',{n:4,each:2,types:4}),[two,open,shut,fine]=s.shifts,v=s.data.workspace.validation;
+  // One clinic's day: a session with two things wrong, one with an open place, a closed one and a fine one.
+  for(const x of s.shifts)x.location_id='l';
+  two.double_booking_conflicts=[{code:'UNAVAILABLE',person_id:'p0',person_name:'Staff',shift_id:two.id,label:'Leave',date:day,start:two.start,end:two.end,cancel_actions:[]}];
+  v.findings.push({code:'REST_SHORT',severity:'error',message:'Rest is 3 h short',person_id:'p1',shift_id:two.id});
+  Object.assign(v.coverage[1],{status:'uncovered',required:4,places_needed:4,places_open:2});shut.cancelled=true;
+  const month=(list,more)=>{const root=look({...s,shifts:list},{layout:'month',range:'month',group:'location',...more});
+    return [...root.querySelectorAll('.wl-day:not(.wl-out) :is(.wl-line,.wl-mark)')].map(n=>({text:n.textContent,said:n.getAttribute('aria-label')||'',must:n.querySelectorAll('.iss-mark.error').length,
+      count:n.querySelectorAll('.iss-n').map(x=>x.textContent).join(),gap:n.querySelectorAll('.wl-gap').map(x=>x.textContent).join(),bad:n.classList.contains('bad'),short:n.classList.contains('short')}));};
+  return {lines:month(s.shifts,{}),marks:month(s.shifts,{monthShow:'marks'}),shut:month([shut,open],{})};
+"""
+
+
+def test_a_clinic_day_names_or_counts_everything_wrong(client_modules):
+    """Month says the worst of a clinic's day in words; the rest is counted beside it and named in its tip."""
+    got = draw(client_modules, SCRIPT + CLINIC_DAY)
+    for line in (*got['lines'], *got['marks']):
+        assert re.search(r'Example0 away.*Rest is 3 h short.*2 open.*1 closed', line['said']), got
+        assert line['bad'], got
+    [line], [mark] = got['lines'], got['marks']
+    assert 'away' in line['text'] and line['count'] == '2' and line['gap'] == '3' and '1 closed' in line['text'], got
+    assert mark['count'] == '4', got  # an absence, the place it leaves open, a broken rule, the other session's open places
+    [line] = got['shut']  # a closed session never hides the open place beside it
+    assert line['short'] and '2 open' in line['text'] and '1 closed' in line['text'] and '1 closed' in line['said'], got

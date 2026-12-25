@@ -11,7 +11,7 @@ import {ABSENCE_CODES,isClosed} from './planner_logic.js';
 import {routeHash} from './routes.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
 import {wishWords} from './wishes.js';
-import {factsOf,troubleOn,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,troublesOn,waitOf,waitWords,type LayoutBoard} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 const peopleOf=(s:Row)=>(s.participants||[]) as Row[];
@@ -60,6 +60,8 @@ export const dayIssues=(b:LayoutBoard,sessions:readonly Row[],person?:string):Is
   return peopleOf(s).map(p=>String(p.person_id)).filter(id=>!person||id===person).flatMap(id=>[
     ...(f.away.has(id)&&!said(id,...ABSENCE_CODES)?[{...at,words:`${b.name(id)} away`}]:[]),
     ...(clashesOf(s,id).length&&!said(id,'TIME_OVERLAP')?[{...at,code:'TIME_OVERLAP',words:`${b.name(id)} in two places`}]:[])]);}),...issuesOf(b,sessions,person)];
+/** Open places a line, a mark or a "+N" does not name in its words: how many. */
+export const openMark=(b:LayoutBoard,n:number)=>b.legend.mark(el('span',{class:'wl-gap','aria-hidden':'true'},icon('plus'),String(n)),'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state);
 /** "+N" over sessions, or over what `people` have on them, says the worst of what it hides: its mark, or the open places when
  *  nothing must be fixed, and the clock. */
 export function markMore<T extends HTMLElement>(b:LayoutBoard,more:T,hidden:readonly Row[],title:string,people?:(session:Row)=>readonly string[]):T{
@@ -67,16 +69,17 @@ export function markMore<T extends HTMLElement>(b:LayoutBoard,more:T,hidden:read
   const facts=factsOf(b),issues=people?hidden.flatMap(s=>people(s).flatMap(id=>dayIssues(b,[s],id))):dayIssues(b,hidden),open=hidden.reduce((n,s)=>n+(people?0:facts.of(s).open),0),must=issues.some(i=>i.severity==='error');
   carryIssues(more,issues,{title,key:b.legend,wait:{mark:waitOf(b,hidden),words:waitWords(b,hidden)}});
   if(open){more.setAttribute('aria-label',`${more.getAttribute('aria-label')||more.textContent} · ${plural(open,'open place')}`);
-    if(!must)more.append(b.legend.mark(el('span',{class:'wl-gap','aria-hidden':'true'},icon('plus'),String(open)),'open',el('span',{class:'wl-gap must lg-mark','aria-hidden':'true'},icon('plus')),'Open place',LEGEND_ORDER.state));}
+    if(!must)more.append(openMark(b,open));}
   more.classList.toggle('bad',must);more.classList.toggle('short',!must&&open>0);
   return more;}
 /** The marker of a day, a row or a session: its card lists the issues, a press keeps the list open with Fix or Why.
- *  Beside a day or a row it says how many sessions are to fix, as their other marks do. */
+ *  Beside a day or a row it says how many sessions are to fix, as their other marks do; on a session or a line, how
+ *  many things are wrong. */
 export function issuesMark(b:LayoutBoard,sessions:readonly Row[],title:string,o:{inside?:boolean;words?:boolean;person?:string}={}):HTMLElement|null{
   if(!b.hooks)return null;
-  const fix=fixList(b,sessions),n=issueMarker(o.words?dayIssues(b,sessions):issuesOf(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
+  const fix=fixList(b,sessions),n=issueMarker(dayIssues(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
   const must=factsOf(b).toFix(sessions);
-  if(must&&!o.person){n.querySelector('.iss-n')?.remove();if(must>1||!o.inside)n.append(el('span',{class:'iss-n','aria-hidden':'true'},String(must)));if(o.words)n.append(el('span',{class:'wl-fix-words','aria-hidden':'true'},'to fix'));}
+  if(must&&!o.inside&&sessions.length>1||must&&o.words){n.querySelector('.iss-n')?.remove();n.append(el('span',{class:'iss-n','aria-hidden':'true'},String(must)));if(o.words)n.append(el('span',{class:'wl-fix-words','aria-hidden':'true'},'to fix'));}
   return n;
 }
 
@@ -138,12 +141,14 @@ export function sessionCard(b:LayoutBoard,given:Row,person?:string):Node[]{
 const CARD_SESSIONS=6;
 export function sessionsCard(b:LayoutBoard,sessions:readonly Row[],title:string,day=''):Node[]{
   if(sessions.length===1)return sessionCard(b,sessions[0]);
-  const facts=factsOf(b),t=facts.tally(sessions),left=sessions.length-CARD_SESSIONS;
+  // What needs someone comes first, so "And N more" never hides it unsaid.
+  const facts=factsOf(b),t=facts.tally(sessions),rank=(s:Row)=>{const f=facts.of(s);return f.state==='fix'?0:f.trouble?1:2;},list=[...sessions].sort((x,y)=>rank(x)-rank(y)),
+    rest=list.slice(CARD_SESSIONS),fix=facts.toFix(rest),open=rest.filter(s=>rank(s)===1).length;
   return [el('div',{class:'hc-head'},el('div',{},el('strong',{},title),el('small',{},[day?formatDate(day,b.zone):'',plural(sessions.length,'session'),t.need?`${t.have} of ${t.need} places filled`:''].filter(Boolean).join(' · ')))),
-    el('ul',{class:'hc-lines'},...sessions.slice(0,CARD_SESSIONS).map(given=>{const s=asNow(b,given),f=facts.of(given),said=troubleOn(b,f),{adds,gone}=proposedOn(b,s);
+    el('ul',{class:'hc-lines'},...list.slice(0,CARD_SESSIONS).map(given=>{const s=asNow(b,given),f=facts.of(given),said=troublesOn(b,f),{adds,gone}=proposedOn(b,s);
       return line(f.state==='fix'?'err':f.trouble?'warn':f.state==='closed'||f.old?'na':'info',[b.duty(s).name,timesOf(b,s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · '),
         [f.state==='closed'?'Closed':said,f.old?waitWords(b,1):'',...peopleOf(s).map(p=>b.fullName(String(p.person_id))+(gone.has(String(p.id))?' (proposed removal)':'')),...adds.map(id=>`${b.fullName(id)} (proposed)`)].filter(Boolean).join(' · ')||'No one yet');}),
-      left>0?line('na',`And ${left} more`):null)];
+      rest.length?line(fix?'err':open?'warn':'na',[`And ${rest.length} more`,fix?`${fix} to fix`:'',open?`${open} with open places`:''].filter(Boolean).join(' · ')):null)];
 }
 
 // ---- all of it, on one node ----------------------------------------------------------------------------------------

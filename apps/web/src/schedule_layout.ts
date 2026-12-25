@@ -47,6 +47,8 @@ export function factsOf(b:Pick<LayoutBoard,'data'|'zone'>):ScheduleFacts{
 export function planned(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row[]):Row[]{
   const w=b.data.workspace,facts=factsOf(b);
   return sessions.filter(s=>{if(!s.context)return true;const day=facts.of(s).day;return !(day>=String(w.starts_on)&&day<String(w.ends_on));});}
+/** All of a session's trouble in words: its name, tip and card. A narrow line says the first (troubleOn) and counts the rest. */
+export const troublesOn=(b:LayoutBoard,f:SessionFacts)=>f.troubles.map(t=>troubleWords(t,b.name)).join(' · ');
 export const troubleOn=(b:LayoutBoard,f:SessionFacts)=>f.trouble?troubleWords(f.trouble,b.name):'';
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */

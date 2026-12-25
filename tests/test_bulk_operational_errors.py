@@ -142,11 +142,11 @@ def test_bulk_rule_resolution_generation_keeps_database_failures(h, monkeypatch,
     value["resolutions"] = {"0": "end_previous_lines"}
     original = rule_catalogue.check
 
-    def broken(db, actor, catalogue_id, proposal):
+    def broken(db, actor, catalogue_id, proposal, **options):
         # Only the proposed overlap resolution ends the previous personal line.
         if any(part.get("ends_on") for part in proposal["lines"]):
             raise failure("unavailable")
-        return original(db, actor, catalogue_id, proposal)
+        return original(db, actor, catalogue_id, proposal, **options)
 
     monkeypatch.setattr(rule_catalogue, "check", broken)
     response = request(h, endpoint, value)

@@ -2,8 +2,8 @@
 from datetime import date
 import json
 
-from .conditions import (active_rules, change_points, reported_rule_id, safety_scope_inputs, scope_matches_throughout,
-                         scope_segments)
+from .conditions import (absolute_values, active_rules, change_points, reported_rule_id, safety_scope_inputs,
+                         scope_matches_throughout, scope_segments)
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
@@ -535,11 +535,13 @@ def selection_tier_label(data, conditions):
         'category_ids': ('categories', 'name'),
         'tags': ('tags', 'name'),
         'capability_ids': ('capabilities', 'name'),
-        'program_ids': ('programs', 'name'),
+        'programme_ids': ('programmes', 'name'),
         'rotation_type_ids': ('rotation_types', 'name'),
         'cohort_ids': ('cohorts', 'name'),
         'person_ids': ('people', 'display_name'),
+        'eligible_service_ids': ('services', 'name'),
     }
+    tags = data.get('tags') or {}  # A person, clinic or programme condition may list a tag's id.
     parts = []
 
     def walk(node):
@@ -550,18 +552,17 @@ def selection_tier_label(data, conditions):
                 walk(child)
             return
         field = node.get('field')
-        values = node.get('values') or []
+        values = absolute_values(node)
         if not field or not values:
             return
+        names = [str(v) for v in values]
         if field in lookups:
             table_name, label_key = lookups[field]
             table = data.get(table_name) or {}
-            names = [table.get(v, {}).get(label_key, str(v)) for v in values]
-            parts.append(', '.join(names))
-        elif field == 'roles':
-            parts.append(', '.join(str(v) for v in values))
-        else:
-            parts.append(f"{field}: {', '.join(str(v) for v in values)}")
+            names = [table[v].get(label_key, str(v)) if v in table else tags.get(v, {}).get('name', str(v)) for v in values]
+        excluded = node.get('op') in {'none', 'is_not'}
+        words = f"not {' or '.join(names)}" if excluded else ', '.join(names)
+        parts.append(words if field in lookups or field == 'roles' else f'{field}: {words}')
 
     walk(conditions)
     return ' · '.join(parts) if parts else None
@@ -755,7 +756,6 @@ def tier_skip_words(rows):
 def lead_decision_rationale(data, shifts=None, focus=None):
     """Structured rationale per team-lead-governed session: why selected leads won and why others were skipped."""
     from .candidate_evidence import candidate_evidence
-    from .conditions import active_rules, reported_rule_id
     from .generation import allocation_strengths, lead_preference_rules, lead_priority, least_used_lead_goals
     from .recurrence import inactive
     from .validation import rule_coverage_people
@@ -795,7 +795,7 @@ def lead_decision_rationale(data, shifts=None, focus=None):
         attendees = {p['person_id']: p for p in shift.get('participants', ())}
         selected_leads = [p for p in shift.get('participants', ()) if p.get('team_lead')]
         selected_ids = {p['person_id'] for p in selected_leads}
-        rule_ids = sorted({src.get('rule_id') for src in lead.get('sources', ()) if src.get('rule_id')})
+        rule_ids = sorted({reported_rule_id(req['policy']) for req in lead['_requirements'] if req.get('policy')})
         goal_turns = prior_turns_by_shift.get(sid, ())
 
         def turn_counts(pid):

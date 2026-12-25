@@ -36,13 +36,24 @@ class OpposingMaximum:
     def find(self, policy, pid, a, b, amount, possible, credits, catalogue=None):
         """The tightest single maximum below `amount`, as (what is possible under it, its facts), or None.
 
-        `credits` holds what each session the person can still have, or keeps, gives the minimum."""
-        best = None
+        `credits` holds what each session the person can still have, or keeps, gives the minimum. Fixed work that the
+        planner leaves out there still counts in the check, so it is added here."""
+        from .quotas import InvalidQuotaPresence
+        best, kept = None, None
         for limit in self._limits(policy, pid, a, b, amount, catalogue):
             self.data.get('_check_budget', lambda: None)()
             if all(cap + 1e-9 >= amount for _, _, _, cap in limit):
                 continue
-            found = self._under(policy, pid, a, b, amount, possible, credits, limit)
+            if kept is None:
+                try:
+                    kept = {row[0]['id']: credit for row in self.fixed.get(pid, ())
+                            if (credit := self._recorded(policy, pid, row, a, b))}
+                except InvalidQuotaPresence:
+                    return None  # The check of that booking says so itself.
+                added = {sid: credit for sid, credit in kept.items() if sid not in credits}
+                credits = {**credits, **added}
+                possible += _value(list(added.values()))
+            found = self._under(policy, pid, a, b, amount, possible, credits, kept, limit)
             if found and (best is None or found[0] + 1e-9 < best[0]):
                 best = found
         return best
@@ -125,55 +136,115 @@ class OpposingMaximum:
                     found[person].append(policy)
         return [p for who in (None, pid) for p in self.ceilings[kind].get(who, ()) if p['department_id'] == department_id]
 
+    @cached_property
+    def fixed(self):
+        """Each person's bookings that no planning moves, as (session, booking, closed). A closed session is one of
+        them where the closure rule lets it count in workload."""
+        from .recurrence import active_absence_closure_policies, counts_in_workload_targets
+        closures = active_absence_closure_policies(self.data)
+        rows = defaultdict(list)
+        for shift in self.data['shifts']:
+            closed = shift['id'] not in self.capacity.shifts
+            if closed and not (shift['participants'] and counts_in_workload_targets(self.data, shift, policies=closures)):
+                continue
+            for p in shift['participants']:
+                if closed or (shift['id'], p['person_id']) in self.capacity.kept:
+                    rows[p['person_id']].append((shift, p, closed))
+        return rows
+
+    def _recorded(self, policy, pid, row, lo, hi):
+        """What a fixed booking gives this quota line in [lo, hi), as the check counts it."""
+        from .finding_causes import metric_credit
+        from .quotas import quota_contribution
+        shift, p, closed = row
+        metric = policy['definition']['rule']['metric']
+        if self.data['types'][shift['assignment_type_id']]['department_id'] != policy['department_id']:
+            return metric_credit(metric, None)
+        return metric_credit(metric, quota_contribution(self.data, policy, pid, shift, p, (), lo, hi) if closed
+                             else self.capacity.opportunity(policy, pid, shift, lo, hi))
+
+    @cached_property
+    def longest(self):
+        """How far a duty that starts on a period's last day can reach beyond it, in days."""
+        return max((aware(s['end']) - aware(s['start']) for s in self.capacity.shifts.values()),
+                   default=timedelta()) // timedelta(days=1) + 1
+
     def _credit(self, maximum, pid, shift, lo, hi):
         """What the session uses of this maximum in its period [lo, hi), or None when it may use nothing."""
         from .finding_causes import metric_credit
         rule = maximum['definition']['rule']
+        sid = shift['id']
+        booked = next((row for row in self.fixed.get(pid, ()) if row[0]['id'] == sid), None)
         if rule['kind'] == 'block_quota':
-            return metric_credit(rule['metric'], self.capacity.opportunity(maximum, pid, shift, lo, hi))
+            return (self._recorded(maximum, pid, booked, lo, hi) if booked else
+                    metric_credit(rule['metric'], self.capacity.opportunity(maximum, pid, shift, lo, hi)))
+        from .assignment_override import has_override_reason
         from .validation import policy_applies, workload_matches, workload_windows
-        start, end = aware(shift['start']), aware(shift['end'])
+        # A workload ceiling reads no closed session, and lets a booking with an approved reason pass.
+        if booked and (booked[2] or has_override_reason(booked[1])):
+            return None
+        own = self.capacity.booked[pid].get(sid)
+        if own and not booked and own.get('segments'):
+            return None  # It can stay in its booked form or be placed anew.
+        form = booked[1] if booked else shift
+        start, end = aware(form['start']), aware(form['end'])
         if (workload_windows(start, end, rule, self.zone.key, self.data['organisation']['week_start']) != {(lo, hi)}
                 or not policy_applies(self.data, maximum, pid, shift, start, end)
                 or not workload_matches(self.data, maximum, pid, shift, start, end)):
             return None
         return 1 if rule['kind'] == 'max_duties' else (end - start) / timedelta(hours=1)
 
-    def _under(self, policy, pid, a, b, amount, possible, credits, limit):
+    def _under(self, policy, pid, a, b, amount, possible, credits, kept, limit):
         from .quotas import InvalidQuotaPresence
         from .validation import exception_for
         binding = [row for row in limit if not exception_for(self.data, row[0], pid, row[1], row[2])]
         if not binding:
             return None
+        weekends = policy['definition']['rule']['metric'] == 'weekends'
         everything = len(binding) == len(limit) and self._counts_everything(policy, pid, a, b, limit)
-        if everything and len(limit) == 1 and not any((sid, pid) in self.capacity.kept for sid in credits):
+        if everything and len(limit) == 1 and not kept and not (weekends and self.fixed.get(pid)):
             # The usual case, one period over the same work: the number answers, no session has to be read.
             return min(possible, limit[0][3]), self._facts(policy, a, b, amount, limit)
-        inside, free = defaultdict(list), []
-        for sid, credit in credits.items():
-            shift = self.capacity.shifts[sid]
-            try:
+        inside, free, used = defaultdict(dict), [], []
+        try:
+            for sid, credit in credits.items():
+                shift = self.sessions[sid]
                 period = next((n for n, (maximum, lo, hi, _) in enumerate(binding)
                                if overlaps(lo, hi, aware(shift['start']), aware(shift['end']))
-                               and (used := self._credit(maximum, pid, shift, lo, hi)) is not None
-                               and _within(credit, used)), None)
-            except InvalidQuotaPresence:
-                return None  # The check of that booking says so itself.
-            if period is None:
-                free.append(credit)
-            else:
-                inside[period].append((sid, credit))
+                               and (counted := self._credit(maximum, pid, shift, lo, hi)) is not None
+                               and _within(credit, counted)), None)
+                if period is None:
+                    free.append(credit)
+                else:
+                    inside[period][sid] = credit
+            if weekends:
+                # A weekend that fixed work already uses costs the maximum nothing more, also where the minimum
+                # does not count that work.
+                used = [set().union(*(self._recorded(maximum, pid, row, lo, hi) for row in self.fixed.get(pid, ())))
+                        for maximum, lo, hi, _ in binding]
+        except InvalidQuotaPresence:
+            return None  # The check of that booking says so itself.
         # Work that stays as booked keeps its credit, also where it is already above the maximum.
-        caps = [max(cap, _value([credit for sid, credit in inside[n] if (sid, pid) in self.capacity.kept]))
-                for n, (_, _, _, cap) in enumerate(binding)]
-        reach = _value(free) + sum(min(cap, _value([c for _, c in inside[n]])) for n, cap in enumerate(caps))
+        if weekends:
+            caps = [max(cap, len(used[n])) for n, (*_, cap) in enumerate(binding)]
+            most = [len(own & used[n]) + min(len(own - used[n]), caps[n] - len(used[n]))
+                    for n in range(len(binding)) for own in [set().union(*inside[n].values())]]
+        else:
+            caps = [max(cap, sum(credit for sid, credit in inside[n].items() if sid in kept))
+                    for n, (*_, cap) in enumerate(binding)]
+            most = [min(cap, sum(inside[n].values())) for n, cap in enumerate(caps)]
+        reach = _value(free) + sum(most)
         if possible + 1e-9 >= amount and reach + 1e-9 < amount:
-            used = [row for n, row in enumerate(binding) if inside[n]]
+            named = [row for n, row in enumerate(binding) if inside[n]]
         elif everything and not free and sum(caps) + 1e-9 < amount:
-            used = limit  # More sessions or people would not help either.
+            named = limit  # More sessions or people would not help either.
         else:
             return None
-        return min(possible, reach), self._facts(policy, a, b, amount, used)
+        return min(possible, reach), self._facts(policy, a, b, amount, named)
+
+    @cached_property
+    def sessions(self):
+        return {shift['id']: shift for shift in self.data['shifts']}
 
     def _counts_everything(self, policy, pid, a, b, limit):
         """Whether all work the minimum could ever count is counted by this maximum too."""
@@ -194,7 +265,8 @@ class OpposingMaximum:
             scope = maximum['definition']['scope']
             first = a.astimezone(self.zone).date()
             last = (b - timedelta(microseconds=1)).astimezone(self.zone).date()
-            days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
+            # A quota counts a duty only where its scope holds to the duty's end, so read on past the last day.
+            days = [first + timedelta(days=n) for n in range((last - first).days + 1 + self.longest)]
             dated = ((not maximum.get('starts_on') or maximum['starts_on'] <= first.isoformat())
                      and (not maximum.get('ends_on') or last.isoformat() < maximum['ends_on']))
             self.applies[key] = dated and maximum.get('count_bucket') is None and (

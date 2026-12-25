@@ -8,7 +8,7 @@ from packages.domain.cp_sat import generate
 from packages.domain.finding_causes import quota_shortfalls
 from packages.domain.rota_summary import rota_summary, with_fix_list_context
 from packages.domain.validation import evaluate, finding_observations
-from .test_finding_causes import cause_data, cause_snapshot, finding, quota, type_definition, uid  # noqa: F401 - pytest fixtures
+from .test_finding_causes import cause_data, cause_snapshot, finding, policy, quota, type_definition, uid  # noqa: F401 - pytest fixtures
 from .test_planning_context import post
 from .test_rule_catalogue_api import approve, line, person, propose
 
@@ -147,6 +147,93 @@ def test_a_wider_maximum_counts_the_work_of_a_narrower_minimum(cause_data):
     quota(data, pid, amount=2)
     limit(data, pid, 1, assignment_type_ids=[own])
     assert cause_of(data)[0]['code'] == 'no_candidate_sessions'
+
+
+def booked(data, pid, shift, **changes):
+    shift['participants'] = [{'id': uid('booking ' + shift['id']), 'person_id': pid, 'start': shift['start'], 'end': shift['end'],
+                              'participation': 'staff', 'overtime': False, 'team_lead': False}]
+    shift.update(changes)
+
+
+def feasible(data):
+    result = generate(data, time_budget_seconds=10, workers=1, feasibility_only=True, deterministic=True)
+    return result['solver_status'] in {'OPTIMAL', 'FEASIBLE'}
+
+
+@pytest.mark.parametrize('counts, own_type, ceiling, possible', [
+    (True, False, False, None),  # Two closed duties the maximum does not count, and one it allows.
+    (True, False, True, None),   # A workload ceiling reads no closed session.
+    (True, True, True, None),
+    (True, True, False, 2),      # The maximum counts them too: they use it up.
+    (False, False, False, 1)])   # They count for nobody.
+def test_a_closed_session_that_counts_in_workload_is_part_of_the_proof(cause_data, counts, own_type, ceiling, possible):
+    data, pid = cause_data
+    sessions(data, *DAYS, '2026-10-09')
+    kind = data['shifts'][0]['assignment_type_id']
+    other = {**copy.deepcopy(data['types'][kind]), 'id': uid('other type'), 'name': 'Other type'}
+    data['types'][other['id']] = other
+    for shift in data['shifts'][3:]:
+        booked(data, pid, shift, closed=True)
+        if not own_type:
+            shift.update(assignment_type_id=other['id'], type_snapshot=copy.deepcopy(other))
+    policy(data, {'kind': 'absence_closure', 'exclude_from_workload_targets': not counts}, name='closure')
+    quota(data, pid, amount=3)
+    if ceiling:
+        policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid}, name='ceiling')
+    else:
+        limit(data, pid, 1, assignment_type_ids=[kind])
+    cause, _ = cause_of(data)
+    before = [(row['code'], row['possible']) for row in quota_shortfalls(data)]
+    assert feasible(data) == (possible is None)
+    if possible is None:
+        assert (cause['code'], before) == ('unfilled', []) and 'maximum' not in cause
+    else:
+        assert (cause['code'], cause['possible']) == ('maximum_below_minimum', possible)
+        assert before == [('MINIMUM_ABOVE_MAXIMUM', possible)]
+
+
+def test_a_weekend_that_fixed_work_already_uses_is_free(cause_data):
+    """The Friday stands outside the minimum's dates. The Saturday uses the same weekend, so the maximum allows it."""
+    data, pid = cause_data
+    sessions(data, '2026-10-09', '2026-10-10')
+    booked(data, pid, data['shifts'][0], locked=True)
+    weekend = {'metric': 'weekends', 'weekend_start': 4, 'weekend_days': 2}
+    quota(data, pid, starts_on='2026-10-10', **weekend)
+    limit(data, pid, 0, **weekend)
+    cause, _ = cause_of(data)
+    assert cause['code'] == 'unfilled' and 'maximum' not in cause
+    assert quota_shortfalls(data) == [] and feasible(data)
+
+
+def test_a_booking_with_an_approved_reason_passes_a_ceiling(cause_data):
+    data, pid = cause_data
+    sessions(data, *DAYS[:2])
+    booked(data, pid, data['shifts'][0], locked=True)
+    quota(data, pid, amount=2)
+    ceiling = policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid}, name='ceiling')
+    ceiling['definition']['exception_allowed'] = True
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum'
+    data['shifts'][0]['participants'][0]['override_reason'] = 'Synthetic approved reason'
+    assert cause_of(data)[0]['code'] == 'unfilled'
+
+
+def test_a_night_that_outlasts_the_maximums_scope_stays_free(cause_data):
+    """The person leaves the programme on the last night. The maximum counts only duties inside it to their end."""
+    data, pid = cause_data
+    sessions(data, '2026-10-05', '2026-10-06', '2026-10-10')
+    data['shifts'][2].update(start='2026-10-10T20:00:00+02:00', end='2026-10-11T08:00:00+02:00')
+    programme = uid('programme')
+    department = data['workspace']['department_id']
+    data['programmes'][programme] = {'id': programme, 'name': 'Synthetic programme', 'revision': 1, 'active': True,
+                                     'starts_on': '2020-01-01', 'ends_on': None, 'department_id': department}
+    enrolled = {'id': uid('enrolled'), 'person_id': pid, 'programme_id': programme, 'starts_on': '2020-01-01',
+                'ends_on': '2026-10-11', 'revision': 1, 'department_id': department}
+    data['programme_memberships'].append(enrolled)
+    quota(data, pid, amount=3)
+    limit(data, pid, 2, scope={'conditions': {'conditions': [{'field': 'programme_ids', 'op': 'any', 'values': [programme]}]}})
+    assert cause_of(data)[0]['code'] == 'unfilled' and feasible(data)
+    enrolled['ends_on'] = '2026-10-20'
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum' and not feasible(data)
 
 
 def test_the_tightest_maximum_is_named(cause_data):

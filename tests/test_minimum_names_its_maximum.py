@@ -124,6 +124,30 @@ def test_a_weekly_maximum_is_added_up_over_a_longer_minimum(cause_data):
     assert cause['maximum']['text'] == 'At least 3 here, at most 1 a week from Weekly cap, line 1'
 
 
+def test_a_maximum_over_other_weekend_days_is_not_taken_for_the_same_work(cause_data):
+    data, pid = cause_data
+    sessions(data, '2026-10-10')
+    quota(data, pid, metric='weekends', amount=1, weekend_start=5, weekend_days=2)
+    limit(data, pid, 0, metric='weekends', weekend_start=3, weekend_days=2)
+    cause, _ = cause_of(data)
+    assert (cause['code'], cause['possible']) == ('unfilled', 1) and 'maximum' not in cause
+
+
+def test_a_wider_maximum_counts_the_work_of_a_narrower_minimum(cause_data):
+    """Any duty type against one: nothing the minimum counts escapes. The other way round the other types stay free."""
+    data, pid = cause_data
+    sessions(data, *DAYS)
+    own = data['shifts'][0]['assignment_type_id']
+    quota(data, pid, amount=2, assignment_type_ids=[own])
+    limit(data, pid, 1)
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum'
+    data['policies'].clear()
+    data['shifts'].clear()
+    quota(data, pid, amount=2)
+    limit(data, pid, 1, assignment_type_ids=[own])
+    assert cause_of(data)[0]['code'] == 'no_candidate_sessions'
+
+
 def test_the_tightest_maximum_is_named(cause_data):
     data, pid = cause_data
     sessions(data, *DAYS)

@@ -81,7 +81,8 @@ class OpposingMaximum:
             lines = defaultdict(list)
             if maxima:
                 # No bookings: this asks for the obligations only, never for a second verdict on the rota.
-                report = evaluate_quotas({**self.unbooked, '_quota_policies': maxima, 'quota_subjects': {pid}}, lambda *_, **__: None, None, lambda *_: None, include_evaluation_policy=True)
+                report = evaluate_quotas({**self.unbooked, '_quota_policies': maxima, 'quota_subjects': {pid}},
+                                         lambda *_, **__: None, None, lambda *_: None, include_evaluation_policy=True)
                 for row in (report or {}).get('rows', ()):
                     source = row['_evaluation_policy']
                     if row['status'] != 'unresolved':
@@ -144,6 +145,10 @@ class OpposingMaximum:
         binding = [row for row in limit if not exception_for(self.data, row[0], pid, row[1], row[2])]
         if not binding:
             return None
+        everything = len(binding) == len(limit) and self._counts_everything(policy, pid, a, b, limit)
+        if everything and len(limit) == 1 and not any((sid, pid) in self.capacity.kept for sid in credits):
+            # The usual case, one period over the same work: the number answers, no session has to be read.
+            return min(possible, limit[0][3]), self._facts(policy, a, b, amount, limit)
         inside, free = defaultdict(list), []
         for sid, credit in credits.items():
             shift = self.capacity.shifts[sid]
@@ -164,8 +169,7 @@ class OpposingMaximum:
         reach = _value(free) + sum(min(cap, _value([c for _, c in inside[n]])) for n, cap in enumerate(caps))
         if possible + 1e-9 >= amount and reach + 1e-9 < amount:
             used = [row for n, row in enumerate(binding) if inside[n]]
-        elif (len(binding) == len(limit) and not free and sum(caps) + 1e-9 < amount
-              and self._counts_everything(policy, pid, a, b, limit)):
+        elif everything and not free and sum(caps) + 1e-9 < amount:
             used = limit  # More sessions or people would not help either.
         else:
             return None
@@ -179,6 +183,8 @@ class OpposingMaximum:
         maximum = limit[0][0]
         rule, cap = policy['definition']['rule'], maximum['definition']['rule']
         if limit[0][1] > a or limit[-1][2] < b or any(x[2] != y[1] for x, y in zip(limit, limit[1:])):
+            return False
+        if rule['metric'] == 'weekends' and any(rule.get(key) != cap.get(key) for key in ('weekend_start', 'weekend_days')):
             return False
         for field in ('assignment_type_ids', 'participation'):
             if cap.get(field) and not (rule[field] and set(rule[field]) <= set(cap[field])):

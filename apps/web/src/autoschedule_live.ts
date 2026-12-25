@@ -229,6 +229,7 @@ export function weekView(grid:HTMLElement,c:Ctx):View{
  *  yet, columns of time or of a dimension). Cells a duty can be drawn in carry it as `data-units` ("session~person", start
  *  order); a count of places has `data-count` and its `data-sessions`; a row's hours `data-hours`, its duties `data-duties`. */
 export type LiveGrid={
+  /** Draws the rows still waiting for their batch: the live view reads every row once, when it starts. */ready?:()=>void;
   /** The cells a person's duty is drawn in (each row and column it is in); `make` adds the person's row where they have none. */
   cells:(shift:string,person:string,make:boolean)=>HTMLElement[];
   /** A session's places as drawn (a checked draft), or nothing. */cover:(shift:string)=>{required:number;available:number}|undefined;
@@ -248,7 +249,8 @@ const pairsOf=(op:Op):[[string,string][],[string,string][]]=>op.t==='fill'?[[],[
 /** The grid's code cells (a chip per duty code, "2×A" for repeats, past two codes the first and "+N") and Counts
  *  (numbers): what changed is drawn again in place; a duty given to another person flies when it is a chip in both cells. */
 export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
-  const counts=grid.classList.contains('ct-grid');
+  g.ready?.();
+  const counts=grid.classList.contains('ct-grid'),folds=grid.classList.contains('uniform')?1:2;
   const ids=(n:HTMLElement)=>(n.dataset.sessions||'').split(' ').filter(Boolean);
   const units=(n:HTMLElement)=>(n.dataset.units||'').split(' ').filter(Boolean);
   const sid=(u:string)=>u.split('~')[0],start=(u:string)=>String(c.shift(sid(u))?.start||'');
@@ -273,6 +275,8 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     if(h.hasAttribute('aria-label'))h.setAttribute('aria-label',`${Math.round(now)} hours`);};
   // The grid's name stamps the chip as what it now shows; the stamps of what it showed before go first.
   const named=(chip:HTMLElement,s:string,p:string,cell:HTMLElement,n:number)=>{chip.dataset.session=s;chip.dataset.person=p;chip.removeAttribute('data-lg');
+    // What was wrong with the duty it showed, and its supervisor, are not known of this one.
+    chip.querySelectorAll('.iss-mark,.clash-tag,.pr').forEach(x=>x.remove());chip.classList.remove('alone');
     chip.className=chip.className.replace(/\bduty-\S+/,'').trim()+' duty-'+c.duty(s).hue;chip.setAttribute('aria-label',g.name(s,cell,n,chip));};
   let carried=new Map<string,HTMLElement>();  // chips flying to their new cell (during one change's write)
   /** A cell: its duties in start order as the grid draws them; in Counts, how many. */
@@ -280,7 +284,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     cell.dataset.units=list.join(' ');
     if(counts){number(cell,list.length?String(list.length):'',style,m);said(cell,!list.length?'none':`${list.length} dut${list.length>1?'ies':'y'}`);return;}
     const byCode=new Map<string,string[]>();for(const u of list){const k=c.duty(sid(u)).code;byCode.set(k,[...(byCode.get(k)||[]),u]);}
-    const codes=[...byCode.entries()],drawn=codes.length>2?codes.slice(0,1):codes;
+    const codes=[...byCode.entries()],drawn=codes.length>folds?codes.slice(0,1):codes;
     const chips=[...cell.querySelectorAll<HTMLElement>(':scope>.pg-chip')];let prev:HTMLElement|null=null;
     drawn.forEach(([code,us],i)=>{
       const [s,p]=us[0].split('~'),text=us.length>1?`${us.length}×${code}`:code,x=chips[i],flown=us.length===1?carried.get(s):undefined;

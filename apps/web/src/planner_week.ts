@@ -199,7 +199,7 @@ export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;sta
 export type DayNumbers={have:number;need:number;short:boolean;over:boolean;pct:number;fix:number};
 export type TableLook={/** People with no duty in these days have a row too. */everyone:()=>boolean;/** Leave and wishes on a person's days. */leave:()=>boolean;
   day:(head:HTMLElement,day:string,n:DayNumbers|null,/** More days than a week: the number of people away has no room. */narrow:boolean)=>void;chip:(chip:HTMLElement,session:Row,timed:boolean)=>void;
-  /** The view's sort on two people; 0 leaves them to their names. */people:(a:{hours:number;duties:number;name:string},b:{hours:number;duties:number;name:string})=>number};
+  /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
   /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;

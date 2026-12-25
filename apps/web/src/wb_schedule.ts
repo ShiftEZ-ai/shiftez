@@ -65,7 +65,7 @@ const gridLook=(b:Board|null):GridLook=>{
       void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},
     tint:b?(s,p)=>b.dims.tint(s,p):undefined,
     table:b?{
-      everyone:()=>!b.view.hideEmpty&&!b.view.search&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
+      everyone:()=>(!b.view.hideEmpty||!!b.view.search)&&!b.view.filter?.conditions.length&&!b.view.status.length,leave:()=>b.view.layers.leave,
       day:(head,day,n,narrow)=>{
         const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
         if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
@@ -75,7 +75,7 @@ const gridLook=(b:Board|null):GridLook=>{
       chip:(chip,s,timed)=>{const at=b.dims.clock(s);
         chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
         if(!timed&&b.view.rowHead.time){chip.append(el('span',{class:'wg-at'},at.replace(':00','')));chip.classList.toggle('wg-long',!at.endsWith(':00'));}},
-      people:(x,y)=>{for(const {key,dir} of b.view.sort){const way=dir==='desc'?-1:1,d=key==='hours'?x.hours-y.hours:key==='duties'?x.duties-y.duties:key==='name'?x.name.localeCompare(y.name,undefined,{numeric:true}):0;if(d)return way*d;}return 0;},
+      people:b.dims.comparePeople,
     }:undefined,
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };

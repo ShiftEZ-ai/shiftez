@@ -218,6 +218,8 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
   const part=(name:string,items:HTMLElement[],cls='')=>items.length?[el('h3',{class:'setup-part'},name),el('ol',{class:'setup-list'+cls,'aria-label':name},...items)]:[];
   const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('Optional',lists.optional),...part('Done',lists.done,' setup-done'));
   const ready=done===required.length,fixes=health.length;
+  // Without ranks, services or people nobody was looked at (dataHealth leaves it to their steps), so nothing is claimed about them.
+  const checked=['roles','services','people'].every(id=>steps.some(s=>s.id===id&&s.count>0));
   const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
   const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';
   target.append(el('div',{class:'setup-layout'},
@@ -225,6 +227,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
       fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},i.ownerNote||'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+        :healthNote?'':emptyLine(checked?'Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'
+          :'No rule is waiting. People without a rank or clinic show here once there are ranks, services and people.'))))
     ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

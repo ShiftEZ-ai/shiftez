@@ -176,21 +176,21 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
     ws = h.lifecycle(created2['workspace'], 'validate')['workspace']
     source = draft_source(ws)
 
-    # Default XLSX (include_findings=False): 3 sheets, Session units column present with clean values (2, 1.5).
+    # Default XLSX (include_findings=False): one sheet, Session units column present with clean values (2, 1.5).
     xlsx_plain = download(h, 'coordinator', source, format='xlsx', grouping=None)
     wb_plain = workbook_rows(xlsx_plain.content)
-    assert list(wb_plain) == ['By day', 'By person', 'By service']
-    by_duty = {r['Duty']: r['Session units'] for r in wb_plain['By day']}
+    assert list(wb_plain) == ['Schedule']
+    by_duty = {r['Duty']: r['Session units'] for r in wb_plain['Schedule']}
     assert by_duty == {'Synthetic Double Duty': '2', 'Synthetic Extended Duty': '1.5'}
 
     # CSV matches XLSX Session units column.
     csv_plain = csv_rows(download(h, 'coordinator', source, format='csv', grouping='day'))
     assert {r['Duty']: r['Session units'] for r in csv_plain} == by_duty
 
-    # XLSX with include_findings=True adds a 4th "Findings" sheet matching FINDING_COLUMNS and CSV findings!
+    # XLSX with include_findings=True adds a "Findings" sheet matching FINDING_COLUMNS and CSV findings!
     xlsx_with_findings = download(h, 'coordinator', source, format='xlsx', grouping=None, include_findings=True)
     wb_findings = workbook_rows(xlsx_with_findings.content)
-    assert list(wb_findings) == ['By day', 'By person', 'By service', 'Findings']
+    assert list(wb_findings) == ['Schedule', 'Findings']
     findings_sheet = wb_findings['Findings']
     assert findings_sheet, 'expected at least one finding in Findings sheet'
     assert tuple(findings_sheet[0].keys()) == files.FINDING_COLUMNS
@@ -215,10 +215,10 @@ def test_schedule_csv_and_xlsx_session_units_and_xlsx_findings_sheet(h):
 
     staff_xlsx = download(h, 'staff', pub_source, format='xlsx', grouping=None, include_findings=True)
     staff_wb = workbook_rows(staff_xlsx.content)
-    assert list(staff_wb) == ['By day', 'By person', 'By service', 'Findings']
-    assert 'Session units' in staff_wb['By day'][0]
-    assert 'Coverage' not in staff_wb['By day'][0]
-    assert staff_wb['By day'][0]['Session units'] == '2'
+    assert list(staff_wb) == ['Schedule', 'Findings']
+    assert 'Session units' in staff_wb['Schedule'][0]
+    assert 'Coverage' not in staff_wb['Schedule'][0]
+    assert staff_wb['Schedule'][0]['Session units'] == '2'
     assert 'PRIVATE-MEDICAL-NOTE-NEVER-LEAK' not in repr(staff_wb)
     assert len(staff_wb['Findings']) == 1
     assert staff_wb['Findings'][0]['Code'] == 'MAX_DUTIES'

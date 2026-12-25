@@ -3274,6 +3274,8 @@ def save_shift(db, actor, command, update=False):
             shared_inputs=inputs.get('shared_inputs'), override_reason=value.override_reason, message=refusal,
             edit_sources=edit_sources, saved_shift_id=row.id, reason_ask=reason_ask,
             draft_assignment_save=bool(assignment_reply and not db.info.get('_planner_preview')))
+    if reason_ask:  # nothing left to check is still no reason given
+        require(False, 'PERSON_UNAVAILABLE', reason_ask['message'], 422, reason_ask['details'])
     reason = value.override_reason.strip() if value.override_reason is not None else None
     result = changed(db, actor, workspace, before, reason or ("Edit session" if update else "Create session"),
                      shared_inputs=inputs.get('shared_inputs'), defer_assignments=update,

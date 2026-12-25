@@ -6,7 +6,7 @@ import time
 import pytest
 from sqlalchemy import select
 
-from apps.api import models as m
+from apps.api import live, models as m
 from apps.api.db import transaction
 from apps.api.services import planning
 from packages.contracts import schemas as s
@@ -142,6 +142,12 @@ def test_fill_override_allowed_matches_shift_update_reason_admission(h, kind, ex
         assert result['shift_id'] == shift['id']
 
 
+def everything(h):
+    """Every row of every table: revisions, history, audit, jobs, mail and notices among them."""
+    with transaction(h.app.state.engine) as db:
+        return {table.name: sorted(map(repr, db.execute(select(table)))) for table in m.Base.metadata.sorted_tables}
+
+
 def _never(h, workspace, kind):
     """Something no reason can allow for the first person on the usual session: the rota with it."""
     person = h.seed['people'][0]
@@ -163,7 +169,7 @@ def _never(h, workspace, kind):
     ('min_rest', 'MIN_REST', 'Minimum rest would be breached. No reason can allow breaking “Synthetic rule '),
     ('not_eligible', 'NOT_ELIGIBLE', 'Not eligible for this duty. No reason can allow this. Choose someone else.')])
 @pytest.mark.parametrize('how', ['update', 'preview', 'create'])
-def test_no_reason_is_asked_for_what_no_reason_can_allow(h, kind, code, words, how):
+def test_no_reason_is_asked_for_what_no_reason_can_allow(h, monkeypatch, kind, code, words, how):
     """#4765: the first answer of a save without a reason is the answer a reason would get."""
     person, other = h.seed['people'][:2]
     workspace = _never(h, h.shift(h.workspace(), people=[])['workspace'], kind)
@@ -171,6 +177,8 @@ def test_no_reason_is_asked_for_what_no_reason_can_allow(h, kind, code, words, h
     availability(h, person, 'approved_leave')
     before = h.detail(workspace)['shifts']
     value = payload(h, workspace, None if how == 'create' else shift)
+    kept, told = everything(h), []
+    monkeypatch.setattr(live, 'signal', lambda *args, **kwargs: told.append(kwargs))
     if how == 'preview':
         reply = h.client('coordinator').post('/api/planner/preview', json={
             'kind': 'shift.update', 'expected_revision': workspace['revision'], 'payload': value})
@@ -183,6 +191,8 @@ def test_no_reason_is_asked_for_what_no_reason_can_allow(h, kind, code, words, h
     assert [f['code'] for f in error['details']['findings']] == [code, 'UNAVAILABLE'], error
     assert error['message'].startswith(words), error
     assert 'fill panel' not in error['message'] and 'Enter a reason' not in error['message']
+    # The session was written to be checked. Nothing of it stays, and nobody hears of it.
+    assert everything(h) == kept and not told
     assert h.detail(workspace)['shifts'] == before
     if how != 'create':
         given = h.command('coordinator', 'shift.update', {**value, 'override_reason': REASON},
@@ -193,10 +203,12 @@ def test_no_reason_is_asked_for_what_no_reason_can_allow(h, kind, code, words, h
         day = {'start': '2026-10-06T08:00:00+02:00', 'end': '2026-10-06T12:00:00+02:00'}
         workspace = h.shift(workspace, people=[other], **day)['workspace']
         availability(h, person, 'approved_leave', **day)
+        kept = everything(h)
         for _ in range(5):  # each try gives the new session another id, before or after the one it clashes with
             error = h.command('coordinator', 'shift.create', payload(h, workspace, people=[person, other], **day),
                               revision=workspace['revision'], status=422)['error']
             assert error['code'] == 'PERSON_UNAVAILABLE' and 'fill panel' in error['message'], error
+        assert everything(h) == kept
 
 
 @pytest.mark.parametrize('kind', ['approved_leave', 'recorded_leave', 'protected_time', 'rotation', 'event', 'zero_limit', 'zero_quota', 'zero_hours'])

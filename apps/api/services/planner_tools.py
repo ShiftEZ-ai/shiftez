@@ -8,10 +8,13 @@ from apps.api.errors import require
 from apps.api.serialization import json_value, record
 from apps.api.snapshots import fingerprint, snapshot_hash, workspace_content
 from packages.contracts import schemas as s
+from packages.domain.generation import MANIFEST as GENERATION_LIMITS
 from packages.domain.rota_summary import normalized_check
 from packages.domain.time import aware
 from .common import scoped, expected
 from . import table_views
+
+MAX_SHIFTS = GENERATION_LIMITS['max_sessions']
 
 PLANNER_ROLES = {"coordinator", "approver", "programme_lead", "auditor"}
 PREVIEW_KINDS = {"shift.action", "shift.copy", "draft.swap", "draft.move", "shift.create", "shift.update", "series.expand", "series.reconcile", "workspace.undo", "workspace.redo"}
@@ -226,7 +229,8 @@ def score_summary(db, workspace, *, current=None):
     score = (normalized_check(workspace.validation) or {}).get("score")
     if not score or score['score'] is None:
         return None
-    return {"score": score["score"], "publishable": score["publishable"],
+    return {"score": score["score"], "uncapped_score": score.get("uncapped_score"), "blocking_count": score.get("blocking_count"),
+            "publishable": score["publishable"],
             "components": {c: v["value"] for c, v in score["components"].items()},
             # A published rota is frozen: its score is the one it was published with, whatever changed since.
             "fresh": workspace.status in ("published", "superseded") or saved_check_fresh(
@@ -267,8 +271,9 @@ def compare(db, actor, workspace_id, other_id, limit=100, offset=0):
     before = scoped(db, m.Workspace, workspace_id, actor)
     after = scoped(db, m.Workspace, other_id, actor)
     left, right = workspace_content(db, before), workspace_content(db, after)
-    require(max(len(left["shifts"]), len(right["shifts"])) <= 500,
-            "COMPARISON_LIMIT", "Compare workspaces within the supported 500-session bound", 409)
+    # Any rota that can be made can be compared: matching is linear in its sessions.
+    require(max(len(left["shifts"]), len(right["shifts"])) <= MAX_SHIFTS,
+            "COMPARISON_LIMIT", f"Rotas of up to {MAX_SHIFTS} sessions can be compared", 409)
     result = difference(left["shifts"], right["shifts"])
     total = len(result["changes"])
     before_token, after_token = fingerprint(db, before), fingerprint(db, after)

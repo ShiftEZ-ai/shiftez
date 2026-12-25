@@ -57,8 +57,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
 # 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
-# 92: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-ENGINE_VERSION = "manual-core-92"
+# 94: a person's own quota line with dates takes the broader line away on those dates only (#4887); 92 is taken by #4976 and 93 by #4798.
+ENGINE_VERSION = "manual-core-94"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

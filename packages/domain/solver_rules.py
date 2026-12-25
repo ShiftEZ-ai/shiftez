@@ -46,8 +46,8 @@ from .rule_serialization import stored_definition
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
 # 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
-# 92: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-COMPILER_VERSION = 'cp-sat-92'
+# 94: a person's own quota line with dates takes the broader line away on those dates only (#4887); 92 is taken by #4976 and 93 by #4798.
+COMPILER_VERSION = 'cp-sat-94'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

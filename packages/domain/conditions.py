@@ -2381,7 +2381,7 @@ def _copies(p, replaced_by, line_field, line_rule):
     d = p['definition']
     rows = d.get('per_person') or []
     shadows = p.get('_legacy_shadow_rows') or []
-    template_people = p.get('_quota_template_people')  # copies kept by builds before 92, which name no dates
+    template_people = p.get('_quota_template_people')  # copies kept by builds before 94, which name no dates
     quota_indices = p.get('_quota_line_indices') if p.get('_v2_source_lines') is None else None
     if not rows and not shadows and not template_people and not d.get('overrides') and p['id'] not in replaced_by:
         return [p]

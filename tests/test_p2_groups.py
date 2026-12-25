@@ -19,9 +19,10 @@ from apps.api.services import reviews
 from packages.contracts import schemas as s
 from packages.domain.rota_summary import planning_projection, rota_summary, fix_list_context
 from packages.domain.validation import evaluate
-from packages.domain.workspace_merge import plan
+from packages.domain.workspace_merge import overlay, plan
 from packages.domain.time import aware
 from .governance_support import identity
+from .test_assignment_override_reason import availability
 from .test_stored_check_after_apply import assert_check_current
 from .test_planning_groups_drafts import group as _group, settings, integrated as _integrated, edit, roles, REASON
 from .unit_seed import (
@@ -30,6 +31,8 @@ from .unit_seed import (
     fast_workspace,
     restore_scenario,
 )
+
+OVERRIDE = 'Reviewed leave conflict; the person agreed to cover'
 
 
 @pytest.fixture(scope='module')
@@ -334,6 +337,74 @@ def test_merge_excludes_outgroup_changes_and_rechecks_new_absence(h):
     assert not again['merge']['can_apply']
     assert apply(h, workspace, again, status=409)['error']['code'] == 'MERGE_CONFLICT'
     assert not h.detail(workspace)['shifts'][0]['participants']
+
+
+def reasoned_draft(h):
+    """A private draft that places a person on approved leave, with the reason the save asks for."""
+    pid = h.seed['people'][0]
+    workspace, shift, _ = integrated(h)
+    availability(h, pid, 'approved_leave')
+    source = fork(h, workspace)
+    local = h.detail(source)['shifts'][0]
+    person = {'person_id': pid, 'start': local['start'], 'end': local['end']}
+    assert edit(h, source, local, [person], status=422)['error']['code'] == 'PERSON_UNAVAILABLE'
+    source = edit(h, source, local, [person], override_reason=OVERRIDE)['workspace']
+    return workspace, shift, source, pid
+
+
+@pytest.mark.parametrize('background', [False, True], ids=['request', 'worker'])
+def test_merge_keeps_the_reason_of_a_reasoned_assignment(h, background):
+    workspace, shift, source, pid = reasoned_draft(h)
+    proposal = preview(h, source, workspace)
+    assert [b['kind'] for b in proposal['merge']['bundles']] == ['fits']
+    assert proposal['merge']['can_apply'], proposal['merge']['new_or_worse_findings']
+    reply = h.command('coordinator', 'workspace.merge.apply', {'merge_id': proposal['merge']['id'], 'reason': REASON,
+        'background': background}, workspace['id'], workspace['revision'])
+    if background:
+        from apps.worker.main import process_one
+        while process_one(h.app.state.engine):
+            pass
+        job = h.get('coordinator', '/api/jobs/' + reply['job']['id'])['job']
+        assert job['status'] == 'succeeded', job
+    detail = h.detail(workspace)
+    participant, = detail['shifts'][0]['participants']
+    assert (participant['person_id'], participant['override_reason']) == (pid, OVERRIDE)
+    # The leave stays visible as a warning that a reason admitted, and the stored check says what a new one says.
+    leave, = [f for f in detail['workspace']['validation']['findings'] if f['code'] == 'UNAVAILABLE']
+    assert leave['severity'] == 'warning' and leave['detail']['override_applied']
+    assert_check_current(h, detail['workspace'])
+    with transaction(h.app.state.engine) as db:
+        event, = [row for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.merge.apply'))
+                  if 'assignment_override_blockers' in row.detail]
+        assert event.target_id == workspace['id'] and event.reason == REASON
+        assert event.detail['assignment_override_blockers'] == [
+            {'code': 'UNAVAILABLE', 'person_id': pid, 'shift_id': shift['id']}]
+        assert OVERRIDE not in json.dumps(event.detail)
+
+
+def test_merge_reason_never_admits_a_commitment_no_reason_can_override(h):
+    workspace, _, source, pid = reasoned_draft(h)
+    availability(h, pid, 'external_commitment')
+    proposal = preview(h, source, workspace)
+    assert not proposal['merge']['can_apply']
+    assert apply(h, workspace, proposal, status=409)['error']['code'] == 'MERGE_CONFLICT'
+    assert not h.detail(workspace)['shifts'][0]['participants']
+
+
+@pytest.mark.parametrize('rota, kind', [(None, 'fits'), (OVERRIDE, 'fits'), ('Another reviewed reason', 'both_changed')],
+                         ids=['rota-has-none', 'same-reason', 'rota-has-another'])
+def test_merge_plan_treats_the_reason_as_part_of_the_assignment(rota, kind):
+    sid, pid = str(uuid4()), str(uuid4())
+    def content(reason):
+        return {'workspace': {}, 'shifts': [{'id': sid, 'participants': [{'person_id': pid,
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00', 'override_reason': reason}]}]}
+    base, target = content(None), content(rota)
+    bundle, = plan(str(uuid4()), base, base, content(OVERRIDE), target, {sid: sid},
+                   assignment_allowed=lambda *args: True, adjustment_allowed=lambda *args: True)
+    assert bundle['kind'] == kind
+    for choice, reason in (('yours', OVERRIDE), ('rota', rota)):
+        merged = overlay(target, [bundle], {bundle['id']: choice})
+        assert [p['override_reason'] for p in merged['shifts'][0]['participants']] == [reason]
 
 
 def test_private_experiment_does_not_make_creator_a_shared_contributor(h):

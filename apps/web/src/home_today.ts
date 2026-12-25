@@ -1,7 +1,7 @@
 /* Home › Today: who is on now, what is next and where the gaps are, from the one published read of today's sessions.
  * `todayModel` works everything out from that answer and the time (no DOM: tests/test_client_home_today.py); the rest
  * draws it, as a day strip per clinic on a desktop and a short list on a phone. */
-import {el,button,icon,emptyLine,legend,plural,popover,popup,table,toLocal,formatTime,keepFocus,type Child,type Legend} from './dom.js';
+import {departmentToday,el,button,icon,emptyLine,legend,plural,popover,popup,table,toLocal,formatTime,keepFocus,type Child,type Legend} from './dom.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {pageReadSignal} from './api.js';
 import {personRef,nameText,shownName} from './person_label.js';
@@ -137,7 +137,7 @@ export interface TodayKept {hold:(run:()=>void)=>void;all:boolean}
  *  day is over it asks its card to read the new one (`new-day`), which shows nothing of the old day meanwhile. */
 export function todayView(data:Row,today:string,zone:string,navigate:(path:string)=>unknown,phone:boolean,kept:TodayKept):Node[]{
   const host=el('div',{class:'home-today-view'});let {all}=kept,drawn='';
-  const dayOver=()=>{if(toLocal(new Date().toISOString(),zone).slice(0,10)===today)return false;
+  const dayOver=()=>{if(departmentToday()===today)return false;
     kept.hold(()=>host.closest('.home-today')?.dispatchEvent(new Event('new-day')));return true;};
   if(!(data.shifts as Row[]).some(s=>!isClosed(s))){host.append(emptyLine('No published sessions today.',null,'home-none'));keepTime(host,()=>void dayOver());return [host];}
   const nameOf=(id:string)=>String(data.people[id]?.display_name||'');

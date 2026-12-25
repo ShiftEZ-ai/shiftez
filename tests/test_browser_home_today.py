@@ -294,7 +294,7 @@ def test_a_live_update_keeps_the_place_and_focus_on_today(browser, live_server, 
     def change(body):
         shift = max(body['shifts'], key=lambda s: s['start'])
         shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': places[0]}
-    with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 340}, changed(change)) as (page, update):
+    with live_home(browser, live_server, 'coordinator', {'width': 1280, 'height': 300}, changed(change)) as (page, update):
         today = page.locator('#main .home-today')
         expect(today.locator('.rp.open')).to_have_text('1 open · 17:00')
         block = today.get_by_role('button', name=re.compile('^1, 13:00–17:00: Review clinic'))

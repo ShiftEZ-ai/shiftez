@@ -497,7 +497,7 @@ def test_open_places_today_show_as_a_dashed_chip(browser, live_server, h):
     try:
         def gap(route):
             body = route_fetch(route).json()
-            shift = next(s for s in body['shifts'] if s['participants'] and len(s['participants']) == 1)
+            shift = max((s for s in body['shifts'] if len(s['participants']) == 1), key=lambda s: s['start'])  # tonight: a duty that is over has no open place
             body['coverage'].append({'shift_id': shift['id'], 'status': 'gap', 'required': 2, 'scheduled': 1})
             shift['staffing'] = {**(shift.get('staffing') or {}), 'places_open': 1}  # maintenance staffing, read first
             route.fulfill(content_type='application/json', body=json.dumps(body))

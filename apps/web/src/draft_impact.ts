@@ -9,7 +9,7 @@ import type {supervisorReads,MatchesSeat} from './supervisor_options.js';
 import type {Row} from './types.js';
 import {findingNumbers} from './findings.js';
 import {changeEffect,changeLines,effectLines,effectWords,sinceSeen,type Effect} from './change_effect.js';
-import {missingSetup} from './setup_guide.js';
+import {leftOutList,missingSetup,type LeftOut} from './setup_guide.js';
 
 // ponytail: the engine's overlap finding ends with the rota's next step (validation.py TIME_OVERLAP), matched as text;
 // once a finding carries its next step apart, drop this.
@@ -383,7 +383,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       // A preview is neutral (never success green): nothing is saved until Save.
       const effect=effectOf(String(value.payload?.workspace_id),Number(value.expected_revision),result.validation,result.impact.changes);
       lay(false,[...twinNote(),note(draftImpactSummary(effect),effect.added.some(f=>f.severity==='error')||!effect.compared&&!result.validation.valid?'warning':'info'),
-        ...showChange(value.kind,result.impact.changes,effect)]);
+        ...leftOut(result),...showChange(value.kind,result.impact.changes,effect)]);
     }catch(error){
       // Discard aborted, superseded, or post-save preview errors so a late preview never overwrites newer state.
       if(obsolete()||(error instanceof ApiError&&error.code==='PAGE_LEFT'))return;
@@ -441,9 +441,13 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(said&&!checkAccess(error,body))refused=body;
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
-      paint(note((error as Error).message,'error',error),...(missing?[missing]:[]),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
+      paint(refusalNote(error),...(missing?[missing]:[]),...leftOutOf(error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));
     }finally{if(activePreviewSignal===stopSignal)activePreviewSignal=null;}
   }
+  // Recurring sessions that can't be added: beside what a preview adds, or as the refusal when nothing else is left.
+  const leftOut=(from:unknown):HTMLElement[]=>{const rows=(from as {left_out?:LeftOut[]}|undefined)?.left_out;return rows?.length?[leftOutList(ctx,rows)]:[];};
+  const leftOutOf=(error:unknown)=>error instanceof ApiError?leftOut(error.details):[];
+  const refusalNote=(error:unknown)=>note(leftOutOf(error).length?'No sessions can be added.':(error as Error).message,'error',error);
   // RUL-E04: PERSON_UNAVAILABLE names who only the fill panel's reason can admit (details.people, in the server's order);
   // this form has no reason, so it offers to save without them.
   const saveWithout=(error:unknown)=>{const ids=without&&error instanceof ApiError&&error.code==='PERSON_UNAVAILABLE'?((error.details as {people?:string[]}|undefined)?.people||[]):[];
@@ -561,6 +565,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
             :seen
             ?'The rota changed while you were working and the draft impact no longer matches what you reviewed. Nothing was saved. Review the updated impact and try saving again.'
             :'The rota changed while you were working and this edit now has new checks to review. Nothing was saved. Review the updated impact and try saving again.','warning')]),
+          ...leftOut(preview),
           ...showChange(freshCmd.kind,preview.impact.changes,before
             // What was not in the check they saw is why this waits: it leads, whoever's session it is on.
             ?sinceSeen(preview.validation.findings||[],preview.impact.changes,(was=>(f:Row)=>!was.has(findingSignature(f)))(new Set(before.findings)))
@@ -679,9 +684,9 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
         if(movedOn(error)&&typeof value.payload?.workspace_id==='string')return await reconcileStaleDraft(value,seen?capturedPreview:null,started);
         if(started===epoch&&(!session||session.valid()))checkAccess(error,now);
         if(session?.problem())throw new Error(session.problem());
-        // Said where a preview says it, with who to save without; an empty message: the form adds no second copy.
-        const who=saveWithout(error);if(!who.length)throw error;
-        paint(note((error as Error).message,'error',error),...who);refused=same(value);output.scrollIntoView({block:'nearest'});throw new Error('');});
+        // Said where a preview says it, with what was left out or who to save without; an empty message: the form adds no second copy.
+        const next=[...leftOutOf(error),...saveWithout(error)];if(!next.length)throw error;
+        paint(refusalNote(error),...next);refused=same(value);output.scrollIntoView({block:'nearest'});throw new Error('');});
       retryAttempt=null;recovery=undefined;
       return reply;
     }).finally(()=>{saving=false;inFlightSave=null;})

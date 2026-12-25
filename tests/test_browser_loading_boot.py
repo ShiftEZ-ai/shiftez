@@ -1,5 +1,5 @@
-"""Start-up and reconnect waits (DESIGN.md › Loading): the start-up screen centres the configured emblem and the app's
-name on both axes on every viewport and theme, breathes calmly (still under reduced motion), and a module that never
+"""Start-up and reconnect waits (DESIGN.md › Loading): the start-up screen centres the logo and the app's name across every
+viewport and theme, where the sign-in card then draws them, breathes calmly (still under reduced motion), and a module that never
 answers shows only its moving line, then one quiet "Still loading · 0:15" under it after 15 s (no Retry while it may still
 answer), then "Didn’t load in 1:00. Retry" (F-L1, DL-045). A live update that changes roles
 never closes an open form or any other dialog, and the restart after it says why (F-L2)."""
@@ -8,17 +8,18 @@ import re
 from urllib.parse import urlsplit
 import pytest
 from playwright.sync_api import expect
+from packages.contracts.schemas import BRANDING_DEFAULTS
 from .test_browser import (  # noqa: F401
     browser, live_server, sign_in, navigate, bundle_file, route_fetch, reconnect, holding, wait_held,
 )
 
 pytestmark = pytest.mark.browser
 
-# Centre of the emblem, of the name and of the whole column against the viewport's centre.
+# Centre of the logo, of the name and of the line against the viewport's centre; the logo's top edge.
 GEOMETRY = """() => {const r=n=>n.getBoundingClientRect(),main=document.querySelector('#main.boot');
-  const e=r(main.querySelector('.boot-emblem')),h=r(main.querySelector('h1')),l=r(main.querySelector('.sk-boot'));
+  const e=r(main.querySelector('.brand-logo')),h=r(main.querySelector('h1')),l=r(main.querySelector('.sk-boot'));
   return {emblem:e.left+e.width/2-innerWidth/2,name:h.left+h.width/2-innerWidth/2,line:l.left+l.width/2-innerWidth/2,
-    column:(e.top+l.bottom)/2-innerHeight/2,emblemWidth:main.querySelector('.boot-emblem').offsetWidth,scrolls:document.documentElement.scrollWidth>innerWidth};}"""
+    top:main.querySelector('.brand-logo').offsetTop,emblemWidth:main.querySelector('.brand-logo').offsetWidth,scrolls:document.documentElement.scrollWidth>innerWidth};}"""
 
 NAME_TOP = "() => document.querySelector('#main.boot h1').getBoundingClientRect().top"
 
@@ -35,14 +36,14 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
         page.clock.install()
         page.goto(live_server, wait_until='commit')
         boot = page.locator('#main.boot')
-        expect(boot.get_by_role('heading', level=1)).to_have_text('Rota')
-        # It fades in after 300 ms (CSS, real time): wait for it, then measure.
-        page.wait_for_function("() => getComputedStyle(document.querySelector('#main.boot')).opacity === '1'")
+        expect(boot.get_by_role('heading', level=1)).to_have_text(BRANDING_DEFAULTS['app_name'])  # the configured name, before the app runs
+        # The words follow the logo after 300 ms (real time): wait for them, then measure.
+        page.wait_for_function("() => getComputedStyle(document.querySelector('#main.boot h1')).opacity === '1'")
         g = page.evaluate(GEOMETRY)
-        assert all(abs(g[k]) <= 1 for k in ('emblem', 'name', 'line', 'column')), g
+        assert all(abs(g[k]) <= 1 for k in ('emblem', 'name', 'line')), g
         assert g['emblemWidth'] == 72 and not g['scrolls'], g
         # The emblem breathes while it waits.
-        assert page.evaluate("getComputedStyle(document.querySelector('.boot-emblem')).animationName") == 'boot-breathe'
+        assert page.evaluate("getComputedStyle(document.querySelector('.brand-logo')).animationName") == 'boot-breathe'
         name_top = page.evaluate(NAME_TOP)
         page.clock.run_for(3000)
         expect(boot.locator('.sk-slow')).to_have_count(0)  # the moving line alone (owner, 8 Nov 2026)
@@ -59,6 +60,10 @@ def test_start_up_screen_is_centred_and_recovers_a_module_that_never_answers(bro
         hold[0] = False
         retry.click()
         expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        # The same logo, where start-up drew it: nothing jumps.
+        logo = page.locator('.login-form .brand-logo')
+        expect(logo).to_be_visible()
+        assert abs(logo.evaluate('n => n.getBoundingClientRect().top') - g['top']) <= 1
     finally:
         context.close()
 
@@ -69,9 +74,9 @@ def test_reduced_motion_keeps_the_start_up_screen_still(browser, live_server):
     page.route(bundle_file('app.js'), lambda route: None)  # never answers
     try:
         page.goto(live_server, wait_until='commit')
-        emblem = page.locator('#main.boot .boot-emblem')
+        emblem = page.locator('#main.boot .brand-logo')
         expect(emblem).to_be_visible()
-        assert page.evaluate("getComputedStyle(document.querySelector('.boot-emblem')).animationName") == 'none'
+        assert page.evaluate("getComputedStyle(document.querySelector('.brand-logo')).animationName") == 'none'
         # The line stands still as a full accent bar: the wait is still shown, without movement.
         bar = page.evaluate("(() => {const s=getComputedStyle(document.querySelector('.sk-boot .sk'),'::after');"
                             "return [s.animationName, s.left, s.width];})()")

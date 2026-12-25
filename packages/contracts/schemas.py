@@ -12057,6 +12057,195 @@ class PrintSettings(Schema):
 TABLE_GROUP_FIELDS = ('group', 'then')
 
 
+# ---- The options of a Schedule or Rules view that the fields above cannot hold. Each is left out while it is as it
+# comes, so an earlier page reads the view by the fields it knows. A group is named by its record's id or its own key.
+ViewGroup = Annotated[str, StringConstraints(max_length=160)]
+ViewGroups = Annotated[list[ViewGroup], Field(max_length=500)]
+ViewIcon = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,40}$")]
+ViewHue = Literal["teal", "sky", "violet", "amber", "slate", "indigo", "pink", "green", "brown", "magenta"]
+ViewPixels = Annotated[float, Field(gt=0, le=2000, strict=True)]
+LookDimension = Literal[tuple(item["key"] for item in PLANNER_DIMENSIONS) + ("team", "part", "status", "date", "duty", "none")]
+LookColumn = Literal[tuple(key for key, _ in PLANNER_TIME_AXES) + tuple(item["key"] for item in PLANNER_DIMENSIONS)
+                     + ("team", "part", "status", "date", "duty")]
+LookLayout = Literal["grid", "people", "hours", "month", "year", "coverage", "board", "list"]
+LookCells = Literal["names", "codes", "counts"]
+LookRange = Literal["day", "3days", "week", "2weeks", "month", "custom", "year", "rota"]
+
+
+class LookSort(Schema):
+    key: ViewKey
+    dir: ViewSortDirection
+
+
+class ScheduleHeadings(Schema):
+    count: bool = Field(strict=True)
+    trouble: bool = Field(strict=True)
+    away: bool = Field(strict=True)
+    wish: bool = Field(strict=True)
+
+
+class ScheduleRowHeadings(Schema):
+    icon: bool = Field(strict=True)
+    time: bool = Field(strict=True)
+    place: bool = Field(strict=True)
+    load: bool = Field(strict=True)
+
+
+class ColourRule(Schema):
+    """Sessions that match take this colour; the first rule that matches wins."""
+    hue: ViewHue
+    when: CollectionConditions
+
+
+class ValueLook(Schema):
+    hue: ViewHue | None = None
+    icon: ViewIcon | None = None
+
+
+class ScheduleSize(Schema):
+    density: Literal["compact", "cosy", "roomy"]
+    text: ViewPixels | None = None
+    column: ViewPixels | None = None
+    head: ViewPixels | None = None
+    row: Literal["fit", "same"]
+
+
+class PeoplePanelLook(Schema):
+    on: Literal["always", "auto", "off"]
+    pos: Literal["bottom", "right"]
+    height: ViewPixels
+    width: ViewPixels
+    sort: Literal["few", "name", "rank"]
+    group: Literal["rank", "fit", "none"]
+    show: Literal["all", "can"]
+    follow: bool = Field(strict=True)
+
+
+class LookLayers(PlannerLayers):
+    wishes: bool = Field(default=True, strict=True)
+    onlyDiff: bool = Field(default=True, strict=True)
+
+
+class LookAxes(Schema):
+    rows: LookDimension
+    columns: LookColumn
+    group: LookDimension
+    then: LookDimension
+    cells: LookCells
+    range: LookRange
+
+
+class LayoutAxes(Schema):
+    """What each other layout was left with, so going back to it finds it again."""
+    grid: LookAxes | None = None
+    people: LookAxes | None = None
+    hours: LookAxes | None = None
+    month: LookAxes | None = None
+    year: LookAxes | None = None
+    coverage: LookAxes | None = None
+    board: LookAxes | None = None
+    list: LookAxes | None = None
+
+
+ValueLooks = Annotated[dict[Annotated[str, StringConstraints(pattern=r"^.{1,160}$")], ValueLook], Field(max_length=500)]
+
+
+class ViewPalette(Schema):
+    """Colours and icons chosen in the view for single values, by what they are a value of."""
+    type: ValueLooks | None = None
+    service: ValueLooks | None = None
+    location: ValueLooks | None = None
+    rank: ValueLooks | None = None
+    part: ValueLooks | None = None
+
+
+class ScheduleLook(Schema):
+    layout: LookLayout | None = None
+    range: LookRange | None = None
+    days: Annotated[int, Field(ge=1, le=62, strict=True)] | None = None
+    rows: LookDimension | None = None
+    columns: LookColumn | None = None
+    group: LookDimension | None = None
+    then: LookDimension | None = None
+    cells: LookCells | None = None
+    status: Annotated[list[Literal["breaks", "open", "improve", "away", "overtime", "locked", "staffed"]], Field(max_length=7)] | None = None
+    statusMatch: Literal["any", "all"] | None = None
+    sort: Annotated[list[LookSort], Field(max_length=11)] | None = None
+    groupOrder: Literal["own", "az", "trouble", "most"] | None = None
+    groupDir: ViewSortDirection | None = None
+    thenDir: ViewSortDirection | None = None
+    ownOrder: ViewGroups | None = None
+    hiddenGroups: ViewGroups | None = None
+    hideEmpty: bool | None = Field(default=None, strict=True)
+    open: Literal["all", "trouble", "none"] | None = None
+    flipped: ViewGroups | None = None
+    closed: Literal["quiet", "marks", "counts", "off"] | None = None
+    rankMark: Literal["none", "letter", "icon"] | None = None
+    head: ScheduleHeadings | None = None
+    rowHead: ScheduleRowHeadings | None = None
+    colour: Literal["type", "service", "part", "rank", "person", "tag", "none"] | None = None
+    colourRules: Annotated[list[ColourRule], Field(max_length=20)] | None = None
+    palette: ViewPalette | None = None
+    size: ScheduleSize | None = None
+    bench: PeoplePanelLook | None = None
+    shadeWeekends: bool | None = Field(default=None, strict=True)
+    layers: LookLayers | None = None
+    axes: LayoutAxes | None = None
+    monthShow: Literal["names", "diff", "marks", "rows"] | None = None
+    teamRows: Annotated[int, Field(ge=0, le=PLANNER_TEAM_ROWS_LIMIT, strict=True)] | None = None  # 0: the supervisor and how many
+    yearShow: Literal["fix", "fill", "away"] | None = None
+
+
+class RulesShown(Schema):
+    reach: bool = Field(strict=True)
+    when: bool = Field(strict=True)
+    strength: bool = Field(strict=True)
+    replaces: bool = Field(strict=True)
+    note: bool = Field(strict=True)
+    question: bool = Field(strict=True)
+    where: bool = Field(strict=True)
+
+
+class RulesSideList(Schema):
+    width: ViewPixels
+    icon: bool = Field(strict=True)
+    count: bool = Field(strict=True)
+    warn: bool = Field(strict=True)
+
+
+class RulesSidePanel(Schema):
+    on: bool = Field(strict=True)
+    width: ViewPixels
+
+
+class RulesSize(Schema):
+    density: Literal["compact", "cosy", "roomy"]
+    text: ViewPixels | None = None
+
+
+class RulesLook(Schema):
+    layout: Literal["ladder", "table", "week"] | None = None
+    quick: Annotated[list[Literal["safety", "advisory", "recent", "waiting"]], Field(max_length=4)] | None = None
+    ownOrder: ViewGroups | None = None
+    hiddenGroups: ViewGroups | None = None
+    shut: ViewGroups | None = None
+    show: RulesShown | None = None
+    nav: RulesSideList | None = None
+    side: RulesSidePanel | None = None
+    size: RulesSize | None = None
+
+
+class ViewLook(Schema):
+    """`basis`: a digest of the fields above as this was saved; once an earlier page has changed them, what this says
+    of the same options no longer holds. `replaces`: the built-in view this one stands in for."""
+    icon: ViewIcon | None = None
+    locked: bool = Field(default=False, strict=True)
+    replaces: ViewIcon | None = None
+    basis: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{1,32}$")] | None = None
+    schedule: ScheduleLook | None = None
+    rules: RulesLook | None = None
+
+
 class TableViewDefinition(Schema):
     label: PersonLabel | None = Field(default=None, exclude_if=lambda value: value is None)
     search_options: SearchOptions | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -12083,6 +12272,7 @@ class TableViewDefinition(Schema):
     rules: RulesViewSettings | None = None
     timeline: TimelineViewSettings | None = None
     print: PrintSettings | None = Field(default=None, exclude_if=lambda value: value is None)
+    look: ViewLook | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def active_group_order(self):
@@ -12131,15 +12321,23 @@ class TableViewInput(Schema):
             return {**data, 'definition': definition}
         return data
 
+    def condition_trees(self) -> list[CollectionConditions]:
+        """Every filter of the view: its own, and the one of each colour rule."""
+        look = self.definition.look and self.definition.look.schedule
+        return [*filter(None, [self.definition.conditions]), *(rule.when for rule in (look and look.colourRules) or [])]
+
     @model_validator(mode="after")
     def valid_definition(self):
         if self.definition.widths:
             allowed_widths = {field['key'] for field in table_condition_definitions(self.table_key)}
             if self.definition.widths.keys() - allowed_widths:
                 raise ValueError("Widths must name known columns in this list")
-        if self.definition.conditions:
+        look = self.definition.look
+        if look and (look.schedule and self.table_key != "planner" or look.rules and self.table_key != "rule-tree"):
+            raise ValueError("These view options belong to another list")
+        for conditions in self.condition_trees():
             allowed = set(CONDITION_FIELDS) | {field['key'] for field in table_condition_definitions(self.table_key)}
-            unknown = self.definition.conditions.fields() - allowed
+            unknown = conditions.fields() - allowed
             if unknown:
                 raise ValueError(f"This list cannot filter on: {', '.join(sorted(unknown))}")
         if self.table_key == "schedule_print" and self.definition.print is None:
@@ -12150,12 +12348,22 @@ class TableViewInput(Schema):
         if self.scope == "department":
             if self.definition.search_options and self.definition.search_options.reference and self.definition.search_options.reference.kind == 'people':
                 raise ValueError("A view shared with the department cannot filter by person")
-            department_view_filters(self.definition.planner, self.definition.filters, self.definition.conditions)
+            department_view_filters(self.definition.planner, self.definition.filters)
+            for conditions in self.condition_trees():
+                department_view_filters(None, conditions=conditions)
+            look = self.definition.look and self.definition.look.schedule
+            planner = self.definition.planner
+            groups = {look and look.group, look and look.then, planner and planner.group_by, planner and planner.subgroup}
+            if look and look.hiddenGroups and groups & {"person", "team"}:
+                raise ValueError("A view shared with the department cannot hide people: show all groups first")
             if self.definition.fairness:
                 for conditions in (self.definition.fairness.who, self.definition.fairness.rows,
                                    self.definition.fairness.cols, self.definition.fairness.trend_who):
                     department_view_filters(None, conditions=conditions)
         return self
+
+
+TabId = Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,40}$")]
 
 
 class TableViewDefaultInput(Schema):
@@ -12164,6 +12372,8 @@ class TableViewDefaultInput(Schema):
     # A person keeps one default per screen size; the department's is the same on every screen.
     screen: Literal["desktop", "phone"] = "desktop"
     view_id: ID | None = None
+    # Which built-in view, for a person's own default without a view_id; none is the list's first.
+    built_in_view: TabId | Literal[""] = ""
     clear: bool = False
 
     @model_validator(mode="after")
@@ -12177,6 +12387,23 @@ class TableViewDefaultInput(Schema):
         return self
 
 
+class ViewTabs(Schema):
+    """How one person arranged the views of a list: a view's id, or a built-in view's own name."""
+    order: list[TabId] = Field(default_factory=list, max_length=100)
+    hidden: list[TabId] = Field(default_factory=list, max_length=100)
+    style: Literal["both", "icon", "text"] = "both"
+    # The built-in view that opens first, on a computer and on a phone, which has no record to point the default at.
+    # Kept by table_view.set_default; arranging tabs never changes them.
+    first: TabId | Literal[""] = ""
+    phone_first: TabId | Literal[""] = ""
+
+
+class ViewTabsInput(Schema):
+    """The parts of the arrangement that are sent are kept; the others stay as they are."""
+    table_key: ViewTableKey
+    tabs: ViewTabs
+
+
 class TableViewDefaults(Schema):
     department_view_id: ID | None = None
     department_set: bool = False
@@ -12185,6 +12412,7 @@ class TableViewDefaults(Schema):
     # The viewer's own default on a phone (personal_* is the desktop one).
     phone_view_id: ID | None = None
     phone_set: bool = False
+    tabs: ViewTabs | None = Field(default=None, exclude_if=lambda value: value is None)  # said once arranged
 
 
 class PlannerViewInput(Schema):

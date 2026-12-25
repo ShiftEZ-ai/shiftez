@@ -64,7 +64,7 @@ from .services.leave_disclosure import disclose_leave, with_leave_wording
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
-from .schema import supported_revision
+from .schema import accepts_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -223,7 +223,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
-        return list(db.scalars(text("SELECT version_num FROM alembic_version"))) == [schema_revision]
+        return accepts_schema(db)
 
     def warm_worker():
         with transaction(engine) as db:
@@ -3336,6 +3336,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
+                                  # The working copy behind the changes of its published rota, which a link opens instead.
+                                  "published_change_copy": etag_meta.get('change_lists', True),
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,

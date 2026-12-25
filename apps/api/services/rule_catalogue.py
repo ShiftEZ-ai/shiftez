@@ -598,7 +598,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from packages.domain.conditions import people_by_duty
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
-    from packages.domain.validation import within_dates
+    from packages.domain.validation import named_people, within_dates
 
     data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data.get('workspace') or {}
@@ -620,6 +620,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     shifts = [shift for shift in data.get('shifts') or () if (not focus or shift['id'] in focus)
               and not shift.get('cancelled') and within_dates(shift, a, b, zone)]
     data = {**data, '_person_dates_cache': {}, '_scope_interval_cache': {}}  # This read's own, shared by its lines.
+    everyone = set(data.get('people') or ())
     conflicts = []
     for row in sorted(tagged, key=lambda item: item['id']):
         lines = row['definition']['rule'].get('lines') or []
@@ -627,7 +628,9 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
         for left, right, _ in _both(row, would, include_safety=True):
             for n in (left, right):
                 if n not in reached:
-                    read = people_by_duty(data, scope_of(lines[n]), data.get('people') or (), a, b)
+                    scope = scope_of(lines[n])
+                    named = named_people(scope)  # a line that names people is asked of nobody else
+                    read = people_by_duty(data, scope, everyone if named is None else everyone & named, a, b)
                     reached[n] = [read(shift) for shift in shifts]
             first_line, second_line = lines[left], lines[right]
             line_ids = [first_line['id'], second_line['id']]
@@ -1186,11 +1189,12 @@ def rules_source(db, actor, workspace_id, *, baseline_id=None) -> RulesCapture:
 
 def source_stamp(db, actor):
     """What the page tag adds for _source_options(): a draft can capture its settings without a new revision."""
+    from .schedule import own_rota
     baseline = m.WorkspaceBaseline
     return tuple(db.execute(select(func.count(baseline.id), func.max(baseline.created_at)).join(
         m.Workspace, m.Workspace.id == baseline.workspace_id).where(
             m.Workspace.department_id == actor.department_id, m.Workspace.status == 'draft',
-            m.Workspace.archived_at.is_(None))).one())
+            m.Workspace.archived_at.is_(None), own_rota())).one())
 
 
 def _source_options(db, actor, live):
@@ -1198,9 +1202,10 @@ def _source_options(db, actor, live):
     options = [{'workspace_id': None, 'label': 'Live', 'captured_at': None, 'changed': 0}]
     if not actor.permits(*s.PERMISSIONS['planning.read']):
         return options
+    from .schedule import own_rota
     workspaces = db.scalars(select(m.Workspace).where(
         m.Workspace.department_id == actor.department_id,
-        m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None)).order_by(
+        m.Workspace.status == 'draft', m.Workspace.archived_at.is_(None), own_rota()).order_by(
             m.Workspace.name, m.Workspace.id)).all()
     if not workspaces:
         return options
@@ -1889,7 +1894,7 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
-def check(db, actor, catalogue_id, body, *, display_strengths=False):
+def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
@@ -1906,7 +1911,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
         found = _check(db, actor, entry, {**body, 'lines': preview['lines']}, reach_preview=True,
                        strength_context=strength_context)
         return {**found, **preview}
-    result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')
@@ -2299,7 +2304,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
             # The lines that end when the app ends one nobody gave an end (the approver is told).
             "block_years": [line["id"] for line in lines if ends_after_block_year(definition["rule"], line)],
-            'relations': {line: said for line, said in line_relations(once, would).items() if line not in twice} if not issues else {},
+            'relations': {line: {**said, 'line_no': compared[said['line_no'] - 1] + 1} for line, said in line_relations(once, would).items()
+                          if line not in twice} if not issues else {},
             'lines': lines,
             "inherited": inherited_now, **({'reach_details': details} if reach_preview else {}),
             **({'applied_strengths': strengths} if strength_day is not None else {}),
@@ -2417,7 +2423,8 @@ def propose(db, actor, command):
                 "volunteer_required", default if default is not None else prior.get(
                     line["id"], True))
     balance = value.balance_between_people
-    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance})
+    # The writer is held here, and nobody reads the reach details (the editor's preview) from this reply or its receipt.
+    found = check(db, actor, value.catalogue_id, {**body, 'balance_between_people': balance}, reach_preview=False)
     for line, checked_line in zip(body['lines'], found.get('lines', [])):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']

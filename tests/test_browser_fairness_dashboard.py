@@ -407,6 +407,15 @@ def test_staff_see_only_their_own_numbers_and_phone_fits(browser, live_server, h
         expect(page.locator('[data-section=distribution] .fx-answer')).to_have_count(0)
         expect(page.locator('.fx-verdict strong')).to_have_text(re.compile(rf"^{mine['actual']:g} "))
         assert said[1] == '1 overtime duty', said
+        # An answer beside its title stands on the same line of text; one under it keeps its distance from the card's edge.
+        rows = folded.evaluate_all('''sections => sections.filter(s => s.querySelector('.fx-answer')).map(s => {
+            const [title, answer] = [s.querySelector('.fx-fold'), s.querySelector('.fx-answer')];
+            const base = n => {const mark = document.createElement('span'); mark.style.display = 'inline-block'; n.append(mark);
+                const y = mark.getBoundingClientRect().bottom; mark.remove(); return y;};
+            return {beside: answer.getBoundingClientRect().left > title.getBoundingClientRect().right, apart: Math.abs(base(title) - base(answer)),
+                under: s.getBoundingClientRect().bottom - answer.getBoundingClientRect().bottom};})''')
+        assert any(r['beside'] for r in rows), rows
+        assert all(r['apart'] <= 1 for r in rows if r['beside']) and all(r['under'] >= 10 for r in rows), rows
         dist = section(page, 'distribution')
         expect(dist.locator('.fx-drow')).to_have_count(1)
         expect(dist).to_contain_text(long_name)

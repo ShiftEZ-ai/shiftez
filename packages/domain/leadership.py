@@ -690,8 +690,13 @@ def still_led(data, shift):
     # A rule for simultaneous duties counts them together, so the duty is counted as it stands here.
     trial = {**data, 'shifts': [shift if row['id'] == shift['id'] else row for row in data.get('shifts', ())]}
     points = sorted(coverage_boundaries(trial, shift, start, end))
+    def enough(row):
+        # Another duty can begin or end within this interval: its group says how many lead in each part.
+        return all(all(group['available'] >= rule['minimum'] for group in row.get('_groups', ())
+                       if group['key'] == requirement_key(rule)) if _concurrent(rule) else row['available'] >= rule['minimum']
+                   for rule in row['_requirements'])
     rows = (counts(trial, shift, a, b) for a, b in zip(points, points[1:]))
-    return all(row is None or row['available'] >= row['minimum'] for row in rows)
+    return all(row is None or enough(row) for row in rows)
 
 
 def counts(data, shift, a, b, *, available=None, scheduled=None):

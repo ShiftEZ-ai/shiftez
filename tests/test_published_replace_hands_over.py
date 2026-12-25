@@ -8,10 +8,12 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import deliver_notifications
+from packages.domain import leadership
 from packages.domain.participation import depends_on, hand_over
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
+from .test_engine_workload_review import policy
 from .test_fill_options import options
 from .test_governed_leadership import activate, line, proposal
 from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
@@ -433,3 +435,35 @@ def test_nobody_of_another_organisation_can_hand_over_or_be_handed_a_role(tenant
     assert h.command('coordinator', 'publication.change', {**payload, 'handover': {'team_lead_person_id': outsider, 'supervisors': []}},
                      publication_id, workspace['revision'], status=422)['error']['code'] == 'HANDOVER_INVALID'
     assert exactly(h, workspace) == before and count(h, publication_id) == 0
+
+
+NIGHT = '2026-10-05T20:00:00+02:00', '2026-10-06T08:00:00+02:00'
+
+
+def beside_another_duty(h, hours):
+    """A duty that keeps one of its two leads, and another one at the same time with a lead of its own. A rule asks for two
+    leads on both together."""
+    leaving, stays, elsewhere = h.seed['people']
+    typ = duty_type(h)
+    w = fast_shift(h, fast_workspace(h), *hours, typ=typ, people=[stays])['workspace']
+    w = fast_shift(h, w, *hours, typ=typ, people=[elsewhere], service=1)['workspace']
+    data = h.snapshot(w)
+    rule = line(typ, [leaving, stays, elsewhere], minimum=2, maximum=None, continuity='continuous')
+    rule['settings']['team_lead_requirement']['count_scope'] = 'concurrent_duties'
+    data['policies'] = [policy(data, {'kind': 'catalogue', 'id': 'team_leads', 'lines': [rule]})]
+    duty, peer = (next(row for row in data['shifts'] if row['participants'][0]['person_id'] == person) for person in (stays, elsewhere))
+    for row in (duty, peer):
+        row['participants'][0]['team_lead'] = True
+    return data, duty, peer
+
+
+@pytest.mark.parametrize('hours', [FIRST, NIGHT], ids=['by day', 'over midnight'])
+def test_a_lead_on_another_duty_counts_only_for_the_time_it_lasts(h, hours):
+    data, duty, peer = beside_another_duty(h, hours)
+    assert leadership.still_led(data, duty)
+    peer['participants'][0]['team_lead'] = False
+    assert not leadership.still_led(data, duty)
+    until = aware(hours[0]) + (aware(hours[1]) - aware(hours[0])) / 3
+    peer.update(end=until.isoformat())
+    peer['participants'][0].update(team_lead=True, end=until.isoformat())
+    assert not leadership.still_led(data, duty)

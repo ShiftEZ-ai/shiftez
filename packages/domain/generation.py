@@ -42,8 +42,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 53: keep overtime candidates bound to each person's approved limits, through every approved group
 #     and conversion, and only while a live offer still holds the captured one.
 # 54: count prior turns from fairness_history in DutyAlternation (#4211).
-# 57: a strength taken from above is kept for the hours it was asked for (#4802); 78 and 56 are taken by unmerged work (#4633), main has its own number.
-ALGORITHM_VERSION = "bounded-greedy-57"
+# 58: a strength taken from above is kept for the hours it was asked for (#4802);
+#     only an unsupervised duty's own reason waives its missing supervisor (#4719);
+#     a rest or next-day limit holds between two rotas (#4798).
+ALGORITHM_VERSION = "bounded-greedy-58"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

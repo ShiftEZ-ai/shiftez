@@ -326,7 +326,7 @@ def lifted_as_checked(h, policy, day, starts, ends, duties):
     h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])
     person = next(n for n, pid in enumerate(h.seed['people']) if pid == exc['person_id'])
     codes = {f['code'] for f in evaluate(h.snapshot(w))['findings'] if f['person_id'] == exc['person_id']}
-    codes &= {'MAX_DUTIES', 'MAX_HOURS', 'QUOTA_ABOVE_MAXIMUM', 'RULE_EXCEPTION'}  # a catalogue line's finding names the line
+    codes &= {'MAX_DUTIES', 'MAX_HOURS', 'QUOTA_ABOVE_MAXIMUM', 'RULE_EXCEPTION'}
     assert codes
     whole = applies(h, policy, day, person)['exception']['whole']
     assert whole is (codes == {'RULE_EXCEPTION'}), codes
@@ -357,14 +357,14 @@ def test_an_exception_lifts_hours_only_with_every_day_the_night_reaches(h, ends,
 
 @pytest.mark.parametrize('starts,ends,whole', [('2026-10-06', '2026-10-07', False), ('2026-10-01', '2026-11-01', True)])
 def test_an_exception_lifts_a_catalogue_quota_only_for_its_whole_block(h, starts, ends, whole):
-    from .test_rule_catalogue_v2_api import proposed
+    from .test_rule_catalogue_api import approve
     h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
               'comparison': 'maximum', 'amount': 1}, exception=True)
-    change = proposed(h)
-    h.command('approver', 'rule.catalogue.activate', {'reason': REASON}, change['id'], change['revision'])
+    h.command('coordinator', 'rule.migrate_to_catalogue', {'reason': REASON})
     with transaction(h.app.state.engine) as db:
-        [policy] = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.status == 'active')) if p.definition.get('exception_allowed')]
-    assert policy['definition']['rule']['kind'] == 'catalogue'
+        [moved] = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.status == 'proposed'))]
+    policy = approve(h, moved)
+    assert policy['definition']['rule']['kind'] == 'catalogue' and policy['definition']['exception_allowed']
     assert lifted_as_checked(h, policy, '2026-10-06', starts, ends, TUESDAY) is whole
 
 

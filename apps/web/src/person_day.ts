@@ -1,6 +1,6 @@
 /** One person, one day: which numbers hold, large; what they replaced and what never has an effect, small and struck out.
  *  The server says which is which (packages/domain/person_day.py); this only groups and draws its answer. */
-import {badge,button,el,emptyLine,plural,popover,rankColour} from './dom.js';
+import {badge,button,el,emptyLine,icon,plural,popover,rankColour} from './dom.js';
 import {TERMS} from './terms.js';
 import type {Row} from './types.js';
 import {daysWords,openRulesWords,limitPill,ruleLimits,ruleSentence,whoShort} from './rule_view.js';
@@ -27,8 +27,9 @@ function titleOf(l:DayLine):[title:string,unit:string]{
   return [l.name,''];
 }
 const UNIT_IN_TITLE=new Set(['max_duties','max_consecutive_days']);
-function numberOf(l:DayLine):string{
-  const limits=ruleLimits(l.rule);
+/** `only`: just that side of a limit with both. */
+function numberOf(l:DayLine,only?:'min'|'max'):string{
+  const all=ruleLimits(l.rule),limits=all&&only?{...all,min:null,max:null,target:null,[only]:all[only]}:all;
   return limits?limitPill([UNIT_IN_TITLE.has(l.rule.kind)||l.rule.metric==='duties'?{...limits,unit:''}:limits]):'';
 }
 /** Where and when a number holds, shortest first: "Mon–Fri", "Main site", "08:00–12:00"; '' for everywhere, always. */
@@ -79,6 +80,15 @@ function foremost(holds:Shown[]):Shown[]{
   };
   const most=new Set([...strictest(holds),...strictest(holds.filter(s=>!s.where))]);
   return holds.filter(s=>most.has(s));
+}
+/** What the numbers behind the press allow less than one drawn large: "from ≤ 4", "up to ≥ 2"; '' when they do not. */
+export function stricterBehind(large:Shown[],others:Shown[]):string{
+  const said=(side:'min'|'max',word:string)=>{
+    const less=(a:number,b:number)=>side==='max'?a<b:a>b,of=(s:Shown)=>ruleLimits(s.lines[0].rule)?.[side]??null;
+    const strictest=others.filter(s=>of(s)!=null).sort((a,b)=>less(of(a)!,of(b)!)?-1:1)[0];
+    return strictest&&large.some(s=>of(s)!=null&&less(of(strictest)!,of(s)!))?`${word} ${numberOf(strictest.lines[0],side)}`:'';
+  };
+  return [said('max','from'),said('min','up to')].filter(Boolean).join(', ');
 }
 /** A rule without a number: the first sentence of what it asks, and where, when that sentence does not say it. */
 function wordsOf(l:DayLine,name:Name):string{
@@ -150,22 +160,30 @@ function numberEl(s:Shown,o:DayOptions,struck:boolean,hit:DayLine|null,sayBy=fal
   press(node,s.lines.map(l=>({...l,label:()=>{const w=whereOf(l,o.name);return [s.text,...w.clinics,w.rest,w.when].filter(Boolean).join(' · ');}})),o);
   return node;
 }
+/** A press that opens what belongs to its row; it stays where it is, and its state is read out. */
+function opens(label:string,nodes:HTMLElement[],open=false,kind=''):HTMLElement{
+  const show=(on:boolean)=>{for(const n of nodes)n.hidden=!on;node.setAttribute('aria-expanded',String(on));};
+  const node=el('button',{type:'button',class:`link-button pd-opens ${kind}`.trim()},label,icon('chevronRight'));
+  node.addEventListener('click',()=>show(node.getAttribute('aria-expanded')!=='true'));show(open);
+  return node;
+}
 function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElement{
   // One line is outlined itself; of several that may be meant, only the row says so.
   const mine=hits.filter(l=>lines.includes(l)||[...t.holds,...t.replaced,...t.idle].some(s=>s.lines.includes(l))),hit=mine.length===1?mine[0]:null;
   // One limit that covers them all is said once, beside the word.
-  const small=(label:string,items:Shown[])=>{
-    if(!items.length)return '';
+  const small=(label:string,items:Shown[]):HTMLElement[]=>{
+    if(!items.length)return [];
     const same=items[0].by&&items.every(s=>s.by===items[0].by)?` by ${items[0].by}`:'';
-    return el('div',{class:'pd-small'},el('em',{},label+same),...items.map(s=>numberEl(s,o,true,hit,!same)));};
+    return [el('div',{class:'pd-small'},el('em',{},label+same),...items.map(s=>numberEl(s,o,true,hit,!same)))];};
+  const idle=[...t.replaced,...t.idle],unused=[...small('Replaced',t.replaced),...small(TERMS.covered,t.idle)],about=(s:Shown)=>mine.some(l=>s.lines.includes(l));
   const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=!!hit&&own.includes(hit);
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
-  // A finding's own number is never behind the press.
-  const large=t.holds.filter(s=>t.most.includes(s)||mine.some(l=>s.lines.includes(l))),others=t.holds.filter(s=>!large.includes(s));
-  const more=others.length?button(`+${others.length} also hold`,()=>{const all=t.holds.map(s=>numberEl(s,o,false,hit));more!.parentElement!.replaceChildren(...all);all[t.holds.indexOf(others[0])].focus();},'link-button'):null;  // all in their order
+  // What a finding is about is never behind a press.
+  const large=t.holds.filter(s=>t.most.includes(s)||about(s)),others=t.holds.filter(s=>!large.includes(s)),numbers=t.holds.map(s=>numberEl(s,o,false,hit));
+  const more=others.length?opens([`+${others.length} also hold`,stricterBehind(large,others)].filter(Boolean).join(', '),numbers.filter((_,i)=>others.includes(t.holds[i]))):'';
   return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,t.unit?el('small',{},t.unit):'',mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
-    el('div',{},el('div',{class:'pd-nums'},...large.map(s=>numberEl(s,o,false,hit)),more||'',...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
-      !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small(TERMS.covered,t.idle)),
+    el('div',{},el('div',{class:'pd-nums'},...numbers,more,...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
+      !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):'',idle.length?opens(`${idle.length} not used`,unused,idle.some(about),'pd-unused'):''),...unused),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));
 }
 function needEl(n:DayNeed|null,o:DayOptions):HTMLElement|string{

@@ -2,6 +2,9 @@
 import json
 import subprocess
 
+from .test_client_app_fragments import node
+from .test_client_bidi import DOM_GLOBALS
+
 NAMES = {'me': 'Synthetic Person', 'rank': 'Resident', 'other': 'Consultant', 'early': 'Early', 'late': 'Late', 'night': 'Night', 'site': 'Main site',
          **{f'c{n}': f'Clinic {n}' for n in range(1, 11)}}
 
@@ -100,3 +103,41 @@ def test_the_strictest_number_stands_large_and_no_other_is_lost(client_modules):
             row(20, kind='min_rest'), row(11, kind='min_rest', category_ids=['rank'], line=1), row(4, kind='max_consecutive_days')]
     got = run(client_modules, "m.dayTopics(i,'me',name).map(t=>[t.most.map(s=>s.text),t.holds.length,t.idle.length])", rows)
     assert got == [[['≥ 1', '≤ 3', '≤ 5'], 5, 0], [['≥ 20 h'], 2, 0], [['≤ 4'], 1, 0]]
+
+
+def drawn(client_modules, rows, marked='undefined'):
+    """The first row as it is drawn: what is seen at rest, each press with its state, and what is seen after pressing it."""
+    return node(DOM_GLOBALS + f"""
+N.prototype.addEventListener=function(type,act){{((this.on??={{}})[type]??=[]).push(act);}};N.prototype.click=function(){{for(const act of this.on?.click||[])act();}};
+await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});const m=await import({json.dumps((client_modules / 'person_day.js').as_uri())});
+const names={json.dumps(NAMES)},view=m.personDayView({{lines:{json.dumps(rows)},sessions:[]}},{{person:'me',name:(k,id)=>names[id]||id,open:()=>{{}},marked:{marked}}});
+const all=n=>[n,...[...(n.childNodes||[])].flatMap(all)],has=(n,c)=>String(n.className||n.getAttribute?.('class')||'').split(' ').includes(c),topic=all(view).find(n=>has(n,'pd-topic'));
+const presses=all(topic).filter(n=>has(n,'pd-opens')),number=n=>all(n).find(x=>['B','S'].includes(String(x.tagName).toUpperCase())).textContent;
+const seen=()=>[all(topic).filter(n=>has(n,'pd-num')&&!n.hidden).map(number),all(topic).filter(n=>has(n,'pd-small')&&!n.hidden).flatMap(n=>all(n).filter(x=>has(x,'pd-old')).map(number)),presses.map(b=>b.getAttribute('aria-expanded'))];
+const out={{presses:presses.map(b=>b.textContent.trim()),rest:seen()}};
+presses.forEach((b,i)=>{{b.click();out['press'+i]=seen();b.click();}});out.again=seen();console.log(JSON.stringify(out));process.exit(0);
+""")
+
+
+def test_what_holds_beside_the_large_numbers_and_what_is_not_used_each_open_with_a_press(client_modules):
+    rows = [row(3, weekdays=[0, 1, 2, 3, 4], line=1), row(4, location_id='site', line=2), row(5, person_ids=['me'], line=3),
+            row(6, 'replaced', line=4), {**row(5, 'no_effect', service_ids=['c1'], line=5), 'behind': ['max_duties-2']}]
+    large, every, unused = ['≤ 3', '≤ 5'], ['≤ 3', '≤ 4', '≤ 5'], ['≤ 6', '≤ 5']
+    # Somebody who only works at the site may do 4, not 5: the press says so.
+    assert drawn(client_modules, rows) == {'presses': ['+1 also hold, from ≤ 4', '2 not used'], 'rest': [large, [], ['false', 'false']],
+                                           'press0': [every, [], ['true', 'false']], 'press1': [large, unused, ['false', 'true']], 'again': [large, [], ['false', 'false']]}
+
+
+def test_what_a_finding_is_about_is_never_behind_a_press(client_modules):
+    rows = [row(3, weekdays=[0], line=1), row(4, location_id='site', line=2), row(5, line=3), row(6, 'replaced', line=4)]
+    held = drawn(client_modules, rows, "{ruleId:'max_duties',lineId:'max_duties-2'}")
+    assert (held['presses'], held['rest']) == (['1 not used'], [['≤ 3', '≤ 4', '≤ 5'], [], ['false']])
+    old = drawn(client_modules, rows, "{ruleId:'max_duties',lineId:'max_duties-4'}")
+    assert (old['presses'], old['rest']) == (['+1 also hold, from ≤ 4', '1 not used'], [['≤ 3', '≤ 5'], ['≤ 6'], ['false', 'true']])
+
+
+def test_the_press_says_only_what_is_stricter_than_a_large_number(client_modules):
+    least = [{**row(0, line=n, **scope), 'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': amount, 'window_alignment': 'calendar_week'}}
+             for n, amount, scope in ((1, 3, {'weekdays': [0]}), (2, 2, {'service_ids': ['c1']}), (3, 1, {}))]
+    assert drawn(client_modules, least)['presses'] == ['+1 also hold, up to ≥ 2']
+    assert drawn(client_modules, [row(4), row(6, service_ids=['c1'], line=1)])['presses'] == ['+1 also hold']

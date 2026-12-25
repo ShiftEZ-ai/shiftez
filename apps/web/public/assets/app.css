@@ -2859,6 +2859,10 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .pd-who.own{background:var(--sky-bg);color:var(--sky-ink)}
 .pd-who.group{background:var(--violet-bg);color:var(--violet-ink)}
 .pd-who[class*=duty-rank]{background:var(--duty-bg);color:var(--duty-ink)}
+.pd-opens{display:inline-flex;align-items:center;gap:var(--space-1)}
+.pd-opens svg{width:12px;height:12px}
+.pd-opens[aria-expanded=true] svg{transform:rotate(90deg)}
+.pd-unused{margin-left:auto;color:var(--muted);font-weight:500}
 .pd-small{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-0-5) var(--space-4);margin-top:var(--space-1-5);color:var(--muted);font-size:var(--text-xs)}
 .pd-small em{min-width:62px;font-style:normal;font-weight:600}
 .pd-old{gap:var(--space-1)}

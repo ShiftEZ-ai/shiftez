@@ -31,8 +31,9 @@ def card_etag(db, actor, person, upcoming=3, *, partial=False):
         func.max(m.Publication.revision), func.max(m.Publication.created_at)
     ).where(m.Publication.department_id == actor.department_id, m.Publication.current.is_(True))).one()
     team = actor.permits(*s.PERMISSIONS['schedule.read_team'])
-    # Raised when what the card says changes without a change to its records: v3, the rules of the day only.
-    representation = "person-card-v3" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
+    # Raised when what the card says changes without a change to its records: v4, the rules of the day only, with
+    # their exceptions.
+    representation = "person-card-v4" if schedule_view.can_read_duties(actor, team=team) else "person-card-without-duties"
     return revision_etag(
         representation + ("-partial" if partial else ""), person.id, actor.identity_id, actor.person_id, sorted(actor.roles), upcoming,
         person.revision, tuple(contact_stamp), tuple(publication_stamp),

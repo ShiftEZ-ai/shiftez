@@ -19,6 +19,16 @@ export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
 /** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
+/** The days a copy of sessions may start on: every copy, its overnight end too, lies inside the rota (the server's
+ *  OUTSIDE_WORKSPACE). `first` and `last` are the first and last day the sessions take. `day`: a week later when that
+ *  fits, else the day after, else the nearest day that does; '' when the sessions fill the rota. */
+export function copyDays(rota:{starts_on:string;ends_on:string},first:string,last:string,nextMonth:string):{min:string;max:string;day:string;presets:[string,string][]}{
+  const span=Math.round((Date.parse(last)-Date.parse(first))/864e5),min=rota.starts_on,max=addDays(rota.ends_on,-1-span);
+  const fits=(d:string)=>d>=min&&d<=max&&d!==first;
+  const presets=([['+1 day',addDays(first,1)],['+1 week',addDays(first,7)],['+2 weeks',addDays(first,14)],['Next month',nextMonth]] as [string,string][]).filter(([,d])=>fits(d));
+  const day=[addDays(first,7),addDays(first,1),addDays(first,-1),max,min].find(fits)||'';
+  return {min,max:max<min?min:max,day,presets};
+}
 export const addDays=(day:string,count:number)=>{const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+count);return isoDay(d);};
 /** A new grant for [from, until) (until exclusive; null: no end) against existing grants of the same role: 'covered' when
  *  one spans the whole period, 'overlap' when one meets part of it, '' when the dates are free. Revoked grants never count. */

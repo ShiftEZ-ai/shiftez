@@ -278,6 +278,19 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
 
+### Details panel
+
+Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
+duty type, location, rank, programme, cohort, rotation type, skill or tag, with what belongs to it in tabs (Overview, Sessions,
+People, Rules; a day: Clinics, On duty, Away). A rule and
+rule line (`details_rules.ts`) say what they ask, whom they cover, their exceptions and history, read only: changing one stays on
+Rules. A person and a session open their own panels through the same call.
+A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
+"‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
+Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
+
 ### Phone scope
 
 On a phone the product is for employees. "Phone" is the one breakpoint, `@media (max-width:720px)`
@@ -342,7 +355,7 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Interaction contract
 
-- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
+- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker. The new Schedule (`?look=new`, `wb_grid.ts`) is the one exception, as its approved design draws it: a Week group head shows a small chevron before its icon, beside `aria-expanded` and the count.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
   review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
@@ -559,6 +572,10 @@ and a desktop window narrowed below it gets the same rule at once.
   keep best (the primary: it keeps the best schedule for review), Add time (only when minutes can still be added) and
   Cancel (it discards: the same-button armed confirm), each with its "?". Times read as people read them, one format
   (`duration` in `dom.ts`: "2 min 4 s", "55 min"); while searching, time used and "up to … left" of the allowance.
+  A run says the settings it was accepted with (`runStops`, its stored options) while it runs and when it is finished,
+  never the form's or the department's of now. Every time beside the search is on the search's clock; Run details give
+  preparing, searching and final checks, which add up to the run (`runTimes`). A step has one name in the panel, the
+  footer and Recent runs (`runStage`), and nothing says Ready before the run is done.
   Every length of time is typed in the same words too (`durationField`: "15 min", "45 s"; a bare number is minutes),
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
@@ -628,6 +645,11 @@ and a desktop window narrowed below it gets the same rule at once.
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
   goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+- **System › Audit log** (admins, auditors, developers): one row per change reads who did what, with up to two values
+  before → after; Open shows the entry in full beside the list (`openAuditDetail`). The Kind of change filter is the
+  contract's `AUDIT_GROUPS`; **Organisation-wide** (its settings, branding, sign-in settings, new
+  departments, feature flags) also finds changes made from the organisation's other departments. A feature registers its actions in `packages/contracts/audit.py` and records with `record_event`, or `note_changes`
+  inside a command (`services/audit_log.py`); the log then words, filters, shows and exports them with no page code.
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for
@@ -827,6 +849,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,

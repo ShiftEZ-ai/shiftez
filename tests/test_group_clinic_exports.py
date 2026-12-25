@@ -7,9 +7,9 @@ import pytest
 
 from packages.domain.input_manifest import FORMAT
 from packages.domain.reports import assignments_csv
-from packages.domain.schedule_export import SHEETS, presence_rows, schedule_csv, schedule_xlsx
+from packages.domain.schedule_export import presence_rows, schedule_csv, schedule_xlsx
 from packages.domain.validation import ENGINE_VERSION, check_contracts
-from .test_schedule_export import workbook_rows
+from .test_schedule_export import as_in_workbook, workbook_rows
 
 USUAL, MINE, PEER = (str(UUID(int=i)) for i in range(1, 4))
 PEOPLE = {USUAL: 'Absent clinician', MINE: 'Assigned clinician', PEER: 'Other clinician'}
@@ -166,7 +166,7 @@ def test_reversed_presence_intervals_sort_numerically_in_every_grouping():
     assert [row.cells[14] for row in rows] == [1, 2]
     rows.reverse()  # Stable sorting on a trailing coverage label would otherwise look correct.
     workbook = workbook_rows(schedule_xlsx(rows))
-    for grouping, sheet in SHEETS.items():
+    for grouping in ('day', 'person', 'service'):
         exported = csv_rows(schedule_csv(rows, grouping))
         assert [r['Presence interval'] for r in exported] == ['1', '2']
-        assert workbook[sheet] == exported
+    assert workbook['Schedule'] == as_in_workbook(csv_rows(schedule_csv(rows, 'day')))

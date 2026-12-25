@@ -1564,8 +1564,8 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pchip:is(:hover,:focus-visible):has(>.pchip-more){position:relative}
 .pchip:is(:hover,:focus-visible)>.pchip-more{display:grid}
 @media (hover:none){.pchip:hover>.pchip-more{display:none}}  /* touch has no hover: a tap's sticky :hover must not cover the name */
-:has(>.iss-mark)>.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end */
-:has(>.iss-mark>.iss-n)>.pchip-more{inset-inline-end:var(--space-7)}
+:is(.pchip,.wl-line):has(>.iss-mark)>.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end, drawn before the ⋯ or after it */
+:is(.pchip,.wl-line):has(>.iss-mark>.iss-n)>.pchip-more{inset-inline-end:var(--space-7)}
 .pchip-more:hover{background:color-mix(in srgb,var(--duty,var(--muted)) 40%,var(--surface))}
 @media print{.pchip-more{display:none!important}}
 .wk-tag{text-decoration:none;font-size:calc(var(--text-3xs) * 0.95);font-weight:700;letter-spacing:.3px;padding:0 var(--space-1);border-radius:var(--radius-xs);line-height:15px;flex:none}

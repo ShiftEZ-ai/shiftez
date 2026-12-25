@@ -23,7 +23,7 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings'),
+    'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
@@ -107,6 +107,7 @@ _VERBS = {
     'restore': 'restored', 'restore_proposal': 'restored the proposal for', 'reopen': 'reopened', 'archive': 'archived', 'delete_draft': 'deleted',
     'retire_pending': 'approved a pending retirement of', 'restore_pending': 'approved a pending restoration of',
     'withdraw_approval': 'withdrew an approval to retire or restore',
+    'pause': 'paused', 'reactivate': 'reactivated',
     'reset': 'reset', 'image_upload': 'uploaded an image for',
     'context': 'changed the earlier draft for', 'resolve_overlap': 'resolved overlapping', 'copy': 'copied', 'copy_next_year': 'copied to next year',
     'adjust': 'adjusted', 'import': 'imported', 'preview': 'previewed', 'reference_preview': 'previewed', 'refresh': 'refreshed',
@@ -157,6 +158,8 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
+for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
+    AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {
     action: meta['colour'] for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['colour'] not in AUDIT_TONES
 }

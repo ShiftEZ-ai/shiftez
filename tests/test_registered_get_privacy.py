@@ -84,7 +84,7 @@ def test_every_registered_get_has_a_public_contract_or_requires_sign_in(h, tmp_p
                          'publication_id', 'report_id', 'request_id', 'result_id', 'sequence_id', 'series_id', 'swap_id'),
                         MISSING_ID),
         'catalogue_id': 'people_per_session', 'day': '2026-10-05', 'kind': 'services', 'object_id': h.seed['services'][0],
-        'operation_key': MISSING_ID, 'person_id': person, 'shift_id': shift,
+        'operation_key': MISSING_ID, 'organisation_id': h.seed['organisation_id'], 'person_id': person, 'shift_id': shift,
         'token': MISSING_TOKEN, 'workspace_id': workspace['id'],
     }
     queries = {**QUERY_SAMPLES, '/api/workspaces/{workspace_id}/compare': {'other_id': other},

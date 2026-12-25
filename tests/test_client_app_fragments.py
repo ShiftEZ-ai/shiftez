@@ -141,6 +141,8 @@ const document={hidden:true},Notification={permission:'granted'},window={Notific
 const tabAlertsWanted=()=>wanted,pushOnHere=()=>pushOnDevice;
 const sessionChanged=()=>false,reportError=e=>{throw e;};  // An unexpected failure fails the check.
 const worker={showNotification:async title=>alerts.push(title)};
+const location={origin:'https://rota.example.test'},brand=()=>({short_name:'Rota'}),alertNotification=async()=>({tab_alert_title:'Update',tab_alert:'Open the app.'});
+const LEAST_ALERT='Open the app.';
 let getRegistration=async()=>worker;
 const navigator={setAppBadge:async n=>badges.push(n),clearAppBadge:async()=>badges.push(0),
   serviceWorker:{getRegistration:()=>getRegistration()}};

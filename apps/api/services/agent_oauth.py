@@ -10,7 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, RedirectResponse
 
 from apps.api import models as m
-from apps.api.auth import SESSION_EXPIRED_MESSAGE, agent_roles, digest
+from apps.api.auth import ORGANISATION_PAUSED, SESSION_EXPIRED_MESSAGE, agent_roles, digest
 from apps.api.db import transaction
 from apps.api.errors import Problem, require
 from apps.api.rate_limit import enforce
@@ -165,6 +165,8 @@ def _exchange(app, values, correlation_id):
                                          scope=values.get("scope"))
     if isinstance(response, dict):
         return JSONResponse(response, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
+    if isinstance(response, Problem) and response.code == ORGANISATION_PAUSED:
+        return _oauth_error("temporarily_unavailable", 503)  # invalid_grant would make the client discard its token
     return _oauth_error("invalid_grant")
 
 

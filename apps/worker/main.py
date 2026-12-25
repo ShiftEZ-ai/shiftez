@@ -27,6 +27,7 @@ from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
 from apps.api.services.common import may_name_swap
+from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
@@ -164,7 +165,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         # clients show the live start from the Inbox link; predecessor tabs never receive this row.
         return 'Duty reminder', 'Your published duty starts soon. Open it for the current time and details.'
     if event.kind == published_cover_alerts.KIND:
-        return published_cover_alerts.describe(cover_duty)
+        return published_cover_alerts.describe(cover_duty, event.payload.get('duties', 1))
     if event.kind == "generation_finished":
         title = {
             'complete': 'Auto-schedule result ready',
@@ -480,7 +481,40 @@ def due_cover_checks(engine, db, now, limit):
     return checks
 
 
+_dropped_alerts_looked = WeakKeyDictionary()
+
+
+def catch_up_dropped_alerts(engine):
+    """Whether alerts an earlier version dropped now wait to be sent. Asked at the start of a worker and every 10 minutes,
+    as an earlier version may still run during an update. No fault in here reaches the ordinary notifications."""
+    from . import cover_alerts
+    if time.monotonic() - _dropped_alerts_looked.get(engine, -3600.0) < 600:
+        return False
+    _dropped_alerts_looked[engine] = time.monotonic()
+    try:
+        with transaction(engine) as db:
+            dropped = cover_alerts.has_dropped(db, m.now())
+        if not dropped:
+            return False
+        found, unreadable = retry_write(engine, lambda db: cover_alerts.catch_up(db, m.now()))
+        for outbox_id in unreadable:  # marked by now, so each is named once and never read again
+            log.warning('cover_alert_check_unreadable', extra={'outbox_id': outbox_id})
+        return found
+    except Exception as exc:
+        if isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc):
+            _dropped_alerts_looked[engine] -= 540  # nothing was marked: look again in a minute
+        log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
+        return False
+
+
 def dispatch_pending(engine):
+    departments = dispatch_due(engine)
+    if catch_up_dropped_alerts(engine):
+        departments |= dispatch_due(engine)
+    return departments
+
+
+def dispatch_due(engine):
     from apps.api.services import announcements, events
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     with transaction(engine) as db:
@@ -489,7 +523,7 @@ def dispatch_pending(engine):
         reminders = duty_reminders.due_checks(db, now, limit)
         due = db.scalar(select(m.Outbox.id).where(
             m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-            m.Outbox.payload['audience_pending'].as_boolean().is_not(True),
+            m.Outbox.payload['audience_pending'].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
             m.Outbox.next_attempt_at <= m.now()).limit(1))
         if not (checks or reminders or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
             return set()
@@ -513,19 +547,17 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     event_departments = event_service.reconcile(db)
     reconciled |= event_departments
     events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-        m.Outbox.payload["audience_pending"].as_boolean().is_not(True),
+        m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
+    # A transaction belongs to one organisation, named before the cover checks read its rules. The events of the others
+    # stay queued for the next pass.
+    organisations = {event.id: db.get(m.Department, event.department_id).organisation_id for event in events}
+    if events and db.info.get("rota_organisation_id") is None:
+        bind_organisation(db, organisations[events[0].id])
+    events = [event for event in events if organisations[event.id] == db.info["rota_organisation_id"]]
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
-    from apps.api.db import bind_organisation
-    bound_org = db.info.get("rota_organisation_id")
     for event in events:
-        event_org = db.get(m.Department, event.department_id).organisation_id
-        if bound_org is None:
-            bind_organisation(db, event_org)
-            bound_org = event_org
-        elif event_org != bound_org:
-            continue
         try:
             if event.kind == duty_reminders.KIND:
                 # Fresh per event, just before its own Inbox insert: an earlier event in this batch cannot
@@ -1109,7 +1141,7 @@ def persist_generation_terminal(engine, claim, result, *, deadline):
 def enabled_jobs():
     disabled = select(m.Workspace.id).join(m.Department).where(
         m.Workspace.origin == 'auto', m.Department.score_check_enabled.is_(False))
-    return or_(m.Job.workspace_id.is_(None), m.Job.workspace_id.not_in(disabled))
+    return and_(not_paused(m.Job.department_id), or_(m.Job.workspace_id.is_(None), m.Job.workspace_id.not_in(disabled)))
 
 
 def oldest_queued_job(engine):
@@ -3600,7 +3632,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
     with transaction(engine) as db:
-        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
+        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
                 m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
     for department_id, values in pending:

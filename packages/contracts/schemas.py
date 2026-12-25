@@ -37,6 +37,8 @@ INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_WITH_ARTICLE: dict[RoleName, str] = {
+    role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
 DATABASE_READ_TIMEOUT = 'DATABASE_READ_TIMEOUT'
 DATABASE_TIMEOUT_MESSAGES = {
@@ -135,6 +137,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Session roles carry an installation grant from any organisation; the service also admits one from this organisation.
     "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
+    "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -239,9 +242,9 @@ CAPABILITIES: dict[str, tuple[RoleName, ...]] = {
 }
 # Known pages, tabs, legacy page aliases and literal subroutes; never record IDs or query values.
 APP_ROUTE_PARTS: tuple[str, ...] = (
-    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "data", "delivery", "directory", "exports",
+    "access", "audit", "availability", "benchmark", "bulk", "calendar", "configuration", "console", "data", "delivery", "directory", "exports",
     "fairness", "feedback", "governance", "history", "home", "imports", "inbox", "insights", "issues",
-    "operations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
+    "operations", "organisations", "overview", "people", "planner", "programmes", "published", "related", "reports", "requests",
     "routes", "rules", "schedule", "setup", "swaps", "system", "timeline", "today", "workload",
 )
 Strength = Literal['low', 'medium', 'high', 'critical']
@@ -2597,6 +2600,14 @@ OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
+def valid_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
@@ -2681,11 +2692,7 @@ class DepartmentSettingsInput(Schema):
     @field_validator('timezone')
     @classmethod
     def known_timezone(cls, value):
-        try:
-            ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError('Unknown IANA timezone')
-        return value
+        return valid_timezone(value)
 
 
 class OpeningWindow(Schema):
@@ -8411,6 +8418,7 @@ class RoleInput(Schema):
     role: RoleName = Field(json_schema_extra={"bulk": True})
     starts_on: date = Field(json_schema_extra={"bulk": True})
     ends_on: date | None = Field(default=None, json_schema_extra={"bulk": True})
+    department_id: ID | None = None  # another department of the organisation, for its organisation-wide admins; None: this one
     reason: Reason
 
     @model_validator(mode="after")
@@ -8435,6 +8443,88 @@ class IdentityPersonLink(Schema):
     reason: Reason
 
 
+DNS_NAME_PATTERN = r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?"
+
+
+def dns_names(values: list[str]) -> list[str]:
+    """Exact DNS names, tidied, sorted and each once."""
+    normalized = [value.strip().lower() for value in values]
+    if any(not re.fullmatch(DNS_NAME_PATTERN, value) or ".." in value for value in normalized):
+        raise ValueError("Use exact DNS names without a scheme, path or wildcard")
+    return sorted(set(normalized))
+
+
+class OrganisationSettings(Schema):
+    """What an organisation decides for all its departments, with the default of each. Only what differs from the
+    default is stored (services/organisation_settings.py); a new organisation-wide setting is one more field here.
+    A setting one department decides belongs in DepartmentSettingsInput, and no field may relax a safety rule."""
+    invitation_days: int = Field(default=3, ge=1, le=30, strict=True)
+    password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
+    # Whole addresses are matched by their exact domain; an empty list allows any.
+    invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
+
+    @field_validator("invitation_email_domains")
+    @classmethod
+    def exact_domains(cls, values):
+        return dns_names(values)
+
+
+class OrganisationSettingsInput(Schema):
+    """A partial save: what is left out stays. A null setting goes back to its default."""
+    organisation_name: Name | None = None
+    timezone: str | None = Field(default=None, min_length=1, max_length=80)
+    week_start: int | None = Field(default=None, ge=0, le=6, strict=True)
+    share_people_between_departments: bool | None = Field(default=None, strict=True)
+    settings: dict[str, Any] = Field(default_factory=dict)
+    reason: Reason
+
+    @field_validator("timezone")
+    @classmethod
+    def known_timezone(cls, value):
+        return value if value is None else valid_timezone(value)
+
+    @field_validator("settings")
+    @classmethod
+    def known_settings(cls, values):
+        chosen = {key: value for key, value in values.items() if value is not None}
+        valid = OrganisationSettings.model_validate(chosen).model_dump(mode="json", include=set(chosen))
+        if unknown := set(values) - set(OrganisationSettings.model_fields):
+            raise ValueError(f"Unknown organisation setting: {', '.join(sorted(unknown))}")
+        return {key: valid.get(key) for key in values}
+
+
+class OrganisationDepartment(Schema):
+    id: ID
+    name: str
+    people: int
+    admins: list[str]
+
+
+class OrganisationOverview(Schema):
+    settings: OrganisationSettings
+    departments: list[OrganisationDepartment]
+
+
+class OrganisationMemberRole(Schema):
+    id: ID
+    revision: int
+    department_id: ID
+    role: RoleName
+    starts_on: date
+    ends_on: date | None
+
+
+class OrganisationMember(Schema):
+    id: ID
+    name: str
+    disabled: bool
+    roles: list[OrganisationMemberRole]
+
+
+class OrganisationMembers(Schema):
+    members: list[OrganisationMember]
+
+
 Username = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9._-]{1,62}$")]
 PASSWORD_LIMITS = {'min': 12, 'max': 256}
 Password = Annotated[str, StringConstraints(min_length=PASSWORD_LIMITS['min'], max_length=PASSWORD_LIMITS['max'], strip_whitespace=False)]
@@ -8449,6 +8539,90 @@ class AccountInvite(Schema):
     person_id: ID | None = None
     roles: list[RoleName] = Field(default_factory=list, max_length=len(ROLE_NAMES))
     reason: Reason
+
+
+def check_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
+PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
+
+
+class PlatformFirstAdmin(Schema):
+    display_name: Name
+    username: Username
+    email: Email
+
+
+class PlatformOrganisationCreate(Schema):
+    """A new organisation with its first department and administrator. The caller chooses the id, so a repeated
+    request finds the organisation it already made."""
+    id: ID
+    name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    week_start: int = Field(ge=0, le=6, strict=True)
+    department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
+    first_admin: PlatformFirstAdmin
+    reason: Reason
+
+
+class PlatformOrganisationAdmin(Schema):
+    """The administrator invited when the organisation was created: the only person the platform page names."""
+    display_name: str
+    username: str
+    accepted_at: AwareDatetime | None
+    invite_expires_at: AwareDatetime | None
+
+
+class PlatformOrganisation(Schema):
+    id: ID
+    name: str
+    timezone: str
+    week_start: int
+    created_at: AwareDatetime
+    paused_at: AwareDatetime | None
+    paused_reason: str | None
+    departments: int
+    sign_ins: int
+    last_sign_in_at: AwareDatetime | None
+    # The organisation this operator is signed in to: it cannot be paused from here.
+    own: bool
+    first_admin: PlatformOrganisationAdmin | None
+
+
+class PlatformOrganisationList(Schema):
+    organisations: list[PlatformOrganisation]
+    total: int
+
+
+class PlatformOrganisationEvent(Schema):
+    id: ID
+    action: str
+    actor: str
+    reason: str
+    created_at: AwareDatetime
+
+
+class PlatformDepartmentAdmin(Schema):
+    id: ID
+    display_name: str
+
+
+class PlatformOrganisationDetail(Schema):
+    organisation: PlatformOrganisation
+    events: list[PlatformOrganisationEvent]
+    # Who may be the first administrator of a department added here (department.create). None: none can be added here.
+    department_admins: list[PlatformDepartmentAdmin] | None
+
+
+class PlatformOrganisationChanged(Schema):
+    organisation: PlatformOrganisation
+    # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
+    one_time_link: str | None = None
 
 
 class AccountTestClassification(Schema):
@@ -10599,6 +10773,8 @@ class BrandingStatus(Schema):
     branding: BrandingPublic
     settings: BrandingSettings
     can_edit: bool
+    # Whom to ask when can_edit is false.
+    editor_role: RoleName
     can_undo: bool
 
 
@@ -10997,13 +11173,10 @@ class AuthSettings(Schema):
     @field_validator("allowed_domains", "allowed_hosts")
     @classmethod
     def host_names(cls, values, info: ValidationInfo):
-        normalized = [v.strip().lower() for v in values]
-        if any(not re.fullmatch(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?", v)
-               or ".." in v for v in normalized):
-            raise ValueError("Use exact DNS names without a scheme, path or wildcard")
+        normalized = dns_names(values)
         if info.field_name == "allowed_hosts" and any(not valid_oidc_host(value) for value in normalized):
             raise ValueError("Identity provider hosts must use fully qualified public DNS names, without IP literals")
-        return sorted(set(normalized))
+        return normalized
 
     @model_validator(mode="after")
     def provider_configuration(self):

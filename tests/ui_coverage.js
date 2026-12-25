@@ -87,7 +87,9 @@
   const popups = () => [...document.querySelectorAll(overlays)].filter(visible);
   const panels = () => [...document.querySelectorAll('.side-panel')].filter(visible);
   const root = within => within === 'window' ? popups().at(-1) : within === 'panel' ? panels().at(-1) : document;
-  const key = node => JSON.stringify(describe(node));
+  // The same on every page. A page's own button can have the name of one of these.
+  const frame = '.sidebar,.topbar>.actions,.mobile-menu,.service-status';
+  const key = node => JSON.stringify({...describe(node), frame:!!node.closest(frame)});
   // What a reader can tell apart: the markup without tooltips, and which boxes are ticked.
   function picture() {
     const tips = [...document.querySelectorAll('[role=tooltip],.help-tooltip')].map(node => node.outerHTML);

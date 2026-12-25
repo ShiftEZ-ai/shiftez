@@ -178,7 +178,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
   const synced=()=>{const n=picked().length,kinds=[...new Set(picked().map(kind))];
-    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
+    bar.show(fresh&&n?{count:n,noun:['issue','issues'],key:keys().sort().join(),detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
 
   // ---- Table ----
   const facet=(r:Issue,value:string)=>r.resolved?'Resolved':value;

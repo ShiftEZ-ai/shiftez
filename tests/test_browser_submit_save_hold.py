@@ -19,6 +19,7 @@ from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
 from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
+from .test_browser_save_maybe_stored import no_receipt_can_be_read, save_without_an_answer
 
 pytestmark = pytest.mark.browser
 
@@ -208,6 +209,7 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
 
     try:
         page.clock.install()
+        no_receipt_can_be_read(page)
         page.locator('#schedule-view .team-box').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
@@ -293,6 +295,41 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         # Now process the queued check -> Submit opens cleanly!
         while process_one(h.app.state.engine):
             pass
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=20000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_ends(browser, live_server, h):
+    """The doubt ends by itself while the session's panel is still open, which holds back the redraw of the bar. The
+    rota check that the save queued has not run: Submit goes on waiting for it (#3996)."""
+    w, (first, _, _), names = month(h, 12)
+    worker_up(h)
+    h.live_worker = True
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+    try:
+        page.locator('#schedule-view .team-box').first.wait_for()
+        submit = page.locator('.rota-decisions [data-rota-step]')
+        expect(submit).not_to_have_attribute('aria-disabled', 'true')
+        box = open_editor(page, first)
+        choose(page, box, names[first[2]])
+        dock = page.locator('.dock-panel')
+        save_without_an_answer(page, dock, page.get_by_role('button', name='Save draft session', exact=True), 'shift.update')
+        expect(page.locator('#save-state')).to_contain_text('Saved', timeout=15000)
+        _refresh_worker_heartbeat(h)
+        assert h.detail(w)['workspace']['validation_current'] is False
+        expect(dock).to_have_count(1)
+        expect(submit).to_have_attribute('data-step-holds', 'checking')
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+        expect(submit).to_have_attribute('data-tip', re.compile(r'^Waits for the rota check'))
+        while process_one(h.app.state.engine):
+            pass
+        dock.get_by_role('button', name='Cancel', exact=True).click()
+        discard = dock.get_by_role('button', name='Discard changes', exact=True)
+        if discard.is_visible():
+            discard.click()
         expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=20000)
     finally:
         page.unroute_all(behavior='ignoreErrors')

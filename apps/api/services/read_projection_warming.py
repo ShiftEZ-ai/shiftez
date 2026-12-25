@@ -5,17 +5,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, defer
 
 from apps.api import models as m
-from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, transaction
+from apps.api.db import DatabaseWriteDeferred, DatabaseWriteTimeout, bind_organisation, transaction
 from apps.api.settings import Settings
 from apps.api.snapshots import _baseline_hint, current_toolchain_digest
 from apps.api.workspace_baselines import latest_baseline_id
 from packages.domain.input_manifest import digest
 from packages.domain.time import LocalTimeChoiceMismatch, LocalTimeUnresolved
 from .events import projection_expiry
-from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE
+from .read_projections import cached, fingerprint_stamp, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
 
 log = logging.getLogger('rota.worker')
-FINGERPRINT_VERSION = 1
 
 
 def warm_process(engine):
@@ -94,6 +93,9 @@ def warm_one(engine, *, cursor_key='workspaces', blocking=False, settings=None):
         baseline_id, baseline_hash = _baseline_hint(db, workspace)
         department = db.get(D, workspace.department_id)
         organisation = db.get(O, department.organisation_id)
+        # Every reader shares what is stored below, so it is worked out with the published rules they can read. A
+        # savepoint cannot name the organisation.
+        bind_organisation(db, organisation.id)
         under_review = workspace.status in ('submitted', 'approved')
         revisions = {'input': organisation.input_revision, 'availability': organisation.availability_revision,
             'workspace': workspace.revision, 'content': workspace.content_revision, 'department': department.revision,

@@ -1,0 +1,236 @@
+"""Paste from Excel in the compiled client: a blank leaves the saved value alone, nothing is replaced unseen, and two
+lines for one record are said, not guessed."""
+import json
+import subprocess
+
+import pytest
+
+from .test_client_bulk_change_form import FORM
+from .test_client_read_recovery import run
+
+FIELDS = {
+    "pager": {"key": "pager", "label": "Pager", "kind": "text", "editable": True, "maxLength": 40},
+    "until": {"key": "until", "label": "Last day", "kind": "date", "editable": True, "lastDay": True},
+    "tags": {"key": "tags", "label": "Tags", "kind": "multi", "editable": True,
+             "choices": [{"value": "t1", "label": "#north"}, {"value": "t2", "label": "#south"}]},
+    "leads": {"key": "leads", "label": "Leads", "kind": "toggle", "editable": True},
+    "name": {"key": "name", "label": "Name", "kind": "text", "editable": True, "required": True},
+}
+SAVED = {"pager": "100", "until": "2026-11-01", "tags": ["t1"], "leads": True, "name": "Synthetic person"}
+
+
+def node(client_modules, module, expression, payload):
+    script = (f"globalThis.document={{cookie:''}};const m=await import({json.dumps((client_modules / module).as_uri())});"
+              f"const input=JSON.parse(process.argv[1]);console.log(JSON.stringify({expression}));")
+    out = subprocess.run(["node", "--input-type=module", "-e", script, json.dumps(payload)],
+                         capture_output=True, text=True, check=True, timeout=30)
+    return json.loads(out.stdout)
+
+
+def sheet_says(client_modules, expression, payload, expected):
+    """The same for sheet.js, which needs a page to load."""
+    run(client_modules, f"const m=await mod('sheet.js'),input={json.dumps(payload)};"
+                        f"assert.deepEqual(JSON.parse(JSON.stringify({expression})),{json.dumps(expected)});")
+
+
+def paste(client_modules, lines, fields, *, clear=False):
+    """`lines`: (record, cells) as they were matched; the answer names each edit by record and field."""
+    rows = {rid: {"id": rid, "revision": 1, **SAVED} for rid, _ in lines if rid}
+    return node(client_modules, "sheet_paste.js",
+                "(()=>{const r=m.lineEdits(input.lines.map(([id,cells])=>({cells,row:input.rows[id]})),"
+                "input.fields.map((field,cell)=>({field,cell})),input.clear,"
+                "(row,key,v)=>JSON.stringify(row[key]??null)!==JSON.stringify(v??null));"
+                "return {edits:r.edits.map(e=>[e.row.id,e.key,e.value]),cleared:r.cleared,blanks:r.blanks,clashes:[...r.clashes]};})()",
+                {"lines": lines, "rows": rows, "fields": [FIELDS[key] for key in fields], "clear": clear})
+
+
+@pytest.mark.parametrize("key, empty", [("pager", None), ("until", None), ("tags", []), ("leads", False)])
+def test_a_blank_keeps_the_saved_value_unless_clearing_is_chosen(client_modules, key, empty):
+    for blank in ("", "  "):
+        kept = paste(client_modules, [("a", [blank])], [key])
+        assert (kept["edits"], kept["cleared"], kept["blanks"]) == ([], 0, 1)
+    chosen = paste(client_modules, [("a", [""])], [key], clear=True)
+    assert (chosen["edits"], chosen["cleared"]) == ([["a", key, empty]], 1)
+
+
+def test_a_required_value_is_never_cleared(client_modules):
+    assert paste(client_modules, [("a", [""])], ["name"], clear=True)["edits"] == []
+
+
+def test_a_sheet_with_blanks_changes_only_the_filled_cells(client_modules):
+    lines = [(f"r{n}", [str(200 + n) if n < 25 else ""]) for n in range(40)]
+    kept = paste(client_modules, lines, ["pager"])
+    assert (len(kept["edits"]), kept["blanks"], kept["cleared"]) == (25, 15, 0)
+    chosen = paste(client_modules, lines, ["pager"], clear=True)
+    assert (len(chosen["edits"]), chosen["cleared"]) == (40, 15)
+
+
+def test_two_lines_that_differ_change_nothing_and_both_are_named(client_modules):
+    lines = [("a", ["31/12/2026"]), ("b", ["31/12/2026"]), ("a", ["30/06/2027"])]
+    result = paste(client_modules, lines, ["until"])
+    assert result["edits"] == [["b", "until", "2027-01-01"]]
+    assert result["clashes"] == [[0, "Last day: 31/12/2026 or 30/06/2027"], [2, "Last day: 31/12/2026 or 30/06/2027"]]
+    # Also when one of them is what is saved already (31 October): the other is not taken in silence.
+    saved = paste(client_modules, [("a", ["31/12/2026"]), ("a", ["31/10/2026"])], ["until"])
+    assert saved["edits"] == [] and len(saved["clashes"]) == 2
+
+
+def test_two_lines_that_agree_or_complete_each_other_are_one_change(client_modules):
+    assert paste(client_modules, [("a", ["200"]), ("a", ["200"])], ["pager"]) == {
+        "edits": [["a", "pager", "200"]], "cleared": 0, "blanks": 0, "clashes": []}
+    both = paste(client_modules, [("a", ["200", ""]), ("a", ["", "31/12/2026"])], ["pager", "until"])
+    assert both["edits"] == [["a", "pager", "200"], ["a", "until", "2027-01-01"]] and not both["clashes"]
+    # With clearing chosen the blank is a value of its own, so the two lines differ.
+    assert len(paste(client_modules, [("a", ["200"]), ("a", [""])], ["pager"], clear=True)["clashes"]) == 2
+
+
+@pytest.mark.parametrize("saved, pasted, value, drawn, left, shown", [
+    ("100", True, "200", True, None, True),     # replaces a saved value
+    ("100", True, None, True, None, True),      # clears one
+    (None, True, "200", False, None, True),     # on a row that is not drawn
+    (None, True, "200", True, {"lines": 1, "columns": 0}, True),   # a line had no row
+    (None, True, "200", True, {"lines": 0, "columns": 0, "clashes": 2}, True),  # two lines for one record
+    (None, True, "200", True, None, False),     # into an empty cell in sight: one step, as before
+    ("100", False, "200", True, None, False),   # typed in the cell, not pasted
+])
+def test_preview_opens_for_what_a_paste_did_out_of_sight(client_modules, saved, pasted, value, drawn, left, shown):
+    sheet_says(client_modules,
+               "m.stageReview(new Map([['a',{row:{id:'a',pager:input.saved},cells:new Map([['pager',input.value]]),"
+               "pasted:new Set(input.pasted?['pager']:[])}]]),new Set(input.drawn?['a']:[]),input.left??undefined)",
+               {"saved": saved, "pasted": pasted, "value": value, "drawn": drawn, "left": left}, shown)
+
+
+@pytest.mark.parametrize("lines, at, rows, landed, outside", [
+    (150, 0, 150, 150, 0),    # every row, also those not drawn yet
+    (150, 0, 100, 100, 50),
+    (150, 90, 240, 150, 0),   # begun in the middle
+    (150, 200, 240, 40, 110),
+])
+def test_every_pasted_line_has_a_row_or_is_counted(client_modules, lines, at, rows, landed, outside):
+    sheet_says(client_modules, "m.landing(input.block,{r:input.at,c:1},input.rows,3)",
+               {"block": [[f"v{n}"] for n in range(lines)], "at": at, "rows": rows},
+               {"cells": [{"r": at + n, "c": 1, "text": f"v{n}"} for n in range(landed)],
+                "outside": {"lines": outside, "columns": 0}})
+
+
+def test_columns_beyond_the_table_are_counted_and_blank_ones_are_not(client_modules):
+    # The blank line below the list left nothing out; the one with a value did.
+    sheet_says(client_modules, "m.landing(input,{r:0,c:1},2,3)",
+               [["a", "b", "c", "", "d"], ["a", "b", "c", "", ""], ["", "", ""], ["e"]],
+               {"cells": [{"r": r, "c": c, "text": text} for r in (0, 1) for c, text in ((1, "a"), (2, "b"))],
+                "outside": {"lines": 1, "columns": 2}})
+
+
+SHEET = FORM + r"""{
+const {sheetGrid,stagedItems}=await mod('sheet.js');
+answer=()=>json({items:sent.at(-1).items.map((i,index)=>({index,target_id:i.target_id,result:'ready',before:{title:null},after:{title:i.changes[0].value}})),
+  counts:{ready:sent.at(-1).items.length},groups:[],source_fingerprint:'f'});
+const sheet=(rows,columns=['title','staff_number'])=>{const grid=sheetGrid({collection:'people',table:'people',rows,columns,refresh(){}});main.append(grid);return grid;};
+const people=n=>Array.from({length:n},(_,i)=>({id:'p'+i,revision:1,display_name:`Staff ${String(i).padStart(3,'0')}(test)`,title:null,staff_number:null}));
+const drawn=grid=>grid.querySelector('tbody').querySelectorAll('tr');
+const cellOf=(grid,r,c)=>drawn(grid)[r].querySelectorAll('td')[c];
+const fire=(cell,type,init={})=>{const e=Object.assign(new Event(type,{bubbles:true,cancelable:true}),init);
+  Object.defineProperty(e,'target',{value:cell});cell.dispatchEvent(e);};  // the fake page would name the table
+const pasteAt=(grid,r,c,text)=>{fire(cellOf(grid,r,c),'focusin');fire(cellOf(grid,r,c),'paste',{clipboardData:{getData:()=>text}});};
+const lines=n=>Array.from({length:n},(_,i)=>'T'+i).join('\n')+'\n';
+const titles=()=>stagedItems('people').items.map(i=>[i.target_id,i.changes.find(c=>c.field==='title')?.value]);
+const bar=grid=>grid.querySelector('.stage-bar');
+"""
+
+
+def test_a_paste_fills_the_rows_that_are_not_drawn_and_preview_shows_them_all(client_modules):
+    """A list in an order of its own (filtered, sorted): the values follow that order, past the drawn hundred."""
+    run(client_modules, SHEET + r"""
+const rows=people(150).reverse(),grid=sheet(rows);assert.equal(drawn(grid).length,100);
+pasteAt(grid,0,1,lines(150));
+assert.deepEqual(titles(),rows.map((r,i)=>[r.id,'T'+i]));
+assert.match(bar(grid).textContent,/150 changes in 150 rows/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 150 changes').click();await settle();
+assert.equal(sent.at(-1).items.length,150);assert.match(document.body.textContent,/nothing saved yet/);
+assert.doesNotMatch(document.body.textContent,/Not pasted/);
+}""")
+
+
+def test_lines_and_columns_without_a_place_are_named_in_the_bar_and_in_preview(client_modules):
+    run(client_modules, SHEET + r"""
+const rows=people(120),grid=sheet(rows);
+pasteAt(grid,20,1,Array.from({length:150},(_,i)=>`T${i}\t${1000+i}\tmore`).join('\n')+'\n');
+assert.deepEqual(titles(),rows.slice(20).map((r,i)=>[r.id,'T'+i]));
+const said=/50 lines have no row here · 1 column is outside this table/;assert.match(bar(grid).textContent,said);
+bar(grid).querySelectorAll('button').find(b=>b.textContent==='Preview 200 changes').click();await settle();
+assert.match(document.body.textContent,new RegExp('Not pasted: '+said.source));
+// The next paste starts clean: nothing is left of the note once no pasted value is staged.
+pasteAt(grid,20,1,'');assert.match(bar(grid).textContent,said);
+const discard=bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard…');discard.click();discard.click();
+assert.deepEqual(titles(),[]);
+pasteAt(grid,0,1,lines(1));assert.match(bar(grid).textContent,/1 change in 1 row/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
+}""")
+
+
+def test_a_small_paste_into_empty_cells_in_sight_saves_in_one_step(client_modules):
+    """A row further down needs Preview only until it is drawn."""
+    run(client_modules, SHEET + r"""
+const button=grid=>bar(grid).querySelectorAll('button').at(-1).textContent;
+const grid=sheet(people(150));pasteAt(grid,0,1,lines(3));assert.equal(button(grid),'Save 3 changes');
+pasteAt(grid,98,1,lines(4));assert.equal(button(grid),'Preview 7 changes');
+grid.querySelectorAll('button').find(b=>b.textContent==='Show 50 more').click();
+assert.equal(drawn(grid).length,150);assert.equal(button(grid),'Save 7 changes');
+}""")
+
+
+def test_copying_everything_copies_the_whole_list_and_says_how_many(client_modules):
+    """Ctrl A, Ctrl C on 240 rows with 100 drawn: all of them, in the list's order. A smaller selection stays what it is."""
+    run(client_modules, SHEET + r"""
+const rows=people(240).reverse(),grid=sheet(rows);assert.equal(drawn(grid).length,100);
+const key=(r,c,init)=>fire(cellOf(grid,r,c),'keydown',init);
+const copy=()=>{let text='';fire(cellOf(grid,0,0),'copy',{clipboardData:{setData:(_,t)=>{text=t;}}});
+  return text.trimEnd().split('\n').map(l=>l.split('\t')[0]);};
+fire(cellOf(grid,0,0),'focusin');key(0,0,{key:'a',ctrlKey:true});
+assert.deepEqual(copy(),rows.map(r=>r.display_name));assert.match(document.body.textContent,/240 rows copied/);
+key(0,0,{key:'ArrowUp',ctrlKey:true});key(0,0,{key:'ArrowLeft',ctrlKey:true});key(0,0,{key:'ArrowDown',shiftKey:true});
+assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(document.body.textContent,/2 rows copied/);
+}""")
+
+
+WINDOW = FORM + r"""{
+// The fake page reads button[type=submit] as any button.
+const plain=N.prototype.matches;N.prototype.matches=function(s){return s==='button[type=submit]'?this.tagName==='BUTTON'&&this.getAttribute('type')==='submit':plain.call(this,s);};
+const {pasteDialog}=await mod('sheet_paste.js');
+let staged=[];
+const rows=['1','2','3'].map(n=>({id:'p'+n,revision:1,staff_number:n,pager:'10'+n}));
+pasteDialog({noun:['person','people'],title:r=>'Person '+r.staff_number,candidates:async()=>rows,text:(r,k)=>String(r[k]??''),
+  fields:[{key:'staff_number',label:'Staff number',kind:'text',editable:false},{key:'pager',label:'Pager',kind:'text',editable:true}],
+  differs:(r,k,v)=>(r[k]??null)!==(v??null),stage:list=>{staged=list.map(e=>[e.row.id,e.value]);}});
+await settle();const dialog=document.querySelector('form'),stage=()=>dialog.querySelector('button[type=submit]');
+const fill=async text=>{const box=dialog.querySelector('textarea');box.value=text;box.dispatchEvent(new Event('input',{bubbles:true}));await tick(150);await settle();};
+const send=async()=>{dialog.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));await settle();};
+"""
+
+
+def test_the_paste_window_leaves_a_saved_value_under_a_blank_cell(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t\n3\t203\n');
+assert.equal(stage().textContent,'Stage 2 changes');
+await send();assert.deepEqual(staged,[['p1','201'],['p3','203']]);
+}""")
+
+
+def test_the_paste_window_clears_only_when_told_and_counts_it(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t\n');
+const box=dialog.querySelectorAll('input').find(i=>i.getAttribute('name')==='Blank cells clear the value');
+assert.ok(box&&!box.checked&&!box.closest('label').hidden);
+box.checked=true;box.dispatchEvent(new Event('change',{bubbles:true}));await settle();
+assert.match(dialog.textContent,/1 value will be cleared/);
+await send();assert.deepEqual(staged,[['p1','201'],['p2',null]]);
+}""")
+
+
+def test_the_paste_window_names_two_lines_for_one_record(client_modules):
+    run(client_modules, WINDOW + r"""
+await fill('Staff number\tPager\n1\t201\n2\t202\n1\t301\n');
+assert.equal(stage().textContent,'Stage 1 change');
+assert.match(dialog.textContent,/2 lines give one record different values/);
+assert.match(dialog.textContent,/Person 1 · Pager: 201 or 301/);
+await send();assert.deepEqual(staged,[['p2','202']]);
+}""")

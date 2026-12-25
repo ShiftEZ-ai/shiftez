@@ -14,7 +14,7 @@ from availability history. An import row without a recorded person stays as uplo
 the person are cleared. The change is audited; old values are not copied anywhere. Later writes cannot fill the contact
 values again (contacts.refuse_refill).
 """
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, inspect, or_, select
 from sqlalchemy.orm import undefer
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -27,9 +27,10 @@ from .accounts import lock_link_account, written
 from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
                         project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
-from .access import keep_developer, keep_installation_admin
+from .access import keep_admin, keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
+from .independence import today as local_today
 from . import tags
 
 ANONYMISED_FIELDS = ("given_name", "family_name", "title", "work_email", "work_phone", "work_extension", "staff_number", "pager", "directory_section", "short_code", "rota_name", "colour")
@@ -87,6 +88,22 @@ def _scrub_request_withdrawal(row):
     return True
 
 
+def _require_left_other_departments(db, actor, person_id, identity_ids):
+    """The person record and its sign-ins are shared, so a current or later place in any other department keeps them."""
+    today = local_today(db, actor.department_id)
+
+    def held(model, *owned):
+        return select(model.id).where(*owned, model.department_id != actor.department_id,
+                                      or_(model.ends_on.is_(None), model.ends_on > today)).exists()
+
+    places = [held(model, model.person_id == person_id, model.withdrawn.is_(False))
+              for model in (m.Membership, m.ProgrammeMembership)]
+    places.append(held(m.RoleBinding, m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.revoked.is_(False)))
+    require(not db.scalar(select(or_(*places))), "OPERATOR_REQUIRED",
+            "This person still has a rank, a programme or a role in another department. Ask an admin there to end it first. "
+            "Then remove this person's details", 403)
+
+
 def scrub_imports(db, people):
     """How many imports changed, and how many of each kind were cleared for each person (a shared one counts for each)."""
     from . import imports, staff_import
@@ -108,6 +125,8 @@ def anonymise(db, actor, command, settings):
     if identities:
         keep_developer(db, identity_ids)
         keep_installation_admin(db, actor, identity_ids=identity_ids)
+        keep_admin(db, actor.department_id, identity_ids)
+    _require_left_other_departments(db, actor, person.id, identity_ids)
     # Account and identity locks precede person and session writes, as in credential edits and consent.
     for identity in identities:
         lock_link_account(db, identity.id)

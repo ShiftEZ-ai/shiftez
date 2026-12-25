@@ -57,7 +57,7 @@ def time_of_this_worker():
     if summary := os.getenv('GITHUB_STEP_SUMMARY'):
         with open(summary, 'a', encoding='utf-8') as file:
             file.write(f"- Screen walk, {os.getenv('PYTEST_XDIST_WORKER', 'one process')}: "
-                       f"{(time.monotonic() - started) / 60:.1f} minutes, meant to stay under 25\n")
+                       f"{(time.monotonic() - started) / 60:.1f} minutes, meant to stay under 15\n")
 
 
 def walk_popups(browser, page, role, place, reached):

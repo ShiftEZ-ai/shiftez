@@ -131,7 +131,7 @@ def test_why_two_lines_clash_is_read_with_the_keyboard_while_editing(browser, li
         why.focus()
         page.keyboard.press('Enter')
         dialog = page.get_by_role('dialog', name='Both apply', exact=True)
-        expect(dialog).to_contain_text('line 2')
+        expect(dialog).to_contain_text('≤ 4 duties per calendar week')
         dialog.get_by_role('button', name='Show the other line', exact=True).press('Enter')
         expect(panel).to_contain_text('Line 2 of 3')
         expect(panel.get_by_label('Maximum', exact=True)).to_have_value('4')
@@ -152,6 +152,7 @@ def test_safety_lines_that_all_apply_are_named_and_opened(browser, live_server, 
         expect(page.get_by_text('Cannot both hold')).to_have_count(0)
         expect(page.get_by_role('navigation', name='Rules', exact=True).get_by_role('button', name=re.compile('^Team leads,.*lines apply together'))
                .locator('.wr-warn')).to_be_visible()
+        expect(shown_line(page, lines[1]).get_by_role('button', name=re.compile('Rule cannot be met$'))).to_be_visible()
         # One person cannot be two leads: said of the rule in force, with a way to that line.
         bar = page.locator('.rc-checkbar')
         expect(bar).to_contain_text('1 cannot be met with the eligible pool')

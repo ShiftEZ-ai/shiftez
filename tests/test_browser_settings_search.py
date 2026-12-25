@@ -117,6 +117,14 @@ def test_the_search_and_the_areas_work_by_keyboard(browser, live_server, h):
         page.keyboard.press('Space')
         expect(area).to_have_attribute('aria-expanded', 'false')
         expect(page.locator('.config-pane[data-kind=department]')).to_be_visible()
+        # With every area open the menu scrolls under a soft lower edge; at its end the last section is clear of it.
+        page.set_viewport_size({'width': 1440, 'height': 700})
+        assert page.evaluate("""() => { const nav = document.querySelector('.config-nav');
+            nav.querySelectorAll('.config-area[aria-expanded=false]').forEach(head => head.click());
+            const scrolls = nav.scrollHeight > nav.clientHeight + 100, edge = parseFloat(getComputedStyle(nav, '::after').height);
+            nav.scrollTop = nav.scrollHeight;
+            const last = [...nav.querySelectorAll('[data-section]')].at(-1).getBoundingClientRect();
+            return scrolls && edge > 0 && last.bottom <= nav.getBoundingClientRect().bottom - edge + 1; }""")
     finally:
         context.close()
 

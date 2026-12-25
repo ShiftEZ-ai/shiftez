@@ -281,7 +281,7 @@ def test_a_finding_is_settled_only_as_the_check_found_it(browser, live_server, h
         wins = card.get_by_role('button', name=re.compile('^This number wins'))
         expect(wins).to_have_count(2)
         for of, change, then in ((0, number, 2), (1, note, 2), (0, wish, 1), (1, last_day, 0), (1, friday, None)):
-            page.evaluate('id => { location.hash = `#rules/workload_limit/${id}`; }', lines[of]['id'])
+            page.locator(f'''#main .wr-lines [data-row="{lines[of]["id"]}"] .wr-num''').click()  # an address would first ask about the changes made so far
             expect(page.locator('.rc-line-panel').get_by_label('Note', exact=True)).to_be_visible()
             hold(True)
             edit_open_line(page, change)

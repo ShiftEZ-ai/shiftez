@@ -36,15 +36,17 @@ def test_someone_a_rule_stops_always_says_why(client_modules):
     assert words[1] == 'Would break a rule'
 
 
-def test_a_stand_in_leaves_the_lead_and_the_trainees_to_choose(client_modules):
+def test_a_missing_team_lead_puts_those_who_can_lead_first(client_modules):
+    people = [{'person_id': 'a', 'status': 'ok'}, {'person_id': 'b', 'status': 'ok', 'can_lead': True},
+              {'person_id': 'c', 'status': 'ok', 'can_lead': True}, {'person_id': 'd', 'status': 'blocked', 'can_lead': True}]
+    ids = "(({fits,stopped})=>[fits,stopped].map(l=>l.map(c=>c.person_id)))(m.benchOrder(v,true))"
+    assert run(client_modules, ids, people) == [['b', 'c', 'a'], ['d']]
+
+
+def test_the_plan_says_what_nobody_free_can_take_over(client_modules):
     script = (f"const m=await import({json.dumps((client_modules / 'wb_cover.js').as_uri())});"
-              "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(s=>m.leftToChoose(s,'away'))));")
-    sessions = [
-        {'participants': [{'person_id': 'away'}, {'person_id': 'b'}]},
-        {'participants': [{'person_id': 'away', 'team_lead': True}, {'person_id': 'b'}]},
-        {'participants': [{'person_id': 'away', 'team_lead': True}, {'person_id': 'b', 'team_lead': True}]},
-        {'participants': [{'person_id': 'away'}, {'person_id': 'b', 'supervisor_person_id': 'away'}]},
-    ]
-    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(sessions)],
+              "console.log(JSON.stringify(JSON.parse(process.argv[1]).map(r=>m.leftToChoose(r))));")
+    rows = [{}, {'team_lead': True}, {'left': ['team_lead']}, {'left': ['team_lead', 'trainee_ids']}]
+    out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)],
                          capture_output=True, text=True, check=True, timeout=15)
-    assert json.loads(out.stdout) == [[], ['a team lead'], [], ['a supervisor']]
+    assert json.loads(out.stdout) == [[], [], ['the team lead'], ['the team lead', 'the supervisor']]

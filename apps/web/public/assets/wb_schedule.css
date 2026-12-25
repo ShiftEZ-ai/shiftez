@@ -6,6 +6,7 @@
 /* Lucide's own weight, for icons drawn before the shared sheet of the new pages is in. */
 .wb-schedule .wb-icon{stroke-width:2}
 .wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
+.wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
 /* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
 .wb-schedule .wk-group>*{background:var(--surface)}
 .wb-schedule .wk-group:has([aria-expanded=true])>*{background:var(--subtle)}
@@ -29,32 +30,43 @@
 
 /* A row: its icon, duty and time; what is in it is names. */
 .wb-schedule .wk-rowhead{padding:var(--space-1-5) var(--space-7) var(--space-1) var(--space-8)}
-.wb-schedule .wk-rowhead-in{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:0 var(--space-2);width:100%}
-.wb-schedule .wk-rowhead-in>.clamp-2{grid-column:2;color:var(--ink);font-weight:500}
-.wb-schedule .wk-rowhead-in>small{grid-column:2/-1;grid-row:2}
-.wb-schedule .wk-rowhead-in>.iss-mark{grid-column:3;grid-row:1}
+/* The time stands beside the name, and under it when there is no room. */
+.wb-schedule .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:center;gap:0 var(--space-2);width:100%;padding-inline-start:var(--space-7)}
+.wb-schedule .wk-rowhead-in>.wg-tile{position:absolute;inset-inline-start:0;top:0}
+.wb-schedule .wk-rowhead-in>.clamp-2{flex:0 1 auto;color:var(--ink);font-weight:500}
+.wb-schedule .wk-rowhead-in>small{flex:0 1 auto;min-width:0}
+.wb-schedule .wk-rowhead-in>.iss-mark{margin-inline-start:auto}
 .wb-schedule .wk-rowhead small .wk-fact-time{font-family:inherit;font-variant-numeric:tabular-nums}
 
 /* A day: its name and what is wrong, then places filled and wishes. */
-.wb-schedule .wk-head>.wk-day{flex-flow:row wrap;align-items:center;align-content:center;gap:var(--space-0-5) var(--space-1-5);padding:var(--space-1-5) var(--space-2)}
+.wb-schedule .wk-head>.wk-day{flex-flow:row wrap;align-items:center;align-content:flex-start;gap:var(--space-0-5) var(--space-1-5);padding:var(--space-1-5) var(--space-2)}
 .wb-schedule .wk-head>.wk-day::before{content:'';order:2;flex:1 1 100%}
 .wb-schedule .wk-head .wk-day-top{display:contents}
 .wb-schedule .wk-head .wk-day-top>*{order:1}
+.wb-schedule .wk-head .wk-day-top>strong{line-height:24px}
 .wb-schedule .wk-head .wk-day-top>strong,.wb-schedule .wk-head .wk-day-top>span:not([class]){font-size:var(--text-sm)}
 .wb-schedule .wk-head .wk-bar{order:3;flex:0 0 28px;height:4px}
 .wb-schedule .wk-head .wk-bar>span{height:4px}
 .wb-schedule .wk-head .wk-day-top>.wk-cov{order:4;margin:0;font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
 .wb-schedule .wk-head .wk-day-top>.wk-wish{order:5;margin-inline-start:auto}
+.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--muted)}
+.wb-schedule .wk-head .wk-day-top>.wg-away{order:5}
+.wb-schedule .wk-head .wk-day-top:not(:has(.wk-wish))>.wg-away{margin-inline-start:auto}
+.wb-schedule .wk-head .wg-slim .wk-day-top>:is(.wk-wish,.wg-away){order:1}
 .wb-schedule .wk-head>.wk-day>:not(.wk-day-top,.wk-bar){order:6}
 .wb-schedule .wk-corner{align-items:center}
 
 /* Names sit side by side and wrap; a team stays together. The cell keeps room for its selection box. */
 .wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell[data-session]{flex-flow:row wrap;align-items:center;align-content:flex-start}
-.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-check-hit){padding-inline-end:var(--space-6)}
+/* Its selection box shows when it can be used: under the pointer, on the keyboard's cell, or while any is ticked. */
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-check-hit){padding-inline-end:var(--space-4)}
+@media (hover:hover){
+.wb-schedule .wk-grid:not(.mo):not(:has(.wk-check:checked)) .wk-cell:not(:hover,:focus-within)>.wk-check-hit{opacity:0}
+}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark)>.wk-check-hit{top:var(--pill-h)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>:is(.wk-coverage-state,small){flex:1 1 100%}
-.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:var(--pill-h)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:0}
 .wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
-.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark){min-height:calc(var(--pill-h) * 2)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
 .wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
 .wb-schedule .wk-cell>.team-box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
@@ -131,7 +143,10 @@ button.wg-name:hover{background:var(--hover)}
 .wb-schedule.wg-roomy .wk-grid{--pill-h:28px;--pill-gap:var(--space-1-5)}
 .wb-schedule .wk-grid{font-size:var(--wg-text,inherit)}
 .wb-schedule .wk-grid .pchip{font-size:var(--wg-text,var(--pill-fs))}
-.wb-schedule.wg-no-time .wk-rowhead .wk-time,.wb-schedule.wg-no-place .wk-rowhead .wk-place{display:none}
+.wb-schedule.wg-no-time .wk-rowhead .wk-fact-time{display:none}
+/* A place stays where two rows of one duty at one time would otherwise read the same. */
+.wb-schedule.wg-no-place .wk-rowhead:not(.wk-twin) .wk-fact-location{display:none}
+.wb-schedule.wg-no-count .wk-head :is(.wk-cov,.wk-bar),.wb-schedule.wg-no-trouble .wk-head .iss-mark{display:none}
 .wb-schedule.wg-plain-days .weekend{background:none}
 /* The people panel at the side: a list, with the chosen place's day beside each name. */
 .wg-split:has(>.wg-bench.right){flex-direction:row;gap:var(--space-3)}
@@ -142,4 +157,9 @@ button.wg-name:hover{background:var(--hover)}
 .wg-bench.right .wg-pbody{min-width:0}
 .wg-bench.right .wg-pr{grid-template-columns:minmax(0,1fr) auto}
 .wg-bench.right .wg-pc:not(.here){display:none}
+}
+
+/* The first day has a width grip too (app.css): its menu stands beside the grip instead of making every heading taller. */
+@layer utilities {
+.wb-schedule .wk-day:has(>.dt-resize)>.wk-more{position:absolute;top:var(--space-1);inset-inline-end:var(--target-min)}
 }

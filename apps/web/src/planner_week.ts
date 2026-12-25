@@ -197,6 +197,8 @@ export type SummaryCell={shut:boolean;sessions:Row[];have:number;need:number;sta
 /** The new Schedule's dressing of the Week grid (wb_grid.ts): it adds to the headings this grid drew, never to what they do. */
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
+  /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
+  /** A day's heading, for what the view adds to it. */day?:(head:HTMLElement,day:string)=>void;
   /** A group was opened or closed by hand. */folded?:()=>void;
   summary:(cell:SummaryCell)=>HTMLElement[];
   /** What stands under the grid on its days (the people panel), and the choice of a place to fill in it: false leaves it
@@ -213,6 +215,8 @@ export const teamLayout=():TeamLayout=>{const f=propertiesOf(weekView.props).fin
 export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.props,surface).some(p=>p.key==='rule'&&p.on);
 /** A session's open-place findings: their marker sits beside its "1 open" place, every other one at the cell's top right. */
 const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
+/** Who a session's findings say it lacks: a team lead before a supervisor. */
+export const lacking=(findings:readonly Row[])=>findings.some(f=>f.code==='LEAD_GAP'||f.code==='LEAD_NOT_QUALIFIED')?'Team lead':findings.some(f=>f.code==='SUPERVISION_GAP')?'Supervisor':'';
 export const weekView={/** The new look's dressing; null: today's. Never saved. */look:null as GridLook|null,props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
   /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
   /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
@@ -1012,10 +1016,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     if(hooks.hidePlanningBadges)return null;
     // The view's setting once per roll-up and a session's place words once per session, not once per finding (issue 846).
     const xs:MarkIssue[]=[],advisory=showAdvisory();
-    for(const s of shifts){let at:string|undefined;for(const f of byKey.get(s.id)||[])if(f.severity==='error'||advisory&&f.severity==='warning')
+    let fix=0;
+    for(const s of shifts){let at:string|undefined;const found=byKey.get(s.id)||[];fix+=Number(found.some(f=>f.severity==='error'));for(const f of found)if(f.severity==='error'||advisory&&f.severity==='warning')
       xs.push(findingIssue(f,[at??=where(s),f.person_id?fullNameOf(people.get(f.person_id)):''].filter(Boolean).join(' · ')));}
     xs.sort((a,b)=>Number(b.severity==='error')-Number(a.severity==='error'));
-    return issueMarker(xs,{title,act:fixList,all:fixList,key});
+    const mark=issueMarker(xs,{title,act:fixList,all:fixList,key});
+    // The new look counts sessions to fix, as its other layouts do; its card still lists every finding.
+    if(mark&&fix&&weekView.look&&!weekView.forPrint){mark.querySelector('.iss-n')?.remove();mark.append(el('span',{class:'iss-n','aria-hidden':'true'},String(fix)));}
+    return mark;
   }
   const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)([
@@ -1214,9 +1222,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         ...wished.slice(0,4).map(x=>line('info',fullNameOf(people.get(x.person_id))||'Someone','Wish: '+wishWords(x,ctx.catalogues.assignment_types||[])))].filter(Boolean) as HTMLElement[];
       return [hcHead(dayName(day),formatDate(day,zone),checked&&checks?label+` · ${t.sessions} sessions`:label),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...ruleSummary({kind:'day',label:dayTitle(day),day,days:[day],shifts:dayIds})];
     },400);
+    if(!weekView.forPrint&&!outside(day))weekView.look?.day?.(cell,day);
     return withMenu(cell,{day,shifts:onDay(day).filter(s=>!isClosed(s))},'Actions for '+formatDate(day,zone));
   }
-  if(!bands)head.append(...days.map(dayHead));
+  if(!bands){const heads=days.map(dayHead);head.append(...heads);if(!weekView.forPrint)weekView.look?.columns?.(grid,heads,days.map(d=>onDay(d).length));}
   grid.append(head);
   scheduleWidths(grid,{row:head.querySelector<HTMLElement>(':scope>.wk-corner'),col:head.querySelector<HTMLElement>(':scope>.wk-day'),colKey:'date'});
   // Where the sticky day header and group head end (their real heights), so a tall row's duty sticks just below them.
@@ -1295,7 +1304,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function drawRows(list:{type:string;place:string;time:string;service:string;hours:string;colour:string;shifts:Row[]}[]){
     for(const r of list.sort((a,b)=>weekView.sortBy==='type'?a.type.localeCompare(b.type)||a.time.localeCompare(b.time):weekView.sortBy==='place'?a.place.localeCompare(b.place)||a.time.localeCompare(b.time):a.time.localeCompare(b.time)||a.type.localeCompare(b.type)||a.place.localeCompare(b.place))){
       // The duty, time, place and roll-up issue mark stay together inside the sticky inner header while a tall row scrolls.
-      const rh=el('div',{class:`wk-rowhead duty-${r.colour}`,role:'rowheader',tabindex:0},
+      const rh=el('div',{class:`wk-rowhead duty-${r.colour}${list.some(x=>x!==r&&x.type===r.type&&x.time===r.time)?' wk-twin':''}`,role:'rowheader',tabindex:0},
         el('div',{class:'wk-rowhead-in'},el('span',{class:'clamp-2'},r.type),el('small',{class:'truncate'},...rowFacts(r)),
           rollUp(r.shifts.filter(x=>days.includes(dayOf(x))),`${r.type} ${r.time}`,x=>dayLabel(dayOf(x)))));
       if(!weekView.forPrint)weekView.look?.row(rh.firstElementChild as HTMLElement,hour(r.shifts[0]),r.shifts[0]);
@@ -1615,6 +1624,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const canDropMove=hooks.editable&&!hooks.open&&!s.locked&&!isClosed(s)&&!s.context;
       const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} open place${open>1?'s':''} on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
+      // The new look says who the place is for, when the check does.
+      const lacks=weekView.look&&!weekView.forPrint&&open===1&&prop('open').form!=='count'?lacking(errorsFor(s.id)):'';
+      if(lacks)g.querySelector('.gap-full')!.textContent='+ '+lacks;
       out.push(g);
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.

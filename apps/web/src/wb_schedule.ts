@@ -17,7 +17,7 @@ import type {ScheduleView,WbDim} from './wb_view.js';
 import type {Row} from './types.js';
 
 /** What the grid is drawn from beside today's options: the open view, and how it names and colours things. */
-type Board={view:ScheduleView;dims:Dims};
+type Board={view:ScheduleView;dims:Dims;/** How many people are away on each day shown; null when the viewer may not read leave. */away?:()=>Promise<Map<string,number>>|null};
 let page:PageView|null=null;
 onSessionReset(()=>{page=null;});
 export const openPage=()=>page;
@@ -31,7 +31,10 @@ export async function openSchedule(o:{planner:boolean;asked:string;state:PageSta
   return mine;
 }
 
+/** A day with far fewer sessions than the busiest is half as wide, so the busy days have room for names. */
+const QUIET_DAY=.25;
 const gridLook=(b:Board|null):GridLook=>{
+  let away:Promise<Map<string,number>>|null|undefined;
   const session=(by:string)=>by!=='none'&&by!=='person'&&by!=='rank'&&by!=='programme'&&by!=='tag';
   return {
     heading:(toggle,by,open,all)=>{
@@ -40,6 +43,16 @@ const gridLook=(b:Board|null):GridLook=>{
     row:(head,hour,s)=>{if(b&&!b.view.rowHead.icon)return;head.prepend(iconTile(b?.dims.icon('type',String(s.assignment_type_id))||hourIcon(hour)));},
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
     folded:()=>page?.keep(),
+    columns:(grid,heads,n)=>{const most=Math.max(...n);if(n.length<2||n.length>7||b?.view.size.column||!n.some(x=>x<most*QUIET_DAY))return;
+      heads.forEach((h,i)=>h.classList.toggle('wg-slim',n[i]<most*QUIET_DAY));
+      grid.style.setProperty('--wg-days',n.map(x=>x<most*QUIET_DAY?'minmax(96px,.5fr)':'minmax(var(--wk-col),1fr)').join(' '));},
+    day:(head,day)=>{
+      const top=head.querySelector<HTMLElement>('.wk-day-top');if(!top)return;
+      if(b?.view.head.wish===false)top.querySelector('.wk-wish')?.remove();
+      if(!b||!b.view.head.away||!b.view.layers.leave)return;
+      if(away===undefined)away=b.away?.()??null;
+      // Read beside the page: a failed read is said once, by the people panel's own leave.
+      void away?.then(n=>{const count=n.get(day);if(count)top.append(el('span',{class:'wg-away',role:'img','aria-label':`${count} away`,'data-tip':`${count} away`},wbIcon('palmtree',12),String(count)));},()=>{});},
     tint:b?(s,p)=>b.dims.tint(s,p):undefined,
     under:host=>b?.view.bench.on==='off'?null:peopleBench(host),fill:choosePlace,
   };};

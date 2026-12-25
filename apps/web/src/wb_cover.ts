@@ -8,7 +8,7 @@ import type {Row as Saved,WorkspaceData} from './types.js';
 
 type Row=Saved&Record<string,any>;
 /** One duty of the plan, as the server answers it (apps/api/services/issues.py best_replacements). */
-export type CoverRow={keys:string[];shift_id:string;person_id:string;assignment_id:string|null;replacement_id:string|null;replacement_name:string|null;why:string|null};
+export type CoverRow={keys:string[];shift_id:string;person_id:string;assignment_id:string|null;replacement_id:string|null;replacement_name:string|null;why:string|null;/** The stand-in leads the team, or supervises these trainees, as the one away did. */team_lead?:boolean;trainee_ids?:string[];left?:('team_lead'|'trainee_ids')[]};
 export type CoverPlan={workspace:string;revision:number;person:string;keys:string[];hash:string;rows:CoverRow[];found:number};
 
 /** The checks that say this person is away from a duty they still hold. */
@@ -24,9 +24,5 @@ export async function planCover(workspace:string,person:string):Promise<CoverPla
 /** Saves exactly the plan shown; the server refuses it when the rota moved on since. */
 export const applyCover=(plan:CoverPlan,name:string)=>command<Row>('issues.resolve',{workspace_id:plan.workspace,action:'replace',keys:plan.keys,
   plan_hash:plan.hash,reason:`Cover for ${name} (${plural(plan.found,'duty','duties')})`},undefined,plan.revision);
-/** What a stand-in does not take over: the seat is saved without the lead or the trainees of the one who is away, so
- *  someone still has to be chosen for them. */
-export function leftToChoose(shift:Row,person:string):string[]{
-  const all=shift.participants as Row[],seat=all.find(p=>p.person_id===person),others=all.filter(p=>p!==seat);
-  return [...(seat?.team_lead&&!others.some(p=>p.team_lead)?['a team lead']:[]),...(others.some(p=>p.supervisor_person_id===person)?['a supervisor']:[])];
-}
+/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the cover is saved. */
+export const leftToChoose=(r:CoverRow):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');

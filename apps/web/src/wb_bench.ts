@@ -7,12 +7,12 @@ import {observeSize} from './loading.js';
 import {fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
 import {absentFrom,isClosed} from './planner_logic.js';
-import {attendance,benchFill,coverOf,dutyColour,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
+import {attendance,benchFill,coverOf,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
 import {sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
 import {hourIcon,iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
-import {applyCover,leftToChoose,planCover,type CoverPlan} from './wb_cover.js';
+import {applyCover,leftToChoose,planCover,type CoverPlan,type CoverRow} from './wb_cover.js';
 import type {ScheduleView} from './wb_view.js';
 import type {Row as Saved,WorkspaceData} from './types.js';
 
@@ -31,8 +31,8 @@ let place:Place|null=null,cover:{workspace:string;person:string}|null=null,folde
 /** How the open view shows the panel, and where a new height is kept. */
 let options:ScheduleView['bench']={on:'always',pos:'bottom',height:40,width:360,sort:'few',group:'rank',show:'all',follow:true},keepHeight:((height:number)=>void)|null=null;
 export function benchView(view:ScheduleView['bench'],keep:(height:number)=>void){options=view;keepHeight=keep;}
-/** How many people a chosen place lists before "Show all". */
-const LISTED=40;
+/** How many who fit, and how many a rule stops, a chosen place lists before "Show all": both are on screen together. */
+const LISTED=8;
 let all=false;
 /** The last answer for a place: it stays readable while the rota's next revision is asked about. */
 let held:{key:string;result:Row}|null=null;
@@ -55,9 +55,10 @@ export function candidateLine(c:Row):string{
   const rest=c.rest_before_hours;
   return [rest==null?'No earlier duty':rest>=48?`Off ${Math.round(rest/24)} days before`:`Rested ${Math.round(rest)} h`,c.can_lead?'Can lead':''].filter(Boolean).join(' · ');
 }
-/** Who fits every rule, then who would add a warning, then who a rule stops; the server's own order within each. */
-export function benchOrder(list:readonly Row[]):{fits:Row[];warned:Row[];stopped:Row[]}{
-  const of=(s:string)=>list.filter(c=>c.status===s);
+/** Who fits every rule, then who would add a warning, then who a rule stops; the server's own order within each, after
+ *  those who can lead where a team lead is needed (`lead`). */
+export function benchOrder(list:readonly Row[],lead=false):{fits:Row[];warned:Row[];stopped:Row[]}{
+  const of=(s:string)=>list.filter(c=>c.status===s).sort((a,b)=>lead?Number(!!b.can_lead)-Number(!!a.can_lead):0);
   return {fits:of('ok'),warned:of('warn'),stopped:of('blocked')};
 }
 
@@ -134,6 +135,9 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   function coverButton(id:string,name:string,n:number):HTMLElement{
     const b=button(n>1?`Cover all ${n}`:'Cover',()=>{cover={workspace:w.id,person:id};place=null;redraw();},'secondary small');
     b.setAttribute('aria-label',`${b.textContent}: ${name}`);return b;}
+  const found=(shift:string)=>((live().workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift);
+  /** Who the place needs: what the one leaving did for the others, or what the check says is missing. */
+  const needs=(shift:Row,leaving?:Row):string=>leaving?.team_lead?'Team lead':leaving&&(shift.participants as Row[]).some(p=>p.supervisor_person_id===leaving.person_id)?'Supervisor':lacking(found(shift.id));
   const problems=()=>resolveQueue(live(),null).filter(i=>!i.shift.locked);
   const next=button('Next to fix',()=>{const list=problems(),i=list.findIndex(x=>x.shift.id===place?.shift&&(x.assignment||'')===place.replace),to=list[(i+1)%list.length];
     if(!to)return;if(!days.includes(h.dayOf(to.shift)))hooks.onResolveMove?.(to.shift);choosePlace(w.id,to.shift.id,to.assignment||'');},'secondary small');
@@ -154,7 +158,7 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   }else if(chosen&&place){
     const open=openPlaces(coverOf(live()).get(chosen.id)),who=leaving?people.get(leaving.person_id):undefined,what=`${sessionName(chosen)}, ${formatDay(h.dayOf(chosen),'UTC')} ${h.time(chosen)}`;
     const name=el('button',{type:'button',class:'wg-name','aria-label':`${what}. Open the session`},iconTile(hourIcon(h.hour(chosen))),el('strong',{class:'truncate'},what));
-    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},who?`Instead of ${fullNameOf(who)}`:open?`${open} open ${open===1?'place':'places'}`:'Every place is filled'));
+    name.addEventListener('click',()=>h.session(chosen));title.append(name,el('span',{class:'wg-say'},[who?absentFrom(chosen,String(live().workspace.status),found(chosen.id)).has(who.id)?`${fullNameOf(who)} is away`:`Instead of ${fullNameOf(who)}`:open?`${open} open ${open===1?'place':'places'}`:'Every place is filled',needs(chosen,leaving)?`${needs(chosen,leaving)} needed`:''].filter(Boolean).join(' · ')));
     const more=leaving?away().get(leaving.person_id)||0:0;
     if(who&&more>1)bar.append(coverButton(who.id,fullNameOf(who),more));
     bar.append(button('Everyone',clearPlace,'secondary small'));
@@ -171,17 +175,17 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
     const session=(shift:string)=>rota.find(s=>s.id===shift),when=(s:Row)=>`${sessionName(s)}, ${formatDay(h.dayOf(s),'UTC')} ${h.time(s)}`;
     const draw=(plan:CoverPlan)=>{
       if(!plan.rows.length){grid.replaceChildren(el('div',{class:'wg-wait'},`${name} has no duty left to cover.`));return;}
-      const choice=(s:Row,assignment:string,words:string)=>{const b=el('button',{type:'button',class:'wg-put'+(leftToChoose(s,id).length?' warn':''),'aria-label':`${words}: ${when(s)}. Choose someone else`,'data-tip':`${when(s)} · choose someone else`},wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},words));
-        b.addEventListener('click',()=>choosePlace(w.id,s.id,assignment));return b;};
+      const choice=(s:Row,r:CoverRow,words:string)=>{const b=el('button',{type:'button',class:'wg-put'+(leftToChoose(r).length?' warn':''),'aria-label':`${words}: ${when(s)}. Choose someone else`,'data-tip':`${when(s)} · choose someone else`},wbIcon(hourIcon(h.hour(s)),12),el('span',{class:'truncate'},words));
+        b.addEventListener('click',()=>choosePlace(w.id,s.id,r.assignment_id!));return b;};
       const takes=new Map<string,Row[]>(),names=new Map<string,string>(),left:HTMLElement[]=[],hidden=new Map<string,number>();
       for(const r of plan.rows){const s=session(r.shift_id);
-        if(!r.replacement_id){left.push(row(id,name,{sub:r.why||'No one free',stopped:true,at:s,put:s&&r.assignment_id?choice(s,r.assignment_id,'Choose'):null}));continue;}
+        if(!r.replacement_id){left.push(row(id,name,{sub:r.why||'No one free',stopped:true,at:s,put:s&&r.assignment_id?choice(s,r,'Choose'):null}));continue;}
         names.set(r.replacement_id,r.replacement_name||'');takes.set(r.replacement_id,[...(takes.get(r.replacement_id)||[]),...(s?[s]:[])]);
         if(!s||!shown.has(h.dayOf(s)))hidden.set(r.replacement_id,(hidden.get(r.replacement_id)||0)+1);}
-      const seat=new Map(plan.rows.map(r=>[r.shift_id,r.assignment_id]));
-      const line=([pid,list]:[string,Row[]])=>{const n=plan.rows.filter(r=>r.replacement_id===pid).length,off=hidden.get(pid)||0,needs=[...new Set(list.flatMap(s=>leftToChoose(s,id)))];
-        return row(pid,names.get(pid)||'',{sub:[`Takes ${plural(n,'duty','duties')}`,off?`${off} on other days`:'',needs.length?`still needs ${needs.join(' and ')}`:''].filter(Boolean).join(' · '),
-          adds:day=>list.filter(s=>h.dayOf(s)===day&&seat.get(s.id)).map(s=>choice(s,seat.get(s.id)!,sessionName(s)))});};
+      const seat=new Map(plan.rows.map(r=>[r.shift_id,r]));
+      const line=([pid,list]:[string,Row[]])=>{const n=plan.rows.filter(r=>r.replacement_id===pid).length,off=hidden.get(pid)||0,left=[...new Set(plan.rows.filter(r=>r.replacement_id===pid).flatMap(leftToChoose))];
+        return row(pid,names.get(pid)||'',{sub:[`Takes ${plural(n,'duty','duties')}`,off?`${off} on other days`:'',plan.rows.some(r=>r.replacement_id===pid&&r.team_lead)?'leads the team':'',left.length?`nobody free can be ${left.join(' or ')}`:''].filter(Boolean).join(' · '),
+          adds:day=>list.filter(s=>h.dayOf(s)===day&&seat.get(s.id)?.assignment_id).map(s=>choice(s,seat.get(s.id)!,sessionName(s)))});};
       grid.replaceChildren(...[...takes].map(line),...(left.length?[heading('No one free for these',left.length),...left]:[]));
       const apply=button(`Cover ${plan.found} of ${plan.rows.length}`,async()=>{
         grid.setAttribute('aria-busy','true');
@@ -197,8 +201,11 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       grid.replaceChildren(el('div',{class:'wg-wait',role:'alert'},(e as Error).message,button('Try again',()=>redraw(),'secondary small')));});
   }
   function choose(shift:Row){
+    // Nobody more is needed, only one of them named to lead: that is chosen on the session.
+    if(!place!.replace&&!openPlaces(coverOf(live()).get(shift.id))&&needs(shift)==='Team lead'){
+      grid.replaceChildren(el('div',{class:'wg-wait',role:'row'},el('span',{role:'gridcell'},'Every place is filled, and nobody on it leads the team. ',button('Choose team lead',()=>h.fill(shift),'secondary small'))));return;}
     const ask=benchFill(hooks,live().workspace as Row,shift,place!.replace);
-    let final=false,saving=false;const key=`${w.id}:${shift.id}:${place!.replace}`;
+    let final=false,saving=false;const need=needs(shift,place!.replace?(shift.participants as Row[]).find(p=>p.id===place!.replace):undefined);const key=`${w.id}:${shift.id}:${place!.replace}`;
     const put=(c:Row,result:Row,tone:'ok'|'warn')=>{
       const name=String(c.display_name||''),plan=c.supervision,pick=plan&&!plan.proposal&&plan.choices?.length>0;
       const b=el('button',{type:'button',class:'wg-put'+(tone==='warn'?' warn':''),'aria-label':pick?`Choose who supervises ${name}`:`Put ${name} here${tone==='warn'?', with a warning':''}`},
@@ -215,13 +222,14 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
       b.addEventListener('click',()=>h.fill(shift,place?.replace||undefined,name));return b;};
     const draw=(result:Row)=>{
       if(result.replace_refusal){grid.replaceChildren(el('div',{class:'wg-wait'},`${result.replace_refusal}.`));return;}
-      const {fits,warned,stopped}=benchOrder(result.candidates||[]),limit=all?Infinity:LISTED,rank=(c:Row)=>rankOn(ctx.catalogues,c.person_id,h.dayOf(shift));
+      const {fits,warned,stopped}=benchOrder(result.candidates||[],need==='Team lead'),limit=all?Infinity:LISTED,rank=(c:Row)=>rankOn(ctx.catalogues,c.person_id,h.dayOf(shift));
+      const cut=<T,>(l:T[])=>l.slice(0,limit),noLead=need==='Team lead'&&final&&![...fits,...warned].some(c=>c.can_lead);
       const line=(c:Row,o:{put:HTMLElement;stopped?:boolean})=>row(c.person_id,String(c.display_name||''),{sub:[o.stopped?'':rank(c),candidateLine(c)].filter(Boolean).join(' · '),stopped:o.stopped,at:shift,put:o.put});
-      const rows=[...fits.map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length)]:[]),...warned.map(c=>()=>line(c,{put:put(c,result,'warn')})),
-        ...(stopped.length&&options.show==='all'?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...(options.show==='all'?stopped:[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
+      const rows=[...(noLead?[()=>el('div',{class:'wg-wait',role:'row'},el('span',{role:'gridcell'},'Nobody free can lead. Someone put here still leaves the team lead to choose.'))]:[]),...cut(fits).map(c=>()=>line(c,{put:put(c,result,'ok')})),...(warned.length?[()=>heading('Would add a warning',warned.length)]:[]),...cut(warned).map(c=>()=>line(c,{put:put(c,result,'warn')})),
+        ...(stopped.length&&options.show==='all'?[()=>heading(fits.length+warned.length?'A rule stops them':'Nobody fits every rule',stopped.length)]:[]),...(options.show==='all'?cut(stopped):[]).map(c=>()=>line(c,{put:stop(c),stopped:true}))];
       if(!rows.length&&final){grid.replaceChildren(el('div',{class:'wg-wait'},'Nobody fits every rule.'));return;}
-      list(rows.slice(0,limit),!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
-        :rows.length>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+stopped.length}`,()=>{all=true;draw(result);},'ghost small')):null);
+      list(rows,!final?el('div',{class:'wg-wait',role:'status'},'Still checking others…')
+        :Math.max(fits.length,warned.length,options.show==='all'?stopped.length:0)>limit?el('div',{class:'wg-wait'},button(`Show all ${fits.length+warned.length+(options.show==='all'?stopped.length:0)}`,()=>{all=true;draw(result);},'ghost small')):null);
     };
     if(held?.key===key){draw(held.result);grid.setAttribute('aria-busy','true');}
     else grid.replaceChildren(waiting('Finding who can work it…'));

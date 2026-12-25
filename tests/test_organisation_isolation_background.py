@@ -29,6 +29,12 @@ from .test_organisation_isolation import OTHER, READS, body, second_organisation
 from .test_postgres_roles import runtime  # noqa: F401
 from .test_pwa_push import browser_keys, ready  # noqa: F401
 
+pytestmark = pytest.mark.invariant(guards=(
+    "tests/conftest.py", "requirements/", "pyproject.toml", "apps/api/live.py", "apps/api/models.py",
+    "apps/api/services/pwa.py", "apps/api/services/email_messages.py", "apps/api/services/mailboxes.py",
+    "apps/api/services/conditional_reads.py", "apps/worker/email_delivery.py", "apps/worker/push_delivery.py",
+    "apps/worker/score_check.py", "packages/contracts/tenancy.py", "tests/test_organisation_isolation.py",
+))
 EVERY_DATABASE = pytest.mark.parametrize("h", ["sqlite", pytest.param("postgresql", marks=pytest.mark.postgres)], indirect=True)
 
 

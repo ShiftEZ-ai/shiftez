@@ -188,7 +188,7 @@ CLOSED = {("/api/fairness/distribution", "workspace_id"): "Read only for a goal'
           ("/api/swaps/options", "swap_id"): "Read only by the recipient: /api/swaps/{swap_id}",
           ("/api/swaps/options", "recipient_id"): "Chosen from the linked staff of the reader's department"}
 # What changes between two equal reads: times, and digests over the request itself.
-VOLATILE = re.compile(r'"(?:as_of|observed_at|elapsed_ms|correlation_id|last_seen_at|checked_at|token|identity|[a-z_]*age_seconds)":(?:"[^"]*"|[0-9.]+|null)')
+VOLATILE = re.compile(r'"(?:as_of|observed_at|elapsed_ms|correlation_id|last_seen_at|checked_at|outbox_due_count|token|identity|[a-z_]*age_seconds)":(?:"[^"]*"|[0-9.]+|null)')
 
 
 def registered(app):

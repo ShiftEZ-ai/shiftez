@@ -171,6 +171,35 @@ process.exit(0);
     assert got['hasButton'] is False, got
 
 
+def test_data_health_claims_ranks_and_clinics_only_when_somebody_was_checked(client_modules):
+    """#4574: without ranks, services or people nobody is counted, so "everyone has a rank and a clinic" is never said."""
+    got = _run(client_modules, r"""
+const guide = await load('setup_guide.js');
+const open = { can: () => true, catalogue() {}, page() {} };
+const full = {
+  categories: [{ id: 'cat1', active: true }],
+  services: [{ id: 'svc1', calendar_id: 'cal1', active: true }],
+  people: [{ id: 'p1', active: true, current_category_ids: ['cat1'] }],
+  eligibilities: [{ person_id: 'p1', service_id: 'svc1', starts_on: '2020-01-01', ends_on: null, revoked: false }],
+};
+const said = catalogues => {
+  const localCtx = { ...ctx, me: { roles: ['admin'], organisation: { timezone: 'UTC' } }, catalogues };
+  const host = document.createElement('div');
+  guide.setupGuidePage(host, guide.setupSteps(localCtx, open, 0), guide.dataHealth(localCtx, open, []));
+  return host.querySelector('.setup-health').textContent;
+};
+const without = kind => said({ ...full, [kind]: [] });
+console.log(JSON.stringify({
+  full: said(full),
+  lacking: [said({ people: [{ id: 'p1', active: true, current_category_ids: [] }] }), without('categories'), without('services'), without('people')],
+}));
+process.exit(0);
+""")
+    assert 'Nothing missing today: everyone has a rank and a clinic' in got['full'], got
+    for words in got['lacking']:
+        assert 'everyone has' not in words and 'No rule is waiting. People without a rank or clinic show here once' in words, got
+
+
 def test_data_health_permission_matrix_across_roles(client_modules):
     """Every Data health row gates its action on the server contract and falls back to its own role-aware owner note."""
     got = _run(client_modules, r"""

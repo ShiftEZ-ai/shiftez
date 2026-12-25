@@ -56,7 +56,9 @@ def test_setup_guide_new_department_says_set_up(browser, live_server, h, role):
         navigate(page,'configuration/setup')
         expect(hero(page)).to_have_text('Set up your department')
         expect(page.get_by_role('img', name=re.compile(r'^0 of \d+ required steps complete$'))).to_be_visible()
-        expect(page.locator('.setup-health')).to_contain_text('Nothing missing')
+        # Nobody has been looked at yet, so nothing is claimed about them.
+        expect(page.locator('.setup-health')).to_contain_text('No rule is waiting. People without a rank or clinic show here once')
+        expect(page.locator('.setup-health')).not_to_contain_text('Nothing missing')
         # The trimmed aside: only Data health remains; no prose panels or the Ctrl K tip (the sidebar search has it).
         expect(page.locator('.setup-aside > section')).to_have_count(1)
         for gone in ['Why this order?', 'Adding many people?']:

@@ -193,7 +193,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
     // A press settles only what the server found in the lines as they stand: after an edit there is none until its check has answered.
-    const win=(first:boolean)=>()=>{if(r.unsettled())return;r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */const who=w&&loser&&saysAll(w,loser)?without(loser.who,w.who):null;if(who)loser.who=who;}});};
+    const win=(first:boolean)=>()=>{if(r.unsettled())return;r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */const who=w&&loser&&saysAll(w,loser)?without(loser.who,w.who):null;if(loser&&who)loser.who=who;}});};
     const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!r.unsettled()&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!without(loser.who,w.who);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;

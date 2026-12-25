@@ -334,7 +334,8 @@ def test_open_place_chip_has_adaptive_narrow_forms_and_updates_cleanly(client_mo
     css = (Path(__file__).resolve().parents[1] / 'apps/web/public/assets/app.css').read_text(encoding='utf-8')
     assert '.wk-cell .pchip.gap{container:gap/inline-size}' in css
     assert '.export-body .wk-cell .pchip.gap{container-type:normal}' in css
-    assert '@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}' in css
+    # On screen the short words everywhere, never "+1 open" beside "+ 1 open place" in one week; paper keeps the whole ones.
+    assert '@media screen{.pchip.gap:where(:not(.export-body *))>.gap-full{display:none}' in css
     assert '@container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}' in css
 
 

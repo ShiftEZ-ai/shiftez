@@ -1479,13 +1479,13 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 /* Its words end in … inside the dashed box, never over the marker or the selection box beside it. */
 .pchip.gap{overflow:hidden;text-overflow:ellipsis}
 .pchip.gap>.pchip-text{flex:1 1 auto;white-space:nowrap}
-/* An open-place chip steps down from "+ 1 open place" to "+1 open" to "+1" by its own content width (container "gap"),
-   so narrow cells (beside a docked panel, an issue marker or a Month column) never clip the word to "+1 op…".
+/* An open-place chip says "+1 open" everywhere on screen, and "+1" where its own content width (container "gap") is short of
+   that, so narrow cells (beside a docked panel, an issue marker or a Month column) never clip the word to "+1 op…".
    The full wording stays in the button's accessible name, hover card, tip and textContent; paper keeps the full text. */
 .wk-cell .pchip.gap{container:gap/inline-size}
 .export-body .wk-cell .pchip.gap{container-type:normal}
 .pchip.gap>:is(.gap-short,.gap-count)::before{content:attr(data-label);content:attr(data-label) / ""}
-@container gap (width < 112px){.pchip.gap>.gap-full{display:none}.pchip.gap>.gap-short{display:block}}
+@media screen{.pchip.gap:where(:not(.export-body *))>.gap-full{display:none}.pchip.gap:where(:not(.export-body *))>.gap-short{display:block}}
 @container gap (width < 60px){.pchip.gap>.gap-full,.pchip.gap>.gap-short{display:none}.pchip.gap>.gap-count{display:block;text-align:center}}
 .pchip.empty{background:transparent;color:var(--muted);font-style:italic}
 .pchip.closed{background:var(--sub);color:var(--muted);font-weight:500}
@@ -4635,7 +4635,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* The rotas of a month, each opening it; a month without one offers to plan it. Two at most, so the months stay in line. */
 .sd-rotas{display:flex;flex-direction:column;min-height:26px;margin-bottom:var(--space-1-5);font-size:var(--text-xs)}
 .sd-rotas.none{min-height:0;margin:0}
-.sd-ym-head .sd-later{width:26px;height:26px;margin-block:calc(-1*var(--space-1));color:var(--muted)}
+.sd-ym-head .sd-later{align-self:center;width:26px;height:26px;margin-block:calc(-1*var(--space-1-5));color:var(--muted)}
 .sd-rotas>small{padding:var(--space-1) 0;font-size:inherit}
 .sd-rota{display:flex;align-items:center;gap:var(--space-1-5);min-width:0;width:100%;min-height:26px;padding:0;border:0;border-radius:var(--r-sm);background:none;color:var(--ink);font:inherit;font-weight:600;text-align:left}
 .sd-rota>small{flex:none;margin-left:auto;font-size:inherit;font-weight:500;color:var(--muted)}

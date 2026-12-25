@@ -166,7 +166,7 @@ def enrolment_access(db, actor, value, row=None):
         M.programme_id.in_(lead_programmes(db, actor))).limit(1)) is not None
     if not allowed and row is not None:
         allowed = (not row.withdrawn and row.person_id == value.person_id and row.ends_on > today
-                   and value.starts_on >= row.starts_on)
+                   and value.starts_on >= row.starts_on and value.ends_on <= row.ends_on)
     if not allowed and row is not None:
         versions = {version.object_revision: version for version in db.scalars(select(H).where(
             H.department_id == actor.department_id, H.object_id == row.id, H.object_revision.in_((row.revision, row.revision - 1)),

@@ -311,6 +311,16 @@ def _authorize_session(db, token, csrf, write, settings):
     return actor, department, state, limits
 
 
+def ended_session(db, token, csrf, expected_session_id=None):
+    """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
+    result = db.execute(_session_lookup(db, digest(token))).first() if token else None
+    if result is None or not result.Session.revoked or expected_session_id not in (None, result.Session.id):
+        return None
+    require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
+            "CSRF_FAILED", "Refresh your session before saving", 403)
+    return result.Session
+
+
 def _lock_idle_check(connection, department_id, session_id):
     # A fixed snapshot may predate a mark that just committed. It cannot establish terminal expiry.
     if connection.dialect.name == 'postgresql' and connection.get_isolation_level() in {'REPEATABLE READ', 'SERIALIZABLE'}:

@@ -1629,6 +1629,7 @@ def test_a_lead_keeps_what_a_coordinator_planned_and_undoes_only_their_own_chang
         saved = h.command(role, "programme_membership." + action, {"reason": REASON}, row["id"], row["revision"], status=status)
         row = saved["record"] if status == 200 else row
     save({"starts_on": "2026-01-01"}, status=403)
+    save({"ends_on": "2092-01-01"}, status=403)
     save({"starts_on": "2090-02-01"})
     save({})  # their own postponement, undone
     step("withdraw")

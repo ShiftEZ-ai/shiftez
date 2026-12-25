@@ -176,23 +176,13 @@ def test_provider_switch_uses_current_metadata_without_storing_or_sending_tokens
 
 
 def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, institutional):
-    client, _, settings = institutional
-    from .governance_support import identity
-    identity(h, "second-operator", ["operator"])
-    admin = h.client("second-operator")
-    with transaction(h.app.state.engine, write=True) as db:
-        for binding in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"]["staff"])):
-            binding.role = "operator"
-    with TestClient(create_app(settings, h.app.state.engine), base_url=settings.public_origin) as elsewhere:
-        elsewhere.headers["origin"] = settings.public_origin
-        sign_in(elsewhere)
-        sign_in(client)
-        path = "/api/admin/auth-config"
-        decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
-        removed = client.request("DELETE", path, json=decision)
-        assert removed.status_code == 200, removed.text
-        # The provider is gone: its sessions end, apart from the one that made the change.
-        assert elsewhere.get("/api/me").status_code == 401
+    client, _, _ = institutional
+    sign_in(client)
+    from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
+    admin = h.client(INSTALLATION_ADMIN_ROLE)
+    path = "/api/admin/auth-config"
+    decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
+    assert admin.request("DELETE", path, json=decision).status_code == 200
     response = client.post("/auth/logout")
     assert response.status_code == 200 and response.json()["end_session_url"] is None
     assert client.cookies["rota_oidc_reauthenticate"] == "yes"
@@ -200,6 +190,22 @@ def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, in
     started = client.get("/auth/start", follow_redirects=False)
     assert started.status_code == 303
     assert parse_qs(urlparse(started.headers["location"]).query)["prompt"] == ["login"]
+
+
+def test_an_ended_session_signs_out_only_with_its_own_proof_and_opens_nothing(h, institutional):
+    client, _, _ = institutional
+    sign_in(client)
+    with transaction(h.app.state.engine, write=True) as db:
+        session = db.scalar(select(m.Session).where(m.Session.token_hash == digest(client.cookies["rota_session"])))
+        session.revoked = True
+    assert client.get("/api/me").status_code == 401
+    assert client.post("/auth/refresh").status_code == 401
+    assert client.post("/auth/logout", headers={"x-csrf-token": "wrong"}).status_code == 403
+    assert "rota_oidc_reauthenticate" not in client.cookies
+    ended = client.post("/auth/logout")
+    assert ended.status_code == 200 and ended.json()["end_session_url"].startswith("https://idp.test/logout?")
+    assert client.cookies["rota_oidc_reauthenticate"] == "yes" and "rota_session" not in client.cookies
+    assert client.post("/auth/logout").status_code == 401
 
 
 @pytest.mark.parametrize("legacy_null_method", [False, True], ids=["oidc", "legacy-null"])

@@ -597,6 +597,9 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
     ends = [aware(s['end']) for s in shifts]
     session_signatures = [(tuple(s['service_ids']), s['location_id'], s['assignment_type_id'], usual_assignee_ids(s))
                           for s in shifts]
+    setups = defaultdict(list)  # Sessions a scope without dates cannot tell apart, by index.
+    for i, signature in enumerate(session_signatures):
+        setups[signature].append(i)
     day_of = lambda t: (t.astimezone(tz).date() - first).days
 
     def span(lo, hi):  # the rota days that [lo, hi) touches
@@ -753,25 +756,32 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
         if key in hit_cache:
             return hit_cache[key]
         hits = []
-        for i, s in enumerate(shifts):
-            if data['types'][s['assignment_type_id']]['department_id'] != copy['department_id'] or not within_dates(copy, starts[i], ends[i], zone):
+        timed = clocks and not every_day_all_day(clocks)
+        always = copy.get('active', True) and not copy.get('starts_on') and not copy.get('ends_on')
+        for signature, indexes in setups.items():
+            if data['types'][signature[2]]['department_id'] != copy['department_id']:
                 continue
-            # Date-set scopes also read the duty's local start day; other scopes retain their shared signatures.
-            sig = (pkey, session_signatures[i],
-                   starts[i].astimezone(tz).date() if date_scoped else None)
-            if sig not in match_cache:
-                match_cache[sig] = scope_matches_throughout(data, plain, None, s, starts[i], ends[i])
-            if not match_cache[sig]:
-                continue
-            if clocks and not every_day_all_day(clocks):
-                if (ckey, i) not in clock_cache:
-                    clock_cache[(ckey, i)] = bool(scope_intervals(data, clocks, None, starts[i], ends[i]))
-                if not clock_cache[(ckey, i)]:
+            for i in indexes:
+                if not always and not within_dates(copy, starts[i], ends[i], zone):
                     continue
-            # A leave-buffer restriction depends on each person's leave: mapped() keeps the sessions worked within it.
-            if rule['kind'] == 'restriction' and not rule.get('leave_buffer_days') and not restricted_intervals(data, copy, starts[i], ends[i]):
-                continue
-            hits.append(i)
+                # Date-set scopes also read the duty's local start day; other scopes retain their shared signatures.
+                sig = (pkey, signature, starts[i].astimezone(tz).date() if date_scoped else None)
+                if sig not in match_cache:
+                    match_cache[sig] = scope_matches_throughout(data, plain, None, shifts[i], starts[i], ends[i])
+                if not match_cache[sig]:
+                    if date_scoped:
+                        continue
+                    break  # One answer for every session with this setup.
+                if timed:
+                    if (ckey, i) not in clock_cache:
+                        clock_cache[(ckey, i)] = bool(scope_intervals(data, clocks, None, starts[i], ends[i]))
+                    if not clock_cache[(ckey, i)]:
+                        continue
+                # A leave-buffer restriction depends on each person's leave: mapped() keeps the sessions worked within it.
+                if rule['kind'] == 'restriction' and not rule.get('leave_buffer_days') and not restricted_intervals(data, copy, starts[i], ends[i]):
+                    continue
+                hits.append(i)
+        hits.sort()
         hit_cache[key] = hits
         return hits
 
@@ -1031,9 +1041,9 @@ def _catalogue_entry(data, p, mine, found, line_people, dated, ws, adjusted, off
         for line in lines if dated(line)]
     number = rule_number(shown_rule)
     shown = {i: k for k, i in enumerate(i for i, line in enumerate(lines) if dated(line))}
-    display_index = {copy.get('template_line', {}).get('line'): shown[index]
-                     for copy in mine if copy.get('template_line')
-                     for index, line in enumerate(lines) if line.get('id') == copy['template_line'].get('id') and index in shown}
+    shown_ids = {lines[index].get('id'): position for index, position in shown.items()}
+    display_index = {template.get('line'): shown_ids[template.get('id')] for copy in mine
+                     if (template := copy.get('template_line')) and template.get('id') in shown_ids}
     return {'id': p['id'], 'name': p['name'], 'kind': 'catalogue', 'catalogue_id': catalogue['id'],
             'rule_version': p.get('revision') if isinstance(p.get('revision'), int) and p.get('revision') >= 1 else None,
             **({'_display_source_ids': p['_display_source_ids']} if p.get('_display_source_ids') else {}),

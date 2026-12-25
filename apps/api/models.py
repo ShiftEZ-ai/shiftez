@@ -268,6 +268,8 @@ class Session(InsertionOrdered, Record, Base):
     oidc_id_token: Mapped[str | None] = mapped_column(Text, deferred=True)
     auth_method: Mapped[str | None] = mapped_column(String(16))  # null preserves pre-migration OIDC logout behaviour
     remember_me: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false(), nullable=False)
+    # The SupportGrant this session works under: read only, in the grant's department (services/support_access.py).
+    support_grant_id: Mapped[str | None] = mapped_column(String(36))
 
 
 SessionActivity = Table('session_activity', Base.metadata,
@@ -418,6 +420,20 @@ class Effective:
 
 class DepartmentRecord:
     department_id: Mapped[str] = mapped_column(ForeignKey("departments.id"), index=True)
+
+
+class SupportGrant(Record, DepartmentRecord, Base):
+    """A platform operator's request to read one department, and the organisation's answer (services/support_access.py)."""
+    __tablename__ = "support_grants"
+    requested_by: Mapped[str] = mapped_column(ForeignKey("identities.id"))
+    reason: Mapped[str] = mapped_column(String(500))
+    hours: Mapped[int] = mapped_column(Integer)
+    decided_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # set by an approval alone
+    ended_by: Mapped[str | None] = mapped_column(ForeignKey("identities.id"))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    __table_args__ = (CheckConstraint("expires_at IS NULL OR decided_at IS NOT NULL", name="ck_support_grants_decided"),)
 
 
 class IntegrationCredential(DepartmentRecord, Base):

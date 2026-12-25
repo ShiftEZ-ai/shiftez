@@ -534,6 +534,11 @@ and a desktop window narrowed below it gets the same rule at once.
   session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
   but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
   the deployment allows it. Desktop only.
+- Support access (`support_access.ts`): the operator asks in an organisation's panel for one department, a time and a
+  reason; an administrator there answers in Access & approvals › Support access. An approved request opens a read-only
+  session with an auditor's view, under a bar at the top of every page that names the organisation, says until when, and
+  offers Leave. When it ends, the page goes straight to the sign-in screen and keeps nothing of that organisation. A
+  session of a paused organisation can be signed out from the sign-in screen.
 - The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
   installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's

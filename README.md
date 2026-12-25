@@ -146,6 +146,8 @@ If the link expires before it is used, `python scripts/manage.py reissue-first-a
 
 One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.
 
+That role does not show anyone's rotas. To look at a customer's department, open the organisation in the Console, choose **Request access** and say why and for how long (72 hours at most). An administrator there approves or declines it at **Access & approvals › Support access**, and can end it at any time. While it is approved you read that one department and can change nothing; every step is in that organisation's audit log.
+
 If no Developer can sign in to reactivate an organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
 
 ## Documentation & Contributing

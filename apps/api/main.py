@@ -48,7 +48,7 @@ from . import models as m
 from . import auth as auth_clock, oidc
 from .auth import (authenticate, password_login, password_login_enabled, login_event, login_digest, digest, require_permission, require_role, current_roles, effective_roles, revoke_session, revoke_session_installations, require_catalogue_read,
                    session_event, session_cookie_max_age, identifier_method, rotate_session, department_person, ended_session,
-                   session_actor)
+                   session_actor, refuse_support_change)
 from .commands import execute, authorize_receipt, logged_command_kind, command_roles, receipt_result
 from .db import (DatabaseReadTimeout, DatabaseWriteTimeout, RequestDatabase, allow_long_idle,
                  liveness_write, make_engine, operational_faults, request_database, retry_write, transaction)
@@ -287,12 +287,15 @@ def create_app(settings: Settings | None = None, engine=None):
         enforce(engine, "exports", [session_identity(engine, request.cookies.get(cookie_name))], settings.rate_exports_per_minute, 60,
                 "Too many reports or exports in a short time; wait a minute and try again")
 
-    def actor_for(request, db, write=False, *, paused_too=False):
+    def actor_for(request, db, write=False, *, paused_too=False, support_too=False):
         actor = agent_transport.read_actor(request, write)
         if actor is None:
             actor = authenticate(db, request.cookies.get(cookie_name), request.headers.get("x-csrf-token"), write,
                                  settings=settings, expected_session_id=request.headers.get(session_header),
-                                 paused_too=paused_too)
+                                 paused_too=paused_too, support_too=support_too)
+            # Support access only reads: every other method is refused, whether or not its route counts as a change.
+            if request.method not in ("GET", "HEAD") and not support_too:
+                refuse_support_change(actor)
         else:
             from .services import workspace_access  # register shared graph visibility as in session authentication
             from .db import bind_organisation
@@ -754,7 +757,7 @@ def create_app(settings: Settings | None = None, engine=None):
         request.state.database.write_intent = True
 
         def rotate(db):
-            actor = actor_for(request, db, write=True)
+            actor = actor_for(request, db, write=True, support_too=True)
             return rotate_session(db, actor, settings, presented_token=request.cookies[cookie_name])
         values = liveness_write(engine, rotate, context={"route": "auth.refresh"})
         login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
@@ -782,7 +785,7 @@ def create_app(settings: Settings | None = None, engine=None):
         def revoke(db):
             try:
                 # A pause keeps sessions for later, so this one must end now or it would return with the organisation.
-                actor = actor_for(request, db, write=True, paused_too=True)
+                actor = actor_for(request, db, write=True, paused_too=True, support_too=True)
             except Problem as refused:
                 # A session an administrator ended still signs out here: its browser must ask the provider for fresh sign-in.
                 session = refused.status == 401 and ended_session(db, request.cookies.get(cookie_name),
@@ -1040,7 +1043,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, training
+        from .services import access, bulk_staged, support_access, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1068,6 +1071,7 @@ def create_app(settings: Settings | None = None, engine=None):
                     "duty_types": [{"id": i, "created_at": c.isoformat(), "colour": (d or {}).get("colour") or ""} for i, c, d in db.execute(
                         select(m.AssignmentType.id, m.AssignmentType.created_at, m.AssignmentType.definition)
                         .where(m.AssignmentType.department_id == actor.department_id))],
+                    "support": support_access.current(db, actor),
                     "environment": settings.environment, "deployment": settings.deployment, "production_qualified": False,
                     "version": __version__, "release": build()["release"]}  # the web client compares its own build at start
 
@@ -5140,19 +5144,75 @@ def create_app(settings: Settings | None = None, engine=None):
     def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
-                                                 request.state.correlation_id)
+                                                 settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
     def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
-                                                 request.state.correlation_id)
+                                                 settings, request.state.correlation_id)
 
     @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
     def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations
         return platform_organisations.reissue_invitation(engine, platform_writer(request), organisation_id, data.reason,
                                                          settings, request.state.correlation_id)
+
+    @app.get("/api/platform/organisations/{organisation_id}/support", response_model=s.PlatformSupport)
+    def platform_support(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations, support_access
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            require_permission(actor, platform_organisations.PERMISSION)
+        # A second transaction: this one is bound to the organisation it is about.
+        with transaction(engine) as db:
+            return support_access.platform_view(db, actor, organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/support", response_model=s.SupportGrantList)
+    def request_support(organisation_id: s.ID, data: s.SupportRequest, request: Request):
+        from .services import support_access
+        return support_access.request(engine, platform_writer(request), organisation_id, data, request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/end", response_model=s.SupportGrantList)
+    def end_own_support(organisation_id: s.ID, grant_id: s.ID, data: s.Decision, request: Request):
+        from .services import support_access
+        return support_access.end_as_operator(engine, platform_writer(request), organisation_id, grant_id, data.reason,
+                                              request.state.correlation_id)
+
+    def moved_session(values):
+        login = s.LoginResponse(expires_at=values["expires_at"], display_name=values["display_name"])
+        response = JSONResponse(login.model_dump(mode="json"), headers={session_header: values["session_id"]})
+        install_cookies(response, values)
+        return response
+
+    @app.post("/api/platform/organisations/{organisation_id}/support/{grant_id}/open", response_model=s.LoginResponse)
+    def open_support(organisation_id: s.ID, grant_id: s.ID, request: Request):
+        from .services import support_access
+        return moved_session(support_access.open_session(engine, platform_writer(request), organisation_id, grant_id,
+                                                         settings, request.state.correlation_id))
+
+    @app.post("/api/support-access/leave", response_model=s.LoginResponse)
+    def leave_support(request: Request):
+        from .services import support_access
+        request.state.database.write_intent = True
+        return moved_session(retry_write(engine, lambda db: support_access.leave(
+            db, actor_for(request, db, write=True, support_too=True), settings, request.state.correlation_id)))
+
+    @app.get("/api/support-access", response_model=s.SupportGrantList)
+    def support_requests(request: Request):
+        from .services import support_access
+        with transaction(engine) as db:
+            return support_access.organisation_view(db, actor_for(request, db))
+
+    @app.post("/api/support-access/{grant_id}/{decision}", response_model=s.SupportGrantList)
+    def decide_support(grant_id: s.ID, decision: Literal["approve", "decline", "end"], data: s.Decision, request: Request):
+        from .services import support_access
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: support_access.decide(
+            db, actor_for(request, db, write=True), grant_id, decision, data.reason, request.state.correlation_id))
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

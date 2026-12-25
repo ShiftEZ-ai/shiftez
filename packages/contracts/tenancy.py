@@ -235,6 +235,7 @@ TABLES = {
     "source_mappings": Table(DEPARTMENT),
     "staff_import_batches": Table(DEPARTMENT, "rows applied"),
     "staff_wishes": Table(DEPARTMENT, "repeat outcome_reasons"),
+    "support_grants": Table(DEPARTMENT),
     "swap_events": Table(via("swap_id", "swap_requests"), "detail"),
     "swap_offer_audience": Table(via("swap_id", "swap_requests")),
     "swap_requests": Table(DEPARTMENT),

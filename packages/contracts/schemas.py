@@ -138,6 +138,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "feature_flags.read": ("admin",),
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
+    "support.decide": ("admin", INSTALLATION_ADMIN_ROLE),
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
@@ -591,6 +592,11 @@ CANDIDATE_TIER_WRITES = False
 OVERTIME_LINE_LIMIT_WRITES = False
 
 
+class MeSupport(Schema):
+    """Set in a support session: read only, in the organisation that approved it, until this moment."""
+    expires_at: AwareDatetime
+
+
 class Me(Schema):
     """The signed-in identity and current department returned by GET /api/me."""
     supervision_writes: bool = False
@@ -610,6 +616,7 @@ class Me(Schema):
     trainee: bool = False
     self_approval: list[IndependentAction]
     account: MeAccount | None
+    support: MeSupport | None = None
     duty_types: list[MeDutyType]
     environment: str
     deployment: str
@@ -8536,6 +8543,48 @@ class PlatformOrganisationChanged(Schema):
     organisation: PlatformOrganisation
     # Returned once and never stored. A repeated request gets none: reissue the invitation instead.
     one_time_link: str | None = None
+
+
+# hours: the longest an organisation can be asked for; pending_days: an unanswered request lapses after this.
+SUPPORT_LIMITS = {'hours': 72, 'pending_days': 7, 'rows': 50}
+SUPPORT_HOURS = [1, 4, 8, 24, 72]  # what the request form offers
+# What support reads, and only while the organisation's approval lasts. Nothing it does there saves.
+SUPPORT_ROLES: tuple[RoleName, ...] = ('auditor',)
+
+
+class SupportRequest(Schema):
+    department_id: ID
+    hours: int = Field(ge=1, le=SUPPORT_LIMITS['hours'], strict=True)
+    reason: Reason
+
+
+class SupportGrantView(Schema):
+    id: ID
+    department: str
+    requested_by: str
+    # Asked for by the reader: only they can open it.
+    mine: bool
+    reason: str
+    hours: int
+    state: Literal['pending', 'lapsed', 'declined', 'active', 'expired', 'ended']
+    created_at: AwareDatetime
+    decided_by: str | None
+    decided_at: AwareDatetime | None
+    expires_at: AwareDatetime | None
+    ended_at: AwareDatetime | None
+
+
+class SupportGrantList(Schema):
+    grants: list[SupportGrantView]
+
+
+class SupportDepartment(Schema):
+    id: ID
+    name: str
+
+
+class PlatformSupport(SupportGrantList):
+    departments: list[SupportDepartment]
 
 
 class AccountTestClassification(Schema):

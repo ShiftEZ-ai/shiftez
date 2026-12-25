@@ -5,7 +5,7 @@ tests/test_api_valid_write_route_sweep.py refuses it for everyone else first."""
 from dataclasses import dataclass, field
 
 from apps.api import models as m
-from apps.api.db import transaction
+from apps.api.db import bind_organisation, transaction
 from packages.contracts import schemas as s
 from .api_command_cases import (DATA_KEY_ATTR, REASON, at, catalogue_rule, closable, draft, proposal, relation, residency, scoring,
                                 service, with_accounts)
@@ -117,6 +117,37 @@ def _(h, method, path):
     if path.endswith('reactivate'):
         post(h, f"/{made['id']}/pause")
     return Send('operator', {'reason': REASON}, path={'organisation_id': made['id']})
+
+
+def support_grant(h, there, asker, *, approved=False):
+    """A department of one organisation, asked for by someone of another."""
+    from datetime import timedelta
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, there['organisation_id'])
+        grant = m.SupportGrant(department_id=there['department_id'], requested_by=h.seed['identities'][asker],
+                               reason=REASON, hours=4)
+        if approved:
+            grant.decided_by, grant.decided_at = h.seed['identities']['b_admin'], m.now()
+            grant.expires_at = m.now() + timedelta(hours=4)
+        db.add(grant)
+        db.flush()
+        return {'organisation_id': there['organisation_id'], 'grant_id': grant.id}
+
+
+@route('POST /api/platform/organisations/{organisation_id}/support', 'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/end',
+       'POST /api/platform/organisations/{organisation_id}/support/{grant_id}/open')
+def _(h, method, path):
+    there = h.seed['neighbours']['organisation']
+    if path.endswith('support'):
+        return Send('operator', {'department_id': there['department_id'], 'hours': 4, 'reason': REASON},
+                    path={'organisation_id': there['organisation_id']})
+    ids = support_grant(h, there, 'operator', approved=path.endswith('open'))
+    return Send('operator', {'reason': REASON} if path.endswith('end') else None, path=ids)
+
+
+@route('POST /api/support-access/{grant_id}/{decision}')
+def _(h, method, path):
+    return Send('admin', {'reason': REASON}, path={'grant_id': support_grant(h, h.seed, 'b_admin')['grant_id'], 'decision': 'approve'})
 
 
 @route('PUT /api/system/monitor-integration')

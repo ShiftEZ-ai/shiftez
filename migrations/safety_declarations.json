@@ -818,5 +818,10 @@
     "class": "additive",
     "sha256": "b4b19d2d73b46a7254c0f12d56389f7e58fe5589737852b74925e3a18921765f",
     "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
+  },
+  "0181_support_grants": {
+    "class": "destructive",
+    "sha256": "8645ecae832ddf2219ebaa99a0dc6917b7bcae41473058349acbdd4529e7e1a4",
+    "review": "Creates the empty department-owned support_grants relation, forces row-level security on that new table only, and adds one nullable column to sessions. No existing column or row changes; the class reflects the row-security statements, which the source classifier does not prove additive."
   }
 }

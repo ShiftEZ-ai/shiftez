@@ -7,6 +7,7 @@ import {
 } from './dom.js';
 import {command,get,request,sessionChanged} from './api.js';
 import {linkDialog,signInNameField} from './accounts.js';
+import {platformSupport} from './support_access.js';
 import {skeleton} from './loading.js';
 import {dockPanel,rowMark,type PanelPosition} from './side_panel.js';
 import {dataTable,type Column} from './table_view.js';
@@ -16,7 +17,8 @@ import {
 } from './generated.js';
 
 const PATH='/api/platform/organisations';
-export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown}
+/** `moved`: the browser now holds a session in another organisation, so the app starts afresh. */
+export interface PlatformHooks{zone:string;refresh:()=>Promise<unknown>|unknown;moved:()=>void}
 
 const post=(path:string,body:unknown)=>request<PlatformOrganisationChanged>(PATH+path,{method:'POST',body:JSON.stringify(body)});
 const never=()=>el('span',{class:'muted'},'Never');
@@ -71,7 +73,7 @@ function newDepartment(people:readonly PlatformDepartmentAdmin[],o:PlatformHooks
 
 function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:PanelPosition){
   dockPanel({key:'platform-organisation',title:row.name,position,mark:rowMark(row.id),build:d=>{
-    const draw=(detail:PlatformOrganisationDetail)=>{
+    const draw=(detail:PlatformOrganisationDetail,support:HTMLElement|null)=>{
       const x=detail.organisation,admin=x.first_admin,path='/'+encodeURIComponent(x.id);
       const change=async(step:string,reason:string)=>{const changed=await post(path+step,{reason});await o.refresh();await load();return changed;};
       const actions=[
@@ -89,11 +91,14 @@ function organisationPanel(row:PlatformOrganisation,o:PlatformHooks,position?:Pa
           :admin.invite_expires_at?[Date.parse(admin.invite_expires_at)>Date.now()?'Open until ':'Expired ',day(admin.invite_expires_at,o.zone)]:'No open link']] as [string,Child][]:[])];
       d.body.replaceChildren(el('dl',{class:'request-facts'},...facts.flatMap(([label,value])=>[el('dt',{},label),el('dd',{},value)])),
         ...(actions.length?[el('div',{class:'form-footer'},...actions)]:[]),
-        el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
+        ...(support?[support]:[]),el('h3',{},'History'),detail.events.length?el('ul',{class:'history-list'},...detail.events.map(e=>el('li',{},el('strong',{},did(e.action)),
           el('span',{},e.reason),el('small',{},e.actor,' · ',stamp(e.created_at,o.zone))))):emptyLine('Nothing was changed here.'));
     };
     const load=async()=>{
-      try{const detail=await get<PlatformOrganisationDetail>(`${PATH}/${encodeURIComponent(row.id)}`);if(alive(d.body))draw(detail);}
+      try{const detail=await get<PlatformOrganisationDetail>(`${PATH}/${encodeURIComponent(row.id)}`);
+        // Your own organisation needs no approval, and a paused one lets nobody in.
+        const support=detail.organisation.own||detail.organisation.paused_at?null:await platformSupport(detail.organisation,o.zone,o.moved);
+        if(alive(d.body))draw(detail,support);}
       catch(e){if(!sessionChanged(e)&&alive(d.body))d.body.replaceChildren(unavailableNote('this organisation',e,{what:'the organisation',retry:()=>void load()}));}};
     d.body.replaceChildren(skeleton('line','Loading the organisation…'));void load();}});
 }

@@ -36,6 +36,8 @@ export interface Me {
   trainee?: boolean;
   /** Set when this app manages the person's sign-in (they can change their password here). */
   account?: {username: string} | null;
+  /** Set in a support session: read only, in the organisation that approved it. */
+  support?: {expires_at: string} | null;
   /** The department's duty types, light (id, created, explicit colour): their colours for roles without catalogues. */
   duty_types?: {id: string; created_at: string; colour: string}[];
 }

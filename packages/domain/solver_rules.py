@@ -45,7 +45,8 @@ from .rule_serialization import stored_definition
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
 # 90: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
-COMPILER_VERSION = 'cp-sat-90'
+# 91: a night over the week's end counts its hours in each week under that week's strength (#4751).
+COMPILER_VERSION = 'cp-sat-91'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

@@ -16,7 +16,7 @@ def test_calendar_subscription_warns_new_link_replaces_current_and_confirms(clie
     keeps exact existing status lines intact, omits the hint while the fresh URL or unsubscribed intro is shown,
     and requires a second confirmation press on New link before issuing calendar_feed.create."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    fn = cut(source, r'\n(function subscriptionPanel\(visit\)\s*\{.*?\n\})\n/\*\*')
+    fn = cut(source, r'\n(function subscriptionPanel\(visit\)\s*\{.*?\n\})\n')
     script = f"""
 {COLLECTION_DOM}
 globalThis.location = {{ origin: 'https://rota.example', hash: '#insights/exports', pathname: '/' }};

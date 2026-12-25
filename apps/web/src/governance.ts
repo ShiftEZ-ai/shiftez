@@ -463,7 +463,7 @@ export function offerFields(ctx:Context,form:HTMLElement,options:SwapOptions,cho
   watchDutyFullHint(ctx,duty,options.assignments);
   // Eligible colleagues populate only after the chosen duty is checked, and always open in the shared searchable picker.
   const recipient=select('Swap with',[]);
-  recipient.input.dataset.picker='';
+  recipient.input.dataset.picker='';recipient.input.dataset.noun='colleague';
   // The colleague is always chosen by the person, even when only one is possible (LIVE-51).
   const blank=()=>{if(!recipient.input.querySelector('option[value=""]'))recipient.input.prepend(el('option',{value:'',disabled:true,hidden:true},'Choose…'));recipient.input.value='';};
   const setRecipients=(rows:Row[])=>{closePicker(recipient.input);
@@ -603,7 +603,9 @@ export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=
   }
   // Whose turn it is is the status word ("Waiting for your reply", "Waiting for Staff 02(test)"): this line names only the step.
   return (({
-  offered:r.kind==='give'?'Accept the duty':'Offer a duty in return',
+  // Said to whoever's step it is; the one who asked reads what the colleague does.
+  offered:ctx?.me.identity_id&&r.proposer_id===ctx.me.identity_id?r.kind==='give'?'They accept or decline it':'They choose a duty to give you'
+    :r.kind==='give'?'Accept the duty':'Offer a duty in return',
   counteroffered:r.kind==='give'?'Confirm the hand-over':'Confirm the pair',
   accepted:r.prepare_refusal?`Could not be prepared automatically (${r.prepare_refusal.message}); a coordinator prepares it`:'Both agreed; a coordinator prepares the rota change',
   reviewing:r.publish_refusal?`Approved, but not published automatically (${r.publish_refusal.message}); a coordinator publishes it`:'The rota change is waiting for independent approval',

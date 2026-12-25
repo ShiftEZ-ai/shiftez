@@ -1,4 +1,4 @@
-import {formButton,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
 import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
 import {issueList,type Issue} from './issue_marker.js';
 import {issueKey} from './findings.js';
@@ -669,7 +669,7 @@ export function factText(x:Row,person:(id:string)=>string):string{
   const what=String(x.description||x.summary||(rawKind==='wish'&&x.wish_kind?`${String(x.wish_kind).replaceAll('_',' ')} wish`:(rawKind==='shift'||rawKind==='shifts'?'session':rawKind.replaceAll('_',' '))));
   const who=String(x.person_name||(x.person_id?person(x.person_id):'')),by=x.actor?.display_name?String(x.actor.display_name):'';
   const verb=x.change==='added'?'added':x.change==='removed'?'removed':'changed',when=span(x.starts_on||x.first_day,x.ends_on||x.last_day);
-  return by?`${by} ${verb} ${/^[aeiou]/i.test(what)?'an':'a'} ${what}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
+  return by?`${by} ${verb} ${aOrAn(what)}${who&&who!==by?` for ${who}`:''}${when?`: ${when}`:''}`
     :`${what.replace(/^./,c=>c.toUpperCase())} ${verb}${[who,when].filter(Boolean).length?': '+[who,when].filter(Boolean).join(', '):''}`;
 }
 /** People named by a conflicting/omitted placement bundle. */

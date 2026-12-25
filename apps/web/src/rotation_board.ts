@@ -1,5 +1,6 @@
 import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
+import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
 import {get,command,instant,request,sessionChanged} from './api.js';
@@ -544,14 +545,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function referenceImportDialog(){
     formDialog('Import reference rotations','Choose a JSON file with a rotations list. Each row needs person_id, cohort_id, starts_on, ends_on, and a rotation_type_id or service_id. The end date is exclusive.',form=>{
-      const file=field('Reference file','file','',{required:true,accept:'.json,application/json'});
+      const file=textFile('Reference file',{accept:'.json,application/json',limit:REFERENCE_ROTATION_FILE_LIMIT,tooLarge:'Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.'});
       const reason=area('Reason','');reason.input.required=true;
       form.append(file.wrap,reason.wrap);
       return async()=>{
-        const picked=file.input.files?.[0];
-        if(!picked)throw new Error('Choose a reference file.');
-        if(picked.size>REFERENCE_ROTATION_FILE_LIMIT)throw new Error('Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.');
-        const payload:ReferenceRotationImport={file_text:await picked.text(),reason:reason.input.value};
+        const payload:ReferenceRotationImport={file_text:await file.text(),reason:reason.input.value};
         const review=await request<ReferenceRotationReview>('/api/rotation-board/reference-preview',{
           method:'POST',body:JSON.stringify(payload)});
         formDialog('Review reference rotations',plural(review.count,'rotation')+' to record for reference.',confirmation=>{

@@ -38,7 +38,8 @@ DIAGNOSTICS_COLUMNS = (
 UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
 _HEADCOUNT_GAPS = frozenset({"COVERAGE_GAP", "SCOPED_COVERAGE_GAP"})
-_QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "SUPERVISION_GAP", "SUPERVISION_LEVEL"})
+_QUALIFICATION_GAPS = frozenset({"CAPABILITY_GAP", "DISTINCT_PERSON_GAP", "LEAD_GAP", "LEAD_NOT_QUALIFIED", "SUPERVISION_GAP",
+                                 "SUPERVISION_LEVEL"})
 _ADVISORY_GAPS = frozenset({"COVERAGE_TARGET", "OPEN_EXTRA_COVER"})
 _COVERAGE_CODES = _HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS
 _FINDING_SEVERITIES = frozenset({"error", "warning", "info"})
@@ -77,7 +78,6 @@ class ScheduleExportRow:
 class CoverageIndex:
     coverage: dict[str, tuple[dict, ...]]
     findings: dict[str, tuple[dict, ...]]
-    global_unresolved: bool = False
 
 
 def _parse_instant(value):
@@ -149,27 +149,36 @@ def _valid_finding_shape(finding):
         return False
     if "derived_findings" not in detail:
         return True
-    children = detail["derived_findings"]
-    return isinstance(children, list) and all(_valid_finding_shape(child) for child in children)
+    # A grouped finding may be abbreviated: what it leaves out is its parent's (validation.py finding_observations).
+    children, parent = detail["derived_findings"], {key: value for key, value in finding.items() if key != "detail"}
+    return isinstance(children, list) and all(
+        isinstance(child, dict) and _valid_finding_shape({**parent, **child}) for child in children)
 
 
 def coverage_receipt(validation):
     """Accept only a complete, unscoped validation receipt supplied by the API gate."""
     from .input_manifest import FORMAT
-    from .validation import ENGINE_VERSION, check_contracts
 
     manifest = validation.get("input_manifest") if isinstance(validation, dict) else None
     components = manifest.get("components") if isinstance(manifest, dict) else None
-    if (not isinstance(validation, dict) or validation.get("scope")
-            or not isinstance(validation.get("fingerprint"), str)
+    if (not isinstance(validation, dict) or not isinstance(validation.get("fingerprint"), str)
             or not isinstance(manifest, dict) or manifest.get("format") != FORMAT
             or manifest.get("token") != validation["fingerprint"]
             or not isinstance(components, dict)
             or not all(isinstance(components.get(key), str)
                        for key in ("content", "mandatory_inputs", "objective_inputs", "toolchain"))
+            or not validation.get("evaluated_at")):
+        return None
+    return _sound_check(validation)
+
+
+def _sound_check(validation):
+    """A whole check by today's rules of checking, every finding and coverage row of it readable; else None."""
+    from .validation import ENGINE_VERSION, check_contracts
+
+    if (not isinstance(validation, dict) or validation.get("scope")
             or validation.get("engine_version") != ENGINE_VERSION
             or validation.get("contracts") != check_contracts()
-            or not validation.get("evaluated_at")
             or not isinstance(validation.get("findings"), list)
             or not all(_valid_finding_shape(finding) for finding in validation.get("findings", ()))
             or not isinstance(validation.get("coverage"), list)):
@@ -189,26 +198,29 @@ def coverage_index(validation):
     """Index one validated receipt once so each exported session has bounded lookup work."""
     if isinstance(validation, CoverageIndex):
         return validation
-    validation = coverage_receipt(validation)
+    return _index(coverage_receipt(validation))
+
+
+def live_coverage_index(validation):
+    """The same index of a check made now: what vouches for it is the caller's stamp, not the proof a stored one carries."""
+    return _index(_sound_check(validation))
+
+
+def _index(validation):
     if validation is None:
         return None
     coverage = {}
     for row in validation["coverage"]:
         coverage.setdefault(row["shift_id"], []).append(row)
     findings = {}
-    global_unresolved = False
     for finding in finding_observations(validation):
         detail = finding.get("detail") or {}
         targets = {target for target in ({finding.get("shift_id")} | set(detail.get("affected_shift_ids") or ()))
                    if isinstance(target, str)}
-        if targets:
-            for sid in targets:
-                findings.setdefault(sid, []).append(finding)
-        elif finding.get("severity") == "error":
-            global_unresolved = True
+        for sid in targets:
+            findings.setdefault(sid, []).append(finding)
     return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
-                         {sid: tuple(rows) for sid, rows in findings.items()},
-                         global_unresolved)
+                         {sid: tuple(rows) for sid, rows in findings.items()})
 
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
@@ -247,27 +259,36 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
             if not (start_dt < shift_end and shift_start < end_dt):
                 continue
         findings.append(finding)
-    labels = []
-    if any(f.get("severity") == "error" and f.get("code") in _HEADCOUNT_GAPS for f in findings):
-        labels.append("Mandatory headcount gap")
-    if any(f.get("severity") == "error" and f.get("code") in _QUALIFICATION_GAPS for f in findings):
-        labels.append("Mandatory qualification gap")
-    if any(f.get("severity") == "warning" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS | _ADVISORY_GAPS)
-           for f in findings):
-        labels.append("Advisory target gap")
-    # A check can carry a covered interval and a separate unresolved error, such as a resource or supervision issue.
-    # Never turn the lack of a recognized label into a claim that the session is covered.
-    unresolved = any(f.get("severity") == "error" for f in findings) or validation.global_unresolved
-    mandatory = any(f.get("severity") == "error" and f.get("code") in (_HEADCOUNT_GAPS | _QUALIFICATION_GAPS)
-                    for f in findings)
-    if unresolved and not mandatory:
-        return "Unknown"
-    active_coverage = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
-    if (not labels and not unresolved and active_coverage
-            and all(row.get("status") == "covered" for row in active_coverage)
-            and covers_shift(shift, active_coverage)):
+    # From here on the List's own projection (planner_logic.ts coverageProjection, planner_tools.ts scheduleView):
+    # tests/test_export_coverage_as_list.py runs both.
+    headcount = qualification = advisory = False
+    for row in coverage:
+        if row.get("status") == "gap" and isinstance(row.get("required"), (int, float)):
+            short = max(0, row["required"] - (row.get("available_eligible") or 0))
+            places = row.get("places_open") or 0
+            headcount |= short > 0
+            qualification |= places > short or not short and not places
+    for finding in findings:
+        code = finding.get("code")
+        if code not in _COVERAGE_CODES:
+            continue
+        if finding.get("severity") == "error":
+            role = code in _QUALIFICATION_GAPS or code == "SCOPED_COVERAGE_GAP" and bool((finding.get("detail") or {}).get("supervisor_shortfalls"))
+            qualification |= role
+            headcount |= not role
+        elif finding.get("severity") == "warning":
+            advisory = True
+    if not headcount and not qualification and any(
+            f.get("severity") == "error" and f.get("shift_id") == sid for f in findings):
+        return SESSION_STATE_LABELS["must"]
+    labels = [label for label, on in (("Mandatory headcount gap", headcount), ("Mandatory qualification gap", qualification),
+                                      ("Advisory gap", advisory)) if on]
+    if not labels:
+        active = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
+        if not active or not all(row.get("status") in {"covered", "not_staffed"} for row in active) or not covers_shift(shift, active):
+            return "Unknown"
         labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
-    return " | ".join(labels) if labels else "Unknown"
+    return " | ".join(labels)
 
 
 def presence_rows(shifts, people, locations, services, timezone, person_id=None, validation=None,

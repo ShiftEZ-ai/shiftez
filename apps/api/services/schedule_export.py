@@ -20,6 +20,8 @@ from .workspace_access import access_record
 
 
 MAX_ROWS = 25_000
+# How long a download waits for the check of the published rota; then its coverage says "Unknown".
+CHECK_SECONDS = 5
 TOO_LARGE = "Choose a shorter date range or fewer sessions for this download"
 
 
@@ -55,8 +57,50 @@ def _current_draft_validation(db, workspace, shifts, validation):
     return files.coverage_index(validation)
 
 
+def _reads_live_check(actor, publication):
+    """Whose List asks for the live check, and of which rota: the others read the check stored with it."""
+    return publication.current and actor.permits(*s.PERMISSIONS["publications.read_team"])
+
+
+def _live_tag(db, actor, publication, workspace):
+    from .workspace_reads import publication_coverage_etag
+    return publication_coverage_etag(db, actor, publication, workspace, db.get(m.Organisation, actor.organisation_id),
+                                     db.get(m.Department, actor.department_id))
+
+
+def coverage_check(db, actor, value):
+    """The List's check of the published rota asked for: kept, or made now within CHECK_SECONDS. None: say "Unknown".
+    A request the download will refuse makes no check; the download itself says why."""
+    from .published_coverage import CheckLate, live_check
+    publication = db.scalar(select(m.Publication).where(m.Publication.id == value.source.id,
+        m.Publication.department_id == actor.department_id).options(
+            defer(m.Publication.validation), defer(m.Publication.snapshot)))
+    if (publication is None or not _reads_live_check(actor, publication)
+            or publication.sequence != value.source.sequence):
+        return None
+    workspace = db.get(m.Workspace, publication.workspace_id, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+    if workspace is None or workspace.archived_at is not None:
+        return None
+    try:
+        return live_check(db, actor, publication, workspace, _live_tag(db, actor, publication, workspace), seconds=CHECK_SECONDS)
+    except CheckLate:
+        return None
+
+
+def _live_validation(db, actor, publication, workspace, live):
+    from .published_coverage import live_stamp
+    if live is None or live["stamp"] != live_stamp(db, workspace, _live_tag(db, actor, publication, workspace)):
+        return None  # nothing in time, or something changed since
+    return files.live_coverage_index(live["evaluation"])
+
+
 def _published_validation(publication, shifts, validation):
     """Publication evidence is immutable, but still must satisfy the complete-check contract."""
+    if isinstance(validation, dict) and validation.get("scope") == "published_changes":
+        # A change is issued with its own check. It states every session's cover, and the screen reads it as it is.
+        validation = _complete_coverage_proof({**validation, "scope": None}, shifts)
+        return None if validation is None or validation["fingerprint"] != publication.fingerprint else files.coverage_index(validation)
     validation = _complete_coverage_proof(validation, shifts)
     if validation is None or validation.get("fingerprint") != publication.fingerprint:
         return None
@@ -193,7 +237,7 @@ def _attachment(name, kind, first, last, extension):
     return f'attachment; filename="{base}.{extension}"; filename*=UTF-8\'\'{quote(filename + "." + extension, safe="")}'
 
 
-def download(db, actor, value: s.ScheduleExportInput, correlation_id):
+def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=None):
     source = value.source
     person_id = value.person_id
     selected = set(value.shift_ids) if "shift_ids" in value.model_fields_set else None
@@ -232,7 +276,8 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
         if include_coverage or value.include_findings:
             raw_validation = former_staff.publication_checks(db, [publication.id])[publication.id]
         if include_coverage:
-            validation = _published_validation(publication, shifts, raw_validation)
+            validation = (_live_validation(db, actor, publication, workspace, live) if _reads_live_check(actor, publication)
+                          else _published_validation(publication, shifts, raw_validation))
         version = {"sequence": source.sequence, "current": source.current, "in_force_until": source.in_force_until.isoformat()}
 
     labels = _labels(db, actor, shifts, person_id)

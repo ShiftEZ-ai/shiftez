@@ -284,7 +284,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         validation = copy.deepcopy(db.get(m.Publication, source["id"]).validation)
     target = next(row for row in validation["coverage"] if row["shift_id"] == both)
     validation["coverage"] = [
-        {**row, "status": "gap"} if row["shift_id"] == both else row
+        {**row, "status": "gap", "required": 3, "available_eligible": 2, "places_open": 1} if row["shift_id"] == both else row
         for row in validation["coverage"]
     ]
     validation["findings"] = [*validation["findings"], {
@@ -292,8 +292,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         "start": target["start"], "end": target["end"],
     }]
     from apps.api.services import schedule_export
-    monkeypatch.setattr(schedule_export, "_published_validation",
-                        lambda publication, shifts, stored: files.coverage_index(validation))
+    monkeypatch.setattr(schedule_export, "_live_validation", lambda *_: files.coverage_index(validation))
     rows = csv_rows(download(h, "coordinator", source))
     assert {row["Coverage"] for row in rows if row["Session ID"] == both} == {"Mandatory headcount gap"}
     assert {row["Coverage"] for row in rows if row["Session ID"] == other} == {"Covered"}
@@ -362,12 +361,12 @@ def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
          "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"},
     ]
     shift = {"id": shift_id, "start": "2026-10-04T08:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"}
-    assert files._coverage_value(shift, validation) == "Unknown"
+    assert files._coverage_value(shift, validation) == "Must fix"
     validation["findings"] = []
     assert files._coverage_value(shift, validation) == "Unknown"
 
 
-def test_coverage_never_claims_covered_with_an_unresolved_global_error():
+def test_an_error_that_names_no_session_leaves_each_session_as_the_list_shows_it():
     receipt = {
         "fingerprint": "f",
         "input_manifest": {"format": FORMAT, "token": "f",
@@ -381,7 +380,7 @@ def test_coverage_never_claims_covered_with_an_unresolved_global_error():
                       "end": "2026-01-01T09:00:00Z", "status": "covered"}],
     }
     shift = {"id": "shift", "start": "2026-01-01T08:00:00Z", "end": "2026-01-01T09:00:00Z"}
-    assert files._coverage_value(shift, receipt) == "Unknown"
+    assert files._coverage_value(shift, receipt) == "Covered"
     malformed = {**receipt, "findings": ["not a finding"]}
     assert files._coverage_value(shift, malformed) == "Unknown"
     malformed_nested = {**receipt, "findings": [{

@@ -258,8 +258,27 @@ def test_an_absence_taken_back_or_covered_is_over(h, rota):
     now = published_source(h, h.lifecycle(approved, "publish")["publication_id"])
     covered = statuses(h, now)
     assert len(covered) == 2 and all(set(people.values()) == {"Scheduled"} for people, _ in covered.values())
-    # Known limit: a changed rota's stored check may not be usable here, and the file then says "Unknown", never a guess.
-    assert {coverage for _, coverage in covered.values()} <= {"Covered", "Unknown"}
+    assert {coverage for _, coverage in covered.values()} == {"Covered"}
+
+
+@pytest.mark.parametrize("scope", ["session", "sessions", "dates", "person", "session and dates"])
+def test_an_absence_shows_in_every_narrower_download(h, rota, scope):
+    source, both, other = rota
+    me, peer = h.seed["people"][:2]
+    asked = {"session": {"shift_ids": [both]}, "sessions": {"shift_ids": [both, other]},
+             "dates": {"range": {"start": "2026-10-04", "end": "2026-10-05"}}, "person": {"person_id": me},
+             "session and dates": {"shift_ids": [both], "range": {"start": "2026-10-04", "end": "2026-10-05"}}}[scope]
+    before = statuses(h, source, **asked)
+    assert before[both][1] == "Covered" and set(before[both][0].values()) == {"Scheduled"}
+    report(h, source, both)
+    people, coverage = statuses(h, source, **asked)[both]
+    assert coverage == NEEDS_COVER
+    assert sorted(people.values()) == (["Absent"] if scope == "person" else ["Absent", "Scheduled"])
+    # Their own file says it too; a colleague's file of the same duty, asked for in the same way, does not.
+    for role, own, status in (("staff", me, "Absent"), ("staff_two", peer, "Scheduled")):
+        mine = {**asked, **({"person_id": own} if "person_id" in asked else {}),
+                **({"shift_ids": [both]} if "shift_ids" in asked else {})}
+        assert set(statuses(h, source, role, **mine)[both][0].values()) == {status}
 
 
 def test_away_for_part_of_the_duty_is_absent_as_on_the_screen(h, rota, client_modules):

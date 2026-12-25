@@ -1056,6 +1056,70 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     return rows
 
 
+def _qualification_setup(data, shift, definition):
+    """Everything about a duty, except its time, that decides who qualifies for it."""
+    sup = definition.get('supervision') or {}
+    duty_cats = data.get('_duty_categories')
+    return (type_department(data, shift),
+            tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
+            bool(definition.get('programme_required') or shift.get('programme_required')),
+            tuple(definition.get('required_programme_ids') or shift.get('required_programme_ids') or ()),
+            bool(sup.get('programme_required')),
+            tuple(sup.get('trainee_category_ids') or ()) if sup.get('programme_required') else (),
+            id(duty_cats) if duty_cats is not None else None)
+
+
+def _qualification_points(data, person_id, dates_cache):
+    """The moments at which an active person's qualification can change, once per person."""
+    duty_cats = data.get('_duty_categories')
+    if duty_cats is None:
+        dkey = ('points', person_id)
+        points = dates_cache.get(dkey)
+        if points is None:
+            from .conditions import _change_points
+            points = dates_cache[dkey] = _change_points(data, person_id)
+        return points
+    dkey = ('duty_points', person_id, id(duty_cats))
+    entry = dates_cache.get(dkey)
+    if entry is None or entry[0] is not duty_cats:
+        from .conditions import _change_points
+        base = dates_cache.get(('points', person_id))
+        if base is None:
+            base = dates_cache[('points', person_id)] = _change_points(data, person_id)
+        zone = data['organisation']['timezone']
+        extra = {local_midnight(str(duty_cats[r['category_id']][f]), zone)
+                 for r in person_rows(data, 'memberships', person_id)
+                 if r['category_id'] in duty_cats
+                 for f in ('starts_on', 'ends_on') if duty_cats[r['category_id']].get(f)}
+        points = tuple(sorted(set(base) | extra)) if extra else base
+        entry = dates_cache[dkey] = (duty_cats, points)
+    return entry[1]
+
+
+class QualifiedPeople:
+    """Everyone who qualifies for a duty, asked once for the duties with one setup between two moments at which any
+    active person's qualification can change. A deactivated person leaves on a day of their own, so is always asked."""
+
+    def __init__(self, data):
+        self.data, self.found = data, {}
+        dates_cache = data.get('_person_dates_cache')
+        dates_cache = {} if dates_cache is None else dates_cache
+        self.active = [pid for pid, person in data['people'].items() if person.get('active', True)]
+        self.inactive = [pid for pid, person in data['people'].items() if not person.get('active', True)]
+        self.points = sorted({point for pid in self.active for point in _qualification_points(data, pid, dates_cache)})
+
+    def __call__(self, shift, definition, a, b):
+        def asked(people):
+            return {pid for pid in people if qualified(self.data, pid, shift, definition, a, b)}
+        position = bisect_right(self.points, a)
+        if a >= b or position != bisect_left(self.points, b):
+            return asked(self.data['people'])
+        key = _qualification_setup(self.data, shift, definition), position
+        if key not in self.found:
+            self.found[key] = asked(self.active)
+        return self.found[key] | asked(self.inactive)
+
+
 def qualified(data, person_id, shift, definition, a, b):
     cache = data.get('_qualification_cache')
     failures_cache = data.get('_qualification_failures_cache')
@@ -1065,41 +1129,10 @@ def qualified(data, person_id, shift, definition, a, b):
     dates_cache = data.get('_person_dates_cache')
     person = data.get('people', {}).get(person_id) if dates_cache is not None else None
     if person is not None and person.get('active', True) and a < b:
-        duty_cats = data.get('_duty_categories')
-        if duty_cats is None:
-            dkey = ('points', person_id)
-            points = dates_cache.get(dkey)
-            if points is None:
-                from .conditions import _change_points
-                points = dates_cache[dkey] = _change_points(data, person_id)
-        else:
-            dkey = ('duty_points', person_id, id(duty_cats))
-            entry = dates_cache.get(dkey)
-            if entry is None or entry[0] is not duty_cats:
-                from .conditions import _change_points
-                base = dates_cache.get(('points', person_id))
-                if base is None:
-                    base = dates_cache[('points', person_id)] = _change_points(data, person_id)
-                zone = data['organisation']['timezone']
-                extra = {local_midnight(str(duty_cats[r['category_id']][f]), zone)
-                         for r in person_rows(data, 'memberships', person_id)
-                         if r['category_id'] in duty_cats
-                         for f in ('starts_on', 'ends_on') if duty_cats[r['category_id']].get(f)}
-                points = tuple(sorted(set(base) | extra)) if extra else base
-                dates_cache[dkey] = (duty_cats, points)
-            else:
-                points = entry[1]
+        points = _qualification_points(data, person_id, dates_cache)
         idx_a = bisect_right(points, a)
         if idx_a == bisect_left(points, b):
-            sup = definition.get('supervision') or {}
-            ikey = ('q_interval', person_id, type_department(data, shift),
-                    tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', ())),
-                    bool(definition.get('programme_required') or shift.get('programme_required')),
-                    tuple(definition.get('required_programme_ids') or shift.get('required_programme_ids') or ()),
-                    bool(sup.get('programme_required')),
-                    tuple(sup.get('trainee_category_ids') or ()) if sup.get('programme_required') else (),
-                    id(duty_cats) if duty_cats is not None else None,
-                    idx_a)
+            ikey = ('q_interval', person_id, *_qualification_setup(data, shift, definition), idx_a)
             if failures_cache is not None:
                 failures = failures_cache.get(ikey)
                 if failures is None:
@@ -2391,6 +2424,14 @@ def weekly_spread_findings(data, shifts, focus, policies, add, check, *, selecte
                            'affected_shift_ids': sorted(sessions)})
 
 
+def scope_people(data, scope, people, shift, a, b):
+    """The people a scope matches throughout; one that does not look at the person has one answer for them all."""
+    people = list(people)
+    if len(people) > 1 and person_free(scope):
+        return set(people) if scope_matches_throughout(data, scope, people[0], shift, a, b) else set()
+    return {pid for pid in people if scope_matches_throughout(data, scope, pid, shift, a, b)}
+
+
 def staffing_policy_key(policy):
     """Identify a resolved staffing obligation independently of its shared citation."""
     line = policy.get('template_line') or {}
@@ -2455,8 +2496,8 @@ def staffing_credit(data, policy, shift, a, b, choices, *, conditional_credit=No
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     triggers = cover_trigger_ids(data, rule, shift, choices) if rule.get('companion_count') != 'supervisor' else set()
     scope_data = safety_scope_inputs(data, rule)
-    eligible = {pid: choice for pid, choice in choices.items() if pid not in triggers
-                and scope_matches_throughout(data, scope, pid, shift, a, b)}
+    matched = scope_people(data, scope, (pid for pid in choices if pid not in triggers), shift, a, b)
+    eligible = {pid: choice for pid, choice in choices.items() if pid in matched}
     if rule.get('selection_order'):
         from .staffing_selection import selected_tier
         tier = selected_tier(data, policy, shift, a, b)

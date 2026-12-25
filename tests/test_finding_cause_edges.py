@@ -4,6 +4,8 @@ import copy
 import pytest
 
 from packages.contracts.schemas import SeriesDefinition
+from packages.domain import validation
+from packages.domain.finding_causes import FindingCauses
 from packages.domain.validation import evaluate
 from packages.domain.time import aware
 from .test_finding_causes import (cause_data, cause_snapshot, finding, policy, quota,
@@ -745,7 +747,7 @@ def test_empty_coverage_pool_respects_rotation_boundary_and_fresh_evaluation(cau
         cause['eligible_people'] == len(data['people']) for cause in after)
 
 
-def test_available_coverage_pool_keeps_unavailable_participant_condition_context(cause_data, monkeypatch):
+def test_available_coverage_pool_matches_the_complete_hypothetical_duty(cause_data):
     from packages.domain import validation
 
     data, pid = cause_data
@@ -754,18 +756,16 @@ def test_available_coverage_pool_keeps_unavailable_participant_condition_context
     data['availability'] = [{'id': uid('context-leave-' + other), 'person_id': other,
         'kind': 'approved_leave', 'start': shift['start'], 'end': shift['end']}
         for other in data['people'] if other != pid]
-    pools = []
-    original = validation.rule_coverage_people
-
-    def contextual(snapshot, peer, a, b, **kwargs):
-        if peer['participants']:
-            pools.append({person['person_id'] for person in peer['participants']})
-        return original(snapshot, peer, a, b, **kwargs)
-
-    monkeypatch.setattr(validation, 'rule_coverage_people', contextual)
-    result = finding(data, 'COVERAGE_GAP')
+    a, b = aware(shift['start']), aware(shift['end'])
+    causes = FindingCauses(data)
+    result = causes.coverage('COVERAGE_GAP', shift['id'], a, b, {'required': 1})
     assert result['cause']['code'] == 'unfilled' and result['cause']['eligible_people'] == 1
-    assert pools == [set(data['people'])]
+    # The people who are away are on the duty too, through the check that counts real cover.
+    everyone = {**shift, 'participants': [{'person_id': person, 'start': shift['start'], 'end': shift['end'],
+        'participation': 'staff', 'overtime': False} for person in data['people']]}
+    covering = [p['person_id'] for p in validation.rule_coverage_people(data, everyone, a, b)]
+    assert covering == [pid] and [list(pool) for pool in causes.coverage_pools.values()] == [covering]
+    assert finding(data, 'COVERAGE_GAP')['cause'] == result['cause']
 
 
 @pytest.mark.parametrize('locked', [False, True])

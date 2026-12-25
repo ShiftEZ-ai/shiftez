@@ -356,6 +356,19 @@ def session_prefill_scope(scope):
     return result
 
 
+class PotentialRoles(dict):
+    """Each person's part in one duty, worked out for the people a check asks about."""
+
+    def __init__(self, data, shift, a, b):
+        super().__init__()
+        self.data, self.duty = data, (shift, a, b)
+
+    def __missing__(self, person_id):
+        from .validation import participation_for
+        self[person_id] = participation_for(self.data, person_id, *self.duty)
+        return self[person_id]
+
+
 class FindingCauses:
     def __init__(self, data, *, coverage_availability=None):
         # Cause explanations are one evaluation. Keep their availability answers
@@ -375,6 +388,7 @@ class FindingCauses:
         self.series, self.selectors = {}, {}
         self.patterns = {}
         self.capacities = {}
+        self.present = {}
         self.coverage_pools = {}
         self.coverage_roles = {}
         self._coverage_roles_by_pool = {}
@@ -385,6 +399,34 @@ class FindingCauses:
     @cached_property
     def session_windows(self):
         return SessionWindows({sid: shift for sid, shift in self.shifts.items() if not inactive(shift)})
+
+    @cached_property
+    def ceilings(self):
+        """The mandatory headcount maxima on one duty. A person-specific ceiling cannot bound everybody's capacity."""
+        from .validation import SetupPolicies, person_free
+        return SetupPolicies(self.data, [
+            policy for policy in self.data['policies'] if policy['definition']['rule']['kind'] == 'maximum_participants'
+            and policy['definition']['severity'] == 'mandatory'
+            and policy['definition']['rule'].get('aggregation', 'assignment') == 'assignment'
+            and person_free(policy['definition']['scope'])])
+
+    @cached_property
+    def restrictions(self):
+        from .validation import SetupPolicies
+        return SetupPolicies(self.data, [policy for policy in self.data['policies']
+                                         if policy['definition']['rule']['kind'] == 'restriction'])
+
+    @cached_property
+    def qualified_people(self):
+        from .validation import QualifiedPeople
+        return QualifiedPeople(self.data)
+
+    def present_people(self, a, b):
+        """Everyone without a known absence, one scan per interval; `coverage_availability` keeps each absence."""
+        from .validation import available_for_coverage
+        if (a, b) not in self.present:
+            self.present[a, b] = [pid for pid in self.data['people'] if available_for_coverage(self.data, pid, a, b)]
+        return self.present[a, b]
 
     @cached_property
     def duty_capacity(self):
@@ -591,18 +633,11 @@ class FindingCauses:
         maxima = [r['maximum'] for r in definition['requirements'] if r.get('maximum') is not None
                   and overlaps(a, b, start + timedelta(minutes=r['from_minute']),
                                start + timedelta(minutes=r['to_minute']) if r.get('to_minute') is not None else aware(shift['end']))]
-        for policy in self.data['policies']:
-            rule = policy['definition']['rule']
-            if (rule['kind'] == 'maximum_participants' and policy['definition']['severity'] == 'mandatory'
-                    and policy['status'] == 'active'
-                    and policy['department_id'] == self.data['types'][shift['assignment_type_id']]['department_id']
-                    and within_dates(policy, a, b, self.data['organisation']['timezone'])
-                    and rule.get('aggregation', 'assignment') == 'assignment'
+        for policy in self.ceilings(shift):
+            if (within_dates(policy, a, b, self.data['organisation']['timezone'])
                     and scope_matches_throughout(self.data, policy_session_scope(self.data, policy), None, shift, a, b)):
-                # A person-specific ceiling cannot bound everybody's capacity.
-                from .validation import person_free
-                if person_free(policy['definition']['scope']):
-                    maxima.append(rule['maximum'] + rule.get('overflow_maximum', 0))
+                rule = policy['definition']['rule']
+                maxima.append(rule['maximum'] + rule.get('overflow_maximum', 0))
         self.capacities[key] = min(maxima) if maxima else None
         return self.capacities[key]
 
@@ -723,10 +758,9 @@ class FindingCauses:
 
     def coverage(self, code, sid, a, b, detail, policy=None):
         from .conditions import cover_trigger_ids
-        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee,
-                                 staffing_credit, staffing_peers, matching_size, qualified,
-                                 qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
-                                 available_for_coverage, scope_matches_throughout, trainee_cap)
+        from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee, named_people,
+                                 restriction_blocks, scope_people, staffing_credit, staffing_peers, matching_size,
+                                 qualified_supervisor, trainee_cap)
         data, shift = self.data, self.shifts[sid]
         peers = staffing_peers(data, policy, a, b) if policy and policy['definition']['rule'].get('aggregation') == 'service_group' else [shift]
         if code == 'LEAD_GAP' and detail.get('affected_shift_ids'):
@@ -746,24 +780,20 @@ class FindingCauses:
                    peer.get('series_id'), usual_assignee_ids(peer),
                    peer['id'] if prepared is not None else None, a, b)
             if key not in self.coverage_pools:
-                keys = [(pid, a, b) for pid in data['people']]
-                if any(cache_key not in self.coverage_availability for cache_key in keys):
-                    for pid in data['people']:
-                        available_for_coverage(data, pid, a, b)
-                if not any(not self.coverage_availability[cache_key] for cache_key in keys):
+                present = self.present_people(a, b)
+                if not present:
                     self.coverage_pools[key] = {}
                 else:
-                    # Restrictions may inspect other participants: keep the complete hypothetical pool.
-                    start, end = a.isoformat(), b.isoformat()
-                    possible_peer = {**peer, 'participants': [{'person_id': pid, 'start': start, 'end': end,
-                        'participation': participation_for(data, pid, peer, a, b), 'overtime': False} for pid in data['people']]}
-                    roles = {p['person_id']: p['participation'] for p in possible_peer['participants']}
+                    roles = PotentialRoles(data, peer, a, b)
                     self._coverage_roles_by_pool[key] = roles
                     self.coverage_roles[role_key] = roles
-                    presence = {(peer['id'], pid): [(a, b)] for pid in data['people']}
-                    peer_definition = _effective_type_definition_view(data, peer)
-                    self.coverage_pools[key] = {p['person_id']: 1 for p in rule_coverage_people(
-                        data, possible_peer, a, b, presence=presence, definition=peer_definition)}
+                    able = self.qualified_people(peer, _effective_type_definition_view(data, peer), a, b)
+                    pool = {pid: 1 for pid in present if pid in able}
+                    # A restriction reads the person, the duty's setup and the time, never who else is on it.
+                    named = [named_people(policy['definition']['scope']) for policy in self.restrictions(peer)]
+                    self.coverage_pools[key] = {
+                        pid: 1 for pid in pool if not any(people is None or pid in people for people in named)
+                        or not restriction_blocks(data, pid, peer, a, b)}
             elif key in self._coverage_roles_by_pool and role_key not in self.coverage_roles:
                 self.coverage_roles[role_key] = self._coverage_roles_by_pool[key]
             candidates = self.coverage_pools[key]
@@ -789,13 +819,11 @@ class FindingCauses:
                     # mean that a programme has no people enrolled during this session.
                     rule = policy['definition']['rule']
                     triggers = cover_trigger_ids(data, rule, peer, population_choices) if not detail.get('supervisor_shortfalls') else set()
-                    population_choices = {pid: 1 for pid in population_choices
-                        if pid not in triggers
-                        and scope_matches_throughout(data, policy['definition']['scope'], pid, peer, a, b)}
+                    population_choices = scope_people(
+                        data, policy['definition']['scope'], (pid for pid in data['people'] if pid not in triggers), peer, a, b)
                 population.update(population_choices)
                 if key not in self.qualified_pools:
-                    self.qualified_pools[key] = {pid for pid in data['people'] if qualified(
-                        data, pid, peer, definition, a, b)}
+                    self.qualified_pools[key] = self.qualified_people(peer, definition, a, b)
                 qualified_population.update(set(population_choices) & self.qualified_pools[key])
             capacity = self.capacity(peer, a, b)
             unbounded |= capacity is None

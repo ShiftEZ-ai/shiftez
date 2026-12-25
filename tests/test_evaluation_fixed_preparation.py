@@ -217,29 +217,28 @@ def test_new_evaluation_refreshes_every_fact_and_preserves_full_explanations(h, 
     assert source == original
 
 
-def test_coverage_reuses_roles_but_keeps_the_complete_hypothetical_pool(h, monkeypatch):
+def test_coverage_reuses_roles_and_matches_the_complete_hypothetical_pool(h, monkeypatch):
     from tests.test_solver_supervision_cache import snapshot
 
     source, first, *_ = snapshot(h)
     a, b = aware(first['start']), aware(first['end'])
-    counts, pools, mode = Counter(), [], 'actual'
-    role, cover = v.participation_for, v.rule_coverage_people
+    counts, mode, role = Counter(), 'actual', v.participation_for
 
     def counted(*args):
         counts[mode] += 1
         return role(*args)
 
-    def pool(context, peer, *args, **kwargs):
-        pools.append([p['person_id'] for p in peer['participants']])
-        return cover(context, peer, *args, **kwargs)
-
     monkeypatch.setattr(v, 'participation_for', counted)
-    monkeypatch.setattr(v, 'rule_coverage_people', pool)
     causes = finding_causes.FindingCauses(source)
     actual = causes.coverage('SUPERVISION_GAP', first['id'], a, b, {'trainees': 1})
     assert causes.coverage('SUPERVISION_GAP', first['id'], a, b, {'trainees': 1}) == actual
-    assert counts['actual'] == len(source['people'])
-    assert pools == [list(source['people'])]
+    # Everyone on the duty at once, through the check that counts real cover.
+    everyone = {**first, 'participants': [{'person_id': pid, 'start': first['start'], 'end': first['end'],
+                                           'participation': role(source, pid, first, a, b), 'overtime': False}
+                                          for pid in source['people']]}
+    covering = [p['person_id'] for p in v.rule_coverage_people(source, everyone, a, b)]
+    assert covering and [list(pool) for pool in causes.coverage_pools.values()] == [covering]
+    assert counts['actual'] == len(covering)  # Only possible cover needs a role, each once.
     mode = 'reference'
     with monkeypatch.context() as patch:
         reference_preparation(patch)

@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 
-from packages.domain import validation
+from packages.domain import finding_causes, validation
 from packages.domain.conditions import EvaluationSnapshot, scope_matches_throughout, setup_excludes
 from packages.domain.time import aware
 from tests.test_validation_evaluate_parity import varied_department
@@ -77,3 +77,73 @@ def test_rules_for_other_duties_add_no_questions_to_a_check(monkeypatch):
     after = validation.evaluate(data)
     assert asked and len(calls) == asked
     assert after['findings'] == before['findings'] and after['coverage'] == before['coverage']
+
+
+def test_who_qualifies_matches_asking_each_person_and_is_asked_once_per_kind_of_duty(monkeypatch):
+    data, _ = varied_department()
+    people = sorted(data['people'])
+    data['people'][people[0]] = {**data['people'][people[0]], 'active': False, 'inactive_from': '2026-10-04'}
+    data['people'][people[1]] = {**data['people'][people[1]], 'active': False, 'inactive_from': None}
+    data['memberships'] = [{**row, 'ends_on': '2026-10-05'} if row['person_id'] == people[2] else row
+                           for row in data['memberships']]
+    data['eligibilities'] = [row for row in data['eligibilities'] if row['person_id'] != people[3]
+                             or row['service_id'] == min(data['services'])]
+    rank = next(iter(data['categories']))
+    data['_duty_categories'] = {**data['categories'], rank: {**data['categories'][rank], 'ends_on': '2026-10-07'}}
+    for facts in (data, {key: value for key, value in data.items() if key != '_duty_categories'}):
+        facts = {**facts, '_person_rows': validation.index_person_rows(facts), '_person_dates_cache': {},
+                 '_qualification_cache': {}}
+        able, seen = validation.QualifiedPeople(facts), set()
+        windows = [(shift, a, b) for shift in data['shifts'] for a, b in (
+            *parts(shift), (aware(shift['start']), aware(shift['end']) + timedelta(days=2)))]
+        for shift, a, b in windows:
+            definition = shift['type_snapshot']['definition']
+            found = able(shift, definition, a, b)
+            assert found == {pid for pid in people if not validation.qualification_failures(
+                data if facts.get('_duty_categories') else facts, pid, shift, definition, a, b)}
+            seen.add(frozenset(found))
+        assert len(seen) > 2
+        with monkeypatch.context() as patch:
+            calls = counted(patch, validation, 'qualified')
+            for shift in data['shifts']:
+                able(shift, shift['type_snapshot']['definition'], aware(shift['start']), aware(shift['end']))
+            assert len(calls) == len(able.inactive) * len(data['shifts'])
+
+
+def test_a_mandatory_restriction_keeps_its_person_out_of_the_possible_cover():
+    data, _ = varied_department()
+    shift, people = data['shifts'][0], sorted(data['people'])
+    a, b = aware(shift['start']), aware(shift['end'])
+    template = data['policies'][-1]
+    base = {**template, 'starts_on': '2020-01-01', 'ends_on': None}
+    rule = {'kind': 'restriction', 'weekdays': list(range(7)), 'start_time': '00:00', 'end_time': '24:00'}
+
+    def possible(scope, **definition):
+        policy = {**base, 'id': _id('parity:restriction'), 'definition': {
+            **template['definition'], 'rule': rule, 'severity': 'mandatory', 'scope': scope, **definition}}
+        facts = {**data, 'policies': [policy], 'exceptions': []}
+        facts['_person_rows'] = validation.index_person_rows(facts)
+        causes = finding_causes.FindingCauses(EvaluationSnapshot(facts))
+        found = causes.coverage('COVERAGE_GAP', shift['id'], a, b, {'required': 3, 'available': 0})
+        expected = validation.rule_coverage_people(facts, {**shift, 'participants': [
+            {'person_id': pid, 'start': shift['start'], 'end': shift['end']} for pid in people]}, a, b)
+        assert found['cause']['eligible_people'] == len(expected)
+        return {row['person_id'] for row in expected}
+    everyone = possible({'person_ids': []}, severity='advisory')
+    pid = min(everyone)
+    assert possible({'person_ids': [pid]}) == everyone - {pid}
+    assert possible({'person_ids': [pid], 'service_ids': ['elsewhere']}) == everyone
+    assert possible({'service_ids': shift['service_ids']}) == set()
+
+
+def test_a_single_answer_serves_everyone_when_the_scope_does_not_look_at_the_person(monkeypatch):
+    data, scopes = varied_department()
+    people, shift = sorted(data['people']), data['shifts'][0]
+    a, b = aware(shift['start']), aware(shift['end'])
+    for scope in scopes:
+        expected = {pid for pid in people if scope_matches_throughout(data, scope, pid, shift, a, b)}
+        with monkeypatch.context() as patch:
+            calls = counted(patch, validation, 'scope_matches_throughout')
+            assert validation.scope_people(data, scope, iter(people), shift, a, b) == expected
+            assert len(calls) == (1 if validation.person_free(scope) else len(people))
+    assert validation.scope_people(data, {}, (), shift, a, b) == set()

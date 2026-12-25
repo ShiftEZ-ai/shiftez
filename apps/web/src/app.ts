@@ -2863,7 +2863,7 @@ function pageSkeleton(){
   const sk=skeleton(shape,`Loading ${(paths[view]||paths.home).title}…`,{fill:true});sk.classList.add('page-sk');sk.dataset.view=key;
   // Configuration's menu is known before anything is read: it shows, and works, at once beside the waiting pane.
   if(view==='configuration'){const kinds=configSections(),kind=sectionOf(routeParts[0]||'')||(!configPicked&&!setupComplete()?'setup':catalogueKind);
-    sk.classList.add('sk-config');sk.classList.remove('sk-wait');sk.prepend(waitingSide(kinds,kind,k=>navigate('configuration/'+addressOf(k)),settingsSearch()));}
+    sk.classList.add('sk-config');sk.classList.remove('sk-wait');sk.prepend(waitingSide(kinds,kind,k=>{navigate('configuration/'+addressOf(k))?.catch(reportError);},settingsSearch()));}
   return sk;
 }
 const PLANNER_DRAFTS='planner-drafts';
@@ -8815,8 +8815,9 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   }
   if(kinds.includes('setup'))await ensureRotaTotal();
   // The current section's button opens it afresh (its data read again), never a dead click.
-  // Like the sidebar's: the pane waits (a skeleton), the menu never does. A spinner beside a long name would push it out of its box.
-  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>{void navigate(page+'/'+addressOf(kind));},'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
+  // The pane waits (a skeleton, or what went wrong), the menu never does: a spinner beside a long name would push it out of
+  // its box. A read that fails is said in the pane; any other fault is still reported here.
+  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>{navigate(page+'/'+addressOf(kind))?.catch(reportError);},'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
     if(kind==='setup'){
       const steps=requiredSteps(),done=steps.filter(stepDone).length;
       if(!health){b.append(el('span',{class:'nav-count-muted','aria-hidden':'true'},`${done}/${steps.length}`));return b;}

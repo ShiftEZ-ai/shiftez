@@ -106,7 +106,7 @@ export const markSection=(scope:ParentNode,shown:string)=>scope.querySelectorAll
   b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
 /** The side as the page's skeleton shows it: the search and every section, usable before any count is known. The pane
  *  waits, never the menu: `go` is not awaited, so the pressed button does not turn busy. */
-export const waitingSide=(kinds:readonly string[],shown:string,go:(kind:string)=>unknown,finder?:HTMLElement)=>{
+export const waitingSide=(kinds:readonly string[],shown:string,go:(kind:string)=>void,finder?:HTMLElement)=>{
   const side=el('div',{class:'config-side'},finder||null,menuRow(shown),el('nav',{class:'tabs config-nav','aria-label':'Configuration sections'},
     ...areaList(kinds,shown,k=>button(kindLabel(k),()=>{markSection(side,k);go(k);},'secondary',{class:'button','data-section':k}))));
   markSection(side,shown);return side;};

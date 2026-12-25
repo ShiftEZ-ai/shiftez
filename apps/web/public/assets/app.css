@@ -3850,7 +3850,7 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .rk-row-head:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .rk-row-text{flex:1;min-width:0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);line-height:1.45}
 .rk-status{color:var(--ink-2)}
-.rk-lockmark,.badge.rk-lockmark{flex:none;display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-0-5) var(--space-1);border-radius:var(--radius-sm);background:var(--ink);color:var(--surface)}  /* safety: one dark badge with a lock everywhere */
+.rk-lockmark{flex:none;display:inline-flex;align-items:center;gap:var(--space-1);padding:var(--space-0-5) var(--space-1);border-radius:var(--radius-sm);background:var(--ink);color:var(--surface);font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}  /* safety: one dark badge with a lock everywhere */
 .rk-lockmark svg{width:12px;height:12px}
 .rk-fold{display:block;margin:var(--space-2) var(--space-0-5) var(--space-1)}
 .rk-row.open>.rk-row-head{background:var(--subtle)}
@@ -5301,7 +5301,6 @@ button.rg-say{cursor:pointer;border-radius:var(--radius-sm)}
 .rg-rule .rt-title{flex-wrap:nowrap}
 .rg-icon{display:inline-flex;flex:none;color:var(--muted)}
 .rg-icon .icon{width:16px;height:16px}
-.rg-lock{font-size:var(--text-2xs);font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
 .rt-lhead .icon-button{width:24px;height:24px;min-height:0}
 /* The numbers of a rule as steps, tight to loose. A must is a filled block, darker the tighter; a preference is round,
    outlined and says "prefer": the shape and the word tell them apart, never the colour alone. */

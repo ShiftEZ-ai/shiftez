@@ -9,7 +9,7 @@ import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
-import {ruleMark,safetyWords,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,inheritedNow,sameLead,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote,scopeWords,slotOf,measureWords,choiceWords,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
+import {ruleMark,safetyMark,proposalPanel,movedNotes,groupings,specificFirst,ruleLevels,capturedRuleLevels,whoWins,lineStatement,statementNodes,statementText,factsNode,inheritedNow,sameLead,besideLine,repeatedLines,ruleSettingFacts,placedLines,lockedLine,lockedRule,startLine,type Statement,type Placed,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,setsSafety,tickGates,unitText,appliesWord,numberLabel,measureText,periodText,countingEndText,displayLineNote,scopeWords,slotOf,measureWords,choiceWords,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelBadge,levelWords} from './rule_view.js';
 import {tagsFor} from './tags.js';
@@ -627,7 +627,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const fault=(data.rule_notices||[]).find(n=>n.rule_id===e.rule?.id&&n.effect in RULE_FAULT);  // the server says one of these at most
     const title=el('div',{class:'rt-title'},
       captured?el('strong',{},e.name):button(e.name,()=>go('rules/'+e.id),'',{class:'link-button rt-rule-link'}),
-      safe(e)&&kept.some(l=>lockedLine(e,l,inhOf(e)?.[l.id]))?lockMark(e,kept):'',
+      safe(e)&&kept.some(l=>lockedLine(e,l,inhOf(e)?.[l.id]))?safetyMark(e,kept,inhOf(e)):'',
       // Off in words, for every reader; a rule that is on says nothing.
       on?'':ruleMark(badge('Off','neutral','rt-off'),'off'),
       summaries.get(e.id)?.unexplained?unexplainedLine(TERMS.ruleUnexplainedShort):'');
@@ -655,11 +655,6 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       item.append(lines);}
     if(asked)markMatches(title.querySelector<HTMLElement>('.rt-rule-link')||title,asked);
     return marks.stamp(item);
-  }
-  /** The lock on a rule's row. One that covers only some of its lines says how many: it never looks like all of them. */
-  function lockMark(e:Entry,kept:RuleLine[]):HTMLElement{
-    const {text,short,tip}=safetyWords(e,kept,inhOf(e));
-    return ruleMark(el('span',{class:'rg-lock rk-lockmark',role:'img','aria-label':`${text}. ${tip}`,'data-tip':`${text}. ${tip}`},icon('lock'),el('span',{'aria-hidden':'true'},short)),'safety');
   }
   const placed=(x:Shown,only?:Shown['lines']):Placed[]=>{const flat=[s.sort,...s.then_sort].some(k=>!!k&&k[0] in LINE_SORT),items=only||x.lines;
     if(flat)return items.map(i=>({line:i.line,n:i.n,depth:0,except:false}));

@@ -28,7 +28,7 @@ def test_a_line_that_adds_no_cover_yet_is_marked_as_a_warning_without_another_li
 
 
 def test_other_marks_keep_their_words_and_tones(client_modules):
-    out = run(client_modules, '[i.kinds.map(m.issueMark),m.otherLineOf(i.both,"a"),m.otherLineOf(i.both,"b")]',
+    out = run(client_modules, '[i.kinds.map(k=>m.issueMark(k)),m.otherLineOf(i.both,"a"),m.otherLineOf(i.both,"b")]',
               {'kinds': ['refused', 'same', 'both', 'inherits', 'weaker'],
                'both': {'kind': 'both', 'line_id': 'b', 'other_id': 'a'}})
     marks, from_other, from_own = out

@@ -2290,7 +2290,8 @@ const hardSafetyNumber=(e:RuleCatalogueEntry,k:string,line?:RuleLine)=>{
 /** What a safety rule's lock covers, in words: every line, some of them, or none (cover targets are preferences). */
 export function safetyMark(e:RuleCatalogueEntry,lines:readonly RuleLine[],inherited?:Record<string,Inherited>):HTMLElement{
   const {text,short,tip,n}=safetyWords(e,lines,inherited),locks=n>0||!lines.length;
-  return ruleMark(badge(short,'',locks?'rk-lockmark':'',{...(locks?{icon:'lock' as const}:{}),tip:`${text}. ${tip}`,role:'img','aria-label':`${text}. ${tip}`}),'safety');
+  const said={role:'img','aria-label':`${text}. ${tip}`},all=`${text}. ${tip}`;
+  return locks?ruleMark(el('span',{class:'rk-lockmark',...said,'data-tip':all},icon('lock'),el('span',{},short)),'safety'):badge(short,'','',{...said,tip:all});
 }
 /** How many of the lines are locked (`n`), as the lock says it. */
 export function safetyWords(e:RuleCatalogueEntry,lines:readonly RuleLine[],inherited?:Record<string,Inherited>):{text:string;/** As the dark badge shows it. */short:string;tip:string;n:number}{

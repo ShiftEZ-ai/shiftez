@@ -51,7 +51,7 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];unsettled?:re
   const list=(told:Told[],part:PersonPart)=>{
     const rules=new Map<string,Told[]>();for(const t of told)rules.set(t.policy,[...(rules.get(t.policy)||[]),t]);
     return el('ul',{class:'ra-rules'},...[...rules.values()].map(ts=>el('li',{class:'ra-rule'},
-      el('div',{class:'ra-rule-name'},el('strong',{},ts[0].name),ts.every(t=>t.safety)?badge('Safety','','rk-lockmark',{icon:'lock',tip:TERMS.safetyRuleProtection}):''),
+      el('div',{class:'ra-rule-name'},el('strong',{},ts[0].name),ts.every(t=>t.safety)?el('span',{class:'rk-lockmark','data-tip':TERMS.safetyRuleProtection},icon('lock'),'Safety'):''),
       el('ul',{class:'ra-lines'},...ts.map(t=>{const place=t.line===null?'':`Line ${t.line}`;
         return el('li',{class:'ra-line'},el('span',{class:'ra-says'},t.safety&&!ts.every(x=>x.safety)?el('span',{class:'rk-lockmark',role:'img','aria-label':TERMS.safetyLineProtection,'data-tip':TERMS.safetyLineProtection},icon('lock')):'',...t.says,t.facts,t.why?el('small',{class:'muted ra-why'},t.why):''),
           part==='order'||part==='replaced'?'':part==='prefer'?levelBadge('advisory'):'',

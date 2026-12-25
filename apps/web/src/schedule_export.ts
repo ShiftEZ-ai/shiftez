@@ -888,6 +888,10 @@ function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
   root.adoptedStyleSheets=[scope];root.append(host);document.body.append(outer);
   return {host,done:()=>outer.remove()};
 }
+/** Each page's number at its foot, and on a picture, which is passed on alone, at its top too: that there is more. */
+function numberPages(sheets:{page:HTMLElement;right:HTMLElement}[],s:Print){const n=sheets.length;
+  sheets.forEach(({page,right},i)=>{if(s.include.includes('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${n}`));
+    if(s.format==='png'&&n>1)page.append(el('p',{class:'export-alone'},`Page ${i+1} of ${n}${i<n-1?' · more on the next page':''}`));});}
 function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
   sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):Generator<void,{clipped:boolean;tall:number;over:number;floorLimited:boolean}>{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
@@ -1016,7 +1020,7 @@ export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):Pages
       }
     });
   }finally{done();}
-  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
+  numberPages(sheets,s);
   return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
@@ -1047,7 +1051,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
     }
   }finally{done();}
   if(stop())return null;
-  sheets.forEach(({right},i)=>{if(inc('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${sheets.length}`));});
+  numberPages(sheets,s);
   return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 

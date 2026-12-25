@@ -578,7 +578,8 @@ def test_paper_and_data_say_which_trainee_has_no_supervisor(browser, live_server
             open_view(page, w, view, open_first=False)
             dialog, preview = open_export(page)
             said = preview.locator('.export-body .sp-need')
-            expect(said).to_have_text(['3 · limit 2', 'Needs supervisor', 'Unpaired', 'Supervisor not on this session'])
+            expect(said).to_have_count(4)
+            assert sorted(said.all_text_contents()) == ['3 · limit 2', 'Needs supervisor', 'Supervisor not on this session', 'Unpaired'], view
             expect(preview.locator('.export-body .team-box', has_text='Needs supervisor')).to_contain_text(T5)
             assert said.evaluate_all("""ns => ns.filter(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > n.closest('.wk-cell').getBoundingClientRect().right + 1
                 || n.classList.contains('gap') && getComputedStyle(n).borderTopStyle !== 'dashed').map(n => n.textContent)""") == [], view

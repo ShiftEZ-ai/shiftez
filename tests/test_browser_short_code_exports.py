@@ -111,7 +111,10 @@ def test_each_printed_page_and_image_keys_only_the_codes_it_draws(browser, live_
         dialog, preview = open_export(page)
         dialog.get_by_label('Page break', exact=True).select_option('group')
         expect(preview.locator('.export-page')).to_have_count(2)
+        expect(preview.locator('.export-alone')).to_have_count(0)
         format_as(dialog, 'Image (PNG)')
+        # A picture is passed on alone: it says itself that there is more.
+        expect(preview.locator('.export-alone')).to_have_text(['Page 1 of 2 · more on the next page', 'Page 2 of 2'])
         dialog.get_by_label('Page to save', exact=True).select_option('all')
         page.evaluate(SAVED)
         with page.expect_download() as download:

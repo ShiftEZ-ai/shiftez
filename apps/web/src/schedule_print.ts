@@ -8,7 +8,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
+import {NO_PLACE_CODES,UNCOUNTED,uncountedKey,absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -48,6 +48,9 @@ export interface PrintParticipant{
   /** What the screen's marker says of the team this person heads, a trainee without a supervisor above all (team_view.ts
    *  teamProblem). `open`: a place nobody fills, which the session's own open places leave to these words. */
   team_problem?:{words:string;open:boolean};
+  /** The rota check does not let them fill a place here (not eligible, a mandatory restriction): the count beside their
+   *  name leaves them out, so their name says that too, never why. Someone absent says that instead. */
+  uncounted?:boolean;
   team_lead?:boolean;
   overtime?:boolean;
   external?:boolean;
@@ -123,6 +126,8 @@ export interface PrintData{
   compact?:boolean;
   staffing?:boolean;
   checked?:boolean;
+  /** The draft or what it is checked against changed since its check. */
+  check_old?:boolean;
   checks?:boolean;
   team_layout?:TeamLayout;
   show_pairs?:boolean;
@@ -301,6 +306,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     else if(p.colour_key&&!(dropDutyTypes&&isDutyKey(p.colour_key.key)))stampColour(chip,p.colour_key);
     else if(s.colour_key&&!(dropDutyTypes&&isDutyKey(s.colour_key.key)))stampColour(chip,s.colour_key);
     if(p.absent)key.mark(chip,'absent',el('span',{class:'pchip absent lg-mark','aria-hidden':'true'},'Name'),'Absent: leave or rotation',3);
+    if(p.uncounted&&data.checks!==false&&(prop('open').on||data.staffing))extras.push(key.mark(el('span',{class:'pchip-meta sp-uncounted'},UNCOUNTED),'uncounted',el('i',{class:'lg-mark','aria-hidden':'true'},UNCOUNTED),uncountedKey(data.check_old),3));
     if(p.proposed_remove)key.mark(chip,'remove',el('span',{class:'pchip proposed-remove lg-mark','aria-hidden':'true'},'Name'),'Proposed removal',3);
 
     // Person pill via SSOT personPill (no screen narrow/tight alt forms on paper); marks + first tag attach via
@@ -613,6 +619,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   checks?:boolean;
   /** False: the check is older than the draft's last change, so its places filled are not printed as if they held. */
   fresh?:boolean;
+  /** False: the Schedule draws no rule marks for this reader (WeekHooks hidePlanningBadges), so nothing here may say one. */
+  marks?:boolean;
   ownPersonId?:string|null;
   emptyTitle?:string;
 }):PrintData{
@@ -634,6 +642,10 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       if(f.person_id){const k=f.shift_id+'|'+f.person_id;const pe=errsByPerson.get(k)||[];pe.push(f);errsByPerson.set(k,pe);}
     }
   }
+  // As on the screen: a session known to have changed since its check says nothing of its people from it. An older check of
+  // the others still counts and marks them, and the key says that it is out of date.
+  const stale=new Set((w.validation?.stale_shift_ids||[]) as string[]);
+  const marked=(s:Row)=>checks&&o.marks!==false&&!stale.has(String(s.id));
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10);
   const daySet=new Set(o.days);
   const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0));
@@ -744,6 +756,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           supervisor_person_id:p.supervisor_person_id?String(p.supervisor_person_id):null,
           supervisor_absent:!!p.supervisor_person_id&&absent.has(String(p.supervisor_person_id)),
           team_problem:problems.get(p),
+          uncounted:marked(s)&&!absent.has(String(p.person_id))&&(errsByPerson.get(s.id+'|'+p.person_id)||[]).some(f=>NO_PLACE_CODES.has(String(f.code))),
           team_lead:!!p.team_lead,
           overtime:!!p.overtime,
           external:!!p.external,
@@ -799,6 +812,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     compact:weekView.compact,
     staffing:o.tallies!==false&&weekView.staffing,
     checked,
+    check_old:checked&&w.validation_current===false,
     checks,
     team_layout:teamLayout(),
     show_pairs:showPairs,

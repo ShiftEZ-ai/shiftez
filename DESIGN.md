@@ -278,6 +278,19 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
 
+### Details panel
+
+Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
+duty type, location, rank, programme, cohort, rotation type, skill or tag, with what belongs to it in tabs (Overview, Sessions,
+People, Rules; a day: Clinics, On duty, Away). A rule and
+rule line (`details_rules.ts`) say what they ask, whom they cover, their exceptions and history, read only: changing one stays on
+Rules. A person and a session open their own panels through the same call.
+A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
+"‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
+Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
+
 ### Phone scope
 
 On a phone the product is for employees. "Phone" is the one breakpoint, `@media (max-width:720px)`
@@ -559,6 +572,10 @@ and a desktop window narrowed below it gets the same rule at once.
   keep best (the primary: it keeps the best schedule for review), Add time (only when minutes can still be added) and
   Cancel (it discards: the same-button armed confirm), each with its "?". Times read as people read them, one format
   (`duration` in `dom.ts`: "2 min 4 s", "55 min"); while searching, time used and "up to … left" of the allowance.
+  A run says the settings it was accepted with (`runStops`, its stored options) while it runs and when it is finished,
+  never the form's or the department's of now. Every time beside the search is on the search's clock; Run details give
+  preparing, searching and final checks, which add up to the run (`runTimes`). A step has one name in the panel, the
+  footer and Recent runs (`runStage`), and nothing says Ready before the run is done.
   Every length of time is typed in the same words too (`durationField`: "15 min", "45 s"; a bare number is minutes),
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
@@ -827,6 +844,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
@@ -1401,7 +1422,9 @@ and a desktop window narrowed below it gets the same rule at once.
   sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
-  again. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+  again. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  why, and only from a finding this reader's screen marks too. A part of the dates lists who works in it and counts the rest, and a
+  picture of one page of several says so at its top. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.

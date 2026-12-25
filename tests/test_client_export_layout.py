@@ -488,6 +488,9 @@ def test_the_masthead_counts_what_is_drawn_and_places_only_where_the_check_speak
     facts = 'return x.sheetFacts(x.buildLayout(input.data, layout("services", input.next)));'
     say = lambda sessions, **extra: run(client_modules, facts, {'data': schedule(sessions, who, period, **extra), 'next': {}})
     assert say(known) == '2 sessions · 2 people · 3 of 5 places filled · 2 open'
+    # Someone too many on one day does not fill the place that is open on another.
+    full = {**known[0], 'cover': {'required': 1, 'available': 4, 'open': 0}}
+    assert say([full, known[1]]) == '2 sessions · 2 people · 2 of 4 places filled · 2 open · 3 more than needed'
     # One session the check has not judged, no check at all, or a role with no staffing numbers: no total is claimed.
     for unproven in (say([*known, session(3, period[1], ['p019'], cover='unknown')]), say(known, checked=False), say(known, tallies=False)):
         assert 'places' not in unproven and unproven.endswith('2 people')
@@ -718,6 +721,74 @@ def test_a_trainee_without_a_supervisor_says_so_on_every_sheet(client_modules):
         assert 'Needs supervisor' not in bare + bare_rows, key
 
 
+def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
+    """The check lets some people on a session fill no place, and the screen marks them. A sheet that counts places says "not
+    counted" at the name, for that duty alone; "absent" instead where they are absent. Nothing is said to a reader without the
+    finding or without marks on the screen, nor of a session changed since its check; from a check that is out of date the
+    marks stay beside its counts, as on the screen, and the key says so."""
+    def duty(i, start, who, **extra):
+        at = {'start': f'2026-10-05T{start:02}:00:00Z', 'end': f'2026-10-05T{start + 4:02}:00:00Z'}
+        return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
+                'participants': [{'id': i + p['person_id'], **at, **p} for p in who], **extra}
+    rota = [duty('s1', 8, [{'person_id': 'a'}, {'person_id': 'b'}]), duty('s2', 13, [{'person_id': 'a'}, {'person_id': 'c', 'participation': 'trainee'}]),
+            duty('s3', 18, [{'person_id': 'd'}], absence_reports=[{'person_id': 'd', 'assignment_id': 's3d', 'request_id': 'r', 'status': 'submitted'}])]
+    def finding(code, shift, person): return {'code': code, 'severity': 'error', 'shift_id': shift, 'person_id': person, 'message': 'SECRET-reason'}
+    check = {'findings': [finding('NOT_ELIGIBLE', 's1', 'a'), finding('RESTRICTION', 's2', 'c'), finding('SUPERVISION_PAIRING', 's2', 'c'), finding('NOT_ELIGIBLE', 's3', 'd'),
+                          {**finding('NOT_ELIGIBLE', 's1', 'b'), 'severity': 'warning'}],
+             'coverage': [{'shift_id': i, 'status': 'gap', 'required': 2, 'scheduled': n, 'available_eligible': f, 'places_needed': 2, 'places_filled': f, 'places_open': 2 - f} for i, n, f in (('s1', 2, 1), ('s2', 2, 1), ('s3', 1, 0))]}
+    told = {'validation': check, 'validation_current': True}
+    cases = {'told': [told, {}], 'moved on': [{**told, 'validation': {**check, 'stale_shift_ids': ['s1']}, 'validation_current': False}, {}], 'old check': [{**told, 'validation_current': False}, {}],
+             'no check': [{'validation': None}, {}], 'no finding': [{**told, 'validation': {**check, 'findings': []}}, {}], 'no marks on screen': [told, {'marks': False}], 'no checks to read': [told, {'checks': False, 'tallies': False}],
+             'published': [{**told, 'status': 'published', 'validation': {**check, 'findings': []}}, {}]}
+    got = run(client_modules, """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [['a', 'Alpha'], ['b', 'Beta'], ['c', 'Gamma'], ['d', 'Delta']].map(([id, n]) => ({id, display_name: n + ' Sample'})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        const all = d => [d.root.textContent, ...d.root.querySelectorAll('[aria-label]').map(n => n.getAttribute('aria-label')), d.legend.textContent].join('\\n');
+        return Object.fromEntries(Object.entries(input.cases).map(([name, [workspace, more]]) => {
+            const data = buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', ...workspace}, shifts: input.rota}, {mode: 'week', days: ['2026-10-05'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true, ...more});
+            const week = renderSchedulePrint({...data, staffing: true, properties: data.properties.map(p => ({...p, on: p.on || p.key === 'open'}))});
+            return [name, {week: all(week), hollow: r.renderLayout(x.buildLayout(data, layout('bars'))).root.querySelectorAll('.xl-hollow').map(n => n.dataset.shift).sort(), sheets: input.keys.map(k => { const l = layout(k, {properties: ['people', 'supervisor', 'open', 'time'].map(key => ({key, on: true}))});
+                return [k, all(r.renderLayout(x.buildLayout(data, l))), x.layoutRows(x.buildLayout(data, x.csvForm(l)), r.markWords).map(z => z.join(' | ')).join('\\n')]; }),
+                quiet: all(r.renderLayout(x.buildLayout(data, layout('services', {coverage: false, properties: ['people', 'open', 'places'].map(key => ({key, on: key === 'people'}))}))))}]; }));""",
+              {'rota': rota, 'cases': cases, 'keys': ['services', 'people', 'bars', 'list']}, buildPrintData='schedule_print', renderSchedulePrint='schedule_print')
+    assert 'SECRET' not in json.dumps(got)
+    for case, seen in got.items():
+        said, old = {'told': 2, 'old check': 2, 'moved on': 1}.get(case, 0), case in ('old check', 'moved on')
+        for key, sheet, rows in seen['sheets']:
+            assert rows.count('not counted') == said, (case, key, rows)
+            assert ('not counted' in sheet) == (said > 0), (case, key, sheet)
+            assert ('Does not fill a place: see the rota check' in sheet) == (said > 0 and not old) and ('last rota check, which is out of date' in sheet) == (said > 0 and old), (case, key, sheet)
+        assert ('not counted' in seen['week']) == (said > 0) == ('fill a place' in seen['week']), (case, seen['week'])
+        assert 'not counted' not in seen['quiet'], case  # no count on the sheet, nothing to explain
+    # A bar is hollow, whatever words it has room for: one of Alpha's two, and Gamma's; Beta's are full.
+    assert got['told']['hollow'] == ['s1', 's2'] and got['no finding']['hollow'] == got['no marks on screen']['hollow'] == []
+    rows = {key: rows for key, _, rows in got['told']['sheets']}
+    listed = rows['list'].split('\n')
+    assert ['not counted' in line for line in listed[1:4]] == [True, True, False]
+    # In one duty Alpha counts, in the other not; Beta's is advice only; Gamma lacks a supervisor too; Delta is absent, and that alone is said.
+    assert 'Alpha Sample (not counted)' in listed[1] and 'Beta Sample' in listed[1] and 'Beta Sample (' not in listed[1]
+    assert re.search(r'Alpha Sample(?! \()', listed[2]) and 'Gamma Sample (Trainee, not counted, Needs supervisor)' in listed[2]
+    assert 'Delta Sample (absent)' in listed[3]
+    assert 'Alpha Sample (not counted)' not in got['moved on']['sheets'][3][2] and 'not counted' in got['moved on']['sheets'][3][2]
+
+
+def test_a_part_of_the_dates_lists_who_works_in_it_and_counts_the_rest(client_modules):
+    """Nobody is lost: each person is in the part they work in, the others are counted under it, and hours stay the whole range's."""
+    period = days('2026-12-07', 14)
+    data = schedule([session(0, period[0], ['p018', 'p019'], cover='short'), session(1, period[1], ['p018']), session(2, period[9], ['p020'])], people(21), period)
+    got = run(client_modules, """return ['people', 'bars'].map(k => { const m = x.buildLayout(input, layout(k, {group_by: 'none'})), keys = m.columns.map(c => c.key);
+        return [undefined, keys.slice(0, 7), keys.slice(7)].map(only => { const {root, drawn} = r.renderLayout(m, only); return {text: root.textContent, heads: root.querySelectorAll('.xl-total').map(n => n.textContent)[0], hours: root.querySelectorAll('.xl-total').map(n => n.textContent).filter(Boolean), notes: root.querySelectorAll('.xl-note').map(n => n.textContent), drawn: [...drawn]}; }); });""", data)
+    for whole, first, second in got:
+        assert whole['heads'] == 'Hours' and whole['notes'] == [] and all(f'Person 0{n} Sample' in whole['text'] for n in (18, 19, 20))
+        assert first['heads'] == second['heads'] == 'Hours whole range'
+        assert 'Person 018' in first['text'] and 'Person 019' in first['text'] and 'Person 020' not in first['text']
+        assert 'Person 020' in second['text'] and 'Person 018' not in second['text']
+        assert 'Open places' in first['text'] and 'Open places' not in second['text']  # no row for what this part does not have
+        assert first['notes'] == ['1 person without a duty on these days is not listed.'] and second['notes'] == ['2 people without a duty on these days are not listed.']
+        assert first['hours'][1:] == ['16', '8'] and second['hours'][1:2] == ['8']  # Person 018 works on two days, 019 and 020 on one
+        assert {*first['drawn'], *second['drawn']} == {*whole['drawn']} == {'s0', 's1', 's2'}
+
+
 def test_hours_are_the_segments_worked_not_the_span_around_a_gap(client_modules):
     on = [{'person_id': 'p018', 'segments': [{'start': '2026-12-07T08:00:00Z', 'end': '2026-12-07T10:00:00Z'}, {'start': '2026-12-07T13:00:00Z', 'end': '2026-12-07T16:00:00Z'}]}]
     data = schedule([session(1, '2026-12-07', on)], people(20), ['2026-12-07'])
@@ -927,7 +998,8 @@ def test_with_open_places_off_the_places_filled_count_none_that_is_open(client_m
     out = run(client_modules, """return ["bars", "people", "services"].map(k => [true, false].map(on => { const l = layout(k), m = x.buildLayout(input, {...l, properties: x.fieldsOf(l).map(f => f.key === "open" ? {...f, on} : f)}), d = r.renderLayout(m);
         return {band: d.root.querySelectorAll(".xl-cover").slice(-3).map(n => n.textContent), said: r.markup(d.root) + d.legend.textContent, facts: x.sheetFacts(m)}; }));""", data)
     for on, off in out:
-        assert '2 open' in on['said'] and '3 open' in on['facts'] and '3 of 5 places filled' in off['facts']
+        # On the third day somebody is there and the place still open (a lead is missing, say): not filled, and nobody too many.
+        assert '2 open' in on['said'] and on['facts'].endswith('2 of 5 places filled · 3 open') and '3 of 5 places filled' in off['facts']
         assert not re.search(r'\bopen\b|Open place|Places open', off['said'] + off['facts']), off['said']
         assert off['band'][1:] == ['1/3', '1/1'] and 'Places filled / needed' in off['said'] and 'All places filled' in off['said']
 

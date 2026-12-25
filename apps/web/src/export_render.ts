@@ -4,6 +4,7 @@
  *  link, no request). */
 import {bidi,el,legend,LEGEND_ORDER,legendMark,markOf,plural,type Child,type LegendItem} from './dom.js';
 import {PRINT_DIMENSIONS} from './generated.js';
+import {UNCOUNTED,uncountedKey} from './planner_logic.js';
 import {PROBLEM_KEY} from './team_view.js';
 import {axisName,barColumns,countWords,coverWords,dayBlocks,fieldName,hiddenWords,hoursWords,isOvernight,isTimeAxis,lineTotal,openLeft,openWords,dayWords,timeWords,STATE_WORDS,saidOf,UNSAID,
   type Bar,type Column,type Cover,type FieldKey,type Group,type Item,type LayoutModel,type Line,type Person} from './export_layout.js';
@@ -65,6 +66,10 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const columns=bars?barColumns(m,picked.map(x=>x.c)):picked.map(x=>x.c),at=new Map(picked.map(x=>[x.c.key,x.i]));
   const dense=(bars||counts)&&columns.length>14,last=!only||only.at(-1)===m.columns.at(-1)?.key;
 
+  // On one part of the dates, people without a duty in it are counted under it, not listed: each is in the part they work in.
+  const part=picked.length<m.columns.length&&m.personRows&&isTimeAxis(l.columns)?new Set(picked.map(x=>x.c.key)):null;
+  const idle=part&&((line:Line)=>!(bars?line.bars.some(b=>part.has(b.day)):[...part].some(k=>line.cells.get(k)?.length)));
+
   // ---- Marks, each drawn through the key ----
   // An entry's id in the key: a stamp is a list parted by spaces, so what a record says is never one itself.
   const ids=new Map<string,string>(),entry=(kind:string,of:string)=>{const k=kind+':'+of;if(!ids.has(k))ids.set(k,`${kind}:${ids.size}`);return ids.get(k)!;};
@@ -89,6 +94,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const code=(i:Item)=>codeMark(chip(i.code,i.state==='closed'||i.context||l.colour_by!=='type'?'slate':i.hue),i);
   const mark=(k:Person['marks'][number])=>{const x=markItem(k);if(!x||x.on===false)return null;return key.mark(markOf(x,'letters'),'mark:'+x.key,markOf(x,'letters'),x.label,LEGEND_ORDER.mark);};
   const state=(p:Person)=>p.state?el('em',{class:'xl-state'},STATE_WORDS[p.state]):null;
+  const uncounted=(p:Person)=>p.uncounted?key.mark(el('em',{class:'xl-state xl-whole'},UNCOUNTED),'uncounted',el('em',{class:'xl-state lg-mark','aria-hidden':'true'},UNCOUNTED),uncountedKey(m.old),LEGEND_ORDER.state):null;
   // Who is missing says so in words, in the dashed box of an open place, so black and white loses nothing.
   const need=(p:Person)=>{if(!p.problem)return null;const shape=p.problem.open?'xl-open':'xl-state',words=p.problem.words;
     return key.mark(el('span',{class:shape},words),'need',el('span',{class:shape+' lg-mark','aria-hidden':'true'},words),PROBLEM_KEY,LEGEND_ORDER.state);};
@@ -102,7 +108,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
 
   const personNode=(p:Person,tag:'li'|'span'='span'):HTMLElement=>named(el(tag,{class:'xl-person'+(l.compact&&p.name.length<=16?' xl-keep':'')+(p.depth?' xl-under':'')+(p.state?' xl-'+p.state:'')},
     p.depth?key.mark(el('span',{class:'xl-branch','aria-hidden':'true'},'└'),'team',el('span',{class:'xl-branch lg-mark','aria-hidden':'true'},'└'),'Supervised by the person above',LEGEND_ORDER.code):null,
-    words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p),p.problem?' ':null,need(p)),p);
+    words(p.name),...p.marks.map(mark).flatMap(n=>n?[' ',n]:[]),...p.tags.flatMap(t=>[' ',el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name)]),p.state?' ':null,state(p),p.uncounted?' ':null,uncounted(p),p.problem?' ':null,need(p)),p);
 
   /** What an item says, in the fields' order: its short facts on one line that wraps, its people beneath each other. */
   const itemNodes=(i:Item,coded=false):Child[]=>{
@@ -116,7 +122,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
         if(i.others)say(key.mark(el('span',{class:'xl-muted'},'+'+plural(i.others,'other')),'others',el('span',{class:'xl-muted lg-mark','aria-hidden':'true'},'+2 others'),'Others on the session, not shown by the search',LEGEND_ORDER.state));continue;}
       const text=facts.get(k as FieldKey);if(text===undefined||coded&&k==='code'||k==='time'&&timeKeyed(i))continue;
       say(k==='code'?code(i):el('span',{class:k==='time'?'xl-time':k==='duty'?'xl-duty':'xl-fact'},k==='time'||k==='hours'||k==='places'?text:words(text)));}
-    if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self),missing=need(i.self);if(s)say(s);if(missing)say(missing);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
+    if(i.self){for(const n of i.self.marks.map(mark))if(n)say(n);const s=state(i.self),out=uncounted(i.self),missing=need(i.self);if(s)say(s);if(out)say(out);if(missing)say(missing);for(const t of i.self.tags)say(el('span',{class:`tag-chip duty-${t.colour}`,'data-lg-self':''},'#'+t.name));}
     if(i.lead)say(el('span',{class:'xl-fact'},'with ',words(i.lead)));
     const left=openLeft(i);if(left)say(open(dense&&bars||l.compact&&!bars?el('span',{class:'xl-open','aria-label':openWords(left)},String(left)):el('span',{class:'xl-open'},bars?`${left} open`:openWords(left))));
     else if(i.state==='none'&&(!m.personRows||list))say(el('span',{class:'xl-muted'},m.none));
@@ -160,7 +166,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const barNode=(items:Item[],days:string[],at:{from:number;span:number;lane:number;share:number},overnight:boolean):HTMLElement=>{
     const i=items[0],off=i.state==='closed'||i.context,all=<T>(f:(x:Item)=>T|undefined|'')=>{const v=f(i);return v&&items.every(x=>f(x)===v)?v:undefined;},words=tip(items,days);
     for(const x of items)drawn.add(x.id);
-    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}${i.self?.problem?' xl-alone':''}`,
+    const n=el('span',{class:`xl-bar ${i.state==='closed'?'xl-off':i.context?'xl-context':'duty-'+i.hue}${i.state==='open'?' xl-gap':i.state==='none'?' xl-none':''}${overnight&&l.overnight&&!off&&i.state==='duty'?' xl-night':''}${i.self?.state?' xl-'+i.self.state:''}${i.self?.problem?' xl-alone':''}${i.self?.uncounted?' xl-hollow':''}`,
       'data-shift':items.map(x=>x.id).join(' '),role:'img',title:words,'aria-label':words},el('i',{class:'xl-strut'}));
     n.style.setProperty('--from',String(Math.round(at.from*1e4)/1e4));n.style.setProperty('--span',String(Math.round(at.span*1e4)/1e4));n.style.setProperty('--lane',String(at.lane));n.style.setProperty('--share',String(at.share));
     const say=(x:Child|undefined)=>{if(x)n.append(x as Node);};
@@ -171,6 +177,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     const open_=items.reduce((a,x)=>a+x.open,0)/days.length;
     if(i.state==='open'||open_>0){key.mark(n,'gap',el('span',{class:'xl-bar xl-gap lg-mark','aria-hidden':'true'}),'Open places',LEGEND_ORDER.state);if(open_>1)say(el('b',{},String(open_)));}
     if(i.self?.state)say(el('em',{},STATE_WORDS[i.self.state]));
+    // Hollow, for the words seldom have room in a bar.
+    if(i.self?.uncounted){key.mark(n,'uncounted',el('span',{class:`xl-bar xl-hollow duty-${i.hue} lg-mark`,'aria-hidden':'true'}),`${UNCOUNTED[0].toUpperCase()+UNCOUNTED.slice(1)}. ${uncountedKey(m.old)}`,LEGEND_ORDER.state);say(el('em',{},UNCOUNTED));}
     if(i.self?.problem){key.mark(n,'alone',el('span',{class:'xl-bar xl-alone lg-mark','aria-hidden':'true'}),PROBLEM_KEY,LEGEND_ORDER.state);say(el('em',{},i.self.problem.words));}
     if(days.length>1)say(key.mark(el('span',{class:'xl-run'},'×'+days.length),'times',el('b',{class:'xl-times lg-mark','aria-hidden':'true'},'×3'),'Days in a row',LEGEND_ORDER.state));
     if(overnight&&l.overnight&&!off&&i.state==='duty')key.mark(n,'night',el('span',{class:`xl-bar xl-night duty-${i.hue} lg-mark`,'aria-hidden':'true'}),'Overnight',LEGEND_ORDER.state);
@@ -178,7 +186,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
       if(k==='code'){const c=codes&&!(typed&&!grouped)&&all(x=>x.code);if(c)say(codeMark(el('span',{},c),i));continue;}
       if(k==='time'){say(all(x=>timeWords(x.start,x.end,m.zone))&&el('span',{},timeWords(i.start,i.end,m.zone)));continue;}
       const t=all(x=>x.facts.find(f=>f.key===k)?.text);if(t)say(el('span',{},t));}
-    if(i.self&&all(x=>JSON.stringify([x.self?.marks,x.self?.tags,x.lead]))){for(const k of i.self.marks)say(mark(k)||undefined);for(const t of i.self.tags)say(el('span',{},'#'+t.name));if(i.lead)say(el('span',{},'with '+i.lead));}
+    if(i.self&&all(x=>JSON.stringify([x.self?.marks,x.self?.tags,x.lead,x.self?.uncounted]))){for(const k of i.self.marks)say(mark(k)||undefined);for(const t of i.self.tags)say(el('span',{},'#'+t.name));if(i.lead)say(el('span',{},'with '+i.lead));}
     return n;};
   /** A row's bars by the column each starts in. */
   const lineBars=(line:Line):{high:number;by:Map<string,HTMLElement[]>}=>{
@@ -201,7 +209,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     n.append(el('i',{class:'xl-filled',role:'img','aria-label':words,title:words}));return key.mark(n,'filled',el('i',{class:'xl-filled lg-mark','aria-hidden':'true'}),'All places filled',LEGEND_ORDER.state);};
 
   // ---- The table ----
-  const totals=(!last||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
+  const totals=(!last&&!idle||list||!l.totals)?[]:m.personRows?[...(counts?['Duties']:[]),...(!counts||field.has('hours')?['Hours']:[])]:counts?['Total']:[];
   const total=(line:Line,t:string)=>t==='Hours'?line.pseudo?'':String(Math.round(line.hours*10)/10):String(lineTotal(line)||'');
   const table=el('table',{class:`xl-table xl-${l.kind}${counts?' xl-counts':''}${dense?' xl-dense':''}${l.compact?' xl-compact':''}${m.personRows&&!bars&&!counts?' xl-persons':''}${isTimeAxis(l.rows)&&isTimeAxis(l.columns)?' xl-calendar':''}`}),body=el('tbody'),caption=without.title?null:el('caption',{class:'sr-only'},m.title);
   // Bars need days of one width; the least one holds a coverage's letters, or a duty's code where those are what bars say.
@@ -250,9 +258,10 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
       ...columns.map((c,n)=>weekend(el('th',{scope:'col',class:'xl-col'+(c.weekend?' weekend':'')+(c.tail?' xl-tail':'')+(isTimeAxis(l.columns)?' xl-day':''),'aria-label':c.label===c.head?undefined:c.label},
         el('span',{class:'xl-col-head'},isTimeAxis(l.columns)?c.head:words(c.head)),c.sub?' ':null,c.sub?el('span',{class:'xl-col-sub'+(m.dayBars&&/\D/.test(dateOf(c,n))?' xl-monthed':'')},dateOf(c,n)):null,
         ticks?el('span',{class:'xl-ticks','aria-hidden':'true'},...['06','12','18'].map(t=>el('i',{},t))):null),c)),
-      ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t)))),body);
+      // A part of the dates still adds up all of them.
+      ...totals.map(t=>el('th',{scope:'col',class:'xl-col xl-total'},t,...(picked.length<m.columns.length?[' ',el('small',{},'whole range')]:[]))))),body);
     if(m.cover)body.append(el('tr',{class:'xl-row xl-cover-row'},el('th',{scope:'row',class:'xl-head'},bars?'Places filled':'Places filled / needed'),...columns.map(c=>(bars?bandCell:coverCell)(c.tail?null:m.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cell xl-total'}))));
-    for(const g of m.groups){
+    for(const all of m.groups){const g=idle?{...all,lines:all.lines.filter(x=>!idle(x))}:all;if(!g.lines.length&&all.lines.length)continue;
       if(m.groupHead&&!(bars&&g.lines.every(x=>x.pseudo&&x.name===g.name)))body.append(groupRow(g));
       for(const [n,line] of g.lines.entries()){if(n%25===24)yield;body.append(lineRow(line));}
       yield;}
@@ -263,7 +272,7 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
     const many=(k:string,n:number)=>{const d=PRINT_DIMENSIONS.find(x=>x.key===k);return d?plural(n,d.one,d.many):isTimeAxis(k)?plural(n,axisName(k,false).toLowerCase()):'';};
     const own=g.lines.filter(x=>!x.pseudo).length,bySession=list||l.rows==='none',n=bySession?g.sessions:own;
     // One is seen; more are counted.
-    const size=n===1?'':bySession?plural(n,'session'):many(l.rows,n);
+    const size=n<2?'':bySession?plural(n,'session'):many(l.rows,n);
     const name=el('span',{class:'xl-group-name'},g.hue?el('span',{class:`xl-swatch duty-${g.hue}`,'aria-hidden':'true'}):null,g.hue?' ':null,words(g.name),size?' ':null,size?el('small',{},size):null);
     return el('tr',{class:'xl-group'+(g.hue?` xl-hued duty-${g.hue}`:'')},el('th',{scope:'rowgroup',class:'xl-group-head',colspan:g.cover?undefined:String(width)},name),
       ...(g.cover?[...columns.map(c=>(bars?bandCell:coverCell)(c.tail?null:g.cover![at.get(c.key)!],c)),...totals.map(()=>el('td',{class:'xl-cover xl-total'}))]:[]));}
@@ -291,7 +300,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
       ...totals.map(t=>el('td',{class:'xl-cell xl-total','data-h':t},total(line,t))));}
 
   yield;key.follow([table]);
-  const note=hiddenWords(m),root=el('div',{class:'xl-root'},table,note&&last?el('p',{class:'xl-note'},note):null);
+  const note=hiddenWords(m),unlisted=idle?m.groups.reduce((a,g)=>a+g.lines.filter(x=>!x.pseudo&&idle(x)).length,0):0;
+  const root=el('div',{class:'xl-root'},table,unlisted?el('p',{class:'xl-note'},`${plural(unlisted,'person','people')} without a duty on these days ${unlisted===1?'is':'are'} not listed.`):null,note&&last?el('p',{class:'xl-note'},note):null);
   return {root,legend:key.root,drawn};
 }
 /** The least width a table's headings need, laid out beside it (`beside` is on the page): its longest word, not a guess. */

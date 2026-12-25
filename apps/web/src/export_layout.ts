@@ -4,7 +4,7 @@
  *  Every session in range is drawn or counted in `hidden`, never lost. */
 import {collator,plural,toLocal,WEEKDAYS} from './dom.js';
 import {bucketsOf,byValue} from './schedule_axes.js';
-import {staffingTally} from './planner_logic.js';
+import {UNCOUNTED,staffingTally} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {fullNameOf,paperLabels,shortCode} from './person_label.js';
 import {PLANNER_TIME_AXES,PRINT_CALENDAR_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_DIMENSIONS,PRINT_SORT_LABELS,PRINT_TEAM_KEYS,VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,
@@ -136,7 +136,7 @@ export function layoutTitle(l:Layout):string{
 }
 
 // ---- The layout drawn ----
-export interface Person{id:string;name:string;full:string;marks:('lead'|'ot'|'ext'|'sup'|'tr')[];tags:{name:string;colour:string}[];depth:number;state:''|'absent'|'leaving'|'proposed';/** What is wrong with who supervises them; `open`: a place nobody fills. */problem?:{words:string;open:boolean}}
+export interface Person{id:string;name:string;full:string;marks:('lead'|'ot'|'ext'|'sup'|'tr')[];tags:{name:string;colour:string}[];depth:number;state:''|'absent'|'leaving'|'proposed';/** What is wrong with who supervises them; `open`: a place nobody fills. */problem?:{words:string;open:boolean};/** Fills no place, where the sheet counts them. */uncounted?:boolean}
 /** One thing drawn in a cell: a session (its people inside) or one person's duty on it. */
 export interface Item{id:string;state:'duty'|'open'|'none'|'closed';context:boolean;hue:string;colourKey:string;colourName:string;colourCode:string;/** Its coverage inside a bar: its code as the app writes it, and two letters where that has no room. */letter:string;short:string;code:string;typeName:string;
   start:string;end:string;hours:number;date:string;facts:{key:FieldKey|'date';text:string}[];people:Person[]|null;others:number;self:Person|null;lead:string;open:number;/** Those of `open` its people say in words (Needs supervisor). */said:number;fields:FieldKey[];
@@ -145,7 +145,7 @@ export interface Column{key:string;head:string;sub:string;label:string;weekend:b
   /** Its short name beside a cell of its own (a phone's list). */brief?:string;
   /** A day no duty here starts on, drawn because one runs into it. */tail?:boolean}
 /** `known`: how many of its sessions have a recorded cover; with none of them, the figure is not known. */
-export interface Cover{have:number;need:number;/** Not counted where open places are off. */open:number;/** Every place is filled. */full:boolean;sessions:number;known:number}
+export interface Cover{have:number;need:number;/** Of the needed ones, and people beyond what their own session needs; someone there while a place stays open is neither. */filled:number;over:number;/** Not counted where open places are off. */open:number;/** Every place is filled. */full:boolean;sessions:number;known:number}
 export interface Bar{item:Item;day:string;left:number;width:number;lane:number}
 /** Days in a row a person gives one coverage, as one bar: `share` of the row's height (1 of 2 where a day has two
  *  duties), from its first day over `days` of them and `into` the one after, where the last of them ends. */
@@ -160,6 +160,7 @@ export interface Line{key:string;name:string;full:string;code:string;facts:{key:
 export interface Group{key:string;name:string;hue:string;code:string;lines:Line[];cover:(Cover|null)[]|null;sessions:number}
 export interface LayoutModel{layout:Layout;title:string;rowHead:string;groupHead:string;columns:Column[];groups:Group[];fields:FieldKey[];
   /** Whole-range cover by column, when the groups cannot carry it. */cover:(Cover|null)[]|null;
+  /** Its counts and marks are of a check that is out of date. */old:boolean;
   /** Everyone on a duty here, and the places of the whole range filled of needed: only when the check speaks for every session. */
   people:number;filled:Cover|null;
   total:number;drawn:number;hidden:{closed:number};earlier:number;zone:string;days:ReadonlySet<string>;personRows:boolean;weekStart:number;
@@ -210,11 +211,13 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
   for(const [n,ids] of same)if(ids.length>1){const codes=ids.map(id=>shortCode(rows.get(id))),plain=new Set(codes).size===ids.length&&codes.every(c=>c&&c!=='—');
     [...ids].sort().forEach((id,i)=>names.set(id,`${n} (${plain?codes[ids.indexOf(id)]:i+1})`));}
 
+  // Who fills no place says so wherever a count beside them would else contradict the names.
+  const counted=!!data.tallies&&!!data.checked&&(l.coverage||has('open')||has('places'));
   const person=(s:PrintSession,p:PrintParticipant,depth=0,state:Person['state']=p.absent?'absent':p.proposed_remove?'leaving':''):Person=>{
     const marks:Person['marks']=[];
     if(!s.context){if(p.team_lead&&has('lead'))marks.push('lead');if(p.overtime&&has('overtime'))marks.push('ot');if(p.external)marks.push('ext');
       if(has('supervisor')&&p.participation==='supervisor')marks.push('sup');if(has('supervisor')&&p.participation==='trainee')marks.push('tr');}
-    return {id:p.person_id,name:names.get(p.person_id)!,full:data.people[p.person_id]?.display_name||names.get(p.person_id)!,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state,...(p.team_problem&&!s.context&&has('supervisor')?{problem:p.team_problem}:{})};};
+    return {id:p.person_id,name:names.get(p.person_id)!,full:data.people[p.person_id]?.display_name||names.get(p.person_id)!,marks,tags:has('tags')?(data.people[p.person_id]?.tags||[]).map(t=>({name:t.name,colour:t.colour})):[],depth,state,...(p.team_problem&&!s.context&&has('supervisor')?{problem:p.team_problem}:{}),...(p.uncounted&&!s.context&&counted?{uncounted:true}:{})};};
   const people=(s:PrintSession,only:PrintParticipant[]|null):Person[]=>{
     const list=only||s.participants,out=has('supervisor')?teamGroups(list).flatMap(team=>team.map(e=>person(s,e.p,team.length>1?Math.min(1,e.depth):0))):list.map(p=>person(s,p));
     return [...out,...(only?[]:(s.proposed_additions||[]).map(a=>person(s,{id:'',person_id:a.person_id,start:s.start,end:s.end},0,'proposed')))];};
@@ -258,7 +261,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
       else if(k==='hours'&&!own)facts.push({key:k,text:hoursWords(hours)});
       else if(k==='places'&&data.tallies&&data.checked&&s.cover&&!s.closed&&!s.context)facts.push({key:k,text:`${s.cover.available}/${s.cover.required} places`});}
     const sup=p?.supervisor_person_id&&has('supervisor')?names.get(p.supervisor_person_id)||'':'',lead=sup&&p?.supervisor_absent?`${sup} (${STATE_WORDS.absent})`:sup;
-    const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id,!!p?.supervisor_absent,p?.team_problem?.words]);
+    const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id,!!p?.supervisor_absent,p?.team_problem?.words,!!p?.uncounted]);
     const on=!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null;
     return {id:s.id,same:alike,state:u.state,context:!!s.context&&status,hue:s.closed?'slate':hueOf.get(colourId(s))||s.hues?.[by]||s.colour,...colourOf(s),letter:!long&&colourCode(s)||letterOf.get(colourId(s))||'',short:letterOf.get(colourId(s))||'',code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
       people:on,said:on?.some(x=>x.problem?.open)?s.open_said||0:0,others:!p&&has('people')?s.hidden_count||0:0,
@@ -324,7 +327,8 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     return [...seen.values()].map(us=>({...item({...us[0],p:null},us[0].state==='duty'?us.map(u=>u.p!):null),self:null}));};
   const canCover=l.coverage&&!!data.tallies&&!!data.checked&&l.cells!=='counts'&&l.kind!=='list'&&!(grid&&isPersonDim(l.columns))&&!(grid&&isTimeAxis(l.rows));
   const cover=(list:Unit[]):Cover|null=>{const own=[...new Map(list.map(u=>[u.s.id,u.s])).values()].filter(s=>!s.closed&&!s.context);if(!own.length)return null;
-    const known=own.filter(s=>s.cover),t=staffingTally(known.map(s=>s.cover!));return {have:t.have,need:t.need,open:showOpen?t.open:0,full:!t.open&&t.have>=t.need,sessions:own.length,known:known.length};};
+    const known=own.filter(s=>s.cover),t=staffingTally(known.map(s=>s.cover!));const each=(f:(need:number,have:number)=>number)=>known.reduce((a,s)=>a+f(s.cover!.required,s.cover!.available),0);
+    return {have:t.have,need:t.need,filled:showOpen?t.filled:each(Math.min),over:each((n,h)=>Math.max(0,h-n)),open:showOpen?t.open:0,full:!t.open&&t.have>=t.need,sessions:own.length,known:known.length};};
   const coverBy=(list:Unit[])=>{const by=new Map<string,Unit[]>();for(const u of list)for(const c of isTimeAxis(colAxis)?[{key:buckets(colAxis).of(u.s.day)}]:values(colAxis,u))by.set(c.key,[...(by.get(c.key)||[]),u]);
     return columns.map(c=>cover(by.get(c.key)||[]));};
   const countCover=l.cells==='counts'&&l.coverage&&!byPerson&&!!data.tallies&&!!data.checked;
@@ -342,7 +346,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
   if(drawnIds.size+hidden.closed!==total)throw new Error(`Export completeness mismatch: ${drawnIds.size} drawn and ${hidden.closed} not shown of ${total} sessions.`);
   if(countCover)for(const g of out)for(const line of g.lines)(line as Line&{covers?:Map<string,Cover|null>}).covers=new Map([...groups.get(g.key)!.lines.get(line.key)!.units].map(([k,us])=>[k,cover(us)]));
   return {layout:l,title:layoutTitle(l),rowHead:l.kind==='list'?'':l.rows==='none'?'Duty':axisName(l.rows,false),groupHead:l.group_by==='none'?'':axisName(l.group_by,false),columns,groups:out,fields,
-    cover:canCover&&(l.group_by==='none'||isPersonDim(l.group_by))?coverBy(units):null,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status};
+    cover:canCover&&(l.group_by==='none'||isPersonDim(l.group_by))?coverBy(units):null,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status,old:!!data.check_old};
 }
 /** A count cell's places filled of needed, where the reader's coverage is what the count says. */
 export const coverOfCell=(line:Line,key:string):Cover|null=>(line as Line&{covers?:Map<string,Cover|null>}).covers?.get(key)||null;
@@ -385,7 +389,7 @@ export function barColumns(m:LayoutModel,days:readonly Column[]):Column[]{
   if(m.dayBars)return [...days];
   const have=new Map(days.map(c=>[c.key,c]));
   for(const g of m.groups)for(const line of g.lines)for(const b of line.bars){if(!have.get(b.day)||have.get(b.day)!.tail)continue;
-    for(let n=1;n<b.left+b.width-1e-9;n++){const d=addDay(b.day,n);if(!have.has(d)){const dow=new Date(d+'T12:00:00Z').getUTCDay();have.set(d,dayColumn(d,m.columns.some(c=>c.weekend&&new Date(c.key+'T12:00:00Z').getUTCDay()===dow),days.length>10,true));}}}
+    for(let n=1;n<b.left+b.width-1e-9;n++){const d=addDay(b.day,n);if(!have.has(d)){have.set(d,dayColumn(d,false,days.length>10,true));}}}
   return [...have.values()].sort((a,b)=>a.key.localeCompare(b.key));
 }
 /** Duties that run in from the day before, which a sheet of bars does not draw. What a switch leaves out (closed sessions)
@@ -398,7 +402,8 @@ export const leftOut=(ms:readonly LayoutModel[]):string=>{const closed=ms.reduce
 
 /** A sheet in one line: how many sessions and people, and the places filled of needed where the check says so for all. */
 export const sheetFacts=(m:LayoutModel):string=>!m.total?'':[plural(m.drawn,'session'),m.people?plural(m.people,'person','people'):'',
-  m.filled?`${m.filled.have} of ${m.filled.need} places filled${m.filled.open?` · ${m.filled.open} open`:''}`:''].filter(Boolean).join(' · ');
+  // Never more filled than needed: who is beyond that is said as such, so a day over does not hide one that is short.
+  m.filled?`${m.filled.filled} of ${m.filled.need} places filled${m.filled.open?` · ${m.filled.open} open`:''}${m.filled.over?` · ${m.filled.over} more than needed`:''}`:''].filter(Boolean).join(' · ');
 
 // ---- Words (CSV cells, accessible names) ----
 export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'absent',leaving:'leaving',proposed:'proposed'};
@@ -406,7 +411,7 @@ export const STATE_WORDS:Record<Exclude<Person['state'],''>,string>={absent:'abs
 export const UNSAID='Session';
 export const openWords=(n:number)=>`${n} open ${n===1?'place':'places'}`;
 /** What is said of a person here after their name and marks: a state, a missing supervisor. */
-export const saidOf=(p:Person):string[]=>[p.state?STATE_WORDS[p.state]:'',p.problem?.words||''].filter(Boolean);
+export const saidOf=(p:Person):string[]=>[p.state?STATE_WORDS[p.state]:'',p.uncounted?UNCOUNTED:'',p.problem?.words||''].filter(Boolean);
 export const personWords=(p:Person,mark:(k:Person['marks'][number])=>string)=>{const said=[...p.marks.map(mark),...saidOf(p)].filter(Boolean);
   return [p.name,...p.tags.map(t=>'#'+t.name)].join(' ')+(said.length?` (${said.join(', ')})`:'');};
 /** The open places a card still has to say: one its people say in words is not said twice. */
@@ -447,7 +452,7 @@ export function layoutRows(m:LayoutModel,mark:(k:Person['marks'][number])=>strin
     out.push([...(grouped?[m.groupHead]:[]),...(people?['Person']:[]),...colour,...(timed?['Start date','Start','End date','End']:['Date']),...facts.map(fieldName),...(!people&&m.fields.includes('people')?['People']:[]),...(people?['Marks']:[]),...(m.fields.includes('open')?['Open places']:[]),...(m.status?['Status']:covered?['Places filled / needed']:[])]);
     for(const g of m.groups)for(const {line,i} of g.lines.flatMap(line=>[...line.bars.map(b=>b.item),...[...line.cells.values()].flat()].map(i=>({line,i})))){
       const a=toLocal(i.start,m.zone),b=toLocal(i.end,m.zone),said=new Map(i.facts.map(f=>[f.key,f.text]));
-      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,i.self.problem?.words,!m.status&&away].filter(Boolean).join(', '):'';  // who is absent is always said
+      const away=i.self?.state?STATE_WORDS[i.self.state]:'',own=i.self?[...i.self.marks.map(mark),i.lead&&'with '+i.lead,i.self.uncounted&&UNCOUNTED,i.self.problem?.words,!m.status&&away].filter(Boolean).join(', '):'';  // who is absent is always said
       out.push([...(grouped?[g.name]:[]),...(people?[i.self?i.self.name:line.name||(i.state==='open'?'Open places':i.state==='closed'?'Closed':m.none)]:[]),...(colour.length?[i.colourName]:[]),
         ...(timed?[a.slice(0,10),a.slice(11),b.slice(0,10),b.slice(11)]:[i.date]),...facts.map(k=>said.get(k)||''),
         ...(!people&&m.fields.includes('people')?[[...(i.people||[]).map(p=>personWords(p,mark)),...(!m.status&&i.state==='none'?[m.none]:[]),...(i.others?[`+${plural(i.others,'other')}`]:[])].join('; ')]:[]),...(people?[own]:[]),

@@ -187,7 +187,7 @@ def test_every_answer_uses_the_general_words_when_the_department_chooses_them(h,
                 for workspace in (world.draft, world.submitted, world.issued) if '{workspace_id}' in route else (world.draft,):
                     ids = {'workspace_id': workspace, 'publication_id': world.publication, 'person_id': world.people[0],
                            'catalogue_id': 'rest_between_duties',
-                           'shift_id': world.shift, 'request_id': world.request, 'result_id': world.comparison}
+                           'shift_id': world.shift, 'day': '2026-10-05', 'request_id': world.request, 'result_id': world.comparison}
                     path = route.format_map(ids)
                     params = {**spec.params, **({'other_id': world.issued} if route.endswith('/compare') else {}),
                               **(PERIOD if 'start' in spec.params else {}), **more.get(route, {})}

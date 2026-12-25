@@ -1333,7 +1333,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const busy=ordered.filter(g=>inside.some(d=>lanes.get(g)!.byDay.has(d))),idle=ordered.length-busy.length;
       grid.append(el('div',{class:'wk-row mo-wk',role:'row'},el('div',{class:'wk-corner',role:'rowheader'},weekRowLabel(week),
         idle&&busy.length?el('small',{class:'mo-idle'},`${idleWords(idle)} without sessions`):null),...week.map(d=>shown.has(d)?dayHead(d):out(d))));
-      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},hooks.mine||hooks.personOnly?'No duties this week':'No sessions this week')));
+      if(!busy.length&&ordered.length)grid.append(el('div',{class:'wk-row mo-none',role:'row'},el('div',{class:'wk-cell mo-none-cell',role:'gridcell'},el('span',{class:'sr-only'},hooks.mine||hooks.personOnly?'No duties this week':'No sessions this week'),el('span',{'aria-hidden':'true'},'–'))));
       for(const group of busy){
         const {all,byDay}=lanes.get(group)!;
         const row=el('div',{class:'wk-row',role:'row'},headHue(el('div',{class:`wk-rowhead duty-${groupHue(group.name,all)}`,role:'rowheader'},el('span',{class:'wk-swatch','aria-hidden':'true'}),el('span',{class:'clamp-2',title:group.name},group.name),

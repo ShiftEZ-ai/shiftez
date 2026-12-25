@@ -12413,7 +12413,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
     const request=kind==='validation'&&!checkObserved(String(w.id),Number(w.revision))?claimCheckRequest(w):null;
     if(kind==='validation'&&!request)return;
     // Feedback at once: Review & apply and the footer show the run starting before the server has answered.
-    st().starting=kind;cardRun=null;let starting:HTMLElement|null=null;
+    st().starting=kind;let starting:HTMLElement|null=null;
     if(kind==='generation'){st().step=3;drawStep();feedback.inert=false;feedback.removeAttribute('aria-busy');feedback.setAttribute('aria-live','off');
       const pendingJob={id:'',revision:0,status:'queued'};
       feedback.replaceChildren(...continuedNotes(diagnostic),generationProgress(pendingJob,0,diagnostic,false));announceRun(generationAnnouncement(pendingJob,diagnostic));starting=startingStrip();void liveView();}
@@ -12510,7 +12510,8 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
       syncChildren(body,[setupLine,...(staleNote?[el('p',{class:'auto-stale',role:'status'},icon('alert'),staleNote)]:[]),...(staleAction()?[staleAction()!]:[]),
         ...setupNotes,...(st().editing?[fill]:[]),...(priorities?[priorities]:[]),...(active||st().starting?[el('p',{},button('Show run',showRun,'link-button'))]:review||feedback.querySelector('.auto-outcome')?[el('p',{},button('Back to the result',()=>{st().step=3;drawStep();},'link-button'))]:[])]);
     }else{
-      const ran=review||cardRun;
+      // A run just asked for and not read yet is said by the form it was asked with, never by the run before it.
+      const going=st().starting||active&&!['queued','running'].includes(cardRun?.status),ran=going?null:review||cardRun;
       const summary=line(ran?reviewedSummary(ran):[...fillSummary(),cpSat?` · ${presetName()}`:''],()=>{st().step=1;st().editing=true;drawStep();});
       if(feedback.parentNode===body)body.firstChild!.replaceWith(summary);
       else body.replaceChildren(summary,feedback,history);

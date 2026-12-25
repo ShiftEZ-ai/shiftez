@@ -1,4 +1,5 @@
 """Replacing the only team lead, or a trainee's supervisor, on a published duty is one step that says who takes over."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
@@ -9,9 +10,11 @@ from apps.api.db import transaction
 from apps.worker.main import deliver_notifications
 from packages.domain.participation import depends_on, hand_over
 from packages.domain.time import aware
+from .clock_support import freeze_clock
 from .governance_support import identity
 from .test_fill_options import options
 from .test_governed_leadership import activate, line, proposal
+from .test_organisation_isolation import OTHER, runtime, tenants  # noqa: F401
 from .test_reason_stays_with_its_person import FIRST, issued, rota, seats as reasons, send, undo  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -265,3 +268,107 @@ def test_the_approver_reads_both_and_the_trainee_who_stays_hears_who_supervises_
     assert 'new supervisor' in notice['message'] and not [name for name in names.values() if name in notice['message']]
     assert [d['supervisor'] for d in notice['duty_changes']['added']] == [names[new]]
     assert [d['supervisor'] for d in notice['duty_changes']['removed']] == [names[old]]
+
+
+@pytest.mark.parametrize('kind', ['staff', 'trainee', 'supervisor'])
+def test_the_new_person_has_their_own_role_and_takes_the_trainee_only_as_a_supervisor(rota, kind):  # noqa: F811
+    """A supervisor with a trainee is replaced beside another supervisor who has room for two."""
+    h = rota
+    old, here, trainee = h.seed['people']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    new = colleague(h, 'Synthetic newcomer', supervises=kind == 'supervisor', trainee=kind == 'trainee')
+    publication_id, duty = published(h, duty_type(h, 2), old, here, booked(trainee, supervisor_person_id=old))
+    rows, workspace = listed(h, publication_id, old)
+    row = rows[new]
+    takes = new if kind == 'supervisor' else here
+    assert (row['status'], choices(row, 'supervision')) == ('ok', [(trainee, [new, here] if kind == 'supervisor' else [here], takes)]), row
+    own = row['supervision']['proposal']['supervisor_person_id'] if kind == 'trainee' else None
+    assert own == (here if kind == 'trainee' else None)
+    changed = replace(h, publication_id, duty, old, new, workspace, pairs={trainee: takes}, supervisor_person_id=own)
+    assert changed['change']['role'] == kind and not changed['change']['must_fix']
+    assert roles(h, changed['workspace']) == {new: (False, own), here: (False, None), trainee: (False, takes)}
+    assert send(h, publication_id, changed)['workspace']['status'] == 'submitted'
+
+
+def one_lead(h):
+    lead, able, other = h.seed['people']
+    activate(h, proposal(h, [line(h.seed['type'], [lead, able, other])]))
+    publication_id, duty = published(h, None, booked(lead, team_lead=True))
+    _, workspace = listed(h, publication_id, lead)
+    return lead, able, other, publication_id, duty, workspace
+
+
+def count(h, publication_id):
+    return len([c for c in h.get('coordinator', f'/api/publications/{publication_id}/pending-changes')['changes'] if c['status'] == 'draft'])
+
+
+def test_an_old_page_is_refused_and_a_repeated_press_is_one_change(rota):  # noqa: F811
+    h = rota
+    lead, able, other, publication_id, duty, workspace = one_lead(h)
+    identity(h, 'second_coordinator', ['coordinator'])
+    payload = {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': duty['participants'][0]['id'], 'person_id': able,
+               'reason': 'Arrange cover for a published duty', 'handover': {'team_lead_person_id': able, 'supervisors': []}}
+    once, again = (h.command('coordinator', 'publication.change', payload, publication_id, workspace['revision'], key='4747-same-press')
+                   for _ in range(2))
+    assert once['change']['id'] == again['change']['id'] and count(h, publication_id) == 1
+    late = h.command('second_coordinator', 'publication.change', {**payload, 'person_id': other, 'handover': {
+        'team_lead_person_id': other, 'supervisors': []}}, publication_id, workspace['revision'], status=409)
+    assert late['error']['code'] == 'STALE_REVISION'
+    assert roles(h, once['workspace']) == {able: (True, None)} and count(h, publication_id) == 1
+
+
+@pytest.mark.postgres
+def test_two_coordinators_at_the_same_moment_make_one_change(pg):
+    h = pg
+    lead, able, other, publication_id, duty, workspace = one_lead(h)
+    identity(h, 'second_coordinator', ['coordinator'])
+    for role in ('coordinator', 'second_coordinator'):
+        h.client(role)
+
+    def press(role, person):
+        return h.command(role, 'publication.change', {'kind': 'replace', 'shift_id': duty['id'], 'person_id': person,
+            'assignment_id': duty['participants'][0]['id'], 'reason': 'Arrange cover for a published duty',
+            'handover': {'team_lead_person_id': person, 'supervisors': []}}, publication_id, workspace['revision'], status=(200, 409))
+    with ThreadPoolExecutor(2) as pool:
+        replies = [task.result() for task in (pool.submit(press, 'coordinator', able), pool.submit(press, 'second_coordinator', other))]
+    [won] = [r for r in replies if 'change' in r]
+    [lost] = [r for r in replies if 'error' in r]
+    assert lost['error']['code'] == 'STALE_REVISION' and count(h, publication_id) == 1
+    assert roles(h, won['workspace']) == {won['change']['person_id']: (True, None)}
+
+
+def test_a_duty_in_progress_can_be_handed_over_and_one_that_is_over_or_closed_cannot(rota, monkeypatch):  # noqa: F811
+    h = rota
+    lead, able, _, publication_id, duty, workspace = one_lead(h)
+
+    def at(moment):
+        freeze_clock(monkeypatch, aware(moment))
+        h.clients.pop('coordinator').close()
+    at('2026-10-06T10:00:00+02:00')
+    changed = replace(h, publication_id, duty, lead, able, workspace, lead=able)
+    assert roles(h, changed['workspace']) == {able: (True, None)}
+    undone = undo(h, publication_id, changed, changed)
+    closed = h.command('coordinator', 'publication.change', {'kind': 'cancel', 'shift_id': duty['id'], 'reason': 'Close this session'},
+                       publication_id, undone['workspace']['revision'])
+    refused = replace(h, publication_id, duty, lead, able, closed['workspace'], lead=able, status=409)
+    assert refused['error']['code'] == 'ASSIGNMENT_LOCKED'
+    reopened = undo(h, publication_id, closed, closed)
+    at('2026-10-06T13:00:00+02:00')
+    assert replace(h, publication_id, duty, lead, able, reopened['workspace'], lead=able, status=404)['error']['code'] == 'NOT_FOUND'
+
+
+def test_nobody_of_another_organisation_can_hand_over_or_be_handed_a_role(tenants):  # noqa: F811
+    """On PostgreSQL as the application's own database role, so that row security is in force."""
+    h, _, theirs, _ = tenants
+    lead, able, _, publication_id, duty, workspace = one_lead(h)
+    before = exactly(h, workspace)
+    payload = {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': duty['participants'][0]['id'], 'person_id': able,
+               'reason': 'Arrange cover for a published duty', 'handover': {'team_lead_person_id': able, 'supervisors': []}}
+    for revision in (workspace['revision'], None):
+        assert h.command(OTHER + 'coordinator', 'publication.change', payload, publication_id, revision, status=404)['error']['code'] == 'NOT_FOUND'
+    outsider = theirs['people'][1]
+    assert h.command('coordinator', 'publication.change', {**payload, 'person_id': outsider, 'handover': {
+        'team_lead_person_id': outsider, 'supervisors': []}}, publication_id, workspace['revision'], status=404)['error']['code'] == 'NOT_FOUND'
+    assert h.command('coordinator', 'publication.change', {**payload, 'handover': {'team_lead_person_id': outsider, 'supervisors': []}},
+                     publication_id, workspace['revision'], status=422)['error']['code'] == 'HANDOVER_INVALID'
+    assert exactly(h, workspace) == before and count(h, publication_id) == 0

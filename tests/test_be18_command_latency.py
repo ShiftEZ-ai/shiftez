@@ -284,7 +284,8 @@ def test_a_waiting_session_is_counted_only_when_its_places_are_from_after_the_ch
         counted, waiting, _ = step(kind)
         assert first['id'] not in counted and second['id'] in counted and waiting == {first['id'], second['id']}, kind
     counted, waiting, _ = assign(shares, person)
-    assert {shares['id'], peer['id']} <= waiting and shares['id'] in counted and peer['id'] not in counted
+    # The session that only shares their cover is counted again with this save, so its places hold too (`state`).
+    assert {shares['id'], peer['id']} <= waiting & counted
     # A rule or a catalogue changed after the edits: nothing counted before it holds.
     h.configure('assignment_types', {'name': 'Added later', 'starts_on': '2020-01-01', 'definition': {'requirements': []}})
     counted, waiting, _ = state()
@@ -547,29 +548,30 @@ def test_review_transitions_refuse_retained_partial_evidence(h, state, action, r
     assert refused['error']['code'] == 'CHECK_NOT_CURRENT'
 
 
-@pytest.mark.parametrize('role', ['approver', 'coordinator'])
-@pytest.mark.parametrize('running', [True, False])
-def test_a_rota_back_in_draft_starts_its_check_by_itself(h, role, running):
-    """Its review's check is gone. Nobody has to press Check rota for its findings to show again."""
+@pytest.mark.parametrize('role, running', [('coordinator', True), ('coordinator', False), ('approver', True)])
+def test_a_rota_its_coordinator_reopens_starts_its_check_by_itself(h, role, running):
+    """Its review's check is gone. A return by an approver leaves none queued: the worker would refuse it."""
     w = h.refresh_draft_baseline(h.workspace())
     w = h.shift(w, typ=optional_type(h))['workspace']
     w = h.lifecycle(w, 'submit')['workspace']
     if running:
         worker_up(h)
     w = h.lifecycle(w, 'reopen', role=role)['workspace']
+    starts = running and role == 'coordinator'
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, w['id']).validation is None
         jobs = db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.kind == 'validation')).all()
-        assert [job.status for job in jobs] == (['queued'] if running else [])
+        assert [job.status for job in jobs] == (['queued'] if starts else [])
     if not running:
         return
-    # The page's own request joins it.
-    same = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation', 'automatic': True},
+    # The coordinator's own Check rota joins the one that waits, or starts it.
+    same = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
                      revision=w['revision'])['job']
-    assert same['id'] == jobs[0].id
+    assert not jobs or same['id'] == jobs[0].id
     assert process_one(h.app.state.engine)
     with transaction(h.app.state.engine) as db:
         row = db.get(m.Workspace, w['id'])
+        assert db.get(m.Job, same['id']).status == 'succeeded'
         assert row.status == 'draft' and row.revision == w['revision']
         assert row.validation['fingerprint'] == h.snapshot(w)['fingerprint'] and 'score' in row.validation
 

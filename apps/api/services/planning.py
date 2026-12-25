@@ -4375,9 +4375,11 @@ def require_official_context(db, workspace):
 
 
 def reopen(db, actor, command):
-    """Back to draft. That takes the review's check away, so the next one starts by itself, as for a new rota."""
+    """Back to draft. That takes the review's check away, so the next one starts by itself, as for a new rota.
+
+    The worker runs a rota check for a coordinator alone: returned by anyone else, the rota waits for its coordinator's."""
     result = lifecycle(db, actor, command)
-    if background_checks_available(db):
+    if actor.permits('coordinator') and background_checks_available(db):
         _queue_edit_validation(db, actor, scoped(db, m.Workspace, command.target_id, actor), action='workspace.reopen')
     return result
 

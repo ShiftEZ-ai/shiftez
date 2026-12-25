@@ -30,6 +30,28 @@ def people_change(h, **extra):
             "reason": REASON, **extra}
 
 
+def test_a_directory_edit_checks_each_rota_once_and_a_person_who_stops_is_checked_again(h, monkeypatch):
+    from apps.api.services import catalogue_preview
+    draft = h.shift(h.workspace())["workspace"]
+    calls, real = [], catalogue_preview.evaluate
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    payload = people_change(h)
+    once = preview(h, "coordinator", payload)
+    assert len(calls) == 1
+    # The comparison is the one two whole checks give.
+    monkeypatch.setattr(catalogue_preview, "check_inputs", lambda data: object())
+    twice = preview(h, "coordinator", payload)
+    assert len(calls) == 3
+    assert [impact["workspace_id"] for impact in once["impacts"]] == [draft["id"]]
+    assert once["impacts"] == twice["impacts"] and once["rows"] == twice["rows"] and once["warnings"] == twice["warnings"]
+    monkeypatch.undo()
+    monkeypatch.setattr(catalogue_preview, "evaluate", lambda *args, **kwargs: calls.append(1) or real(*args, **kwargs))
+    calls.clear()
+    payload["items"][0]["changes"] = [{"field": "active", "value": False}]
+    preview(h, "coordinator", payload)
+    assert len(calls) >= 2
+
+
 def test_bulk_preview_rollback_apply_idempotency_and_undo(h):
     payload = people_change(h)
     before = h.get("coordinator", "/api/catalogues")["people"]

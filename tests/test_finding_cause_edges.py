@@ -128,10 +128,10 @@ def test_catalogue_impact_ignores_only_explanation_metadata_in_nested_findings(c
         nested['fix_hints'][0]['prefill']['person_id'] = uid('display-person')
     else:
         after['findings'][0]['detail']['derived_findings'][0]['detail']['required'] = 3
-    monkeypatch.setattr(catalogue_preview, 'evaluate', lambda snapshot, **kwargs: before if snapshot == 'before' else after)
+    monkeypatch.setattr(catalogue_preview, 'evaluate', lambda snapshot, **kwargs: before if snapshot['fingerprint'] == 'before' else after)
     result = catalogue_preview.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': uid('preview-workspace'), 'name': 'Synthetic impact', 'status': 'draft',
-        'before': 'before', 'after': 'after', 'saved': None}]})['impacts'][0]
+        'before': {'fingerprint': 'before'}, 'after': {'fingerprint': 'after'}, 'saved': None}]})['impacts'][0]
     assert bool(result['introduced']) is (change == 'requirement')
     assert bool(result['resolved']) is (change == 'requirement')
 

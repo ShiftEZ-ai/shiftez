@@ -15,6 +15,7 @@ from apps.api.snapshots import domain_snapshot, prepared_event_currency_matches,
 from apps.api.workspace_baselines import baseline_rows, verified_baseline_keys
 from packages.contracts.schemas import CATALOGUE_SCHEMAS, PERMISSIONS, PersonInput
 from packages.domain.feasibility import matching_supervision_sources
+from packages.domain.input_manifest import check_inputs
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
@@ -424,7 +425,8 @@ def evaluate_preview(prepared):
     for w in prepared["workspaces"]:
         hours = {}
         previous = evaluate(w["before"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
-        proposed = evaluate(w["after"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
+        proposed = previous if check_inputs(w["before"]) == check_inputs(w["after"]) else evaluate(
+            w["after"], explain_findings=False, workload_hours_cache=hours, _skip_rounds=True)
         old, new = finding_index(previous), finding_index(proposed)
         equivalent = matching_supervision_sources(old, new)
         introduced = new.keys() - old.keys() - equivalent.keys()

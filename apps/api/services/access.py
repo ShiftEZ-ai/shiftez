@@ -440,7 +440,7 @@ def department_settings(db, actor, command, settings):
         history(db, actor, 'organisation_settings', organisation, value.reason)
     if changed_events or changed_org:
         department.events_checked_on = None
-    return {'organisation': record(organisation), 'department': record(department),
+    return {'organisation': record(organisation), 'department': record(department, exclude=('email_settings',)),
             'previous': {**previous, 'department_revision': department.revision}}
 
 

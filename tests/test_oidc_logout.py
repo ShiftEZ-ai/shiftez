@@ -176,13 +176,23 @@ def test_provider_switch_uses_current_metadata_without_storing_or_sending_tokens
 
 
 def test_reset_logout_restore_still_requires_fresh_provider_authentication(h, institutional):
-    client, _, _ = institutional
-    sign_in(client)
-    from packages.contracts.schemas import INSTALLATION_ADMIN_ROLE
-    admin = h.client(INSTALLATION_ADMIN_ROLE)
-    path = "/api/admin/auth-config"
-    decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
-    assert admin.request("DELETE", path, json=decision).status_code == 200
+    client, _, settings = institutional
+    from .governance_support import identity
+    identity(h, "second-operator", ["operator"])
+    admin = h.client("second-operator")
+    with transaction(h.app.state.engine, write=True) as db:
+        for binding in db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"]["staff"])):
+            binding.role = "operator"
+    with TestClient(create_app(settings, h.app.state.engine), base_url=settings.public_origin) as elsewhere:
+        elsewhere.headers["origin"] = settings.public_origin
+        sign_in(elsewhere)
+        sign_in(client)
+        path = "/api/admin/auth-config"
+        decision = {"expected_revision": 1, "confirmed": True, "reason": "Synthetic provider reset"}
+        removed = client.request("DELETE", path, json=decision)
+        assert removed.status_code == 200, removed.text
+        # The provider is gone: its sessions end, apart from the one that made the change.
+        assert elsewhere.get("/api/me").status_code == 401
     response = client.post("/auth/logout")
     assert response.status_code == 200 and response.json()["end_session_url"] is None
     assert client.cookies["rota_oidc_reauthenticate"] == "yes"

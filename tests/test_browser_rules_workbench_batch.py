@@ -313,7 +313,7 @@ def test_numbers_being_typed_stay_while_the_open_rules_check_answers(browser, li
     two_rules(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     held = []
-    page.route('**/api/rules/catalogue/*/check', held.append)
+    page.route('**/api/rules/catalogue/*/check', lambda route: held.append(route))
     try:
         with page.expect_request(lambda asked: asked.url.endswith('/check')):
             navigate(page, 'rules')
@@ -349,10 +349,13 @@ def test_numbers_typed_while_somebody_else_changes_the_rule_are_not_sent_over_it
         expect(window).to_be_visible()
         expect(window.get_by_label('Max', exact=True)).to_have_value('2')
         window.get_by_role('button', name='Apply', exact=True).click()
+        expect(propose_button(page, 3)).to_be_visible()
+        # Each step to another rule asks whether a rule has changed since: unsent changes had held that back.
         rules = page.get_by_role('navigation', name='Rules', exact=True)
-        rules.get_by_role('button', name=re.compile('^Workload limit,')).click()
+        rules.get_by_role('button', name=re.compile('^Days in a row,')).click()
         said = page.locator('#main .notice.warning').filter(has_text='Workload limit changed while you were editing')
         expect(said).to_contain_text('Your unsent change is kept to compare; it is not in the rule.')
+        rules.get_by_role('button', name=re.compile('^Workload limit,')).click()
         expect(page.locator('.wr-card').first).to_contain_text('7')
         expect(propose_button(page, 1)).to_be_visible()  # Days in a row alone
         assert errors == []

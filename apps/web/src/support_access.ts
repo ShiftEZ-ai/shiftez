@@ -1,6 +1,6 @@
 /** Support access, both sides (apps/api/services/support_access.py): the platform operator asks to read one department,
  *  an administrator there answers, and the bar over a support session says so. The server enforces all of it. */
-import {alive,area,badge,button,confirmAction,el,field,formButton,formDialog,formatDate,formatTime,notify,plural,select,type BadgeTone} from './dom.js';
+import {area,badge,button,confirmAction,el,field,formButton,formDialog,formatDate,formatTime,notify,plural,select,type BadgeTone} from './dom.js';
 import {get,request} from './api.js';
 import {dataTable} from './table_view.js';
 import {SUPPORT_HOURS,type PlatformSupport,type SupportGrantList,type SupportGrantView,type SupportRequest} from './generated.js';
@@ -20,7 +20,7 @@ const send=<T,>(path:string,body?:unknown)=>request<T>(path,{method:'POST',...(b
 export async function platformSupport(organisation:{id:string;name:string},zone:string,moved:()=>void):Promise<HTMLElement>{
   const path=`/api/platform/organisations/${encodeURIComponent(organisation.id)}/support`;
   const root=el('section',{class:'support-access'});
-  const load=async()=>{const data=await get<PlatformSupport>(path);if(alive(root)||!root.isConnected)draw(data);};
+  const load=async()=>draw(await get<PlatformSupport>(path));
   const ask=(data:PlatformSupport)=>formDialog('Request support access',`An administrator of ${organisation.name} must approve it. You can then read one department, and change nothing.`,form=>{
     const department=select('Department',data.departments.map(d=>({value:d.id,label:d.name})));
     const hours=select('For',SUPPORT_HOURS.map(n=>({value:String(n),label:length(n)})),'4'),reason=area('Reason');

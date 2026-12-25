@@ -7,13 +7,15 @@ from apps.api.db import transaction
 from packages.domain.time import aware
 from .test_overtime_extra_cover import extra_type
 from .test_reason_stays_with_its_person import FIRST, SECOND, change, errors, issued, rota, send, undo  # noqa: F401
+from .test_resources_calendars import update
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
 def published(h, first, typ=None):
-    """Person 0 holds the first duty with these fields; person 2 already works the next day."""
+    """Person 0 holds the first duty with these fields (None: nobody does); person 2 already works the next day."""
     w = fast_workspace(h)
-    w = fast_shift(h, w, *FIRST, typ=typ, people=[{'person_id': h.seed['people'][0], 'start': FIRST[0], 'end': FIRST[1], **first}])['workspace']
+    w = fast_shift(h, w, *FIRST, typ=typ, people=[] if first is None else [
+        {'person_id': h.seed['people'][0], 'start': FIRST[0], 'end': FIRST[1], **first}])['workspace']
     w = fast_shift(h, w, *SECOND, people=[h.seed['people'][2]])['workspace']
     return issued(h, fast_publish(h, w)['publication_id'])
 
@@ -52,11 +54,40 @@ def test_an_hours_limit_without_overtime_counts_the_added_duty(rota):  # noqa: F
     assert 'MAX_HOURS' in errors(send(h, publication_id, added, status=422), new)
 
 
-def test_a_person_added_to_extra_cover_gets_the_warning_and_the_change_can_be_sent(rota):  # noqa: F811
+def added_to_extra_cover(h, first, switch=None):
+    """Add person 2 beside the first person (or on an empty duty, None); `switch`: the duty type changes after publishing."""
+    ordinary = switch == 'to extra cover'
+    typ = extra_type(h, requirements=[{'minimum': 1}] if first is not None else [], extra_cover=not ordinary)
+    publication_id, one, _ = published(h, first, typ['id'])
+    if switch:
+        update(h, 'assignment_types', typ, definition={**typ['definition'], 'extra_cover': ordinary})
+    return publication_id, change(h, publication_id, one, 'add', person=2)
+
+
+@pytest.mark.parametrize('first, overtime', [({'overtime': True}, True), ({}, False), (None, False)],
+                         ids=['overtime there', 'ordinary work there', 'empty duty'])
+def test_extra_cover_keeps_the_overtime_of_the_place(rota, first, overtime):  # noqa: F811
+    """As before, also where the check says that somebody is there as regular work."""
     h = rota
     new = h.seed['people'][2]
-    publication_id, one, _ = published(h, {'overtime': True}, extra_type(h, requirements=[{'minimum': 1}])['id'])
-    added = change(h, publication_id, one, 'add', person=2)
-    assert {f['severity'] for f in added['validation']['findings']
-            if f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == new} == {'warning'}
+    publication_id, added = added_to_extra_cover(h, first)
+    assert seat(h, added['workspace'], new)['overtime'] is overtime
+    regular = {f['severity'] for f in added['validation']['findings'] if f['code'] == 'EXTRA_COVER_NOT_OVERTIME' and f['person_id'] == new}
+    assert regular == (set() if overtime else {'warning'})
     assert send(h, publication_id, added)['workspace']['status'] == 'submitted'
+
+
+def test_a_limit_on_overtime_counts_the_person_added_to_extra_cover(rota):  # noqa: F811
+    h = rota
+    new = h.seed['people'][2]
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'maximum', 'amount': 0, 'overtime': 'only'}, {'person_id': new})
+    publication_id, added = added_to_extra_cover(h, {'overtime': True})
+    assert 'QUOTA_ABOVE_MAXIMUM' in errors(send(h, publication_id, added, status=422), new)
+
+
+@pytest.mark.parametrize('switch, overtime', [('to extra cover', False), ('to an ordinary duty', True)])
+def test_the_duty_as_it_was_published_decides_not_the_duty_type_of_today(rota, switch, overtime):  # noqa: F811
+    h = rota
+    _, added = added_to_extra_cover(h, {'overtime': True}, switch)
+    assert seat(h, added['workspace'], h.seed['people'][2])['overtime'] is overtime

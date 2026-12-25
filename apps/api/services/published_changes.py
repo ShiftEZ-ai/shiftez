@@ -842,7 +842,11 @@ def command(db, actor, command, settings):
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
                 'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
                 'participation': participation_for(data, value.person_id, source, aware(source['start']), aware(source['end'])),
-                'overtime': False, 'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
+                # Only extra cover, by the duty as it was issued, keeps overtime with the place: the limits on overtime then
+                # count the new person too.
+                'overtime': bool(source['participants']) and issued_type_definition(source).get('extra_cover', False)
+                and source['participants'][0]['overtime'],
+                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
     elif value.kind == 'move':
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False}

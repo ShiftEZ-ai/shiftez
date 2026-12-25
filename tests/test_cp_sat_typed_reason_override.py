@@ -215,6 +215,16 @@ def test_a_new_place_on_a_reasoned_day_makes_that_day_count_again(name):
         both_agree(rota(pattern, times, [limit(rule)]), possible=possible)
 
 
+@pytest.mark.parametrize('name', ['days in a row', 'days in a row, overtime longer', 'weekends in a row', 'weekend quota'])
+def test_an_ordinary_kept_duty_beside_a_reasoned_one_still_counts_its_day(name):
+    """A day (or weekend) is left out only when every kept duty on it has a reason. Then the next one is free for new work."""
+    rule, slots = LIMITS[name]
+    first, second = slots[:2]
+    times = [first, (first[0], 13), second]
+    for pattern, possible in (('KRO', False), ('RKO', False), ('RRO', True)):
+        both_agree(rota(pattern, times, [limit(rule)]), possible=possible)
+
+
 @pytest.mark.parametrize('name', LIMITS)
 def test_a_rule_without_exceptions_ignores_the_reason(name):
     rule, slots = LIMITS[name]

@@ -139,12 +139,13 @@ export function isPureSafetyOverlap(e:Entry|undefined,x:Pick<Issue,'kind'|'safet
   if(e?.mixed_safety&&(x.line_ids||[]).length>0)return x.line_ids.every(id=>{const l=live.get(id);return !!l&&setsSafety(e,l);});
   return false;
 }
+const lineMap=(e:Entry)=>new Map(linesOf(e).map(l=>[l.id,l]));
 /** Whether a catalogue attention item is actionable from the Rules list (excludes pure safety overlaps and unreachable items). */
-export function isActionableIssue(x:Issue,byId:ReadonlyMap<string,Entry>,day:string,effective:(l:RuleLine)=>string=l=>effectiveOf(l,day)):boolean{
+export function isActionableIssue(x:Issue,byId:ReadonlyMap<string,Entry>,day:string,effective:(l:RuleLine)=>string=l=>effectiveOf(l,day),linesById:(e:Entry)=>ReadonlyMap<string,RuleLine>=lineMap):boolean{
   const e=byId.get(x.catalogue_id);
   if(!e||!e.rule||!isOn(e))return false;
   if(x.rule_id&&String(e.rule.id)!==String(x.rule_id))return false;
-  const live=new Map(linesOf(e).map(l=>[l.id,l]));
+  const live=linesById(e);
   const ids=x.line_ids||[];
   if(ids.length&&ids.some(id=>!live.has(id)))return false;
   if(x.kind==='both'){
@@ -158,7 +159,9 @@ export function isActionableIssue(x:Issue,byId:ReadonlyMap<string,Entry>,day:str
 export function actionableIssues(data:Pick<Catalogue,'entries'|'attention'|'day'>,opts:{includeAcknowledged?:boolean;applied?:ReadonlySet<string>;effective?:(l:RuleLine)=>string}={}):Issue[]{
   const byId=new Map(data.entries.map(e=>[e.id,e]));
   const eff=opts.effective??((l:RuleLine)=>effectiveOf(l,data.day));
-  return (data.attention||[]).filter(x=>(opts.includeAcknowledged||!x.acknowledged)&&(!opts.applied||!opts.applied.has(x.id))&&isActionableIssue(x,byId,data.day,eff));
+  // Each rule's lines by id once, however many issues name them.
+  const maps=new Map<Entry,ReadonlyMap<string,RuleLine>>(),lines=(e:Entry)=>{let m=maps.get(e);if(!m)maps.set(e,m=lineMap(e));return m;};
+  return (data.attention||[]).filter(x=>(opts.includeAcknowledged||!x.acknowledged)&&(!opts.applied||!opts.applied.has(x.id))&&isActionableIssue(x,byId,data.day,eff,lines));
 }
 /** Unique lines across actionable attention issues (an issue with no line ids counts as one). */
 export const attentionLineCount=(list:readonly Issue[]):number=>new Set(list.flatMap(x=>x.line_ids||[])).size+list.filter(x=>!(x.line_ids||[]).length).length;
@@ -385,12 +388,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function build(){
     if(bench){holder.replaceChildren(bench.place(list()));return {root:holder,sync:()=>undefined,shown:()=>undefined};}
     const attention=s.mode!=='rules';
-    const builtins=()=>[{label:'All rules',count:all.filter(current).length,on:!viewId&&!preset&&!attention&&!s.filters.state?.length,apply:()=>open('rules',{})},
-      {label:'Needs attention',count:attentionTotal(),on:!viewId&&!preset&&s.mode==='attention',apply:()=>open('attention',{})},
-      {label:'Acknowledged',count:acked.length,on:!viewId&&!preset&&s.mode==='acknowledged',apply:()=>open('acknowledged',{})},
-      {label:WAITING,count:waitingCount(all,older),on:!viewId&&!preset&&!attention&&s.filters.state?.join()===WAITING,apply:()=>open('rules',{state:[WAITING]})},
+    // The counts are read only when the list of views opens; which view is on is asked several times per draw.
+    const builtins=()=>[{label:'All rules',get count(){return all.filter(current).length;},on:!viewId&&!preset&&!attention&&!s.filters.state?.length,apply:()=>open('rules',{})},
+      {label:'Needs attention',get count(){return attentionTotal();},on:!viewId&&!preset&&s.mode==='attention',apply:()=>open('attention',{})},
+      {label:'Acknowledged',get count(){return acked.length;},on:!viewId&&!preset&&s.mode==='acknowledged',apply:()=>open('acknowledged',{})},
+      {label:WAITING,get count(){return waitingCount(all,older);},on:!viewId&&!preset&&!attention&&s.filters.state?.join()===WAITING,apply:()=>open('rules',{state:[WAITING]})},
       ...(['Mandatory safety rules','Advisory and cover targets','Self-approved and recently changed'] as const).map(label=>({
-        label,count:all.filter(e=>presetMatch(e,label)).length,on:!viewId&&preset===label,apply:()=>openPreset(label)}))];
+        label,get count(){return all.filter(e=>presetMatch(e,label)).length;},on:!viewId&&preset===label,apply:()=>openPreset(label)}))];
     const on=()=>builtins().find(b=>b.on);
     const facets=properties(attention);
     const t=collectionToolbar({label:'Rules',key:'rule-tree',
@@ -511,7 +515,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     for(const e of all){
       if(!active.every(p=>presetMatch(e,p)))continue;
       if(!current(e)&&!widen)continue;
-      const f=facetsOf(e) as Record<string,string[]>,have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l,e)].flat():[]:f[k]||[];
+      let f:Record<string,string[]>|undefined;const have=(l?:RuleLine)=>(k:string)=>k in LINE_FACETS?l?[LINE_FACETS[k][1](l,e)].flat():[]:(f??=facetsOf(e) as Record<string,string[]>)[k]||[];  // only a filter asks
       // Filtered by a line's values: the rule shows (open) with its matching lines.
       let ls=lines(e).map((line,n)=>({line,n})).filter(x=>!ended(x.line)||endedToo);
       if(active.includes('Advisory and cover targets'))ls=ls.filter(x=>isAdvisoryOrTargetLine(e,x.line));

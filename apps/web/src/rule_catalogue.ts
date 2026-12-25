@@ -672,6 +672,13 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   };
   if(o.parts[0]&&!o.bench&&version===2&&readsRules(ctx)&&await openDetail())return;
   const learnLive=(data:Catalogue)=>{for(const e of data.entries){settle(e);learn(linesOf(e),e.line_specificity);learnValidity(e,data.day);if(e.proposed)learn(e.proposed.definition.rule.lines||[],e.proposed.line_specificity);}};
+  // The list's other reads start beside the catalogue, not after it (as readRulesAhead does at boot): the questions are
+  // asked for today, the day the catalogue answers with; an answer for another day asks again below, as before.
+  let early:{day:string;rules:ReturnType<typeof departmentRules>}|null=null;
+  if(!o.parts[0]&&!o.ahead&&!o.source?.workspace){
+    const day=departmentToday(),rules=departmentRules(day);rules.catch(()=>undefined);early={day,rules};
+    ruleTreeViews().catch(()=>undefined);if(readsSimplify(ctx))conversions().catch(()=>undefined);  // each failure is told where it is used
+  }
   // Unsent changes or in-flight proposals hold back or mutate the live catalogue. Revalidate on navigation even if the
   // activation pulse has not arrived yet. In-place draws still share the catalogue.
   let data=await (o.ahead||readRuleCatalogue(ctx,{version,fresh:o.opening&&(drafts.size>0||anyRuleProposing())}));
@@ -738,7 +745,8 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       if(serial!==drawSerial)return;
     }
     let failed:unknown=null;
-    const byQuestion=await departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
+    const begun=early;early=null;  // the first draw's only: Retry and another source ask for themselves
+    const byQuestion=await (begun&&!current.source&&begun.day===current.day?begun.rules:departmentRules(current.day,get,current.source)).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();
@@ -846,21 +854,11 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
-  /** An acknowledgement holds for the overlap as it was seen: the same line giving way to the same lines. */
-  /** Pure safety overlaps apply strictly (strictest binds, never relaxed) and are not actionable warnings. */
-  const isPureSafetyBoth=(aId:string,bId:string)=>{
-    if(e.safety&&!e.mixed_safety)return true;
-    if(!e.mixed_safety)return false;
-    const a=draft.lines.find(l=>l.id===aId),b=draft.lines.find(l=>l.id===bId);
-    return !!a&&!!b&&setsSafety(e,a)&&setsSafety(e,b);
-  };
-  const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
-  /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
-  const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
-    return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
-      ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
-      ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
+  // The check's findings, read once per answer and draft (as shapeOf below): the bar, the Propose button and every row ask
+  // for a line's, and each used to read every warning against every line (seconds to open a rule with many overlaps).
+  let findingsAt=-1,findingsFor:Check|null=null,read=lineFindings(e,draft.lines,null,words);
+  const findings=()=>{if(findingsAt!==draftEdits||findingsFor!==found){read=lineFindings(e,draft.lines,found,words);findingsAt=draftEdits;findingsFor=found;}return read;};
+  const isPureSafetyBoth=(aId:string,bId:string)=>findings().pureSafety(aId,bId),actionableWarnings=()=>findings().warnings,issuesOf=(id:string)=>findings().of(id);
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
@@ -2221,6 +2219,25 @@ const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower b
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};
+/** A check's findings by line. Each warning is read once and each line's findings are worked out once, however often the
+ *  page asks; `lines` as they were when the check was asked for. */
+export function lineFindings(e:Pick<RuleCatalogueEntry,'safety'|'mixed_safety'|'numbers'>,lines:readonly RuleLine[],found:Check|null,words:Pick<ReturnType<typeof checkWords>,'same'|'warn'>){
+  const at=new Map(lines.map((l,n)=>[l.id,n]));
+  const safetyLine=(id:string)=>{const n=at.get(id);return n!==undefined&&setsSafety(e,lines[n]);};
+  /** Pure safety overlaps apply strictly (strictest binds, never relaxed) and are not actionable warnings. */
+  const pureSafety=(a:string,b:string)=>e.mixed_safety?safetyLine(a)&&safetyLine(b):!!e.safety;
+  const warnings=(found?.warnings||[]).filter(w=>!(w.kind==='both'&&pureSafety(String(w.line_id),String(w.other_id)))),byLine=new Map<string,Row[]>();
+  for(const w of warnings)for(const id of new Set<string>(w.kind==='both'?[w.line_id,w.other_id]:[w.line_id])){const mine=byLine.get(id);if(mine)mine.push(w);else byLine.set(id,[w]);}
+  type Finding={kind:string;title:string;message:string;other:string};
+  const known=new Map<string,Finding[]>();
+  /** Every issue of one line: refused, the same line twice, narrower but weaker, both apply. */
+  const of=(id:string):Finding[]=>{if(!found)return [];const had=known.get(id);if(had)return had;const n=at.get(id)??-1;
+    const mine=[...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
+      ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
+      ...(byLine.get(id)||[]).map(w=>({kind:String(w.kind),title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];
+    known.set(id,mine);return mine;};
+  return {warnings,pureSafety,of};
+}
 /** What the server says about these lines before anything is saved (duplicates, overlaps, warnings, issues). */
 type Body=RuleCatalogueCheckContext&{on:boolean;lines:RuleLine[];settings?:Settings;balance?:boolean;seen?:string[]};
 /** A check's issues on settings under `prefix` (rule-level or one line's), as "kind.field" for the Settings popover. */

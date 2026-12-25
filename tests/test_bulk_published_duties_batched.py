@@ -588,7 +588,7 @@ def test_a_scheduling_group_editor_is_still_judged_on_every_duty(pair, monkeypat
             workspace, second, people=[b], **({} if allowed else {'location_id': h.seed['locations'][1]}))])
     old, new = both(pair(build), monkeypatch, checks=None)
     if allowed:
-        assert new.raw[0] == 200 and new.checks == (2, 2) and old.checks == (2, 4)
+        assert new.raw[0] == 200 and new.checks == old.checks == (2, 4)
     else:
         assert new.raw[0] == 409 and new.raw[1]['error']['code'] == 'SESSION_DEFINITION_AUTHORITY'
         assert new.raw[1]['error']['details']['failed_index'] == 1

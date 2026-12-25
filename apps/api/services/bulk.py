@@ -12,6 +12,7 @@ from typing import Annotated, get_args
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
+from sqlalchemy.orm import defer
 from packages.contracts import schemas as s
 from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 from apps.api import models as m
@@ -1291,11 +1292,14 @@ def keep_session_edit(db, actor, group, shift, reason):
 def _finish_session_edits(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
+    # Every rota's edits are written before any rota is checked: one check may read another rota of the batch, whose
+    # revision already counts the edits still held back.
+    for group in groups.values():
+        planning.flush_session_edits(db, group)
     for group in groups.values():
         replies = [reply.value for reply in group['replies']]
         if not replies:
             continue
-        planning.flush_session_edits(db, group)
         workspace, before = group['workspace'], group['source'].before
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole batch.
         workspace.revision -= 1
@@ -2568,6 +2572,45 @@ def _session_edits(value, items):
     return len(duties) == len(items) == len({str(duty) for duty in duties})
 
 
+def _checks_each_duty(db, actor, value, items):
+    """Whether a batch of session edits keeps one save and check per duty, asked once before the first of them: a rota of
+    the batch is context for another one of it, or this editor's authority covers only a part of a rota."""
+    if not _session_edits(value, items):
+        return False
+    from .planning_groups import unrestricted
+    from .workspace_access import access_record
+    named = {ident for item in items for _, payload in _intended_commands(item, value)
+             for ident in ((_workspace_source(item) or {}).get('workspace_id'), item.get('target_id'), payload.get('workspace_id'))
+             if isinstance(ident, str)}
+    rotas = list(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
+        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))))
+    try:
+        if not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas):
+            return True
+    except Problem:
+        return True  # The row that names this rota is refused in its own words.
+    return len(rotas) > 1 and _linked_rotas(db, actor, rotas)
+
+
+def _linked_rotas(db, actor, rotas):
+    """Whether one of these rotas is the context draft of another, directly or through drafts between them."""
+    chosen, seen = {rota.id for rota in rotas}, set()
+    ahead = {rota.context_draft_id for rota in rotas if rota.context_draft_id}
+    while ahead:
+        if ahead & chosen:
+            return True
+        seen |= ahead
+        ahead = set(db.scalars(select(m.Workspace.context_draft_id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(ahead),
+            m.Workspace.context_draft_id.is_not(None)))) - seen
+    return False
+
+
+def _shares_checks(db, value, items):
+    """Whether this batch writes and checks each rota once; `apply` and `preview` have asked `_checks_each_duty`."""
+    return _session_edits(value, items) and not db.info.get('bulk_checks_each_duty')
+
+
 def _references_id(value, target):
     if not target:
         return False
@@ -2886,7 +2929,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
             rows = []
             with _preview_savepoint(db), _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
                                               session_creation=_session_creation(value, items),
-                                              session_edits=_session_edits(value, items)) as state:
+                                              session_edits=_shares_checks(db, value, items)) as state:
                 _prepare_series_context(db, actor, value, _planned_items(value, items, only=only), preview_only=True)
                 _prepare_approval_context(db, actor, value, _planned_items(value, items, only=only), settings)
                 for index, original in enumerate(items):
@@ -2909,7 +2952,7 @@ def _preview_rows(db, actor, value, items, settings, only=None, undo_source=None
 def _preview_diagnostics(db, actor, value, items, settings, only=None, undo_source=None):
     rows = []
     with _batch(db, actor, db.info.get("receipt_id"), undo_source, settings=settings,
-                session_creation=_session_creation(value, items), session_edits=_session_edits(value, items),
+                session_creation=_session_creation(value, items), session_edits=_shares_checks(db, value, items),
                 row_savepoints=True) as state:
         plan = _planned_items(value, items, only=only)
         _prepare_series_context(db, actor, value, plan, preview_only=True)
@@ -3025,6 +3068,7 @@ def preview(db, actor, command, settings):
     loaded = _preload(db, actor, items, value)
     fingerprint = _fingerprint(db, actor, value, items, token)
     only = set(value["only"]) if value.get("only") is not None else None
+    db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
     savepoint = db.begin_nested()
     try:
         cover = ({"cover_limited": not actor.permits(*s.PERMISSIONS["schedule.read_team"])}
@@ -3112,7 +3156,8 @@ def apply(db, actor, command, settings):
     require(only is None or all(0 <= i < len(items) for i in only), "BULK_INDEX", "Choose existing rows to apply")
     write = partial(_apply_prepared, db, actor, value, items, settings, only=only, undo_source=undo_source,
                     stage_owner=stage_owner, stage_review_role=stage_review_role)
-    if _writes_first(value, items):
+    each_duty = db.info['bulk_checks_each_duty'] = _checks_each_duty(db, actor, value, items)
+    if _writes_first(value, items) and not each_duty:
         reply = _write_first(db, partial(write, write_first=True))
         if reply is not None:
             return reply
@@ -3182,7 +3227,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
     batch_id = db.info.get("receipt_id") or m.uid()
     sources = _impact_sources(db, actor, value, items) if check_after_write else None
     with _batch(db, actor, batch_id, undo_source, settings=settings, session_creation=creation_only,
-                session_edits=_session_edits(value, items)) as batch:
+                session_edits=_shares_checks(db, value, items)) as batch:
         _prepare_series_context(db, actor, value, plan)
         _prepare_approval_context(db, actor, value, plan, settings)
         for index, original in enumerate(deferred["items"]):

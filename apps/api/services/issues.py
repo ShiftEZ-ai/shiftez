@@ -94,9 +94,41 @@ def plan_replacements(db, actor, workspace, keys, findings=None):
     # cannot outlive a sharing or membership change, and preview refuses exactly what Apply would.
     from .supervisor_options import require_destination_people_by_day
     starts = {row['id']: row['start'] for row in before['shifts']}
-    require_destination_people_by_day(db, actor, [({'start': starts[r['shift_id']]}, {r['supervisor_person_id']})
-                                                  for r in rows if r.get('replacement_id') and r.get('supervisor_person_id')])
+    require_destination_people_by_day(db, actor, [({'start': starts[r['shift_id']]}, ids)
+                                                  for r in rows if r.get('replacement_id') and (ids := {
+                                                      *filter(None, [r.get('supervisor_person_id')]),
+                                                      *([r['replacement_id']] if r.get('trainee_ids') else [])})])
     return rows, snapshot_hash({'workspace_id': workspace.id, 'content_revision': workspace.content_revision, 'plan': rows})
+
+
+def seat_duties(shift, seat):
+    """What the person in `seat` does for the others on the session: leads the team, supervises these assignments."""
+    return {'team_lead': bool(seat.get('team_lead')),
+            'trainee_ids': [p['id'] for p in shift['participants'] if p['id'] != seat['id']
+                            and p.get('supervisor_person_id') == seat['person_id']]}
+
+
+def takes_over(index, shift, seat, holds, people):
+    """Those of `people` who may lead and supervise in `seat`'s place, by the validator's own tests. Their duties, rest
+    and limits are `check_people`'s to judge."""
+    from packages.domain import leadership
+    from packages.domain.time import aware
+    from packages.domain.validation import can_supervise_rank, qualified_supervisor
+    data = dict(index['fast'])
+    leadership.prepare(data)
+    duty = {**shift, 'participants': [p for p in shift['participants'] if p['id'] != seat['id']]}
+    boundaries = leadership.lead_order_boundaries(data, duty) if holds['team_lead'] else None
+    trainees = [(p, max(aware(p['start']), aware(seat['start'])), min(aware(p['end']), aware(seat['end'])))
+                for p in duty['participants'] if p['id'] in holds['trainee_ids']]
+    trainees = [(p, a, b) for p, a, b in trainees if a < b]
+
+    def able(pid):
+        row = {**seat, 'person_id': pid, 'supervisor_person_id': None, 'fixed': False}
+        return (all(qualified_supervisor(data, shift, row, a, b) and can_supervise_rank(data, shift, pid, p['person_id'], a, b)
+                    for p, a, b in trainees)
+                and (not holds['team_lead'] or not leadership.nomination_failures(data, duty, row, boundaries=boundaries)))
+    present = {p['person_id'] for p in shift['participants']}
+    return {pid for pid in people if pid not in present and able(pid)}
 
 
 def best_replacements(source, targets, people):
@@ -121,7 +153,13 @@ def best_replacements(source, targets, people):
         elif shift['locked'] or shift['cancelled']:
             row['why'] = 'The session is locked or cancelled'
         else:
-            best, _ = check_people(work, shift, seat, people, best=True, index=index)
+            # Someone who can take over the team lead and the trainees too comes first: a stand-in without them only
+            # moves the problem. Nobody can: the place is still covered, and the row says what is left to choose.
+            holds = seat_duties(shift, seat)
+            able = takes_over(index, shift, seat, holds, people) if any(holds.values()) else set()
+            best = check_people(work, shift, seat, able, best=True, index=index, holds=holds)[0] if able else []
+            if not best:
+                best, _ = check_people(work, shift, seat, people, best=True, index=index)
             if not best:
                 row['why'] = 'No one free who no rule stops'
             else:
@@ -131,7 +169,16 @@ def best_replacements(source, targets, people):
                 supervisor = ((pick.get('supervision') or {}).get('proposal') or {}).get('supervisor_person_id')
                 if supervisor:
                     row['supervisor_person_id'] = supervisor
-                move_seat(index, shift, seat, pick['person_id'], supervisor)
+                taken = pick['person_id'] in able
+                if taken:
+                    row.update({k: v for k, v in holds.items() if v})
+                elif any(holds.values()):
+                    row['left'] = [k for k, v in holds.items() if v]
+                if taken and holds['trainee_ids']:
+                    for other in shift['participants']:
+                        if other['id'] in holds['trainee_ids']:
+                            other['supervisor_person_id'] = pick['person_id']
+                move_seat(index, shift, seat, pick['person_id'], supervisor, team_lead=taken and holds['team_lead'])
         rows.append(row)
     return rows
 
@@ -185,11 +232,17 @@ def batch(db, actor, command):
             seat = assignments.get(r['assignment_id'])
             require(seat is not None and seat.shift_id == r['shift_id'] and seat.person_id == r['person_id'],
                     'NOT_FOUND', 'Assignment not found', 404)
-            seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], r.get('supervisor_person_id'), False, False
+            seat.person_id, seat.supervisor_person_id, seat.team_lead, seat.fixed = r['replacement_id'], r.get('supervisor_person_id'), bool(r.get('team_lead')), False
             for key, field in planning.assignment_source(actor, 'manual').items():
                 setattr(seat, key, field)
             seat.revision += 1
             touched.add(r['shift_id'])
+        # The trainees of someone replaced go with the place when the plan says so.
+        moved = {trainee: r['replacement_id'] for r in chosen_rows for trainee in r.get('trainee_ids', ())}
+        for chunk in planning.chunks(sorted(moved)):
+            for trainee in db.scalars(select(m.Assignment).where(m.Assignment.id.in_(chunk), m.Assignment.shift_id.in_(rows))):
+                trainee.supervisor_person_id = moved[trainee.id]
+                trainee.revision += 1
     elif value.action == 'unassign':
         pairs = seats(findings)
         require(pairs, 'NOTHING_TO_UNASSIGN', 'None of the selected issues is about a person on a session', 409)

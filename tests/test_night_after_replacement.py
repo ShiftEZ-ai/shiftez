@@ -186,8 +186,8 @@ def test_a_kept_page_is_refreshed_when_the_running_night_or_its_rota_changes(h, 
     second = ('2026-10-08T18', b, False)
     assert read(True) == [night, second]
     at('2026-10-08T05:59:00+00:00')
-    h.client(role).get(path)  # the day has turned: its own mark
-    marks.append(h.client(role).get(path).headers['etag'])
+    h.clients.clear()  # thirteen hours later everyone has to sign in again
+    assert read(True) == [night, second]  # the day has turned: its own mark
     read(False)
     at('2026-10-08T06:01:00+00:00')
     read(False)

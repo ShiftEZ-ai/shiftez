@@ -119,3 +119,27 @@ def test_a_long_rota_name_gives_way_to_who_gives_and_who_takes(kind, between, fi
         assert people == f'{first} {between} {second}'
     for title, neutral in ((f'{label} published', f'{own} published'), (f'Your duties in {label} changed', f'Your duties in {own} changed')):
         assert len(title) <= 200 and neutral_notification_title(title) == neutral
+
+
+@pytest.mark.parametrize('kind, between', [('give', 'to'), ('exchange', 'with')])
+def test_a_shortened_name_says_so_and_a_label_that_fits_is_left_alone(kind, between):
+    row = SimpleNamespace(workspace_id='w', proposer_person_id='a', recipient_person_id='b', kind=kind)
+    word = lambda letter, length: (letter * length)[:length - 1] + letter.lower()
+    lengths = sorted({*range(1, 161, 9), 2, 62, 63, 64, 65, 66, 120, 125, 126, 127, 128, 129, 160})
+    for rota in (word('R', n) for n in (1, 7, 19, 20, 21, 60, 145, 160)):
+        for first in (word('G', n) for n in lengths):
+            for second in (word('T', n) for n in lengths):
+                db = SimpleNamespace(scalars=lambda _: [row], execute=lambda _: SimpleNamespace(all=lambda: [('a', first), ('b', second)]))
+                label = rota_names(db, ['approver'], None, {'w': rota})['w']
+                own, suffix, people = label.partition(SUFFIX)
+                giver, taker = people.split(f' {between} ')
+                assert len(label) <= 160 and suffix, label
+                for shown, whole in ((own, rota), (giver, first), (taker, second)):
+                    assert shown == whole or shown.endswith('…') and len(shown) > 1 and whole.startswith(shown[:-1]), label
+                room = 160 - len(f'{SUFFIX} {between} ') - min(len(rota), 20)
+                if len(first) + len(second) <= room:  # both fit: whole, and only the rota's name makes room
+                    left = 160 - len(SUFFIX + people)
+                    assert (giver, taker, own) == (first, second, rota if len(rota) <= left else rota[:left - 1] + '…'), label
+                else:
+                    shorter, longer = sorted(((first, giver), (second, taker)), key=lambda pair: len(pair[0]))
+                    assert longer[1] != longer[0] and (shorter[1] == shorter[0] or len(shorter[0]) > room // 2), label

@@ -234,7 +234,8 @@ globalThis.fetch = async path => new Response(JSON.stringify({workspace: null, u
 const pc = await import(__PC_URI__);
 const hooks = {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
 const dismissed = [];
-const box = pc.endedChanges([over, gone], hooks, c => { dismissed.push(c.id); });
+const hours = {...over, id: 'c4', sessions: [over.sessions[0], {id: 't', ...at, before_person_ids: ['p-2'], after_person_ids: ['p-2']}]};
+const box = pc.endedChanges([over, gone, hours], hooks, c => { dismissed.push(c.id); });
 const rows = box.querySelectorAll('li').map ? box.querySelectorAll('li') : [...box.querySelectorAll('li')];
 await new Promise(done => pc.loadChanges(['pub-over'], done));
 pc.loadChanges(['pub-seen'], () => {});
@@ -246,8 +247,9 @@ process.exit(0);
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
     assert out.returncode == 0, out.stderr
     got = json.loads(out.stdout)
-    first, second = got['rows']
+    first, second, third = got['rows']
     assert 'The person it changes is no longer on this session' in first
     assert 'YoursStaff 1 → Staff 3' in first and 'NowStaff 2' in first
     assert 'This session is no longer on the rota' in second and 'NowRemoved' in second
+    assert 'YoursStaff 1 → Staff 3 · Hours or other details' in third
     assert got['none'] == '' and got['chip'] == '1 change · not sent · 1 ended' and got['seen'] is None

@@ -25,7 +25,7 @@ ENDINGS = {
     'person_changed': 'The hours or role of the person it changes are different now',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
-    'edited': 'It was edited after it was reopened, and an edit cannot go along',
+    'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
     'together': 'Another change to the same session ended',
 }
 PROVENANCE = ('source', 'source_run_id', 'source_actor_id', 'source_at', 'override_reason')
@@ -37,6 +37,10 @@ def waiting(row, published_workspace_id):
             and (c['status'] == 'draft' or c['workspace_id'] != published_workspace_id)] if row else []
 
 
+def _lineage(row):
+    return row.get('lineage_id') or row['id']
+
+
 def _written(row):
     return swaps.semantic_content([row]), row.get('cancellation_reason')
 
@@ -46,23 +50,32 @@ def _reasons(row):
 
 
 def edited_since_sent(changes, issued, draft):
-    """The sent `changes` as their reopened draft holds them now: change id -> its sessions there, for the edited ones.
+    """The sent `changes` as their reopened draft holds them now: change id -> its sessions (before, after), for the edited
+    ones.
 
     The list keeps a change as it was sent. A draft can be reopened and edited by hand; what was typed there stands in no
-    change. An edit to a session that none of them changed, or a session added or removed, belongs to all of them."""
-    def key(row):
-        return row.get('lineage_id') or row['id']
-
-    held = {key(row): row for row in issued}
-    held.update({key(row): row for change in changes for row in change['after']})
-    now = {key(row): row for row in draft}
+    change. An edit to a session that none of them changed, or a session added or removed, ends all of them, and the first
+    one shows it."""
+    first = {_lineage(row): row for row in issued}
+    held = {**first, **{_lineage(row): row for change in changes for row in change['after']}}
+    now = {_lineage(row): row for row in draft}
     # A reason that is gone was cleared by the reopening; only one typed since is an edit.
     edited = {ident for ident in held.keys() | now.keys() if ident not in held or ident not in now
               or _written(held[ident]) != _written(now[ident]) or _reasons(now[ident]) - _reasons(held[ident])}
-    touched = {change['id']: {key(row) for row in change['after']} for change in changes}
-    everywhere = bool(edited - set().union(*touched.values()))
-    return {change['id']: [{**now.get(key(row), row), 'id': row['id']} for row in change['after']]
-            for change in changes if everywhere or touched[change['id']] & edited}
+    touched = {change['id']: {_lineage(row) for row in change['after']} for change in changes}
+    others = sorted(edited - set().union(*touched.values()))
+
+    def left(row):
+        ident = _lineage(row)
+        return {**now[ident], 'id': row['id']} if ident in now else {**row, 'participants': []}
+
+    result = {change['id']: (change['before'], [left(row) for row in change['after']])
+              for change in changes if others or touched[change['id']] & edited}
+    if others:
+        before, after = result[changes[0]['id']]
+        result[changes[0]['id']] = ([*before, *(first[ident] for ident in others if ident in first)],
+                                    [*after, *(left(first.get(ident) or now[ident]) for ident in others)])
+    return result
 
 
 def _leaves(change):
@@ -173,6 +186,10 @@ def _apply(db, change, matched, current):
     return before, list(after.values())
 
 
+def _now(row):
+    return {'id': row['id'], 'start': row['start'], 'end': row['end'], 'person_ids': [p['person_id'] for p in row['participants']]}
+
+
 def carry(db, changes, previous, published, rows, *, sent=frozenset(), edited=frozenset()):
     """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`. `sent` and `edited`:
     ids of the changes that were sent for approval, and of those edited by hand since."""
@@ -196,8 +213,7 @@ def carry(db, changes, previous, published, rows, *, sent=frozenset(), edited=fr
             code = ended[change['id']]
             over.append({**change, **rebound, 'status': 'withdrawn', 'ended': {
                 'code': code, 'message': ENDINGS[code], 'at': m.now().isoformat(),
-                'sessions': [{'id': new['id'], 'start': new['start'], 'end': new['end'],
-                              'person_ids': [p['person_id'] for p in new['participants']]} for _, new in filter(None, pairs_of)]}})
+                'sessions': [_now(new) for _, new in filter(None, pairs_of)]}})
             continue
         for key, (ident, place) in zip(('assignment_id', 'target_assignment_id'), _leaves(change)):
             old, new = matched[ident]
@@ -240,9 +256,14 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
             edited.update(own)
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
         # The list shows an edited change as its planner left it.
-        changes = [{**c, 'after': edited.get(c['id'], c['after'])} for c in changes]
+        changes = [{**c, **dict(zip(('before', 'after'), edited.get(c['id'], ())))} for c in changes]
         going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
                             workspace_shifts(db, successor.id), sent=sent, edited=edited.keys())
+        today = {_lineage(row): row for row in publication.snapshot['shifts']}
+        for change in over:
+            if change['id'] in edited:
+                # Beside every session of the edited change, who is on it now.
+                change['ended']['sessions'] = [_now(today[ident]) for ident in map(_lineage, change['after']) if ident in today]
         latest = {sh['id']: sh for change in going for sh in change['after']}
         published_changes.restore_rows(db, actor, successor, list(latest.values()))
         origin = {'workspace_id': successor.id, 'urgency': None, 'submitted_at': None, 'return_note': None}

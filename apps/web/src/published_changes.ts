@@ -405,10 +405,10 @@ const changeBadge=(c:PublishedChange,waiting='Waiting for approval')=>c.status==
   :statusBadge(c.status,c.status==='submitted'?`${waiting}${c.urgency==='urgent'?' · urgent':''}`:undefined);
 /** What the overtaken change was for, from its own record: its people may be on no session of this rota any more. */
 function wanted(c:PublishedChange,name:(id:string)=>string){
-  if(c.kind==='cancel')return 'Close the session';
   const words=(c.sessions||[]).map(s=>{const out=s.before_person_ids.filter(p=>!s.after_person_ids.includes(p)),into=s.after_person_ids.filter(p=>!s.before_person_ids.includes(p));
-    return c.kind==='add'?`+ ${into.map(name).join(', ')}`:`${out.map(name).join(', ')||'Open place'} → ${into.map(name).join(', ')||'open place'}`;});
-  return c.kind==='absence'?`${words.join(' · ').split(' → ')[0]} · absent`:words.join(' · ');
+    const off=out.map(name).join(', '),on=into.map(name).join(', ');
+    return s.cancelled?'Close the session':off&&on?`${off} → ${on}`:on?`+ ${on}`:off?`${off} ${c.kind==='absence'?'· absent':'→ open place'}`:'Hours or other details';});
+  return words.join(' · ');
 }
 /** Changes that ended: why, yours beside now, and one press to take the line away. */
 export function endedChanges(changes:PublishedChange[],h:{zone:string;name:(id:string)=>string},dismiss:(c:PublishedChange)=>unknown):HTMLElement|''{

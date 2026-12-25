@@ -175,8 +175,16 @@ def test_every_edit_in_a_reopened_draft_is_seen(draft, edited):
     assert edited_since_sent([REPLACE, other], [A, B], draft).keys() == edited
 
 
-def test_an_edit_to_a_session_nobody_changed_ends_all_changes_of_that_draft():
-    assert edited_since_sent([REPLACE], [A, B], [in_draft(A, 'cy'), in_draft(B, 'eve')]).keys() == {'c1'}
+@pytest.mark.parametrize('draft, before, after', [
+    ([in_draft(A, 'cy'), in_draft(B, 'eve')], [['ann'], ['bob']], [['cy'], ['eve']]),
+    ([in_draft(A, 'cy')], [['ann'], ['bob']], [['cy'], []]),
+    ([in_draft(A, 'cy'), in_draft(B), session('added', 'eve')], [['ann']], [['cy'], ['eve']]),
+], ids=['edited', 'removed', 'added'])
+def test_an_edit_to_a_session_nobody_changed_ends_the_change_and_is_shown_with_it(draft, before, after):
+    was, left = edited_since_sent([REPLACE], [A, B], draft)['c1']
+    assert ([people(row) for row in was], [people(row) for row in left]) == (before, after)
+    # The list pairs them by id.
+    assert {row['id'] for row in was} <= {row['id'] for row in left}
 
 
 def test_a_reason_that_the_reopening_cleared_is_no_edit():
@@ -358,7 +366,13 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     change, = pending(h, new)['changes']
     (reader, title, message), = overtaken_notice(h, new)
     assert reader == h.seed['identities']['coordinator']
-    assert h.detail(draft)['workspace']['archived_at']
+    # The draft stays as its planner left it, with what was typed, and nobody can delete it from the archive.
+    kept = h.detail(draft)
+    assert kept['workspace']['archived_at'] and 'workspace.delete_draft' not in kept['workspace']['allowed_actions']
+    assert [{p['person_id'] for p in row['participants']} for row in kept['shifts']] == [
+        {three if edit in (None, 'other-session') else two}, {three if edit == 'other-session' else two}]
+    if edit == 'person-on-leave':
+        assert kept['shifts'][0]['participants'][0]['override_reason'] == 'Agreed with this person'
     if edit is None:
         assert change['status'] == 'draft' and change['send_again'] and title == 'Send your changes again'
         assert change['sessions'][0]['after_person_ids'] == [three]
@@ -366,8 +380,10 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     assert (change['status'], change['ended']['code']) == ('withdrawn', 'edited')
     assert title == 'A change you prepared ended' and ENDINGS['edited'] in message and 'Agreed' not in message
     # Yours is what the planner last put there, beside who is on the session now.
-    assert change['sessions'][0]['after_person_ids'] == [three if edit == 'other-session' else two]
-    assert change['ended']['sessions'][0]['person_ids'] == [one]
+    yours = [(row['before_person_ids'], row['after_person_ids']) for row in change['sessions']]
+    now = [row['person_ids'] for row in change['ended']['sessions']]
+    assert (yours, now) == (([([one], [three]), ([two], [three])], [[one], [two]]) if edit == 'other-session'
+                            else ([([one], [two])], [[one]]))
 
 
 @pytest.mark.parametrize('twin', [False, True])

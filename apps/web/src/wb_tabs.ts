@@ -8,7 +8,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 import {attempt,iconPicker,segmentRow,tiles,toggleRow,wbButton,wbIconButton} from './wb_controls.js';
 import {setLayout,scheduleDefaults,type ScheduleView,type ViewMeta} from './wb_view.js';
 import {STATUS_FILTERS,WB_DIMS} from './wb_dims.js';
-import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
+import {copyLink,daysHidden,filterWords,layoutsFor,onSettings,openSettings,QUICK_RULES,rulesGroupName,saveAs,settingsPage,sortName,treeWords,type ToolsHost} from './wb_settings.js';
 import type {TabStyle,ViewStore} from './wb_store.js';
 
 /** What the tab bar's parts measure, and the width it last had. */
@@ -121,8 +121,8 @@ export function viewTools(store:ViewStore<any>,host:ToolsHost):HTMLElement{
   const sync=()=>{const v=store.view,off=host.search.off?.()||'',m=store.meta,schedule='status' in v;
     if(document.activeElement!==input)input.value=v.search;input.disabled=!!off;input.placeholder=off||host.search.placeholder||'Search';box.classList.toggle('on',!!v.search);options?.sync();
     const said=filterWords(store,host.fields(),host.groupWords);filter.say(said,!!said);
-    const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':({topic:'Topic',family:'Family',strength:'Strength',state:'State'} as Record<string,string>)[v.group];
-    group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);
+    const g=v.group==='none'?'':schedule?WB_DIMS.find(d=>d.key===v.group)?.label||'':rulesGroupName(v);
+    group.say(g,false);sort.say(v.sort.length?sortName(v.sort[0].key):'',v.sort.length>0);main.say('',false);sort.b.hidden=!schedule&&v.mode!=='rules';  // what to settle has one order
     const at=save.contains(document.activeElement);
     save.replaceChildren(...(store.dirty?[...(m.gone?[]:[wbIconButton('Undo changes to this view','rotate-ccw',()=>store.discard())]),
       m.canEdit&&!m.changed&&!m.locked?wbButton(m.scope==='department'&&!m.builtin&&!m.gone?'Save for everyone':'Save',null,()=>store.save(),{kind:'primary'}):wbButton('Save as new',null,()=>saveAs(store),{kind:'primary'})]:[]));

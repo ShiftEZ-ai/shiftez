@@ -276,11 +276,12 @@ def browser(chromium,request):
 # Seeded as the neutral copy with no previous-name value (storage_names.ts), which every deployment's page reads.
 PHONE_CONTINUE_ALL="try{sessionStorage.getItem('rota.phone-continue')||sessionStorage.setItem('rota.phone-continue',JSON.stringify({value:'[\"*\"]',legacy:null}))}catch(e){}"
 
-
-# Today's Rules page stays for phones and for `?look=today` until the new one has replaced it everywhere: a test marked
-# todays_rules starts there, as someone who chose it in this browser (wb_switch.ts). `?look=new` still opens the new one.
-TODAYS_RULES="""(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
-  return read.call(this,key)??(String(key).endsWith('page:wb-look-rules')?'"today"':null);};})()"""
+# Today's Schedule and Rules stay for phones and for `?look=today`: the tests written for them start there, as someone who
+# chose today's look in this browser (wb_switch.ts). `?look=new` still opens the new one. The Schedule's do unless they
+# pass todays_look=False; those of Rules when marked todays_rules.
+def todays(page):
+    return """(()=>{const read=Storage.prototype.getItem;Storage.prototype.getItem=function(key){
+  return read.call(this,key)??(String(key).endsWith('page:wb-look-%s')?'"today"':null);};})()"""%page
 
 
 class Clocked:
@@ -297,7 +298,7 @@ class Clocked:
     def __getattr__(self,name):
         return getattr(self._browser,name)
 
-    def new_context(self,phone_notice=False,coverage_inventory=False,**options):
+    def new_context(self,phone_notice=False,coverage_inventory=False,todays_look=True,**options):
         options.setdefault("service_workers","block")
         context=self._browser.new_context(**options)
         if self.coverage is not None or coverage_inventory:
@@ -311,7 +312,8 @@ class Clocked:
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
-        if self.todays_rules:context.add_init_script(TODAYS_RULES)
+        if todays_look:context.add_init_script(todays('schedule'))
+        if self.todays_rules:context.add_init_script(todays('rules'))
         return context
 
 

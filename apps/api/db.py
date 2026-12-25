@@ -1809,6 +1809,11 @@ def bind_organisation(db, organisation_id):
     db.info["rota_organisation_id"] = organisation_id
 
 
+def organisation_engine(engine, organisation_id):
+    """The engine for work that belongs to one organisation: every transaction on it is bound from its first statement."""
+    return engine.execution_options(rota_organisation_id=organisation_id)
+
+
 _DRIVER_CONNECTION = "_rota_driver_connection"
 
 
@@ -1941,6 +1946,8 @@ def transaction(engine, write: bool = False, *, deadline=None, context=None, ser
              "lock_deadline": started + settings.command_write_budget_ms / 1000}
     phase = "pool"
     session = Session(engine, expire_on_commit=False)
+    if organisation_id := engine.get_execution_options().get("rota_organisation_id"):
+        session.info["rota_organisation_id"] = organisation_id  # set on the connection as the transaction begins
     request_db = request_database.get()
     if request_db is not None:
         session.info['_request_workspace_criteria'] = {}

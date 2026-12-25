@@ -22,7 +22,7 @@ from .draft_assignment_rules import defer_draft_assignment_rule
 from .recurrence import active_absence_closure_policies, counts_in_workload_targets, fixed_schedule_people, inactive
 from .participation import presence_intervals
 from .weekends import presence_weekends
-from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
+from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
@@ -86,6 +86,7 @@ MAX_SUBJECTS = 2000
 MAX_SHIFTS = 10000
 MAX_PARTICIPANTS = 40000
 MAX_ROWS = 10000
+FEWER_ROWS = "What helps: count limits each calendar week instead of over any 7 days, plan a shorter rota, or remove limits that overlap."
 MAX_SUBJECT_CONTEXTS = SCOPE_CONTEXT_BUDGET  # one report-wide ceiling, not multiplied by people or quota windows
 DEPARTMENT_PRORATION_TEXT = ("Partial minimums and targets use department weekend days or the selected operating calendar "
                              "override and round up; maxima are unchanged.")
@@ -593,6 +594,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
 
     data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
+    policy = {**policy, '_throughout': True}  # every day, and the proof that there is none
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
     session_scope = session_prefill_scope(full['definition']['scope'])
     selector = {**full, 'definition': {**full['definition'], 'scope': session_scope}}
@@ -1223,8 +1225,17 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
             return None
     if not overlaps(a, b, start, end):
         return None
-    # Credit requires the full scope throughout the assignment; its placement is owned at duty start.
-    if not scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start):
+    # A duty counts whole, on the day it starts. What makes a limit stricter is read when the duty starts; what makes it
+    # milder counts only when it holds for the whole duty. So a maximum counts the duty for what the person is at its start,
+    # and a minimum or a target gives credit for a rank, group or skill only if it lasts through the duty. Nobody stops
+    # being part of "everyone" at midnight: their minimum has the credit unless a narrower line has the duty at its start.
+    # Whatever holds for the whole duty counts against a maximum too: a line for some hours, over before a night reaches
+    # them, does not take that night from everyone.
+    # This decides which duties count against a limit, never how large a limit given as a share is: a day of a share, for
+    # every bound and every line, is one on which everything holds for the whole duty (`_throughout`).
+    at_start = NOTHING if policy.get('_throughout') else PERSON if rule.get('comparison') == 'maximum' else LINES
+    readings = (PERSON, NOTHING) if at_start == PERSON else (at_start,)
+    if not any(scope_matches_throughout(data, scope, pid, shift, start, end, rotation_at=start, at_start=reading) for reading in readings):
         return None
     try:
         presence = presence_intervals(p)
@@ -1438,7 +1449,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
         add('TARGET_OVERRIDE_STALE', message, person=person, rule=override['policy_id'], extra=detail)
 
     if catalogue_exceeded or len({p['id'] for p in policies}) > data.get("quota_policy_limit", MAX_POLICIES):
-        unresolved("QUOTA_SCOPE_LIMIT", "Quota evaluation exceeds its explicit bounded scope; no truncated result certifies compliance")
+        unresolved("QUOTA_SCOPE_LIMIT", "This rota has too many limits and counting periods to check, so it stays undecided. " + FEWER_ROWS)
         return report
     if context.get("complete") is not True:
         unresolved("QUOTA_CONTEXT_MISSING", "The complete quota block was not loaded; compliance is unresolved")
@@ -1554,7 +1565,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             continue
         subjects = {pid for pid in audience if witnesses[pid]}
         if len(subjects) > MAX_SUBJECTS or deferred_rows + len(report["rows"]) + len(subjects) > MAX_ROWS:
-            unresolved("QUOTA_SCOPE_LIMIT", "Quota subject/report bound exceeded (2,000 people per rule; 10,000 rows); no truncated certification", policy)
+            unresolved("QUOTA_SCOPE_LIMIT", f"This limit could not be checked: at most {MAX_SUBJECTS:,} people for one limit, and {MAX_ROWS:,} results (people × counting periods) for one rota. " + FEWER_ROWS, policy)
             continue
         if not subjects:
             report["empty_policy_ids"].append(policy_id)
@@ -1633,8 +1644,16 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     'eligible_days': err_ctx.get('eligible_days'),
                     'reason': error.reason if isinstance(error, ProrationUnresolvedError) else 'proration_error',
                 }
-                unresolved('QUOTA_PRORATION_UNRESOLVED', str(error), policy, pid, a=a, b=b, extra=detail)
+                help_text = (f'. So the share of “{policy["name"]}” for {person_name} cannot be worked out. Plan the missing duties in these '
+                             'dates, or choose other “Days counted for partial periods” in the rule.' if isinstance(error, ProrationUnresolvedError) else '')
+                unresolved('QUOTA_PRORATION_UNRESOLVED', f'{error}{help_text}', policy, pid, a=a, b=b, extra=detail)
                 continue
+            counted = policy
+            if comparison == 'maximum' and proration and proration.get('status') == 'zero':
+                # A line with no day of the period has no part in it: only a duty that is its own throughout is too many.
+                counted = {**policy, '_throughout': True}
+                intervals, credits, duties, invalid, session_units, weekends, contributing = _contributions(
+                    data, counted, pid, by_person[pid], members, a, b)
             if not invalid and draft_assignment_save and defer_draft_assignment_rule(policy['definition'], quota_amount=amount):
                 # Scope, proration and malformed-presence refusals still belong to admission.
                 deferred_rows += 1
@@ -1647,7 +1666,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                     proration.pop('workload_mode', None)
                 current = data['workspace']['id']
                 outside = [(shift, p) for shift, p in by_person[pid] if shift.get('workspace_id', current) != current]
-                fixed = _contributions(data, policy, pid, outside, members, a, b)
+                fixed = _contributions(data, counted, pid, outside, members, a, b)
                 commitments = round(_measured(metric, fixed[2], fixed[5], fixed[4], fixed[1], fixed[0]), 4)
                 proration.update(commitments=commitments, remaining=round(max(0, amount - actual), 4))
             delta = actual - amount
@@ -1682,7 +1701,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                         'worst_row': {key: row.get(key) for key in
                                       ('person_id', 'starts_on', 'ends_on', 'comparison', 'count_bucket')}}
             if include_evaluation_policy:
-                row['_evaluation_policy'] = policy
+                row['_evaluation_policy'] = counted
             report["rows"].append(row)
             row['display'] = f"{row['actual']:g} of {amount:g}"
             if proration and proration.get('status') is not None:
@@ -1734,7 +1753,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                                                   if not (has_override_reason(p_row)
                                                           and (s_row.get('id'), pid) not in overlap_pairs)]
                             if len(unoverridden_pairs) < len(by_person[pid]):
-                                base_contrib = _contributions(data, policy, pid, unoverridden_pairs, members, a, b)
+                                base_contrib = _contributions(data, counted, pid, unoverridden_pairs, members, a, b)
                                 base_actual = _measured(metric, base_contrib[2], base_contrib[5],
                                                         base_contrib[4], base_contrib[1], base_contrib[0])
                                 overridden = base_actual <= amount + 1e-9

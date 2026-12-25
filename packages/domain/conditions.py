@@ -1670,6 +1670,22 @@ def quota_day_scope(scope):
     return result
 
 
+def without_replacements(scope):
+    """The scope as its own line states it: the days on which another line replaces it are kept. The same object when none does."""
+    def strip(node):
+        if 'conditions' not in node:
+            return None if node['field'] in {OVERRIDDEN, OUTRANKED} and node.get('op') == 'none' else node
+        if node.get('match', 'all') != 'all' or node.get('count') == 'each':
+            return node
+        kept = [child for item in node['conditions'] if (child := strip(item)) is not None]
+        if len(kept) == len(node['conditions']) and all(a is b for a, b in zip(kept, node['conditions'])):
+            return node
+        return {**node, 'conditions': kept} if kept else None
+    tree = scope.get('conditions')
+    own = strip(tree) if tree else tree
+    return scope if own is tree else {**scope, 'conditions': own}
+
+
 def quota_target_scope(scope):
     """Counting scope for target acceptance. Eligibility and line precedence are checked live."""
     def project(node):

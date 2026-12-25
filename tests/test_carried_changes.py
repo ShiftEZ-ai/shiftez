@@ -208,6 +208,8 @@ def test_a_reason_that_the_reopening_cleared_is_no_edit():
 
 # ---- Through the commands a coordinator, an approver and the staff use -----------------------------------------------
 
+both_databases = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+
 def issued(h):
     with transaction(h.app.state.engine, write=True) as db:
         department = db.get(m.Department, h.seed['department_id'])
@@ -273,6 +275,7 @@ def overtaken_notice(h, pub):
                 for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event.id))]
 
 
+@both_databases
 def test_the_stored_change_names_the_sessions_of_the_new_list(h):
     pub, shifts = issued(h)
     prepare(h, pub, shifts[0])
@@ -288,6 +291,7 @@ def test_the_stored_change_names_the_sessions_of_the_new_list(h):
         assert change['after'] == [stored[sh['id']] for sh in change['after']]
 
 
+@both_databases
 def test_a_prepared_addition_never_takes_back_a_published_swap(h):
     one, two, three = h.seed['people'][:3]
     pub, shifts = issued(h)
@@ -305,6 +309,7 @@ def test_a_prepared_addition_never_takes_back_a_published_swap(h):
     assert on(h, final) == [{two, three}, {two}] and one not in on(h, final)[0]
 
 
+@both_databases
 def test_a_prepared_replacement_of_somebody_who_left_ends_and_tells_its_author(h):
     two, three = h.seed['people'][1:3]
     pub, shifts = issued(h)
@@ -326,6 +331,7 @@ def test_a_prepared_replacement_of_somebody_who_left_ends_and_tells_its_author(h
     assert on(h, final) == [{two}, {two, three}]
 
 
+@both_databases
 @pytest.mark.parametrize('state', ['submitted', 'approved'])
 def test_a_sent_change_goes_back_to_the_list_when_the_rota_changes_first(h, state):
     two, three = h.seed['people'][1:3]
@@ -359,6 +365,7 @@ def place(h, draft, shift, person_id, reason):
         revision=draft['revision'])['workspace']
 
 
+@both_databases
 @pytest.mark.parametrize('edit', [None, 'person', 'person-on-leave', 'other-session', 'sent-again'])
 def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     """The list keeps the change as it was first sent; what was typed in its reopened draft must not vanish behind it."""
@@ -400,6 +407,7 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
                             else ([([one], [two])], [[one]]))
 
 
+@both_databases
 def test_the_kept_change_of_a_reopened_draft_goes_on_after_the_other_was_undone(h):
     one, two, three = h.seed['people'][:3]
     pub, shifts = issued(h)
@@ -417,6 +425,7 @@ def test_the_kept_change_of_a_reopened_draft_goes_on_after_the_other_was_undone(
     assert on(h, final) == [{one}, {two, three}]
 
 
+@both_databases
 @pytest.mark.parametrize('twin', [False, True])
 def test_a_session_with_a_waiting_change_can_be_removed(h, twin):
     """The removal was refused as long as the change was not sent, and the change could pass to a session at the same time."""

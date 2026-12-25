@@ -2373,7 +2373,7 @@ def _expand(policy, outrank=True, stored_goal=True):
                     kind = _slot(entry, k, rule, line, list(line['numbers']))['kind']
                     if (kind in ('max_duties', 'max_hours')
                             and resolved_settings(kind, _settings(rule, line).get(kind, {})).get('window') == 'week'):
-                        inherit['window'] = 'week'
+                        inherit.update(window='week', hours=kind == 'max_hours')
     out = []
     for key in NUMBER_ORDER:
         for n, (line, (settings, groups)) in enumerate(zip(lines, plans)):

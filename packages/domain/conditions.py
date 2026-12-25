@@ -1107,7 +1107,8 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, role_bindings=
             by_person, others = _winners(data, values)
             return {key for key, c, level in (*by_person.get(person_id, ()), *others) if valid_dates(c, a, b, zone)
                     and scope_matches_throughout(data, c['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)
-                    and (level is None or _inherited_level(data, level, person_id, a, b, shift=shift))}
+                    and (level is None or all(_inherited_level(data, level, person_id, a, b, shift=shift, day=day)
+                                              for day in _counted_from(data, c, level, shift)))}
         if field == INHERITED_LEVEL:
             return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
         if field == OVERRIDDEN:
@@ -1388,7 +1389,18 @@ def _number_of(source, number):
     return (source.get('numbers') or {}).get(number)
 
 
-def _inherited_level(data, value, person, a, b, *, shift=None):
+def _counted_from(data, line, level, shift):
+    """The days that name the weeks a duty is counted in: its own (None) and, for hours, the first day of a week it runs on into.
+    A narrower must replaces a broader one for that duty only as a must in both: otherwise its hours in one week would be missing."""
+    if not shift or not shift.get('end') or not line.get('inherit', {}).get(level_selector(level)[1], {}).get('hours'):
+        return (None,)
+    tz = zone_info(data['organisation']['timezone'])
+    last = (aware(shift['end']) - timedelta(microseconds=1)).astimezone(tz).date()
+    edge = last - timedelta(days=(last.weekday() - data['organisation'].get('week_start', 0)) % 7)
+    return (None, edge) if aware(shift['start']).astimezone(tz).date() < edge else (None,)
+
+
+def _inherited_level(data, value, person, a, b, *, shift=None, day=None):
     from .recurrence import usual_assignee_ids
     from .rule_lines import LEVELS, strength_of
     from .validation import valid_dates
@@ -1410,7 +1422,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
     context = (context_shift['assignment_type_id'], tuple(sorted(context_shift.get('service_ids') or [])),
                context_shift.get('location_id'), usual_assignee_ids(context_shift)) if context_shift is not None else None
     tz = zone_info(zone)
-    duty_day = aware(context_shift.get('start') or a).astimezone(tz).date() if context_shift is not None else None
+    duty_day = (day or aware(context_shift.get('start') or a).astimezone(tz).date()) if context_shift is not None else None
     # A limit per calendar week has one strength in each week, as a quota has in each window.
     week = None
     if duty_day is not None and setting.get('window') == 'week' and not unlimited:
@@ -1477,9 +1489,17 @@ def _inherited_level(data, value, person, a, b, *, shift=None):
                         return wanted == level
         levels = levels or silent
     elif week is not None:
-        points = sorted(set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone))
-        levels = [at(lo, hi) for lo, hi in zip(points, points[1:] + [week[1]]) if valid_dates(mine, lo, hi, zone)
-                  and scope_matches_throughout(data, mine['definition']['scope'], person, context_shift, lo, hi)] or [at(a, b)]
+        points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
+        dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
+        if dated:  # The line counts a duty by its date: ask for one like this on each day of the week.
+            data = {**data, '_bucket_keys_cache': None}
+            points |= {local_midnight(str(first + timedelta(days=n)), zone) for n in range(7)}
+        levels = []
+        for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
+            duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
+            if valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
+                levels.append(at(lo, hi, duty))
+        levels = levels or [at(a, b)]
     else:
         levels = [at(a, b)]
     resolved = max(levels, key=LEVELS.index) if levels else None

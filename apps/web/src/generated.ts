@@ -7192,6 +7192,7 @@ export type SettingsHistoryEntry = {
   "first"?: boolean;
   "department"?: string | null;
   "undo"?: SettingsUndo | null;
+  "no_restore"?: boolean;
 };
 
 export type SettingsUndo = {

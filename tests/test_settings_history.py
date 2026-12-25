@@ -575,6 +575,93 @@ def test_a_clock_set_back_neither_hides_a_save_nor_shows_it_twice(on_each, monke
             assert [n for n in made if n % 2 == table] == sorted((n for n in made if n % 2 == table), reverse=True), (limit, made)
 
 
+def restorable_saves(h, section, values, moments):
+    """Saves of page display or of scoring, one a value, with the version each made in the same instant. Written straight
+    into the immutable tables, because only there the clock is ours. Returns the version ids, oldest first."""
+    from apps.api.services.common import record
+    model, kind = {'display': (m.DisplaySettingsVersion, 'department_display'),
+                   'auto_schedule': (m.ScoreSettingsVersion, 'department_settings')}[section]
+    ids = []
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.get(m.Department, h.seed['department_id'])
+        common = {'department_id': department.id, 'actor_id': h.seed['identities']['admin'], 'reason': REASON}
+        for n, (value, at) in enumerate(zip(values, moments, strict=True)):
+            if section == 'display':
+                definition = department.display_settings = {**(department.display_settings or {}), 'whereabouts': {'area_share': value, 'max_areas': 2}}
+            else:
+                options = s.GenerationOptions().model_dump(mode='json')
+                options['scoring']['weights']['fairness'] = value
+                department.generation_defaults = options
+                definition = {key: options['scoring'][key] for key in ('weights', 'strengths')}
+            department.revision += 1
+            ids.append(str(uuid4()))
+            db.add(model(**common, id=ids[-1], revision=n + 1, definition=definition, created_at=at, previous_id=ids[-2] if n else None))
+            db.flush()
+            db.add(m.DefinitionHistory(**common, kind=kind, object_id=department.id, object_revision=department.revision, created_at=at,
+                                       snapshot=json.loads(json.dumps(record(department), default=str))))
+            db.flush()
+    return ids
+
+
+def in_force(h, section):
+    department, _ = me(h)
+    return (department['display_settings']['whereabouts']['area_share'] if section == 'display'
+            else department['generation_defaults']['scoring']['weights']['fairness'])
+
+
+def clock_set_back(count):
+    """A save a minute, the clock five minutes back after half of them."""
+    start = datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    return [start + timedelta(minutes=n - (5 if n >= count // 2 else 0)) for n in range(count)]
+
+
+@pytest.mark.parametrize('section', ['display', 'auto_schedule'])
+def test_restore_names_the_version_its_own_save_made_after_the_clock_was_set_back(on_each, section):
+    h, values = on_each, list(range(20, 44))
+    ids = restorable_saves(h, section, values, clock_set_back(24))
+    for limit in (1, 5, 30):
+        listed = [entry for entry in every_page(h, section, limit) if not entry.get('first')]
+        own = {now: entry['undo'] for entry in listed if (now := next(iter(said(entry).values()))[1]) != values[0]}
+        # The latest save goes back to the one before it, every other one comes back itself.
+        assert {value: (undo['payload']['version_id'], undo['latest']) for value, undo in own.items()} == {
+            value: (ids[22], True) if n == 23 else (ids[n], False) for n, value in enumerate(values) if n}, limit
+    # Through the real command: what was in force after that save, not its neighbour's.
+    redo(h, 'admin', own[values[10]])
+    assert in_force(h, section) == values[10]
+
+
+@pytest.mark.parametrize('section', ['display', 'auto_schedule'])
+def test_saves_that_left_the_same_settings_restore_them_and_only_the_latest_is_undone(on_each, section):
+    """One setting turned forth and back, as a switch is: equal versions bring back the same, whichever is named."""
+    h, values = on_each, [20 + n % 2 for n in range(12)]
+    ids = restorable_saves(h, section, values, clock_set_back(12))
+    for limit in (1, 30):
+        listed = [entry for entry in every_page(h, section, limit) if not entry.get('first')]
+        assert [entry['undo']['latest'] for entry in listed] == [True] + [False] * (len(listed) - 1), limit
+        for entry in listed[1:]:
+            assert values[ids.index(entry['undo']['payload']['version_id'])] == next(iter(said(entry).values()))[1], limit
+
+
+@pytest.mark.parametrize('section', ['display', 'auto_schedule'])
+def test_a_save_whose_version_is_not_there_offers_no_neighbour(h, section):
+    ids = restorable_saves(h, section, [20, 21, 22, 23], clock_set_back(4))
+    model = m.DisplaySettingsVersion if section == 'display' else m.ScoreSettingsVersion
+    kept, below = settings_history._Versions.made_by, {'asked': []}
+
+    def without_the_third(self, settings, moment):
+        self.held = [(row, held) for row, held in self.held if row.id != ids[2]]
+        below['asked'].append(self.model)
+        return kept(self, settings, moment)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(settings_history._Versions, 'made_by', without_the_third)
+        patch.setattr(settings_history._Versions, '_near', lambda self, moment: [])
+        latest, lost, older = entries(h, section=section)[:3]
+    assert set(below['asked']) == {model}
+    assert lost['no_restore'] and 'undo' not in lost and said(lost)
+    assert latest['undo']['payload']['version_id'] == ids[2] and older['undo']['payload']['version_id'] == ids[1]
+    assert 'no_restore' not in latest and 'no_restore' not in older
+
+
 def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(on_each):
     from sqlalchemy import event
     h = on_each

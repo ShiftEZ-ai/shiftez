@@ -9,6 +9,7 @@ It only reads what each save already keeps. Three rules hold for every row:
 Where the value before was not kept, the row says the setting changed and gives no value."""
 from types import SimpleNamespace
 
+from pydantic import ValidationError
 from sqlalchemy import func, or_, select, tuple_, union_all
 
 from apps.api import models as m
@@ -67,6 +68,8 @@ DEPARTMENT_KINDS = {
     'department_bulk_settings': ('changes',), 'department_display': tuple(_DISPLAY_FIELDS),
     'department_sessions': ('sign_in_sessions',), 'department_agent_sessions': ('sign_in_sessions',),
 }
+# Where a department snapshot holds what a version of its own table holds.
+SNAPSHOT_KEY = {m.DisplaySettingsVersion: _DISPLAY, m.ScoreSettingsVersion: 'generation_defaults'}
 BRANDING_FIELDS = ('app_name', 'short_name', 'institution_name', 'emblem_alt', 'wordmark_alt', 'icon_background')
 AI_FIELDS = {'ai_provider.enabled': 'ai_enabled', 'ai_provider.save': 'provider', 'ai_provider.key': 'api_key',
              'ai_provider.delete': 'provider_deleted', 'ai_provider.restore': 'provider_restored'}
@@ -215,31 +218,58 @@ def _older_first_pairs(db, model, clauses, start):
         yield *held, None
 
 
+def _scoring(definition):
+    """The scoring part of a department's saved options, or of a scoring version, with its defaults filled in."""
+    part = (definition or {}).get('scoring', definition) or {}
+    try:
+        return s.ScoreSettingsDefinition.model_validate({key: part[key] for key in s.ScoreSettingsDefinition.model_fields if key in part}).model_dump(mode='json')
+    except ValidationError:
+        return None  # not scoring settings as they are read today: no save is matched with it
+
+
 class _Versions:
-    """The versions a department's snapshots were saved with, read by revision as the page goes back: a version is saved
-    in the same transaction, just before the snapshot and under the department's lock, so both are in one order."""
+    """The versions a department's snapshots were saved with, read by revision as the page goes back. A save is matched
+    with its version by what both hold, never by time alone: a clock that was set back can not name a neighbour. Among
+    versions that hold the same, the one saved closest in time is taken; any of them brings back the same settings."""
 
-    def __init__(self, db, model, department_id):
-        self.db, self.of = db, model.department_id == department_id
+    def __init__(self, db, model, department_id, settings=lambda definition: definition or {}):
+        self.db, self.model, self.of, self.settings = db, model, model.department_id == department_id, settings
         self.key, self.created = model.revision, model.created_at
-        self.query = select(model.id, model.previous_id, model.revision, model.created_at).where(self.of)
-        self.held = self._below(None)
-        self.latest = self.held[0] if self.held else None
+        self.query = select(model.id, model.previous_id, model.revision, model.created_at, model.definition).where(self.of)
+        self.held, self.sought = self._below(None), False
+        self.latest = self.held[0][0] if self.held else None
+        self.before_latest = next((held for row, held in self.held if row.id == self.latest.previous_id), None)
 
-    def _below(self, revision):
+    def _below(self, revision, count=1):
         query = self.query if revision is None else self.query.where(self.key < revision)
-        return self.db.execute(query.order_by(self.key.desc()).limit(BATCH)).all()
+        return [(row, self.settings(row.definition)) for row in
+                self.db.execute(query.order_by(self.key.desc()).limit(count * BATCH)).all()]
 
-    def at(self, moment):
-        """The version in force at a save. Asked newest first, so what is newer than the save is not needed again."""
-        if self.held and self.held[-1].created_at > moment:
-            newer = self.held[-1].revision
-            self.held = self._below(newer)
-            if self.held and self.held[-1].created_at > moment:  # a cursor far back: go there, not through all between
-                self.held = self._below(self._first_after(moment, self.held[-1].revision))
-        while self.held and self.held[0].created_at > moment:
-            self.held = self.held[1:]
-        return self.held[0] if self.held else None
+    def made_by(self, settings, moment):
+        """The version that holds exactly the settings a save left behind, or None: then nothing is offered for it."""
+        if settings is None or not self.held:
+            return None
+        far = self.held[-1][0].created_at > moment  # a cursor far back: go there, not through all between
+        for way in (self._near, self._held, self._further) if far else (self._held, self._further, self._near):
+            window = way(moment)
+            if found := [row for row, held in window if held == settings]:
+                self.held = window
+                return min(found, key=lambda row: abs(row.created_at - moment))
+        return None
+
+    def _held(self, _):
+        return self.held
+
+    def _further(self, _):
+        """One batch more, down from the held ones; three at most are kept."""
+        return [*self.held[-2 * BATCH:], *self._below(self.held[-1][0].revision)]
+
+    def _near(self, moment):
+        """A batch on either side of where the clock says the save was; once a page, since the rest follow it."""
+        if self.sought:
+            return []
+        self.sought = True
+        return self._below(self._first_after(moment, self.latest.revision + 1) + BATCH, 2)
 
     def _first_after(self, moment, revision):
         """The oldest revision newer than a save, by halving: few one-row reads on the revision's index, however many
@@ -257,9 +287,9 @@ def _current(db, model, department_id):
 
 
 def _restore(kind, version, latest, expected_revision, *, target_id=None, **payload):
-    """The restore this setting already has: the latest save goes back to the one before, an older one comes back."""
-    source = version.previous_id if version.id == latest.id else version.id
-    return {'kind': kind, 'latest': version.id == latest.id, 'expected_revision': expected_revision,
+    """The restore this setting already has: the `latest` save goes back to the one before, an older one comes back."""
+    source = version.previous_id if latest else version.id
+    return {'kind': kind, 'latest': latest, 'expected_revision': expected_revision,
             'payload': {'version_id': source, **payload}, 'target_id': target_id} if source else None
 
 
@@ -272,11 +302,18 @@ def _department(db, actor, sections, start):
 
     versions = {}
 
-    def version_at(model, row):
-        """(the version this save made, the latest one)."""
+    def version_of(row, model, *settings):
+        """(the version this save made, the versions it was found in)."""
         if model not in versions:
-            versions[model] = _Versions(db, model, actor.department_id)
-        return versions[model].at(row.created_at), versions[model].latest
+            versions[model] = _Versions(db, model, actor.department_id, *settings)
+        return versions[model].made_by(versions[model].settings(row.snapshot.get(SNAPSHOT_KEY[model])), row.created_at), versions[model]
+
+    def back(kind, version, kept, before, expected_revision):
+        if version is None:
+            return {'no_restore': True}
+        # It made the latest version when it also left behind what was in force before that one.
+        latest = version.id == kept.latest.id and kept.settings(before.get(SNAPSHOT_KEY[kept.model])) == kept.before_latest
+        return {'undo': _restore(kind, version, latest, expected_revision, target_id=department.id)}
 
     # Every kind shares the department's counter, so the save before may be of another kind: all are read.
     for spot, row, older in _by_revision(db, h, actor, start, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id):
@@ -284,7 +321,7 @@ def _department(db, actor, sections, start):
             yield spot, None
             continue
         touched = asked & set(DEPARTMENT_KINDS[row.kind])
-        display, latest = (version_at(m.DisplaySettingsVersion, row) if row.kind == 'department_display' else (None, None))
+        display, kept = version_of(row, m.DisplaySettingsVersion) if row.kind == 'department_display' else (None, None)
         before = older.snapshot if older else None
         if before is None and display and display.previous_id:
             before = {_DISPLAY: db.get(m.DisplaySettingsVersion, display.previous_id).definition}  # its own versions go further back
@@ -294,12 +331,11 @@ def _department(db, actor, sections, start):
             continue
         changes = _department_changes(before, row.snapshot, touched, defaults)
         entry = _entry(row, changes)
-        if display and changes:
-            entry['undo'] = _restore('department.display.restore', display, latest, department.revision, target_id=department.id)
+        if changes and row.kind == 'department_display':
+            entry |= back('department.display.restore', display, kept, before, department.revision)
         elif any(change['field'].startswith(('scoring.weights', 'scoring.strengths')) for change in changes):
-            score, latest = version_at(m.ScoreSettingsVersion, row)
-            if score:
-                entry['undo'] = _restore('score.settings.rollback', score, latest, latest.revision, target_id=department.id)
+            score, kept = version_of(row, m.ScoreSettingsVersion, _scoring)
+            entry |= back('score.settings.rollback', score, kept, before, kept.latest.revision if kept.latest else None)
         yield spot, entry
 
 
@@ -348,7 +384,7 @@ def _notifications(db, actor, sections, start):
 
     def build(row, older):
         return _entry(row, _changes('notifications', side(older), side(row)), undo=_restore(
-            'notification.policy.undo', row, latest, latest.revision, department_id=actor.department_id)) if older else None
+            'notification.policy.undo', row, row.id == latest.id, latest.revision, department_id=actor.department_id)) if older else None
     yield from _versions(db, actor, model, start, build)
 
 
@@ -361,7 +397,7 @@ def _planning(db, actor, sections, start):
         before, after = (s.PlanningSettingsDefinition.model_validate(source.definition if source else {}).model_dump(mode='json')
                          for source in (older, row))
         return _entry(row, _changes('scheduling_groups', before, after),
-                      undo=_restore('planning.settings.rollback', row, latest, latest.revision))
+                      undo=_restore('planning.settings.rollback', row, row.id == latest.id, latest.revision))
     yield from _versions(db, actor, model, start, build)
 
 

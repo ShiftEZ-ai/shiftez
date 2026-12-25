@@ -99746,6 +99746,11 @@
               }
             ],
             "default": null
+          },
+          "no_restore": {
+            "default": false,
+            "title": "No Restore",
+            "type": "boolean"
           }
         },
         "required": [

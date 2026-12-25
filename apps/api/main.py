@@ -3701,7 +3701,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from packages.domain.participation import mark_absent
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
-                    db, actor, pub, projection['shifts'], projection['timezone']))
+                    db, actor, pub, projection['shifts'], projection['timezone']), person_id)
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')

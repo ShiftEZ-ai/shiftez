@@ -54,6 +54,11 @@ def csv_rows(response):
     return list(csv.DictReader(StringIO(response.content.decode("utf-8-sig"), newline="")))
 
 
+def coverage_of(row):
+    """Its head says when the check is not current."""
+    return next(value for name, value in row.items() if name.startswith("Coverage"))
+
+
 def workbook_rows(content):
     # Follow the actual OPC relationships and require all strings to be inline, including hostile labels.
     with ZipFile(BytesIO(content)) as workbook:
@@ -180,7 +185,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     ]
     assert [(row["Reserved start"], row["Reserved end"]) for row in split] == [(local(start), local(end))] * 2
     assert all(row["Person"] == "" for row in day[-2:])
-    assert [row["Coverage"] for row in day if row["Status"] == "Cancelled"] == [""]
+    assert [coverage_of(row) for row in day if row["Status"] == "Cancelled"] == [""]
     assert "Synthetic private" not in repr(workbook)
 
     expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in day]
@@ -311,7 +316,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
         original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
     h.policy({"kind": "min_rest", "hours": 11})
     stale = csv_rows(download(h, "coordinator", source))
-    assert {item["Coverage"] for item in stale} == {"Unknown"}
+    assert {coverage_of(item) for item in stale} == {"Unknown"} and "Coverage" not in stale[0]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, checked["id"]).validation == original
     for mutation in (
@@ -322,7 +327,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
     ):
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = mutation(copy.deepcopy(original))
-        assert {item["Coverage"] for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
+        assert {coverage_of(item) for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, checked["id"]).validation = original
 
@@ -449,7 +454,7 @@ def test_incomplete_or_malformed_coverage_intervals_export_unknown(h):
         db.get(m.Workspace, checked["id"]).validation = truncated
     try:
         rows = csv_rows(download(h, "coordinator", source))
-        assert {row["Coverage"] for row in rows} == {"Unknown"}
+        assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = original
@@ -513,7 +518,7 @@ def test_malformed_findings_and_stored_checks_fail_closed(h):
             with transaction(h.app.state.engine, write=True) as db:
                 db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=mutated))
             rows = csv_rows(download(h, "coordinator", source))
-            assert {row["Coverage"] for row in rows} == {"Unknown"}
+            assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=original))

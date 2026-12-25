@@ -79,6 +79,7 @@ class CoverageIndex:
     coverage: dict[str, tuple[dict, ...]]
     findings: dict[str, tuple[dict, ...]]
     must: frozenset[str] = frozenset()  # sessions an error names itself
+    current: bool = True  # False: what an earlier check found. It can say what is wrong, never that all is well.
 
 
 def _parse_instant(value):
@@ -209,7 +210,16 @@ def live_coverage_index(validation):
     return _index(_sound_check(validation))
 
 
-def _index(validation):
+def earlier_coverage_index(validation):
+    """What a check from before the last change found, as the List goes on showing it."""
+    if not isinstance(validation, dict):
+        return None
+    from .validation import ENGINE_VERSION, check_contracts
+    return _index(_sound_check({**validation, "scope": None, "engine_version": ENGINE_VERSION, "contracts": check_contracts()}),
+                  current=False)
+
+
+def _index(validation, *, current=True):
     if validation is None:
         return None
     coverage = {}
@@ -228,7 +238,7 @@ def _index(validation):
         if finding.get("severity") == "error" and finding.get("shift_id"):
             must.add(finding["shift_id"])
     return CoverageIndex({sid: tuple(rows) for sid, rows in coverage.items()},
-                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must))
+                         {sid: tuple(rows) for sid, rows in findings.items()}, frozenset(must), current)
 
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
@@ -248,8 +258,6 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
         return "Unknown"
     sid = shift["id"]
     coverage = validation.coverage.get(sid, ())
-    if not coverage or not covers_shift(shift, coverage):
-        return "Unknown"
     # From here on the List's own projection (planner_logic.ts coverageProjection, planner_tools.ts scheduleView):
     # tests/test_export_coverage_as_list.py runs both.
     headcount = qualification = advisory = False
@@ -275,7 +283,7 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
                                       ("Advisory gap", advisory)) if on]
     if not labels:
         active = [row for row in coverage if row.get("status") not in {"closed", "cancelled"}]
-        if not active or not all(row.get("status") in {"covered", "not_staffed"} for row in active) or not covers_shift(shift, active):
+        if not validation.current or not active or not all(row.get("status") in {"covered", "not_staffed"} for row in active) or not covers_shift(shift, active):
             return "Unknown"
         labels.append("Covered usual absence" if shift.get("usual_assignee_unavailability") else "Covered")
     return " | ".join(labels)
@@ -320,7 +328,7 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
                      else status)
             sup_id = participant.get("supervisor_person_id")
             supervisor_name = people.get(sup_id, "") if sup_id else ""
-            if supervisor_name and sup_id in absent:
+            if supervisor_name and sup_id in absent and person_id is None:
                 supervisor_name += ABSENT_MARK
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
@@ -330,9 +338,12 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
                                         cells + ((coverage,) if include_coverage else ()))
 
 
-def grouped_rows(rows, grouping: ScheduleExportGrouping):
+def grouped_rows(rows, grouping: ScheduleExportGrouping, *, note=""):
+    """`note`: why the coverage is not that of a current check. In the head of its column, so that the file stays one table."""
     rows = list(rows)
     columns = COLUMNS if any(len(row.cells) == len(COLUMNS) for row in rows) else COLUMNS[:-1]
+    if note and columns[-1] == "Coverage":
+        columns = (*columns[:-1], f"Coverage ({note})")
 
     def day(row):
         # Coverage is appended after Presence interval. Keep synthetic rows with the pre-coverage
@@ -383,11 +394,11 @@ def findings_csv(findings):
     return csv_text(chain((FINDING_COLUMNS,), finding_summary_rows(findings))).encode()
 
 
-def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None):
-    all_rows = grouped_rows(rows, grouping)
+def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note=""):
+    all_rows = grouped_rows(rows, grouping, note=note)
     if findings is not None:
         summary = finding_summary_rows(findings)
-        all_rows = chain(all_rows, (("",), ("Validation findings",), FINDING_COLUMNS), summary)
+        all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note else ""),), FINDING_COLUMNS), summary)
     return csv_text(all_rows).encode()
 
 
@@ -453,9 +464,9 @@ def _xlsx_workbook(sheets, *, tables=False):
     return output.getvalue()
 
 
-def _sheet_rows(rows):
+def _sheet_rows(rows, note=""):
     """The rows by day as a table to read, sort and filter: dates and local times as such, the session's own number last."""
-    header, *body = grouped_rows(rows, "day")
+    header, *body = grouped_rows(rows, "day", note=note)
     order = sorted(range(len(header)), key=lambda i: header[i] == "Session ID")
 
     def shown(i, value):
@@ -482,10 +493,10 @@ def _finding_rows(findings, timezone):
     yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
 
 
-def schedule_xlsx(rows, *, findings=None, timezone="UTC"):
-    sheets = [(SHEET, _sheet_rows(rows))]
+def schedule_xlsx(rows, *, findings=None, timezone="UTC", note=""):
+    sheets = [(SHEET, _sheet_rows(rows, note))]
     if findings is not None:
-        sheets.append(("Findings", _finding_rows(findings, timezone)))
+        sheets.append(("Findings (not current)" if note else "Findings", _finding_rows(findings, timezone)))
     return _xlsx_workbook(sheets, tables=True)
 
 

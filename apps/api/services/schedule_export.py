@@ -39,22 +39,35 @@ def _complete_coverage_proof(validation, shifts):
     return validation
 
 
-def _current_draft_validation(db, workspace, shifts, validation):
-    """Return only a full, current check. Assignment-only retained evidence is deliberately excluded."""
-    validation = _complete_coverage_proof(validation, shifts)
-    if validation is None:
-        return None
+CHECK_RUNNING, CHECK_OLD, CHECK_NONE = "being checked", "not checked since the last change", "not checked yet"
+
+
+def _draft_validation(db, workspace, shifts):
+    """(coverage, note) of a draft, as its List has it. A current check speaks alone. While one runs, nothing old is said;
+    after one that stopped, what the last one found, and the note says that it is not current."""
     from apps.api.snapshots import fingerprints
     from pydantic import ValidationError
-    from .rota_summary import current_check
+    from .rota_summary import NO_CHECK_JOB, checking_workspaces, current_check, workspace_validation
 
+    check = workspace.validation
+    if not check:
+        return None, CHECK_NONE
+    # A change to a published rota is checked for itself, and its proof is current_check's own.
+    stored = check if workspace.base_publication_id else _complete_coverage_proof(check, shifts)
+    if stored is not None:
+        try:
+            current = fingerprints(db, [workspace], checks={workspace.id: check}).get(workspace.id)
+            if current and current_check(db, workspace, current):
+                return files.live_coverage_index({**check, "scope": None}), ""
+        except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
+            pass
+    if checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)["checking"]:
+        return None, CHECK_RUNNING
     try:
-        current = fingerprints(db, [workspace], checks={workspace.id: validation}).get(workspace.id)
-        if not current or not current_check(db, workspace, current):
-            return None
+        earlier = check if workspace.base_publication_id else workspace_validation(db, workspace)
     except (ValidationError, KeyError, TypeError, ValueError, AttributeError):
-        return None
-    return files.coverage_index(validation)
+        earlier = None
+    return files.earlier_coverage_index(earlier), CHECK_OLD
 
 
 def _reads_live_check(actor, publication):
@@ -245,7 +258,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
     private = False
     include_coverage = actor.permits(*s.PERMISSIONS["schedule.read_team"])
     validation = None
-    raw_validation = None
+    raw_validation, note = None, ""
     if isinstance(source, s.ScheduleExportDraft):
         require_permission(actor, "planning.read")
         workspace = _workspace(db, actor, source.id)
@@ -257,7 +270,7 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
         if include_coverage or value.include_findings:
             raw_validation = workspace.validation
         if include_coverage:
-            validation = _current_draft_validation(db, workspace, shifts, raw_validation)
+            validation, note = _draft_validation(db, workspace, shifts)
         version = {"revision": source.revision}
     else:
         require_role(actor, "staff", *s.PERMISSIONS["schedule.read_team"])
@@ -300,12 +313,12 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=No
                 and (person_id is None or f.get("person_id") == person_id)
             ]
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone)
-                if export_findings is not None else files.schedule_xlsx(rows))
+        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone, note=note)
+                if export_findings is not None else files.schedule_xlsx(rows, note=note))
         media_type = files.XLSX_MEDIA
     else:
-        body = (files.schedule_csv(rows, value.grouping, findings=export_findings)
-                if export_findings is not None else files.schedule_csv(rows, value.grouping))
+        body = (files.schedule_csv(rows, value.grouping, findings=export_findings, note=note)
+                if export_findings is not None else files.schedule_csv(rows, value.grouping, note=note))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
         "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),

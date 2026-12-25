@@ -337,6 +337,31 @@ def test_a_file_about_one_person_does_not_say_that_a_colleague_is_absent(h, rota
     assert "bsent" not in download(h, "coordinator", source, person_id=peer).text
 
 
+def test_no_file_about_one_person_marks_their_supervisor_as_absent():
+    """The file may be passed on to that person; one about everybody marks both."""
+    from packages.domain import reports
+    from packages.domain.participation import mark_absent
+    from .test_supervision_team_reports import snapshot
+    data = snapshot()
+    shift = next(row for row in data["shifts"] if any(p.get("supervisor_person_id") for p in row["participants"]))
+    trainee = next(p for p in shift["participants"] if p.get("supervisor_person_id"))
+    who, boss = trainee["person_id"], trainee["supervisor_person_id"]
+    flagged = [{**row, "absence_reports": [{"person_id": boss, "status": "submitted"}]} if row is shift else row for row in data["shifts"]]
+    people = {pid: person["display_name"] for pid, person in data["people"].items()}
+
+    def texts(person):
+        marked = {**data, "shifts": mark_absent(flagged, person)}
+        rows = files.presence_rows(flagged, people, {}, {}, data["timezone"], person, include_coverage=True)
+        return (reports.assignments_csv(marked, "p", 1, person), files.schedule_csv(rows, "day").decode(),
+                reports.schedule_print(marked, 1, True, person_id=person, stylesheet_url="/print.css"))
+
+    assert all("(absent)" in text for text in texts(None))
+    for text in texts(who):
+        assert people[boss] in text and "bsent)" not in text and "Absent" not in text
+    # Their own absence stays marked in a file about them.
+    assert all("bsent" in text for text in texts(boss))
+
+
 def test_the_file_reads_no_more_often_for_more_sessions(h):
     draft = h.shift(h.workspace("Synthetic fuller rota"), people=[h.seed["people"][0]])
     engine, reads, ids = h.app.state.engine, [], [draft["shift_id"]]

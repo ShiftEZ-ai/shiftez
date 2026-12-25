@@ -5,7 +5,7 @@ import json
 import subprocess
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -14,24 +14,24 @@ from packages.domain import schedule_export as files
 from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .governance_support import identity
 from .test_client_app_fragments import cut
-from .test_schedule_export import csv_rows, download, issue_rota, published_source
+from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source
 from .test_series_overlap_publications import imported_publication
 
 WINDOW = "/api/schedule/sessions?start=2026-10-04&end=2026-10-11"
 
 
-def the_list_says(client_modules, shifts, check):
+def the_list_says(client_modules, shifts, check, *, status="published", fresh=True):
     """{session: Status} from the List's own compiled lines (planner_tools.ts scheduleView)."""
     source = (client_modules / "planner_tools.js").read_text(encoding="utf-8")
     module = lambda name: json.dumps((client_modules / name).as_uri())
     script = (f"const {{coverageProjection,coverageText,ownDutyCoverage,absentFrom}}=await import({module('planner_logic.js')}),"
               f"{{sessionNow}}=await import({module('double_booking.js')}),{{LEVEL_WORDS}}=await import({module('issue_marker.js')}),"
-              "{shifts,check:v}=JSON.parse((await import('node:fs')).readFileSync(0,'utf8')),"
-              "data={workspace:{status:'published',validation:v}},week={checks:true,fresh:true},"
+              "{shifts,check:v,status,fresh}=JSON.parse((await import('node:fs')).readFileSync(0,'utf8')),"
+              "data={workspace:{status,validation:v}},week={checks:true,fresh},"
               "errs=new Set((v.findings||[]).filter(f=>f.severity==='error'&&f.shift_id).map(f=>f.shift_id));\n"
               + cut(source, r"\n( *const findingsOf = new Map\(\);.*?)\n *const toneOf = ")
               + "\nconsole.log(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,state(s)]))));")
-    out = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps({"shifts": shifts, "check": check}),
+    out = subprocess.run(["node", "--input-type=module", "-e", script], input=json.dumps({"shifts": shifts, "check": check, "status": status, "fresh": fresh}),
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -81,7 +81,7 @@ def rota(h):
 
 
 def in_file(h, source, role="coordinator", **scope):
-    return {row["Session ID"]: row["Coverage"] for row in csv_rows(download(h, role, source, **scope))}
+    return {row["Session ID"]: coverage_of(row) for row in csv_rows(download(h, role, source, **scope))}
 
 
 def in_list(h, client_modules, source, role="coordinator"):
@@ -142,6 +142,21 @@ def test_too_little_rest_is_said_of_its_session_and_of_no_other(h, client_module
     assert said[rota["shift_id"]] == "Must fix" and said[apart] == "Covered"
 
 
+def test_a_missed_travel_time_leaves_a_published_rota_its_coverage(h, client_modules):
+    """As advice it can be published. Two duties directly after each other leave no time at all, which is no broken check."""
+    me, peer = h.seed["people"][:2]
+    here, there = h.seed["locations"][:2]
+    h.policy({"kind": "travel_buffer", "from_location_id": here, "to_location_id": there, "minutes": 30}, severity="advisory")
+    rota = h.shift(h.workspace("Synthetic two places"), "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[peer])
+    rota = h.shift(rota["workspace"], people=[me])
+    rota = h.shift(rota["workspace"], "2026-10-04T12:00:00+02:00", "2026-10-04T15:00:00+02:00", people=[me], location=1)
+    source = published_source(h, h.publish(rota["workspace"])["publication_id"])
+    identity(h, "programme_lead", ["programme_lead"])
+    for role in ("coordinator", "programme_lead"):
+        said = in_file(h, source, role)
+        assert said == in_list(h, client_modules, source, role) and set(said.values()) == {"Covered"} and len(said) == 3
+
+
 def test_the_lists_check_is_used_again_and_a_refused_download_makes_none(h, rota, monkeypatch):
     source, both, other = rota
     h.get("coordinator", f"/api/publications/{source['id']}/coverage")
@@ -178,3 +193,61 @@ def test_the_check_is_made_before_the_audited_write(h, rota, monkeypatch):
     monkeypatch.setattr(schedule_export, "_record_export_audit", lambda *a, **k: (order.append("audit"), record(*a, **k))[1])
     in_file(h, source)
     assert order == ["check", "write", "audit"]
+
+
+def heads(h, source):
+    return [name for name in csv_rows(download(h, "coordinator", source))[0] if name.startswith("Coverage")]
+
+
+def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules):
+    """Never better than the List, and never an old answer without a word. While a check runs, nothing old is said."""
+    h.policy({"kind": "minimum_cover", "minimum": 2})
+    me, peer, _ = h.seed["people"]
+    short = h.shift(h.workspace("Synthetic draft"), people=[me])
+    full = h.shift(short["workspace"], "2026-10-06T08:00:00+02:00", "2026-10-06T12:00:00+02:00", people=[me, peer])
+    short, full = short["shift_id"], full["shift_id"]
+    draft = h.lifecycle(h.detail(full_workspace(h, full))["workspace"], "validate")["workspace"]
+    source = draft_source(draft)
+    assert heads(h, source) == ["Coverage"]
+    assert in_file(h, source) == {short: "Mandatory headcount gap", full: "Covered"}
+
+    h.policy({"kind": "min_rest", "hours": 11})
+    running = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "validation"},
+                        revision=h.detail(draft)["workspace"]["revision"])["job"]
+    source = draft_source(h.detail(draft)["workspace"])
+    assert heads(h, source) == ["Coverage (being checked)"]
+    assert set(in_file(h, source).values()) == {"Unknown"}
+
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Job).where(m.Job.id == running["id"]).values(status="cancelled", completed_at=m.now()))
+    assert heads(h, source) == ["Coverage (not checked since the last change)"]
+    detail = h.detail(draft)
+    assert detail["workspace"]["validation_current"] is False
+    assert in_file(h, source) == {short: "Mandatory headcount gap", full: "Unknown"} == the_list_says(
+        client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft", fresh=False)
+
+
+def full_workspace(h, shift_id):
+    with transaction(h.app.state.engine) as db:
+        return db.get(m.Shift, shift_id).workspace_id
+
+
+def test_a_draft_never_checked_says_so(h):
+    draft = h.shift(h.workspace("Synthetic new draft"))["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, draft["id"]).validation = None
+    assert heads(h, draft_source(draft)) == ["Coverage (not checked yet)"]
+    assert set(in_file(h, draft_source(draft)).values()) == {"Unknown"}
+
+
+def test_a_checked_change_to_a_published_rota_has_its_coverage(h, rota):
+    source, both, other = rota
+    shift = next(s for s in h.get("coordinator", f"/api/publications/{source['id']}")["snapshot"]["shifts"] if s["id"] == both)
+    mine = next(p for p in shift["participants"] if p["person_id"] == h.seed["people"][0])
+    changed = h.command("coordinator", "publication.change", {"kind": "replace", "shift_id": both, "assignment_id": mine["id"],
+        "person_id": h.seed["people"][2], "reason": "Synthetic cover"}, target=source["id"])["workspace"]
+    detail = h.detail(changed)
+    assert detail["workspace"]["validation"]["scope"] == "published_changes"
+    current = detail["workspace"]["validation_current"] or (detail.get("health") or {}).get("fresh") is True
+    assert current and heads(h, draft_source(detail["workspace"])) == ["Coverage"]
+    assert set(in_file(h, draft_source(detail["workspace"])).values()) == {"Covered"}

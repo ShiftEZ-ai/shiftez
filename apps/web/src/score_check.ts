@@ -9,7 +9,7 @@ import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popove
   formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
 import {ApiError,notReadable,sessionChanged} from './api.js';
-import {readFailed} from './dom.js';  // a failed read's words (DL-045)
+import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
@@ -145,10 +145,10 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
   // An answer that did not come is said once and asked for again; a refusal (403, 404) ends it.
   let unread:HTMLElement|null=null;
   const poll=()=>{window.clearTimeout(timer);if(!reading()||!imp)return;timer=window.setTimeout(ask,2000);};
-  const ask=async()=>{window.clearTimeout(timer);if(!col.isConnected)return;
-    try{const next=await api.readImport(imp!.id);if(!col.isConnected)return;unread?.remove();unread=null;imp=next;update();}
-    catch(e){if(!col.isConnected||sessionChanged(e))return;if(notReadable(e)){col.replaceChildren(readFailed('this rota',e));return;}
-      if(!unread?.isConnected)col.prepend(unread=readFailed('your files',e,()=>void ask(),'your files','They are asked for again by themselves.'));poll();}};
+  const ask=async()=>{window.clearTimeout(timer);if(!alive(col))return;
+    try{const next=await api.readImport(imp!.id);if(!alive(col))return;unread?.remove();unread=null;imp=next;update();}
+    catch(e){if(!alive(col)||sessionChanged(e))return;if(notReadable(e)){col.replaceChildren(readFailed('this rota',e));return;}
+      if(!unread||!col.contains(unread))col.prepend(unread=readFailed('your files',e,()=>void ask(),'your files','They are asked for again by themselves.'));poll();}};
   const edit=(s:api.ImportSource,patch:{group?:string;period_start?:string;period_end?:string})=>act(async()=>{imp=await api.updateSource(imp!,s.id,patch);update();announce('Saved.');},reload);
   const status=(s:api.ImportSource):HTMLElement=>s.status==='ready'?el('span',{class:'bm-ready'},icon('check'),'Ready')
     :s.status==='needs_check'?badge(plural(s.unclear_cells,'cell')+' to check','warn','',{icon:'alert'})

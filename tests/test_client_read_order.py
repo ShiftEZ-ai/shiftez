@@ -1,81 +1,106 @@
-"""Planner client read ordering around the session editor.
+"""Which of the planner's reads goes first while a session editor is open (compiled client in Node, controlled replies):
+the supervisor check does not wait for the people list, and the rule reads wait for that check, never for longer."""
+import pytest
 
-These tests exercise the compiled TypeScript modules. They keep the network in
-memory and make the ordering assertions at the request boundary.
+from tests.test_client_read_recovery import run
+from tests.test_client_supervisor_options import ACCOUNT, SUPERVISION
+
+EDITOR = SUPERVISION + ACCOUNT + r"""
+const {shiftForm}=await mod('forms.js'),{closeDock}=await mod('side_panel.js'),order=await mod('planner_read_order.js');
+const serve=globalThis.fetch,listing=hold(),checks=[];
+let listed=false;
+globalThis.fetch=async(path,opts)=>{
+  if(path.startsWith('/api/people-picker?')&&!listed){await listing.promise;listed=true;}
+  if(path.endsWith('supervisor-options')){
+    const q=JSON.parse(opts.body),reply=hold();options.push(q);checks.push({q,reply});return reply.promise;}
+  return serve(path,opts);
+};
+const allowed=()=>order.plannerRulesAllowed('w1');
+const open=async(...participants)=>{const shift=session('duty',participants);
+  shiftForm(ctx,{workspace,shifts:[shift]},shift);await settle();return document.querySelectorAll('form').at(-1);};
+const pair=()=>[{...seat('p1','trainee'),supervisor_person_id:'s1'},seat('s1'),seat('s2'),seat('s3')];
 """
-import json
-import subprocess
 
-from tests.test_client_form_answers import FORM_DOM
-from tests.test_client_supervisor_options import SUPERVISION
-
-
-def node(client_modules, script):
-    result = subprocess.run(
-        ["node", "--input-type=module", "-e", script],
-        capture_output=True,
-        text=True,
-        timeout=30,
-    )
-    assert result.returncode == 0, result.stderr
-    return json.loads(result.stdout)
-
-
-def test_rule_reads_wait_for_supervisor_settle_and_release_on_close_or_explicit_rules(client_modules):
-    module = (client_modules / "planner_read_order.js").as_uri()
-    script = f"""
-const m=await import({json.dumps(module)});
-const form={{isConnected:true}};
-const order=m.beginPlannerSessionEditor(form,'w1',true);
-const out=[m.plannerRulesAllowed('w1')];
-order.supervisorSettled();out.push(m.plannerRulesAllowed('w1'));
-order.supervisorStarted();out.push(m.plannerRulesAllowed('w1'));
-m.allowPlannerRules('w1');out.push(m.plannerRulesAllowed('w1'));
-m.closePlannerSessionEditor(form);out.push(m.plannerRulesAllowed('w1'));
-const other={{isConnected:true}};m.beginPlannerSessionEditor(other,'w1',true);m.allowPlannerRules('w1');
-out.push(m.plannerRulesAllowed('w1'));m.releasePlannerRules('w1');out.push(m.plannerRulesAllowed('w1'));
-m.closePlannerSessionEditor(other);out.push(m.plannerRulesAllowed('w1'));
-console.log(JSON.stringify(out));
+# The planner's rule reads as mountRules asks for them: a rule to highlight needs the map at once. Answers never come:
+# only the request counts here.
+RULES = r"""
+globalThis.MutationObserver=class{observe(){}disconnect(){}};globalThis.requestAnimationFrame=()=>0;
+const order=await mod('planner_read_order.js'),rules=await mod('planner_rules.js'),asked=[];
+globalThis.fetch=path=>{asked.push(path);return new Promise(()=>{});};
+const maps=()=>asked.filter(p=>p.endsWith('/rule-map')).length;
+const rota=revision=>({workspace:{id:'w1',revision,status:'draft'},shifts:[],current_fingerprint:'f'+revision});
+const mount=async data=>{const host=document.createElement('div');main.append(host);
+  rules.mountRules(ctx,data,host,document.createElement('div'),{refresh:async()=>{}});await settle();};
+const form=document.createElement('form');main.append(form);
+const close=order.beginPlannerSessionEditor(form,'w1'),check={};
 """
-    assert node(client_modules, script) == [False, True, False, True, True, False, True]
 
 
-def test_supervisor_options_starts_before_people_picker_finishes(client_modules):
-    script = FORM_DOM + SUPERVISION + f"""
-const {{shiftForm}}=await import({json.dumps((client_modules / 'forms.js').as_uri())});
-globalThis.window=Object.assign(new EventTarget(),{{setTimeout,clearTimeout,innerHeight:900,innerWidth:1440,scrollY:0}});
-let releasePeople;const peopleHold={{promise:new Promise(resolve=>releasePeople=resolve),send:value=>releasePeople(value)}};
-globalThis.fetch=async(path,opts={{}})=>{{
-  if(String(path).startsWith('/api/people-picker?'))return peopleHold.promise;
-  if(path.startsWith('/api/time/resolve?'))return json({{instant:new URLSearchParams(path.split('?')[1]).get('local')+':00Z'}});
-  if(path==='/api/planner/supervisor-options'){{const q=JSON.parse(opts.body);options.push(q);return json(answer(q));}}
-  return json({{}});
-}};
-const shift=session('duty',[{{...seat('p1','trainee'),supervisor_person_id:'s1'}},seat('s1'),seat('s2'),seat('s3')]);
-shiftForm(ctx,{{workspace,shifts:[shift]}},shift);await settle();
-const before={{options:options.length,peoplePending:true}};
-peopleHold.send(json({{people:people.map(({{id,display_name:name}})=>({{id,name,ambiguous:false}})),sharing:false,has_more:false}}));
-await settle();
-console.log(JSON.stringify({{before,after:options.length,question:options[0]?.trainee_person_id}}));
-"""
-    assert node(client_modules, script) == {
-        "before": {"options": 1, "peoplePending": True},
-        "after": 1,
-        "question": "p1",
-    }
+def test_the_newest_check_of_an_editor_holds_the_rules_until_it_ends(client_modules):
+    run(client_modules, r"""
+const m=await mod('planner_read_order.js'),told=[];m.onPlannerReadOrderChange(id=>told.push(id));
+const form={isConnected:true},first={},second={},allowed=()=>m.plannerRulesAllowed('w1');
+// A form nobody named as an editor (Move) holds nothing.
+m.holdPlannerRules(form,first);assert.ok(allowed());
+let close=m.beginPlannerSessionEditor(form,'w1');assert.ok(allowed(),'an open editor that checks nobody');
+m.holdPlannerRules(form,first);assert.equal(allowed(),false);assert.ok(m.plannerRulesAllowed('w2'));
+// An edit starts a new check: the stopped one ends late and lets nothing go.
+m.holdPlannerRules(form,second);m.settlePlannerRules(form,first);assert.equal(allowed(),false);assert.deepEqual(told,[]);
+m.settlePlannerRules(form,second);assert.ok(allowed());assert.deepEqual(told,['w1']);
+m.holdPlannerRules(form,first);close();assert.ok(allowed());assert.deepEqual(told,['w1','w1']);
+m.settlePlannerRules(form,first);close();assert.deepEqual(told,['w1','w1']);
+// A form that went without closing.
+close=m.beginPlannerSessionEditor(form,'w1');m.holdPlannerRules(form,first);form.isConnected=false;assert.ok(allowed());
+""")
 
 
-def test_supervisor_abort_and_stale_recheck_do_not_leave_rules_blocked(client_modules):
-    module = (client_modules / "planner_read_order.js").as_uri()
-    script = f"""
-const m=await import({json.dumps(module)});
-const form={{isConnected:true}};
-const order=m.beginPlannerSessionEditor(form,'w1',false);
-order.supervisorStarted();
-const blocked=m.plannerRulesAllowed('w1');
-order.supervisorSettled();
-order.supervisorStarted();
-order.close();
-console.log(JSON.stringify({{blocked,closed:m.plannerRulesAllowed('w1')}}));
-"""
-    assert node(client_modules, script) == {"blocked": False, "closed": True}
+def test_the_supervisor_check_starts_before_the_people_list_and_is_asked_once(client_modules):
+    run(client_modules, EDITOR + r"""
+const form=await open(...pair());
+assert.match(form.textContent,/Loading people/);
+assert.deepEqual(options.map(q=>q.trainee_person_id),['p1']);assert.equal(allowed(),false);
+checks[0].reply.send(json(answer(checks[0].q)));await settle();
+assert.match(form.textContent,/Loading people/);assert.ok(allowed());
+listing.send();await settle();
+assert.doesNotMatch(form.textContent,/Loading people/);
+assert.equal(options.length,1,'the list changed nothing that was asked');
+assert.equal(named(form,'Named supervisor').value,'s1');assert.ok(allowed());
+""")
+
+
+@pytest.mark.parametrize('end', ['fails', 'closed'])
+def test_a_check_that_brings_no_answer_lets_the_rules_go(client_modules, end):
+    run(client_modules, EDITOR + f"const end={end!r};" + r"""
+const form=await open(...pair());assert.equal(allowed(),false);
+if(end==='fails')checks[0].reply.send(fail());else closeDock();
+await settle();assert.ok(allowed());assert.equal(form.isConnected,end==='fails');
+""")
+
+
+@pytest.mark.parametrize('who', ['staff', 'nobody', 'no rules'])
+def test_an_editor_that_checks_nobody_never_holds_the_rules(client_modules, who):
+    run(client_modules, EDITOR + f"const who={who!r};" + r"""
+if(who==='no rules')ctx.catalogues.assignment_types[0].definition={};
+await open(...(who==='nobody'?[]:who==='staff'?[seat('s1'),seat('s2')]:pair()));
+assert.deepEqual(options,[]);assert.ok(allowed());
+""")
+
+
+@pytest.mark.parametrize('end', ['settled', 'closed'])
+def test_the_rule_map_is_asked_once_after_the_check_and_for_the_rota_shown_then(client_modules, end):
+    run(client_modules, RULES + f"const end={end!r};" + r"""
+order.holdPlannerRules(form,check);
+rules.highlightRule('r1');await mount(rota(4));await mount(rota(5));assert.equal(maps(),0);
+if(end==='settled')order.settlePlannerRules(form,check);else close();
+await settle();assert.equal(maps(),1);
+""")
+
+
+def test_the_rules_panel_somebody_opens_does_not_wait(client_modules):
+    run(client_modules, RULES + r"""
+await mount(rota(4));order.holdPlannerRules(form,check);
+rules.openRotaRules();await settle();assert.equal(maps(),1);
+// Closed by any way, it no longer lets the next rota version through.
+rules.unpin();await settle();rules.highlightRule('r1');await mount(rota(5));assert.equal(maps(),1);
+order.settlePlannerRules(form,check);await settle();assert.equal(maps(),2);
+""")

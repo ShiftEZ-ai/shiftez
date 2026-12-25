@@ -6,7 +6,7 @@ import type {Context} from './forms.js';
 import type {LiveChange,LiveScope,SupervisorOptionsInput,SupervisorOptionsResult} from './generated.js';
 import {working} from './loading.js';
 import {isClosed} from './planner_logic.js';
-import {setPlannerSupervisorPending} from './planner_read_order.js';
+import {holdPlannerRules,settlePlannerRules} from './planner_read_order.js';
 import type {Row} from './types.js';
 
 export type MatchesSeat=(assignment:string,person:string)=>boolean;
@@ -224,7 +224,6 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
     if(last?.question===question)return last.answer;
     clear();
     const stop=new AbortController();
-    setPlannerSupervisorPending(form,true);
     const answer=request<SupervisorOptionsResult>('/api/planner/supervisor-options',{
       method:'POST',question:true,signal:stop.signal,body:JSON.stringify(value)}).then(result=>{
       if(result.workspace_id!==workspace||result.expected_revision!==value.expected_revision||
@@ -258,7 +257,7 @@ export function supervisorReads(form:HTMLFormElement,ctx:Context,rota:Row,mode:'
         clear();
       }
       throw error;
-    } finally { setPlannerSupervisorPending(form,false); }
+    }
   };
   return {read,clear,setAside,current,unconfigured,conflict,valid,canCheckReceipt,requireAccess,dispose,granted:refresh,mode,revision,pin,requireReopen,sessionTarget,
     settled,follow,behind,asked,moved,byNews:()=>byNews,sessions:()=>duties.opened().map(s=>String(s.id)),waiting:()=>waiting,twin:()=>twin,asking:()=>asking,hold:(own:typeof held)=>{held=own;},
@@ -436,6 +435,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       return;
     }
     const stop=controller=new AbortController();
+    holdPlannerRules(form,stop);
     const current=()=>!stop.signal.aborted&&reads.valid()&&input.isConnected;
     // A pair of input/change events can describe one edit. Invalidate both immediately, read only the latest.
     pending=Promise.resolve().then(async()=>{
@@ -554,7 +554,7 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
       if(focused)focusNearby();
       input.disabled=true;
       wrap.hidden=false;
-    });
+    }).finally(()=>settlePlannerRules(form,stop));
   };
   const inspect=async(button:HTMLButtonElement)=>{
     const wait=pending;

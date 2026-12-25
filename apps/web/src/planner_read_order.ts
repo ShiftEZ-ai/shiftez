@@ -1,68 +1,37 @@
-/** Coordinates the planner's expensive client reads around a session editor.
- *
- * A session editor may need supervisor options before it is usable. Rule-map and
- * explained-rules reads yield during that short window, while an explicit Rules
- * navigation is allowed through immediately.
- */
-type Editor = {workspace: string; form: HTMLFormElement; pending: boolean};
+/** Which of the planner's reads goes first. While an open session editor checks its supervisors, the heavy rule reads
+ *  (rule-map, rules-explained) wait: the editor cannot be saved before that answer. An editor that checks nobody holds
+ *  nothing, and a check that is answered, fails, is stopped or is closed lets them go. */
+type Editor = {workspace: string; check: object | null};
 const editors = new Map<HTMLFormElement, Editor>();
-const explicit = new Set<string>();
 const listeners = new Set<(workspace: string) => void>();
 
-const changed = (workspace: string) => {
-  for (const listener of [...listeners]) listener(workspace);
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('planner-read-order-changed', {detail: {workspace}}));
-};
+const changed = (workspace: string) => { for (const listener of [...listeners]) listener(workspace); };
 
-export function beginPlannerSessionEditor(form: HTMLFormElement, workspace: string, pending = false) {
-  editors.set(form, {workspace, form, pending});
-  changed(workspace);
-  return {
-    supervisorStarted: () => setPlannerSupervisorPending(form, true),
-    supervisorSettled: () => setPlannerSupervisorPending(form, false),
-    close: () => closePlannerSessionEditor(form),
-  };
+/** Only a form named here holds the rule reads (Move uses the same supervisor check and does not). Returns its close. */
+export function beginPlannerSessionEditor(form: HTMLFormElement, workspace: string) {
+  editors.set(form, {workspace, check: null});
+  return () => { if (editors.delete(form)) changed(workspace); };
 }
 
-export function setPlannerSupervisorPending(form: HTMLFormElement, pending: boolean) {
+/** `check` is the form's newest supervisor check: it takes the place of an earlier one, whose late end then says nothing. */
+export function holdPlannerRules(form: HTMLFormElement, check: object) {
   const editor = editors.get(form);
-  if (!editor || editor.pending === pending) return;
-  editor.pending = pending;
-  changed(editor.workspace);
+  if (editor) editor.check = check;
 }
 
-export function closePlannerSessionEditor(form: HTMLFormElement) {
+export function settlePlannerRules(form: HTMLFormElement, check: object) {
   const editor = editors.get(form);
-  if (!editor) return;
-  editors.delete(form);
+  if (!editor || editor.check !== check) return;
+  editor.check = null;
   changed(editor.workspace);
-}
-
-export function allowPlannerRules(workspace: string) {
-  explicit.add(workspace);
-  changed(workspace);
-}
-
-export function releasePlannerRules(workspace: string) {
-  if (!explicit.delete(workspace)) return;
-  changed(workspace);
 }
 
 export function plannerRulesAllowed(workspace: string) {
-  if (explicit.has(workspace)) return true;
-  for (const editor of editors.values()) {
-    if (editor.workspace === workspace && editor.form.isConnected && editor.pending) return false;
-  }
+  for (const [form, editor] of editors) if (editor.check && editor.workspace === workspace && form.isConnected) return false;
   return true;
 }
 
-export function onPlannerReadOrderChange(listener: (workspace: string) => void) {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+/** Told whenever an editor of this rota stops holding the rule reads; another one may still hold them. */
+export function onPlannerReadOrderChange(listener: (workspace: string) => void) { listeners.add(listener); }
 
-export function clearPlannerReadOrder() {
-  editors.clear();
-  explicit.clear();
-  listeners.clear();
-}
+export function clearPlannerReadOrder() { editors.clear(); }

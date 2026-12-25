@@ -1,5 +1,5 @@
 """The bounded score-review read used by the coordinator's advisory-line review."""
-from sqlalchemy import case, func, select, true
+from sqlalchemy import Text, case, cast, func, select, true
 
 from apps.api import models as m, publication_rules
 from apps.api.auth import require_role
@@ -10,6 +10,7 @@ from packages.domain.score import score_review_lines, schedule_score
 from packages.domain.validation import evaluate
 from packages.domain.input_manifest import digest, toolchain
 from .common import scoped
+from .conditional_reads import row_revision_stamp
 from .read_projections import cached, CANONICAL_AUDIENCE
 from .rota_summary import reusable_check
 
@@ -19,7 +20,7 @@ def _review_stamp(db, workspace):
 
     None when today's date may change the inputs but cannot be resolved; the caller then rebuilds.
     """
-    D, S = m.Department, m.Shift
+    D, S, W = m.Department, m.Shift, m.Workspace
     # Hold the rows for this transaction (the identity map is weak), as read_projections.input_stamp does.
     held = db.info.setdefault('read_projection_inputs', {})
     department = held.setdefault((D, workspace.department_id), db.get(D, workspace.department_id))
@@ -30,7 +31,9 @@ def _review_stamp(db, workspace):
     shifts = select(func.count(S.id), func.coalesce(func.sum(S.revision), 0), func.min(S.start), func.max(S.end),
                     func.coalesce(func.sum(case((S.cancelled.is_(True), 1), else_=0)), 0)).where(
                         S.workspace_id == workspace.id).subquery()
-    rows = db.execute(select(D.id, D.revision, D.catalogue_revision, *shifts.c).select_from(D).join(shifts, true())
+    # The database digests the stored check as it holds it, which spares writing it out again here on each read.
+    check = row_revision_stamp(db, select(W.id, cast(W.validation, Text).label('revision')).where(W.id == workspace.id))
+    rows = db.execute(select(D.id, D.revision, D.catalogue_revision, check, *shifts.c).select_from(D).join(shifts, true())
                       .where(D.organisation_id == organisation.id).order_by(D.id)).all()
     # Same rows and order as snapshot_department_ids, so the currency hint below reuses them.
     db.info.setdefault('_snapshot_department_ids', {}).setdefault(organisation.id, [row[0] for row in rows])
@@ -41,7 +44,7 @@ def _review_stamp(db, workspace):
     # and draft context; current department defaults cover uncaptured and published options.
     return digest(['score_review', publication_rules.SUPPORTED, hint, workspace.revision, workspace.status, organisation.revision,
                    department.generation_defaults, digest(toolchain(quota_policy_limit())),
-                   [list(row[:3]) for row in rows], list(rows[0][3:]), digest(workspace.validation)])
+                   [list(row[:3]) for row in rows], list(rows[0][3:])])
 
 
 def read(db, actor, workspace_id):
@@ -73,4 +76,4 @@ def read(db, actor, workspace_id):
         total_lost_points=result['total_lost_points'],
         lines=result['lines'],
         rules_note=result['rules_note'],
-    ).model_dump(mode='json')
+    )

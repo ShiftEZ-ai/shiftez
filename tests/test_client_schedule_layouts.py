@@ -41,6 +41,45 @@ def test_a_day_of_the_year_answers_one_question(client_modules, entry, show, unc
     assert got == said
 
 
+AWAY = {'errors': 0, 'sessions_to_fix': 0, 'places_needed': 3, 'places_filled': 3, 'people_on': 4,
+        'away': {'people': 1, 'sessions': 2, 'to_fix': 2, 'places_filled': 2, 'people_on': 2}}
+
+
+@pytest.mark.parametrize(('entry', 'show', 'said'), [
+    # The numbers of a published day are those of the check it was published with: they never say that all is well.
+    ({'errors': 0}, 'fix', ['published', 0, '']),
+    ({'errors': 0, 'places_needed': 4, 'places_filled': 4}, 'fill', ['published', 0, '4 of 4 places filled when published']),
+    ({'errors': 0}, 'fill', ['published', 0, '3 sessions']),
+    ({'errors': 2, 'sessions_to_fix': 1}, 'fix', ['bad', 1, '1 to fix']),
+    ({'errors': 0, 'places_needed': 4, 'places_filled': 3}, 'fill', ['short', 1, '3 of 4 places filled']),
+    # Who is away since adds what is wrong, and never takes anything off.
+    (AWAY, 'fix', ['bad', 2, '1 away, 2 to fix']),
+    (AWAY, 'fill', ['short', 1, '1 away, 2 of 3 places filled']),
+    ({**AWAY, 'sessions_to_fix': 1, 'away': {**AWAY['away'], 'to_fix': 0}}, 'fix', ['bad', 1, '1 away, 1 to fix']),
+    # Somebody spare was on: every place is still filled, and still nobody says that it is fine.
+    ({**AWAY, 'away': {**AWAY['away'], 'places_filled': 3}}, 'fill', ['published', 0, '1 away, 3 of 3 places filled']),
+])
+def test_a_published_day_says_what_is_wrong_and_never_that_all_is_well(client_modules, entry, show, said):
+    got = run_with_listeners(client_modules, 'schedule_year.js',
+                             '(()=>{const d=m.yearDay([input.entry],input.show,0,false,true);return [d.tone,d.count,d.words];})()',
+                             {'entry': {'source': 'r', 'sessions': 3, 'warnings': 0, **entry}, 'show': show})
+    assert got == said
+
+
+def test_every_view_of_the_day_numbers_says_who_is_away(client_modules):
+    """The day's words and tone (both looks), the day's panel, and what the page counts as needing attention."""
+    entry = {'source': 'p', 'sessions': 3, 'warnings': 0, 'issue': None, **AWAY}
+    data = {'sources': [{'id': 'p', 'kind': 'published', 'name': 'October rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01'}],
+            'days': {'2026-10-05': [entry]}}
+    got = run_with_listeners(client_modules, 'schedule_year.js', """(async()=>{
+      const s=await import(input.schedule);
+      const e=input.data.days['2026-10-05'][0],source=input.data.sources[0],text=checks=>{const l=m.daySummary(input.data,'2026-10-05',{drafts:[],zone:'UTC',checks,open(){}});
+        return l.map(n=>n.textContent).join(' | ');};
+      return [s.describeDayEntry(e,source),s.dayTone([e],new Map([['p',source]])),s.openPlacesOf(e),text(true).includes('3 sessions · 1 away · 1 open place'),text(false).includes('away')];})()""",
+                             {'data': data, 'schedule': (client_modules / 'schedule.js').as_uri()})
+    assert got == ['October rota, published, 3 sessions, 1 away, 1 open place', 'err', 1, True, False]
+
+
 def test_a_draft_day_never_adds_what_it_replaces(client_modules):
     data = {'sources': [{'id': 'p', 'kind': 'published', 'starts_on': '2027-03-01', 'ends_on': '2027-04-01'},
                         {'id': 'd', 'kind': 'draft', 'starts_on': '2027-03-08', 'ends_on': '2027-03-15'}]}

@@ -257,3 +257,60 @@ def test_a_running_auto_schedule_moves_a_month_and_counts_up_coverage(browser, l
         assert not errors, errors
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver', 'staff'])
+def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser, live_server, h, role):
+    """Leave recorded after the rota was published: Year says who is away and what is to fix, in both looks, and gives
+    the other published days no verdict. Staff read the published day."""
+    from .test_browser_schedule import at, watch
+    me, colleague, _ = h.seed['people']
+    w = h.workspace('October rota', '2026-10-04', '2026-10-11')
+    for day, people in ((4, [me]), (5, [colleague]), (6, [me, colleague])):
+        w = h.shift(w, *at(day), people=people)['workspace']
+    h.publish(w)
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'actual_absence', 'private_reason': 'Synthetic absence',
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'})
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900}, todays_look=False)
+    errors = watch(page)
+    day = lambda n: page.locator(f'.wl-yc[data-day="2026-10-{n:02}"]')
+    key = page.get_by_role('list', name='Key')
+    old = page.get_by_role('region', name='Year view')
+    try:
+        show_new(page, 'schedule/year/2026-10-04?edit=none')
+        if role == 'staff':
+            for n in (4, 6):
+                expect(day(n)).to_have_accessible_name(f'{n} Oct 2026, published, 1 session')
+                expect(day(n)).to_have_class(re.compile(r'\bpublished\b'))
+            expect(day(5)).to_have_accessible_name('5 Oct 2026, not planned')
+            expect(key).not_to_contain_text('Filled')
+            page.evaluate("location.hash = 'schedule/year/2026-10-04?edit=none&look=today'")
+            expect(old.get_by_role('button', name='6 Oct 2026: October rota, published, 1 session', exact=True)).to_be_visible()
+            assert not errors, errors
+            return
+        expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(6)).to_have_accessible_name('6 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(4)).to_have_accessible_name('4 Oct 2026, published')
+        expect(key).to_contain_text('Published')
+        expect(key).not_to_contain_text('Nothing to fix')
+        day(5).click()
+        expect(page.locator('.wk-panel, .dock').first).to_contain_text('1 session · 1 away · 1 open place')
+        page.keyboard.press('Escape')
+        page.get_by_role('radio', name='Filled', exact=True).click()
+        expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 0 of 1 places filled')
+        expect(day(6)).to_have_accessible_name('6 Oct 2026, published, 1 away, 1 of 1 places filled')
+        expect(day(4)).to_have_accessible_name('4 Oct 2026, published, 1 of 1 places filled when published')
+        expect(key).not_to_contain_text('Filled')
+        shot(page, f'year-somebody-away-{role}', full_page=False)
+        # The week around a single day is drawn from the same numbers.
+        show_new(page, 'schedule/day/2026-10-04?edit=none')
+        expect(page.locator('.wl-dh[data-day="2026-10-05"]')).to_have_accessible_name(re.compile('0 of 1 places filled, 1 to fix'))
+        page.evaluate("location.hash = 'schedule/year/2026-10-04?edit=none&look=today'")
+        gone = old.get_by_role('button', name='5 Oct 2026: October rota, published, 1 session, 1 away, 1 open place', exact=True)
+        expect(gone.locator('.sd-dot')).to_have_class('sd-dot err')
+        fine = old.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
+        expect(fine.locator('.sd-dot')).to_have_class('sd-dot issued')
+        expect(page.get_by_role('list', name='Published and draft days')).not_to_contain_text('No issues')
+        assert not errors, errors
+    finally:
+        context.close()

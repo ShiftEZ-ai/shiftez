@@ -29,8 +29,8 @@ SCRIPT = """
         locations:[{id:'l',name:'Room'}],categories:[],memberships:[],rotation_types:[],programmes:[],programme_memberships:[]}};
     const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>false};
     return {ctx,data,shifts,hooks,period:{unit:'week',days:[day],page:0,has_previous:false,has_next:false}};}
-  const look=(s,more)=>{const host=dom.el('div',{}),view=Object.assign(wv.scheduleDefaults(),{bench:{on:'off'}},more),named=pl.displayName,dims=wd.dimensions({catalogues:s.ctx.catalogues,data:s.data,times:[],zone:'UTC',name:named,test:()=>true},view);
-    lay.drawLayout(host,{ctx:s.ctx,data:s.data,sessions:s.shifts,days:[day],today:day,zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks:s.hooks});return host;};
+  const look=(s,more,given)=>{const host=dom.el('div',{}),view=Object.assign(wv.scheduleDefaults(),{bench:{on:'off'}},more),named=pl.displayName,dims=wd.dimensions({catalogues:s.ctx.catalogues,data:s.data,times:[],zone:'UTC',name:named,test:()=>true},view);
+    lay.drawLayout(host,{ctx:s.ctx,data:s.data,sessions:s.shifts,days:[day],today:day,zone:'UTC',weekStart:0,view,dims,legend:dom.legend('Key'),name:named,open(){},go(){},change(){},hooks:s.hooks,...given});return host;};
   const week=(s,more={})=>{Object.assign(pw.weekView,more);return pw.weekGrid(s.ctx,s.data,s.shifts,s.period,()=>{},s.hooks);};
   const people=(s,more={},axes={})=>{Object.assign(pw.weekView,{look:{heading:()=>null,table:{everyone:()=>false,leave:()=>false,day(){},chip(){},people:()=>0}}},more);return sg.scheduleGrid(s.ctx,s.data,s.shifts,[day],{rows:'person',columns:'day',group:'rank',subgroup:'none',cells:'codes',...axes},0,s.hooks);};
 """
@@ -85,6 +85,20 @@ def test_more_carries_the_worst_of_what_it_hides(drawn, layout, kind):
     for n in more:
         assert n[{'waiting': 'clock', 'open': 'gap'}.get(kind, 'must')], more
         assert re.search(WORDS[kind], n['said'], re.I), more
+
+
+WEEK_STRIP = """
+  const s=scene('none',{}),day6='2026-10-06',entry={source:'r',sessions:2,errors:0,warnings:0,issue:null,sessions_to_fix:0,places_needed:2,places_filled:2,places_open:0,people_on:2},
+    said=away=>{const root=look(s,{layout:'hours'},{week:{source:'r',days:{sources:[{id:'r',kind:'published',name:'Rota',starts_on:day,ends_on:'2026-10-12'}],days:{[day6]:[{...entry,...(away?{away}:{})}]}}}});
+      return root.querySelectorAll('.wl-dh').find(n=>n.getAttribute('data-day')===day6).getAttribute('aria-label');};
+  return [said(),said({people:1,sessions:1,to_fix:1,places_filled:1,people_on:1})];
+"""
+
+
+def test_the_week_around_a_day_counts_nobody_who_is_away(client_modules):
+    quiet, away = draw(client_modules, SCRIPT + WEEK_STRIP)
+    assert '2 of 2 places filled' in quiet and 'to fix' not in quiet
+    assert '1 of 2 places filled, 1 to fix' in away
 
 
 CLINIC_DAY = """

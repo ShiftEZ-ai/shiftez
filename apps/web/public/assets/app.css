@@ -4715,7 +4715,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* ---------- Schedule: one timeline, layers, day dots ---------- */
 /* Day dots: fill = state (solid published, hollow draft, half = two rotas on one day), colour = health. */
 .sd-dot{--c:var(--ok);display:inline-block;width:9px;height:9px;border-radius:var(--r-full);flex:none;background:var(--c)}
-.sd-dot.warn{--c:var(--warn)}.sd-dot.err{--c:var(--err)}.sd-dot.unchecked,.sd-dot.key{--c:var(--ink-2)}
+.sd-dot.warn{--c:var(--warn)}.sd-dot.err{--c:var(--err)}.sd-dot.unchecked,.sd-dot.issued,.sd-dot.key{--c:var(--ink-2)}
 .sd-dot.draft{background:var(--surface);box-shadow:inset 0 0 0 2px var(--c)}
 .sd-dot.both{background:linear-gradient(90deg,var(--c) 50%,var(--surface) 50%);box-shadow:inset 0 0 0 2px var(--c)}
 .sd-dot.none{visibility:hidden}

@@ -139,7 +139,7 @@ import {COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTI
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {autoSameSessions} from './scoreCheckApi.js';
-import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,partExceptionWords,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
+import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,partExceptionWords,exceptionStage,exceptionBadge,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
@@ -10526,13 +10526,6 @@ function showOnPlanner(family:Row[],labelled=false){
 }
 /** The same dated exception list in legacy Rules and the catalogue's on-demand panel. */
 function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,linked?:string,/** One rule's only (its details). */policyId?:string):HTMLElement{
-  // A rule changed since (`stale`, the server's): a request can only be asked for again, an approved one no longer holds.
-  const today=departmentToday(),excStage=(r:Row):[string,Tone,string]=>{const st=String(r.status);
-    if(r.stale===true)return st==='proposed'?[statusLabel('outdated'),'warn','The rule was changed or retired after this was requested, so it cannot be approved. Request it again if a current rule needs it.']
-      :['Rule changed','warn','The rule was changed or retired after this was approved, so the exception no longer applies.'];
-    if(['active','approved'].includes(st)&&String(r.ends_on)<=today)return ['Expired','neutral','Its last day has passed.'];
-    return [({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st),''];};
-  const excBadge=(r:Row)=>{const [words,tone,tip]=excStage(r);return badge(words,tone,'',tip?{tip}:{});};
   const list=rows('exceptions').filter(r=>(!personId||r.person_id===personId)&&(!policyId||r.policy_id===policyId)),rule=(r:Row)=>labelOf(referencePolicy(r.policy_id));
   const table=dataTable<Row>({id:personId?'person-exceptions':'exceptions',noun:['exception','exceptions'],rows:list,rowId:r=>r.id,
     // A person's few exceptions are a plain list in their hub; the Rules panel keeps the full collection.
@@ -10546,7 +10539,7 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
         link.addEventListener('click',()=>{void openRuleSource(r.policy_id).catch(e=>reportError(e));});return link;}},
       ...(!personId?[{key:'person',label:'Person',text:(r:Row)=>name('people',r.person_id),facet:(r:Row)=>name('people',r.person_id),cell:(r:Row)=>personSource(r.person_id,personName(r.person_id,name('people',r.person_id)))}]:[]),
       {key:'dates',label:'Dates',sort:r=>String(r.starts_on),cell:r=>dateUnits([formatDate(r.starts_on,zone()),'– '+formatDate(lastIncludedDate(r.ends_on),zone())])},
-      {key:'status',label:'Status',facet:r=>excStage(r)[0],cell:excBadge},
+      {key:'status',label:'Status',facet:r=>exceptionStage(r)[0],cell:exceptionBadge},
       {key:'reason',label:'Reason',text:r=>String(r.reason||''),cell:r=>el('span',{class:'swap-reason'},r.reason||'—')},
     ],
     // What this reader may do (the server's can_approve / can_end / can_undo); each decision is governed and audited.

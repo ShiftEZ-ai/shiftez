@@ -57,7 +57,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
       for(const [l,rs] of given){const k=(oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id)+rs.map(r=>r.own_line!.slot+(r.exception?.id||'')).sort().join(),was=wins.get(k);if(was)was.n++;else wins.set(k,{l,n:1,rs});}
       const still=lost.filter(l=>![...wins.values()].some(w=>w.l===l));
       const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)&&!w.rs.some(r=>r.exception)):[],first=others.length?won.filter(w=>!others.includes(w)):won;
-      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),r.exception?.whole?el('s',{},copyNumbers(r.rule,r.severity)):copyNumbers(r.rule,r.severity),r.exception?exceptionBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
+      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),r.exception?.whole?el('s',{},copyNumbers(r.rule,r.severity)):copyNumbers(r.rule,r.severity),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
         first.length>10?el('p',{class:'wr-hint'},`${first.length-10} more`):'',
         others.length?el('p',{class:'wr-hint'},`${plural(others.length,'line')} by place, the same for everyone`):'',
         still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,[])))):'');
@@ -68,14 +68,14 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
   const oneClinic=(l:RuleLine)=>l.where?.match!=='any'&&!!l.where?.conditions?.some(c=>'field' in c&&c.field==='service_ids'&&(c.op||'any')==='any'&&(c.values as string[]|undefined)?.length===1);
   const besides=(l:RuleLine)=>({match:'all' as const,conditions:(l.where?.conditions||[]).filter(c=>!('field' in c&&c.field==='service_ids'))});
   const days=(x:NonNullable<Applies['exception']>)=>shortRange(x.starts_on,lastIncludedDate(x.ends_on));
-  const exceptionBadge=(x:NonNullable<Applies['exception']>)=>x.whole?badge(`Approved exception ${days(x)}`,'info'):badge('Exception for part','info','',{tip:partExceptionWords(days(x))});
+  const liftedBadge=(x:NonNullable<Applies['exception']>)=>x.whole?badge(`Approved exception ${days(x)}`,'info'):badge('Exception for part','info','',{tip:partExceptionWords(days(x))});
   /** One line with the numbers it gives them (`rs`); none: another line took its place. */
   function row(e:Entry,l:RuleLine,n:number,rs:Applies[]):HTMLElement{
     const won=new Set(rs.flatMap(r=>r.own_line!.slot.split('+'))),part=rs.length>0&&(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k)),exceptions=[...new Map(rs.flatMap(r=>r.exception?[[r.exception.id,r.exception] as const]:[])).values()];
     const lost=!rs.length||rs.every(r=>r.exception?.whole),why=[...new Set(rs.map(r=>r.why))].join(' ');
     const names=desk.list().names,stored=storedNumber(desk.list(),e,l),big=part?{...stored,number:el('span',{},...rs.map(r=>copyNumbers(r.rule,r.severity))),levels:[]}:stored,where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${big.number.textContent} ${big.unit}: open this line`},lost?el('s',{},big.number):big.number,big.unit?el('small',{},big.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(exceptionBadge)):'',why&&!lost?el('small',{class:'wr-applies-why'},why):'');
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why&&!lost?el('small',{class:'wr-applies-why'},why):'');
   }
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
   return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};

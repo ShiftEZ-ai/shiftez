@@ -482,7 +482,7 @@ def test_a_rule_on_the_week_opens_its_details_beside_it(browser, live_server, h)
         context.close()
 
 
-def test_a_line_that_an_exception_lifts_holds_neither_beside_the_rule_nor_in_the_week(browser, live_server, h):
+def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):
     flag(h, legacy=False)
     who, clinic = h.seed['people'][0], h.seed['services'][0]
     rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'day'}, who=person(who))])
@@ -505,12 +505,20 @@ def test_a_line_that_an_exception_lifts_holds_neither_beside_the_rule_nor_in_the
         expect(row.locator('s .rule-num')).to_contain_text('3')
         expect(page.locator('.wr-card').first).not_to_have_class(re.compile('is-wins'))
         view(page, 'Week map')
+        reads = []
+        page.on('request', lambda r: '/api/policies/applies' in r.url and reads.append(r.url))
         page.locator('.wr-week').get_by_role('button', name='A person').click()
         page.locator('.wr-week select').evaluate(choose, who)
         beside = page.locator('.wr-week-side')
         expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).to_be_visible()
-        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).to_have_count(0)
-        expect(beside).to_contain_text('As on ')
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).not_to_contain_text('Sat')  # every day: no days said
+        # Today is Saturday: the exception lifts yesterday and today, the last two days of this week.
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).to_contain_text('Sun, Mon, Tue, Wed, Thu')
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).not_to_contain_text('Sat')
+        expect(beside).to_contain_text('Week of ')
+        assert len(reads) <= 2 and all('days=7' in url for url in reads)  # one for each person shown
+        page.locator('.wr-week').get_by_role('button', name='A clinic').click()
+        expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
         assert errors == []
     finally:
         context.close()

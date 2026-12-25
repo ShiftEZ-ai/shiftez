@@ -84,8 +84,8 @@ def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, l
         context.close()
 
 
-@pytest.mark.todays_rules
-def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser, live_server, h):
+def four_states(h):
+    """The rules and the person of a waiting, an expired, an outdated and a no longer valid exception, with today's words."""
     kept = h.policy({'kind': 'max_duties', 'maximum': 3}, exception=True)
     changed = h.policy({'kind': 'max_duties', 'maximum': 4}, exception=True)
     ask(h, kept, day(-1), day(3), person=0)
@@ -93,6 +93,31 @@ def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser
     ask(h, changed, day(-1), day(3), person=0)
     approve(h, ask(h, changed, day(-1), day(3), person=1))
     h.command('approver', 'policy.retire', {'reason': REASON}, changed['id'], changed['revision'])
+    return ((kept, 0, 'Waiting for approval'), (kept, 1, 'Expired'), (changed, 0, 'Needs resubmitting'), (changed, 1, 'Rule changed'))
+
+
+def test_the_new_page_says_when_an_exceptions_rule_changed_or_its_last_day_passed(browser, live_server, h):
+    cases = four_states(h)
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'rules')
+        page.get_by_role('complementary', name='Beside the rule').get_by_role('button', name='Exceptions', exact=True).click()
+        people = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+        cards = page.locator('.wr-exception')
+        expect(cards).to_have_count(4)
+        # Two for each person: which rule each is about is read from its words, as an earlier rule has lost its name here.
+        for n in (0, 1):
+            said = cards.filter(has_text=people[h.seed['people'][n]]).locator('.badge').all_text_contents()
+            assert sorted(said) == sorted(words for _, person, words in cases if person == n)
+        expect(page.locator('.wr-exceptions')).to_contain_text('the exception no longer applies')
+        expect(page.locator('.wr-exceptions')).to_contain_text('Its last day has passed.')
+    finally:
+        context.close()
+
+
+@pytest.mark.todays_rules
+def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser, live_server, h):
+    cases = four_states(h)
     context, page = sign_in(browser, live_server, 'approver')
     try:
         navigate(page, 'rules')
@@ -100,7 +125,6 @@ def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser
         opener.click() if opener.count() else rules_action(page, re.compile('^Exceptions'))
         panel = page.get_by_role('region', name='Exceptions', exact=True)
         people = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
-        cases = ((kept, 0, 'Waiting for approval'), (kept, 1, 'Expired'), (changed, 0, 'Needs resubmitting'), (changed, 1, 'Rule changed'))
         expect(panel.locator('[data-row]')).to_have_count(4)
         # The list is grouped by status: each row stands under its status's heading.
         grouped = panel.locator('tbody tr').evaluate_all("""rows => {let group = ''; return rows.flatMap(r => {

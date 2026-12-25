@@ -28,6 +28,7 @@ def test_every_page_has_a_capture_and_two_captures_are_the_same(h, browser, requ
             assert set(row["images"]) == set(THEMES) and not unknown(row), str(row)  # a string is never shortened
             for image in row["images"].values():
                 assert (first.out / image).read_bytes() == (second.out / image).read_bytes(), f"{image} differs"
+            assert row["texts"] and not any("\n" in text for text in row["texts"]), row
             assert row["usable_ms"] and row["requests"] and row["bytes"], row
         for row in first.capture(found["people"], "desktop", ("loading", "error")):
             assert set(row["images"]) == set(THEMES) and not unknown(row), str(row)

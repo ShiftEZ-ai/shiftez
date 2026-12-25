@@ -15,6 +15,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'apps/web/public/assets'
 WEB_SRC = ROOT / 'apps/web/src'

@@ -252,8 +252,9 @@ export class ViewStore<V extends WbView=WbView>{
         this.#build();this.#keep();this.#say('tabs');notify('Your tabs could not be saved, so they are back as they were.','warning');return;}
       // It stays arranged in this browser, and is sent again when the views are next read.
       notify('Your tabs are not saved yet. They stay as they are on this device, and are saved when you next open this page.','warning');}}
-  /** Somebody else may be signed in since: nothing is sent or said, whoever closed this store and in whatever order. */
-  #over(){return this.#session!==sessionKey();}
+  /** Its session has ended, or somebody else may be signed in since: nothing is sent or said, whoever closed this store and in
+   *  whatever order. The same person's tabs stay arranged and unsent: they go when the page is read again, or with the next move. */
+  #over(){return this.#session!==sessionKey()||this.#session===ended;}
   /** The account's arrangement, except for what was arranged here and is still to be sent. */
   #arrange(tabs:ViewTabs|null|undefined){if(!tabs)return;const own=this.#kept.unsent,k=this.#kept;
     if(!own.includes('order'))k.order=[...tabs.order||[]];if(!own.includes('hidden'))k.hidden=[...tabs.hidden||[]];if(!own.includes('style'))k.style=tabs.style||'both';k.first=(phoneQuery.matches?tabs.phone_first:tabs.first)||'';}
@@ -262,6 +263,8 @@ export class ViewStore<V extends WbView=WbView>{
 const NOT_NOW=new Set([401,408,409,429]);
 /** The newest save of each page's tabs: a page left and opened again waits for the save it left behind. */
 const tabSaves=new Map<Page,Promise<void>>();onSessionReset(()=>tabSaves.clear());
+/** The session the server has ended. Until somebody signs in again it is still the one the page has, and whoever that is gets another. */
+let ended=-1;window.addEventListener('session-expired',()=>{ended=sessionKey();});
 /** Pages opened in this visit: a return shows the view that was left open, a first visit the default. */
 const visited=new Set<Page>();onSessionReset(()=>visited.clear());
 /** `asked`: the view the address names. `planner`: whether this person plans drafts (some built-in views need it). */

@@ -1,12 +1,13 @@
 """The view tabs, tools and settings shared by the new Schedule and Rules, mounted on their own page part (no screen
 uses them by default yet). Synthetic data only."""
 import re
+from contextlib import contextmanager
 
 import pytest
 from playwright.sync_api import expect
 
 from packages.contracts.schemas import WEB_KEPT_READS
-from .test_browser import browser, live_server, reads_settled, sign_in  # noqa: F401
+from .test_browser import browser, live_server, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -335,10 +336,9 @@ def test_tabs_are_saved_on_a_page_resumed_by_the_same_person(browser, live_serve
         context.close()
 
 
-@pytest.mark.parametrize('route', ['rules', 'schedule'])
-def test_the_next_person_never_sends_the_tabs_of_the_one_before(browser, live_server, h, route):
-    """On the page itself, which closes its own store when the session ends."""
-    from .test_browser_bulk_changes import switch_account
+@contextmanager
+def tab_moved_twice_on_the_page(browser, live_server, h, route):
+    """On the page itself, which closes its own store when the session ends. The first save waits, the second for it."""
     from .test_browser_rule_catalogue import flag
     flag(h, legacy=False)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
@@ -355,13 +355,70 @@ def test_the_next_person_never_sends_the_tabs_of_the_one_before(browser, live_se
         page.locator(f'.wb-tab[data-tab="{moved}"]').press('Alt+ArrowRight')
         page.clock.run_for(1000)
         assert page.evaluate('heldTabs.orders.length') == 1
+        yield page, lambda: tabs.evaluate_all('all => all.map(t => t.dataset.tab)')
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('route', ['rules', 'schedule'])
+def test_the_next_person_never_sends_the_tabs_of_the_one_before(browser, live_server, h, route):
+    from .test_browser_bulk_changes import switch_account
+    with tab_moved_twice_on_the_page(browser, live_server, h, route) as (page, _):
         switch_account(page, 'admin')
         page.evaluate('heldTabs.answer()')
         page.clock.run_for(1000)
         reads_settled(page)
         assert page.evaluate('heldTabs.orders.length') == 1  # The same document: nothing was reloaded in between.
-    finally:
-        context.close()
+
+
+@pytest.mark.parametrize('route', ['rules', 'schedule'])
+def test_tabs_wait_for_the_same_person_when_the_session_ends_by_itself(browser, live_server, h, route):
+    """The save on its way is told that the session has ended: the one after it is not sent before a new sign-in."""
+    from .test_browser_session import end_sessions, identify_again
+    with tab_moved_twice_on_the_page(browser, live_server, h, route) as (page, order):
+        wanted = order()
+        end_sessions(h, page)
+        page.evaluate('heldTabs.answer()')
+        shade = page.locator('dialog.login-resume')
+        expect(shade.get_by_role('status')).to_be_visible()
+        page.clock.run_for(1000)
+        reads_settled(page)
+        assert page.evaluate('heldTabs.orders.length') == 1
+        identify_again(shade, 'coordinator')[1].click()
+        expect(shade).to_have_count(0)
+        with page.expect_response(lambda r: '"table_view.set_tabs"' in (r.request.post_data or '')) as saved:
+            page.reload()
+            expect(page.locator('.wb-tab').nth(2)).to_be_visible()
+        assert saved.value.ok and saved.value.request.post_data_json['payload']['tabs']['order'] == wanted == order()
+
+
+@pytest.mark.parametrize('route', ['rules', 'schedule'])
+def test_tabs_are_dropped_when_another_person_signs_in_after_the_session_ended(browser, live_server, h, route):
+    """The save on its way ends when the browser already has the other sign-in and the page does not know of it yet."""
+    from .test_browser_session import end_sessions, identify_again
+    with tab_moved_twice_on_the_page(browser, live_server, h, route) as (page, order):
+        moved, sent, held = order(), [], []
+        page.on('request', lambda r: sent.append(r.url) if '"table_view.set_tabs"' in (r.post_data or '') else None)
+        end_sessions(h, page)
+        page.evaluate("window.dispatchEvent(new Event('online'))")  # The page reads its state and finds the session ended.
+        shade = page.locator('dialog.login-resume')
+        expect(shade.get_by_role('status')).to_be_visible()
+        page.route('**/auth/login', lambda route: held.append(route))
+        identify_again(shade, 'admin')[1].click()
+        wait_held(page, held)
+        answer = route_fetch(held[0])
+        assert answer.ok, answer.text()
+        page.evaluate('heldTabs.answer(409)')
+        page.clock.run_for(1000)
+        reads_settled(page, held)
+        assert page.evaluate('heldTabs.orders.length') == 1
+        with page.expect_event('load'):
+            held[0].fulfill(response=answer)
+        page.goto(f'{live_server}/#{route}?look=new')
+        expect(page.locator('.wb-tab').nth(2)).to_be_visible()
+        page.clock.run_for(1000)
+        reads_settled(page)
+        assert sent == [] and order() != moved
 
 
 def test_undo_and_another_view_during_a_save_of_the_tabs_keep_their_order(browser, live_server):

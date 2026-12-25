@@ -366,8 +366,9 @@ export async function alertNotification(url:URL):Promise<Record<string,unknown>|
 }
 
 // ---- Worker: registration, a safe update after a deploy, and an alert's tap handed to this page.
-/** Opens what an alert's tap asked for (app.ts: through the page's own unsaved-changes guard). */
-export function startWorker(open:(url:string)=>void){
+/** `open`: what an alert's tap asked for (app.ts: through the page's own unsaved-changes guard). `newer`: the worker met the
+ *  start page of a newer build while it opened the kept one. */
+export function startWorker(open:(url:string)=>void,newer:(build:string)=>void){
   if(!('serviceWorker' in navigator))return;
   // The worker script always revalidates (updateViaCache none; /sw.js is no-cache too).
   const register=async()=>{
@@ -380,6 +381,7 @@ export function startWorker(open:(url:string)=>void){
   const reconcile=()=>checkDevice(true);
   navigator.serviceWorker.addEventListener('message',e=>{
     if(e.data?.type==='fmuc-open'&&typeof e.data.url==='string')open(e.data.url);
+    else if(e.data?.type==='fmuc-newer'&&typeof e.data.build==='string')newer(e.data.build);
     else if(e.data?.type==='fmuc-resubscribe')void reconcile();});
 }
 /** A new build is deployed: fetch its worker now, so Reload starts the new shell. */

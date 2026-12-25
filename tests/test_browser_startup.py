@@ -1,6 +1,11 @@
 """A failed module must offer recovery without changing normal load initialization."""
+from contextlib import contextmanager, suppress
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from queue import Queue
 import re
+from threading import Thread
 from urllib.parse import urlsplit
 
 import pytest
@@ -240,6 +245,84 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         context.route(live_server + '/', other_files)
         page.evaluate("async () => {await (await fetch('/')).text(); await new Promise(r=>setTimeout(r,500));}")
         assert page.evaluate(text) == before
+    finally:
+        context.close()
+
+
+@contextmanager
+def slow_front(origin):
+    """The app behind a server that can hold its start page back. Holding it in the browser (`context.route`) turns the
+    HTTP cache off, and the worker then takes every start for a reload."""
+    held, state = [], {'slow': False, 'gone': False}
+
+    class Front(BaseHTTPRequestHandler):
+        def log_message(self, *_): pass
+
+        def do_GET(self):
+            status, headers, body = 500, [('content-type', 'application/json')], b'{}'
+            if state['slow'] and self.path == '/':
+                state['starts'] = state.get('starts', 0) + 1
+                if state['gone']:
+                    return  # the browser itself asks once more when a kept-open connection ends without an answer
+                held.append(answer := Queue())
+                if (body := answer.get()) is None:
+                    return  # the connection ends without an answer
+                status, headers = 200, [('content-type', 'text/html')]
+            elif not (state['slow'] and self.path == '/api/me'):
+                app = HTTPConnection(urlsplit(origin).netloc)
+                app.request('GET', self.path, headers={k: v for k, v in self.headers.items() if k.lower() not in {'accept-encoding', 'connection'}})
+                reply = app.getresponse()
+                status, headers, body = reply.status, reply.getheaders(), reply.read()
+                app.close()
+            self.send_response(status)
+            for name, value in headers:
+                if name.lower() not in {'content-length', 'transfer-encoding', 'connection'}:
+                    self.send_header(name, value)
+            self.send_header('content-length', str(len(body)))
+            self.end_headers()
+            with suppress(OSError):  # the page has gone on
+                self.wfile.write(body)
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Front)
+    server.daemon_threads = True
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f'http://127.0.0.1:{server.server_port}/', state, held
+    finally:
+        for answer in held:
+            answer.put(None)
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_slow_start_opens_the_kept_page_and_reloads_onto_a_newer_version_once(browser, live_server):
+    """#4699: with no answer the kept page opens; the answer that comes later names a newer version, and a kept page
+    that could not start against that server reloads onto it once. That reload waits for the network, and when it ends
+    on the kept page again nothing reloads any more."""
+    context = browser.new_context(service_workers='allow')
+    page = context.new_page()
+    try:
+        with slow_front(live_server) as (start, state, held):
+            page.goto(start)
+            expect(page.get_by_role('heading', name='Sign in', exact=True)).to_be_visible()
+            page.wait_for_function('() => navigator.serviceWorker.controller')
+            state['slow'] = True
+            page.goto(start, timeout=20000)  # nothing answers: the kept page
+            failed = page.get_by_role('heading', name='Rota can’t be reached')
+            expect(failed).to_be_visible()
+            assert len(held) == 1
+            opened = []
+            page.on('domcontentloaded', lambda: opened.append(1))
+            with page.expect_request(start):
+                held[0].put(f'<script src="/assets/{"b" * 64}/startup.js"></script>'.encode())
+            page.wait_for_timeout(5000)  # longer than a start waits: a reload does not fall back to the kept page
+            assert len(held) == 2 and not opened
+            with page.expect_event('domcontentloaded'):
+                state['gone'] = True
+                held[1].put(None)
+            expect(failed).to_be_visible()
+            page.wait_for_timeout(1500)
+            assert len(held) == 2 and len(opened) == 1, 'it reloads once for one version'
     finally:
         context.close()
 

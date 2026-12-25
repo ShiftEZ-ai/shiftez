@@ -3,6 +3,7 @@ import io
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 from threading import Barrier
 from types import SimpleNamespace
 from fastapi.testclient import TestClient
@@ -109,6 +110,21 @@ def test_branding_is_revision_guarded_audited_and_undoable_without_rewriting_his
         assert all(e.reason and e.actor_id for e in events)
         assert not db.scalar(select(m.AuthConfiguration))
     assert first['settings'] == names_without_reason()
+
+
+@pytest.mark.usefixtures('branding_editor')
+def test_only_a_published_logo_is_kept_by_the_browser(h):
+    image = upload(h)
+    with TestClient(h.app, base_url=h.settings.public_origin) as public:
+        staged = public.get(image['url'])
+        assert staged.status_code == 404 and staged.headers['cache-control'] == 'no-store'  # readable once published
+        h.command('admin', 'branding.update', names(emblem_image_id=image['image_id']), revision=1)
+        shown = public.get(image['url'])
+        assert shown.status_code == 200
+        assert shown.headers['cache-control'] == 'public, max-age=31536000, immutable'
+        # Which logo is current is asked afresh each time, so a new one shows at once.
+        current = public.get('/api/branding')
+        assert current.json()['emblem_url'] == image['url'] and current.headers['cache-control'] == 'no-store'
 
 
 def names_without_reason():
@@ -233,7 +249,7 @@ def test_branding_revision_stays_install_wide_unique_across_departments_without_
                     blocked = db.scalar(text('SELECT pg_backend_pid() = ANY(pg_blocking_pids(:pid))'), {'pid': pid})
                 assert blocked, 'PostgreSQL did not report the first branding writer blocking the second'
         assert pending.result(timeout=wait) == (409, 'STALE_REVISION', {'current_revision': revision + 1})
-    versions = h.get('admin', '/api/admin/branding/history')['versions']
+    versions = h.get('operator', '/api/admin/branding/history')['versions']
     assert [(v['object_revision'], v['department_id']) for v in versions] == [
         (n, h.seed['department_id']) for n in range(revision + 1, 0, -1)]
     assert h.get('staff', '/api/branding')['app_name'] == 'First department'
@@ -254,8 +270,11 @@ def test_first_branding_write_reraises_integrity_errors_that_are_not_a_concurren
 
 
 @pytest.mark.parametrize('grant', ['missing', 'revoked', 'expired', 'future', 'current'])
+@pytest.mark.parametrize('elsewhere', ['department', 'organisation'])
 @pytest.mark.usefixtures('branding_editor')
-def test_all_application_departments_require_current_admin_even_across_organisations(h, grant, monkeypatch):
+def test_all_application_departments_require_current_admin_and_no_second_organisation(h, grant, elsewhere, monkeypatch):
+    """A current grant in another department of the same organisation edits the shared name and logo. One in another
+    organisation does not count here, and that organisation's existence leaves them to the operator."""
     # The signed-in department is already on October 4, while the other grant's department is on October 3.
     freeze_clock(monkeypatch, datetime(2026, 10, 3, 22, tzinfo=timezone.utc))
     client = h.client('admin')
@@ -265,19 +284,22 @@ def test_all_application_departments_require_current_admin_even_across_organisat
         initial = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == actor_id,
                             m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE))
         initial.revoked = True
-        org = m.Organisation(name='Another organisation', timezone='UTC')
-        db.add(org)
-        db.flush()
+        org = db.get(m.Organisation, h.seed['organisation_id'])
+        if elsewhere == 'organisation':
+            org = m.Organisation(name='Another organisation', timezone='UTC')
+            db.add(org)
+            db.flush()
         dept = m.Department(organisation_id=org.id, name='Another department')
         db.add(dept)
         db.flush()
         if grant != 'missing':
-            today = m.now().date()
+            today = m.now().astimezone(ZoneInfo(org.timezone)).date()
             db.add(m.RoleBinding(department_id=dept.id, identity_id=actor_id, role=s.INSTALLATION_ADMIN_ROLE,
                 starts_on=today + timedelta(days=1) if grant == 'future' else today - timedelta(days=2),
                 ends_on={'expired': today, 'current': today + timedelta(days=1)}.get(grant),
                 revoked=grant == 'revoked'))
-    allowed = grant == 'current'
+    allowed = grant == 'current' and elsewhere == 'department'
+    assert (s.INSTALLATION_ADMIN_ROLE in h.get('admin', '/api/me')['roles']) is allowed
     assert h.get('admin', '/api/admin/branding')['can_edit'] is allowed
     h.get('admin', '/api/admin/branding/history', status=200 if allowed else 403)
     h.command('admin', 'branding.update', names(), revision=1, key='branding-scope-replay', status=200 if allowed else 403)

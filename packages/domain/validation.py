@@ -15,7 +15,7 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, parse_date, union_hours, zone_info
+from .time import configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours, zone_info
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
@@ -23,7 +23,7 @@ from .input_manifest import digest
 from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
-                         scope_matches_throughout)
+                         scope_matches_throughout, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -54,7 +54,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
 # 74: count prior turns from fairness_history in DutyAlternation (#4211).
 # 75: add the published finding_key and evidence_state to every finding.
-ENGINE_VERSION = "manual-core-75"
+# 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
+# 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
+# 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
+ENGINE_VERSION = "manual-core-91"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -1560,9 +1563,9 @@ def restricted_intervals(data, policy, start, end, person_id=None):
             continue
         if buffer_days and not any(first_leave - timedelta(days=buffer_days) <= day <= last_leave + timedelta(days=buffer_days) for first_leave, last_leave in leave_dates):
             continue
-        a = local_stamp(day, rule["start_time"], zone)
+        a = local_clock(day, rule["start_time"], zone)
         end_day = day + timedelta(days=1) if rule["end_time"] != "24:00" and rule["end_time"] <= rule["start_time"] else day
-        b = local_stamp(end_day, rule["end_time"], zone)
+        b = local_clock(end_day, rule["end_time"], zone, end=True)
         if policy.get("starts_on"):
             a = max(a, _midnight(policy["starts_on"], zone))
         if policy.get("ends_on"):
@@ -1709,7 +1712,10 @@ def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
     cache = data.get('_workload_matches_cache')
+    # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
     scope = policy['definition']['scope']
+    if policy['definition'].get('severity') == 'mandatory':
+        scope = without_level(scope)
     if cache is not None:
         entry = cache.get(id(policy))
         if entry is None or entry[0] is not policy:

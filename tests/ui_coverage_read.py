@@ -1,4 +1,5 @@
-"""Reads what the full walk (ui_coverage_walk.py) left in UI_COVERAGE_DIR, or in the unpacked "ui-coverage" artifact:
+"""Reads what the full walk (ui_coverage_walk.py) left in UI_COVERAGE_DIR, or in a folder with the unpacked
+"ui-coverage" artifacts of both halves:
 
     python -m tests.ui_coverage_read <folder>             # the numbers of each role, and the controls to look at
     python -m tests.ui_coverage_read <folder> --floors    # also keeps them as what the walk must reach again
@@ -51,7 +52,7 @@ def look_at(records):
 
 
 def main(folder, floors=False):
-    records = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(Path(folder).glob('*.json'))]
+    records = [json.loads(path.read_text(encoding='utf-8')) for path in sorted(Path(folder).rglob('*.json'))]
     cases = {name: counts for record in records for name, counts in record['reached'].items()}
     roles = defaultdict(Counter)
     for name, counts in cases.items():

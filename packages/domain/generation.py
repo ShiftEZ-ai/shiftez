@@ -42,7 +42,9 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 53: keep overtime candidates bound to each person's approved limits, through every approved group
 #     and conversion, and only while a live offer still holds the captured one.
 # 54: count prior turns from fairness_history in DutyAlternation (#4211).
-ALGORITHM_VERSION = "bounded-greedy-54"
+# 70: read rule hours and quota periods at a clock change (#4561); main counts from 70, the release branch from 55.
+# 71: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
+ALGORITHM_VERSION = "bounded-greedy-71"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}

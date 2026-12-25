@@ -1,4 +1,4 @@
-"""A rota is not submitted, approved or published while a rule in force that protects someone, or may, is damaged (#4546)."""
+"""A rota is not submitted, approved or published beside a rule that protects someone, or may, and is damaged or of a newer version (#4546)."""
 from datetime import date
 
 import pytest
@@ -9,8 +9,9 @@ from packages.contracts.rule_catalogue import RULE_CATALOGUE
 from packages.domain import rule_damage
 from packages.domain.rule_damage import notices
 from .governance_support import second_department
+from .test_draft_config_items import take_all_defaults
 from .test_organisation_isolation import second_organisation
-from .test_rule_damage import DAMAGE, FACT, HIDDEN, LISTED, REST, alone, but, change, kind_of, store
+from .test_rule_damage import DAMAGE, FACT, HIDDEN, HOURS, LISTED, NUMBER, ONE, REST, alone, but, catalogue, change, goal, kind_of, line, store
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 STEPS = {'submit': 'coordinator', 'approve': 'approver', 'publish': 'coordinator'}
@@ -141,3 +142,67 @@ def test_beside_two_kinds_of_damage_the_refusal_tells_nobody_to_retire_the_wrong
     error = refused(h, rota)
     assert {one['rule_id'] for one in error['details']['rule_notices']} == found
     assert not [word for word in ('etire', 'Night rest', 'Weekend rest') if word in error['message']]
+
+
+# What a later version may write. After a rollback this version reads it beside its own.
+LATER = {
+    'kind': UNKNOWN_KIND, 'version of the contract': but(HOURS, schema_version=2), 'version of the contract as text': but(HOURS, schema_version='2'),
+    'version of the catalogue': but(LISTED, 'rule', catalogue_version=3), 'entry of the catalogue': but(LISTED, 'rule', id='moon'),
+    'field of the rule': but(HOURS, moon=1), 'field of a line': but(LISTED, *ONE, max_counts='all_work'), 'field of a number': but(LISTED, *NUMBER, moon=1),
+    'kind of the settings of a line': but(LISTED, *ONE, settings={'moon': {}}), 'window of a limit': but(HOURS, 'rule', window='moon'),
+    'field of advice': catalogue('fair_share', {**goal({'metric': 'duties'}), 'moon': 1}, version=2), 'measure of advice': catalogue('fair_share', goal({'metric': 'moon'}), version=2),
+    'severity': but(HOURS, severity='strict'), 'rule that is off': but(LISTED, 'rule', on=False, moon=1),
+}
+
+
+def test_nothing_a_later_version_may_write_is_passed_over(h):
+    """Also as advice, or switched off: what it says beside that is not known. Nobody is told to retire it."""
+    alone(h)
+    rota = h.shift(h.workspace())['workspace']
+    ident = store(h, REST)
+    for name, body in LATER.items():
+        change(h, ident, body, kind=body['rule']['kind'] if body['rule']['kind'] in ('catalogue', 'max_hours') else 'min_rest')
+        error = h.lifecycle(rota, 'submit', status=422)['error']
+        assert (error['code'], [one['rule_id'] for one in error['details']['rule_notices']]) == ('VALIDATION_FAILED', [ident]), name
+        assert 'Do not retire it.' in error['message'], name
+
+
+@pytest.mark.parametrize('name', ['unknown kind', 'switch is null'])
+def test_a_rule_only_the_rota_still_has_stops_it_until_the_rota_takes_the_rules_of_now(h, name):
+    alone(h)
+    ident = store(h, DAMAGE[name], kind=kind_of(DAMAGE[name]))
+    rota = h.shift(h.workspace())['workspace']
+    change(h, ident, DAMAGE[name], status='retired', active=False)
+    error = refused(h, rota)
+    assert [one['rule_id'] for one in error['details']['rule_notices']] == [ident]
+    assert 'choose Use all defaults' in error['message']
+    rota = take_all_defaults(h, h.detail(rota)['workspace'])
+    assert h.publish(rota)['workspace']['status'] == 'published'
+
+
+def test_a_default_line_kept_beside_a_rule_stops_it_too(h):
+    alone(h)
+    rota = h.shift(h.workspace())['workspace']
+    ident = store(h, LISTED, kind='catalogue')
+    with transaction(h.app.state.engine, write=True) as db:
+        revision = db.get(m.Policy, ident).revision
+        for ended, unknown in ((revision + 1, 'moon'), (revision, 'max_counts')):  # the first is of another version of the rule
+            db.add(m.PolicySeedLine(department_id=h.seed['department_id'], policy_id=ident, policy_revision=ended, line={**line(5 + ended), unknown: 'x'}))
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    assert [one['rule_id'] for one in refused(h, rota)['details']['rule_notices']] == [ident]
+
+
+def test_a_change_of_this_rota_that_cannot_be_read_stops_it(h):
+    alone(h)
+    rule = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'})
+    rota = h.shift(h.workspace())['workspace']
+    rota = h.command('coordinator', 'workspace.rule_adjust', {'policy_id': rule['id'], 'mode': 'set', 'amount': 4, 'reason': 'Synthetic reason'},
+                     rota['id'], rota['revision'])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        stored = db.get(m.Workspace, rota['id'])
+        [saved] = stored.rule_adjustments
+        stored.rule_adjustments = [{**saved, 'moon': 1}]
+    assert [one['rule_id'] for one in refused(h, rota)['details']['rule_notices']] == [rule['id']]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, rota['id']).rule_adjustments = [saved]
+    assert h.lifecycle(rota, 'submit')['workspace']['status'] == 'submitted'

@@ -94,6 +94,8 @@ def test_schedule_days_splits_open_places_by_severity_for_advisory_mandatory_and
     w = h.shift(w, '2026-10-08T13:00:00+02:00', '2026-10-08T17:00:00+02:00', typ=advisory_type['id'], people=[])['workspace']
     # 9 Oct: advisory target warning without open places (minimum 1 met, target 2 short).
     w = h.shift(w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', typ=target_type['id'], people=[b])['workspace']
+    # 12 Oct: more people than places.
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[a, b])['workspace']
     h.lifecycle(h.detail(w)['workspace'], 'validate')
 
     found = _days(h)['days']
@@ -131,6 +133,13 @@ def test_schedule_days_splits_open_places_by_severity_for_advisory_mandatory_and
     assert target_only['places_open_mandatory'] == 0
     assert target_only['places_open_advisory'] == 0
     assert target_only['errors'] == 0 and target_only['warnings'] >= 1
+
+    [over] = found['2026-10-12']
+    assert (over['places_needed'], over['places_filled'], over['people_on']) == (1, 1, 2)  # 2/1, as Week counts it
+    assert mixed['people_on'] == mixed['places_filled'] == 0
+
+    # Sessions to fix, not findings: an advisory open place is not one, and a day with none says nothing.
+    assert [d.get('sessions_to_fix', 0) for d in (healthy, advisory, mandatory, mixed, target_only)] == [0, 0, 1, 1, 0]
 
 
 def test_schedule_days_splits_mixed_mandatory_and_advisory_open_places_on_one_session(h):
@@ -173,6 +182,7 @@ def test_schedule_days_ignores_info_findings_and_withholds_open_place_split_from
         'findings': [{'shift_id': 's1', 'start': None, 'severity': 'info', 'message': 'Informational notice'}],
     }
     planner_days = _day_summary(source, 'UTC', staff=False)
+    assert 'sessions_to_fix' not in planner_days['2026-10-05']
     assert planner_days['2026-10-05']['errors'] == 0
     assert planner_days['2026-10-05']['warnings'] == 0
 

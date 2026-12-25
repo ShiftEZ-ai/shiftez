@@ -32,7 +32,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
                          companion_pairing_required, companion_selectors, recorded_pair_fixed,
                          lead_options, generation_protection, has_supervisor_preference, repair_minima)
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
-from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
+from .conditions import (EvaluationSnapshot, active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reads_count_buckets, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout, scope_tree)
 from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_matches, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
@@ -777,8 +777,8 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 and not period.get('base_publication_id')}
     if not feasibility_only and _on_model is None:
         from .validation import record_completeness_issues
-        completeness = record_completeness_issues(
-            data, [s for s in shifts if s['id'] in selected],
+        completeness = record_completeness_issues(  # its facts are fixed: identify them once, not once per person and duty
+            EvaluationSnapshot(data), [s for s in shifts if s['id'] in selected],
             population_filter=lambda shift, pid: population_allows(data, shift, pid))
         if completeness:
             result['record_completeness_issues'] = completeness
@@ -1047,7 +1047,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                 if policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
                                 and within_dates(policy, a, b, data['organisation']['timezone'])
                                 and scope_matches_throughout(data, selector, None, shift, a, b)]
-        candidate_data = {**data, 'policies': restriction_policies}
+        # Its rules differ from the run's, so its answers about people are its own, kept while this duty is prepared.
+        candidate_data = EvaluationSnapshot({**data, 'policies': restriction_policies,
+                                             '_categories_cache': {}, '_capabilities_cache': {}})
         fixed_people = {pid for pid, participant in original.items() if sid not in editable or (
             kept_seat(data, shift, participant))}
         candidate_people = focused_candidate_people(data, shift)

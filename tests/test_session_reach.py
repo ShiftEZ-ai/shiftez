@@ -86,3 +86,27 @@ def test_session_reach_refuses_only_duties_nobody_matches(h):
         tree = {'match': 'all', 'conditions': lines}
         policy = {**data['policies'][0], 'definition': {**data['policies'][0]['definition'], 'scope': {'conditions': tree}}}
         assert reads_count_buckets(tree) and reaches(policy, shift, a, b)
+
+
+def test_people_facts_are_identified_once_per_duty(h, monkeypatch):
+    """Eligibility of every person reads the same facts: their identity is not worked out again for each one."""
+    from packages.domain import conditions
+    data, calls, stages = clinic_snapshot(h), Counter(), []
+    original, evidence = conditions._fact_token, cp_sat.candidate_evidence
+
+    def token(facts):
+        calls['during' if stages else 'other'] += 1
+        return original(facts)
+
+    def counted(*args):
+        calls['evidence'] += 1
+        stages.append(1)
+        try:
+            return evidence(*args)
+        finally:
+            stages.pop()
+    monkeypatch.setattr(conditions, '_fact_token', token)
+    monkeypatch.setattr(cp_sat, 'candidate_evidence', counted)
+    prepare(data)
+    assert calls['evidence'] >= len(data['shifts']) * 2
+    assert calls['during'] == 0

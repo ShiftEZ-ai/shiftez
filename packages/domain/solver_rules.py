@@ -48,6 +48,7 @@ from .rule_serialization import stored_definition
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 92: only an unsupervised duty's own reason waives its missing supervisor (#4719).
 # 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 COMPILER_VERSION = 'cp-sat-93'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 

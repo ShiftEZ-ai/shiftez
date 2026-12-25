@@ -46,6 +46,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 71: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 72: only an unsupervised duty's own reason waives its missing supervisor (#4719).
 # 73: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 73: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 ALGORITHM_VERSION = "bounded-greedy-73"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',

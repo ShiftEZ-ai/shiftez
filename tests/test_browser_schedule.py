@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -146,15 +146,11 @@ def show(page, route):
         expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
         settled(page)
     elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
+        expect_schedule_view(page, parts[1].capitalize())
         settled(page)
 
 
 VIEWS = ('year', 'month', 'week', 'day', 'people', 'coverage', 'list')
-
-
-def view_button(page):
-    return page.get_by_role('button', name=re.compile(r'^View settings: '))
 
 
 def hash_of(page):
@@ -172,7 +168,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
     errors = watch(page)
     try:
         show(page, f"schedule/year/2026-10-12?edit={d2['id']}")
-        expect(view_button(page)).to_have_accessible_name('View settings: Year')
+        expect_schedule_view(page, 'Year', drafts='Off')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
         expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
@@ -196,7 +192,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(panel).to_contain_text('Overlap draft · Draft')
         panel.get_by_role('button', name='Open in Week').click()
         settled(page)
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert hash_of(page) == f"#schedule/week/2026-10-16?edit={d2['id']}"
         expect(page.get_by_role('region', name='Week view').get_by_role('columnheader', name=re.compile(r'^16 Oct 2026'))).to_be_visible()
         assert not errors, errors
@@ -270,7 +266,7 @@ def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, liv
         expect(table.get_by_role('button', name=re.compile('^Published, '))).to_have_count(0)
         # Overlay: both layers, with what the draft changes.
         show(page, f"schedule/day/2026-10-12?edit={d2['id']}&mode=overlay")
-        expect(view_button(page)).to_have_accessible_name('View settings: Day · Overlay')
+        expect_schedule_view(page, 'Day', drafts='Overlay')
         expect(table.get_by_role('button', name=re.compile(r'^Published, Clinical review session · .*Staff 02\(test\).* 08:00–12:00'))).to_have_count(1)
         changed = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session · .* 08:00–12:00.*, changed$'))
         expect(changed.get_by_text('Changed', exact=True)).to_be_visible()
@@ -293,7 +289,7 @@ def test_view_picker_and_keys_open_every_view_on_the_same_day(browser, live_serv
                   'Day': ('table', re.compile('^Sessions on 15 Oct 2026')), 'Week': ('grid', re.compile('^Sessions grouped by'))}
         for letter, name in (('p', 'People'), ('c', 'Coverage'), ('l', 'List'), ('y', 'Year'), ('m', 'Month'), ('d', 'Day'), ('w', 'Week')):
             page.locator('body').press(letter)
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
             settled(page)
             role, label = region[name]
             view = page.get_by_role('region', name=f'{name} view')
@@ -306,7 +302,7 @@ def test_view_picker_and_keys_open_every_view_on_the_same_day(browser, live_serv
         choose_layout(panel, 'List')
         choose_radio(panel, 'Range', 'Month')
         settled(page)
-        expect(view_button(page)).to_have_accessible_name('View settings: List')
+        expect_schedule_view(page, 'List', drafts='Off')
         rows = page.get_by_role('region', name='List view').get_by_role('row').filter(has_text='Clinical review session')
         expect(rows).to_have_count(2)
         panel = view_settings(page)
@@ -398,11 +394,11 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
         show(page, f"schedule/week/2026-10-15?edit={d['id']}")
 
         def mode(name):
-            view_settings(page, 'Layers').get_by_role('radiogroup', name='Show drafts').get_by_role('radio', name=name, exact=True).click()
+            choose_radio(view_settings(page, 'Layers'), 'Show drafts', name)
             settled(page)
 
         mode('Side by side')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week · Side by side')
+        expect_schedule_view(page, 'Week', drafts='Side by side')
         assert '&mode=side' in hash_of(page)
         compare = page.locator('#schedule-view').get_by_label('Compare with', exact=True)
         expect(compare).to_be_visible()
@@ -410,10 +406,10 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
         expect(page.locator('#schedule-view')).to_contain_text('Overlap draft')
         expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)  # no primary while comparing
         mode('Overlay')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week · Overlay')
+        expect_schedule_view(page, 'Week', drafts='Overlay')
         assert '&mode=overlay' in hash_of(page)
         mode('Edit one')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert 'mode=' not in hash_of(page)
         # Leave and wishes is People's layer (D80): the Week draws none, so its Layers do not offer it.
         expect(view_settings(page, 'Layers').get_by_label('Leave and wishes', exact=True)).to_have_count(0)
@@ -624,7 +620,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
                  ('published', 'Month', rf'#schedule/month/{today()}(\?|$)')]
         for old, name, address in cases:
             show(page, old)
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
             assert re.match(address, hash_of(page)), (old, hash_of(page))
             show(page, 'schedule/list/2026-01-01')  # move away, so the next old address is a change
         assert not errors, errors
@@ -633,7 +629,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
     context, page = sign_in(browser, live_server, 'staff')
     try:
         show(page, 'published')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert hash_of(page).startswith(f'#schedule/week/{today()}')
     finally:
         context.close()
@@ -661,7 +657,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
             # Bare #schedule is published-first across desktop and phone for every authorized role (schedule.ts).
             show(page, 'schedule')
             expect(nav).to_have_attribute('aria-current', 'page')
-            expect(view_button(page)).to_have_accessible_name(re.compile(r'^View settings: Week'))
+            expect_schedule_view(page, 'Week')
             expect(page.locator('.topbar h1')).to_have_text('Schedule')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
@@ -670,7 +666,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
                 expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
-                expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {name}'))
+                expect_schedule_view(page, name)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
@@ -756,12 +752,12 @@ def test_slow_published_sessions_keep_the_page_working(browser, live_server, h):
         for route in held:
             route.continue_()
         # The week arrives once the slow read answers, with the published days filled in.
-        expect(view_button(page)).to_have_accessible_name('View settings: Week', timeout=20000)
+        expect_schedule_view(page, 'Week', drafts='Off')
         settled(page)
         expect(page.get_by_role('button', name=re.compile(r'^Staff 01\(test\), .*4 Oct 2026.*published, read-only$'))).to_be_visible()
         page.unroute('**/api/schedule/sessions*')
         page.locator('body').press('m')
-        expect(view_button(page)).to_have_accessible_name('View settings: Month')
+        expect_schedule_view(page, 'Month', drafts='Off')
         settled(page)
         assert not errors, errors
     finally:
@@ -888,7 +884,7 @@ def department_scale_schedule_views(browser, live_server, h):
             show(page, route)
             ready()
             timings[name] = time.perf_counter() - began
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
         print('schedule page timings: ' + ', '.join(f'{k} {v * 1000:.0f} ms' for k, v in timings.items()))
         yield page, count, timings, errors
     finally:

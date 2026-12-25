@@ -15,7 +15,7 @@ from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, 
 from packages.domain.input_manifest import advice_cache_hint, digest
 from .planning import health
 from .conditional_reads import revision_etag, row_revision_stamp
-from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
+from .read_projections import _store, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
 
 
 def fingerprint_environment(db, actor, workspace=None):
@@ -25,7 +25,8 @@ def fingerprint_environment(db, actor, workspace=None):
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), SUPPORTED, projection_expiry(db, actor.organisation_id), baseline,
+    return digest([FINGERPRINT_VERSION, current_toolchain_digest(), SUPPORTED,
+                   projection_expiry(db, actor.organisation_id), baseline,
                    *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 

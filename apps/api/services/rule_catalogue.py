@@ -72,7 +72,9 @@ def migration_inputs(db, actor, *, rota_only=True, proposal=None, activating=(),
         m.PolicyException.department_id == actor.department_id,
         m.PolicyException.status.in_(['proposed', 'approved']),
         m.PolicyException.ends_on > independence.today(db, actor.department_id))))
-    rotas = list(db.scalars(select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))))
+    # A rota's stored check can be megabytes; only its own rule changes are read here.
+    rotas = db.execute(select(m.Workspace.rule_adjustments, m.Workspace.target_overrides).where(
+        shared_clause(), m.Workspace.department_id == actor.department_id, m.Workspace.archived_at.is_(None))).all()
     adjusted = {r["policy_id"] for w in rotas for r in w.rule_adjustments or []}
     targets = {r["policy_id"] for w in rotas for r in w.target_overrides or []}
     return rows, migration.held_reasons(rows, exceptions, adjusted, targets, rota_only=rota_only), week_start
@@ -596,7 +598,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from packages.domain.conditions import people_by_duty
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
-    from packages.domain.validation import within_dates
+    from packages.domain.validation import named_people, within_dates
 
     data = {**data, 'policies': catalogue_display_policies(data.get('policies') or [], data)}
     workspace = data.get('workspace') or {}
@@ -618,6 +620,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     shifts = [shift for shift in data.get('shifts') or () if (not focus or shift['id'] in focus)
               and not shift.get('cancelled') and within_dates(shift, a, b, zone)]
     data = {**data, '_person_dates_cache': {}, '_scope_interval_cache': {}}  # This read's own, shared by its lines.
+    everyone = set(data.get('people') or ())
     conflicts = []
     for row in sorted(tagged, key=lambda item: item['id']):
         lines = row['definition']['rule'].get('lines') or []
@@ -625,7 +628,9 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
         for left, right, _ in _both(row, would, include_safety=True):
             for n in (left, right):
                 if n not in reached:
-                    read = people_by_duty(data, scope_of(lines[n]), data.get('people') or (), a, b)
+                    scope = scope_of(lines[n])
+                    named = named_people(scope)  # a line that names people is asked of nobody else
+                    read = people_by_duty(data, scope, everyone if named is None else everyone & named, a, b)
                     reached[n] = [read(shift) for shift in shifts]
             first_line, second_line = lines[left], lines[right]
             line_ids = [first_line['id'], second_line['id']]

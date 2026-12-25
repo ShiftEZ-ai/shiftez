@@ -12,7 +12,7 @@ from apps.api.db import transaction
 from apps.api.services import contacts
 from packages.contracts.schemas import ROLE_LABELS
 from .governance_support import identity, second_department
-from .test_browser import open_add_session, browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
+from .test_browser import keyboard_focus, open_add_session, browser, live_server, sign_in, navigate, new_draft, save_dialog  # noqa: F401
 from .test_browser_configuration_shell import expect_coordinator_sections
 from .test_browser_people_merged import row as person_row
 from .test_browser_w3_setup_today import finish_required_steps, empty_department, waiting_rule
@@ -149,7 +149,7 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
                 < titles.index('Ranks & skills') < titles.index('People & eligibility')), titles
         expect(page.locator('.setup-step.current')).to_contain_text('Location types')
         # A later step says what it is for behind its "?" (#4685), here with the keyboard.
-        page.get_by_role('button', name='About People & eligibility', exact=True).focus()
+        keyboard_focus(page.get_by_role('button', name='About People & eligibility', exact=True))
         expect(page.get_by_role('tooltip')).to_contain_text('give them a current rank')
         page.keyboard.press('Escape')
 

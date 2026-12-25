@@ -30,8 +30,8 @@ type Load={duties:number;hours:number};
 // Kept while the page is open: the place chosen, whether the panel is folded, and its height (share of the space).
 let place:Place|null=null,cover:{workspace:string;person:string}|null=null;
 const media=(q:string)=>typeof matchMedia==='function'&&matchMedia(q).matches,touch=()=>media('(pointer:coarse)');
-/** Too narrow for a grid with people under it (a tablet held upright): the session panel lists them instead. */
-const narrow=()=>media('(max-width:1000px)');
+/** Too narrow for the session panel beside the grid (a tablet): it stands under the grid and lists the people itself. */
+const narrow=()=>media('(max-width:1180px)');  // where app.css puts .wk-panel under the grid
 /** Out of the way at first where the height is short of it: on a tablet. */
 let folded=touch()||narrow();
 /** How the open view shows the panel, and where a new height is kept. */
@@ -284,6 +284,11 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   // A duty opens as it does on the grid.
   grid.addEventListener('click',e=>{const b=(e.target as Element).closest<HTMLElement>('[data-bench-shift]');if(!b)return;
     const s=sessionNow(b.dataset.benchShift!),p=(s?.participants as Row[]|undefined)?.find(x=>x.person_id===b.dataset.person);if(s&&p)h.person(s,p.id);});
+  // End reaches the whole list, drawn yet or not. For a place it goes to the last person and Home to the first: a row there is one answer.
+  scroller.addEventListener('keydown',e=>{if(e.key!=='End'&&e.key!=='Home'||!place&&!e.ctrlKey)return;
+    if(e.key==='End')while(whole)whole();if(!place)return;
+    const rows=[...grid.querySelectorAll<HTMLElement>('[data-bench-person]')],to=e.key==='End'?rows.at(-1):rows[0];if(!to)return;
+    e.preventDefault();e.stopPropagation();(to.querySelector<HTMLElement>('.wg-put')||to.querySelector<HTMLElement>('.wg-ph strong'))?.focus();},true);
   /** Whoever is pressed on the grid is brought into the list, drawn as far as they are. */
   const show=(id:string)=>{const row=()=>[...grid.querySelectorAll<HTMLElement>('[data-bench-person]')].filter(r=>r.dataset.benchPerson===id).at(-1);
     grid.querySelector('.followed')?.classList.remove('followed');let r=row();while(!r&&whole){whole();r=row();}if(!r)return;

@@ -127,6 +127,13 @@ def test_people_panel_offers_a_place_once_and_keeps_the_keyboard(browser, live_s
         grid.locator('.pchip.gap[data-shift]').first.click()
         expect(put.first).to_be_visible(timeout=30000)
         expect(bench.locator('.wg-pbody')).not_to_have_attribute('aria-busy', 'true')
+        # End and Home take the focus along, so Enter never puts somebody who is out of sight.
+        at = "document.activeElement.closest('[data-bench-person]')?.dataset.benchPerson"
+        put.first.focus()
+        page.keyboard.press('End')
+        assert page.evaluate(at) == people.last.get_attribute('data-bench-person')
+        page.keyboard.press('Home')
+        assert page.evaluate(at) == people.first.get_attribute('data-bench-person')
         held = []
         page.route('**/api/commands', lambda route: held.append(route))
         put.first.click()
@@ -145,10 +152,11 @@ def test_people_panel_offers_a_place_once_and_keeps_the_keyboard(browser, live_s
         context.close()
 
 
-def test_people_panel_on_an_upright_tablet_leaves_filling_to_the_session_panel(browser, live_server, h):
+@pytest.mark.parametrize('width,height', [(820, 1180), (1180, 820)])
+def test_people_panel_on_a_tablet_leaves_filling_to_the_session_panel(browser, live_server, h, width, height):
     from .test_browser_schedule import october
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 820, 'height': 1180}, has_touch=True, is_mobile=True)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': width, 'height': height}, has_touch=True, is_mobile=True)
     try:
         show(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         bench = page.locator('.wg-bench')

@@ -2124,7 +2124,21 @@ def end_unstored_job(db, claim, error):
     job.progress = job_progress_record(job.progress)
     _record_attempt(job)
     job.revision += 1
+    db.flush()
+    try:  # who waits for this job hears of its end, unless that is what cannot be stored
+        with db.begin_nested():
+            queue_generation_outcome(db, job)
+            if job.kind == 'swap_audience':
+                from apps.api.services.swaps import store_audience
+                store_audience(db, job.input_snapshot, None, error)
+    except DatabaseWriteTimeout:
+        raise
+    except Exception as exc:
+        log.warning('job_end_not_told', extra={'job_id': job.id, 'kind': job.kind, 'error_code': failure_code(exc)})
     live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+    if job.kind == 'swap_audience':
+        live.signal(db, job.department_id, scope='swaps')
+        live.signal(db, job.department_id, scope='requests')
     return True
 
 

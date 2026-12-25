@@ -474,7 +474,7 @@ def _after_fault(engine, outbox_id, exc):
     try:
         with transaction(engine) as db:
             child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(('queued', 'retry')))
-                              .with_for_update(skip_locked=True))
+                              .with_for_update(skip_locked=not accepted))  # an accepted one must not be forgotten
             if child is not None:
                 bind_organisation(db, db.get(m.Department, child.department_id).organisation_id)
                 delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))

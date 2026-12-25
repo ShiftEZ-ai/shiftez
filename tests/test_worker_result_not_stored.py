@@ -301,6 +301,13 @@ def test_a_job_whose_failure_cannot_be_stored_either_still_ends_with_the_first_r
     works(h, job_id)
     ended = job(h, job_id)
     assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', code, 1)
+    with transaction(h.app.state.engine) as db:  # who waits for it is told
+        if kind == 'swap_audience':
+            [notice] = [row.payload for row in db.scalars(select(m.Outbox)) if 'audience_pending' in row.payload]
+            assert (notice['audience_pending'], notice['audience_failed']) == (False, True)
+        if kind == 'generation':
+            assert db.scalar(select(func.count()).select_from(m.Outbox).where(
+                m.Outbox.event_key == f'generation-finished:{job_id}:failed:1')) == 1
     assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
 
 

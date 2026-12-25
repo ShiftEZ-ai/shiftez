@@ -958,7 +958,7 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   // Everyone's own reports (feedback.ts); Developers triage all of them in System › Feedback.
   feedback:{title:'My feedback',holds:()=>[],roles:[],phone:()=>true,live:['feedback']},
   // Release notes for everyone; an administrator's optional features and the Developer's rollouts (releases.ts).
-  releases:{title:'What’s new',holds:()=>[[CAPABILITY.RELEASES_MANAGE],[CAPABILITY.FEATURE_FLAGS_READ]],roles:[],phone:()=>true,live:[]},
+  releases:{title:'What’s new',holds:()=>[],roles:[],phone:()=>true,live:[]},
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;

@@ -148,7 +148,10 @@ process.exit(0);
 """
     got = node(script)
     hint = 'The link is shown once. Choosing ⋯ › New link replaces the current link and stops it working.'
-    assert got['unusedSmalls'] == ['Ready to add · No calendar request yet.', hint], got
+    shows = '“Duty” and times'  # what the chosen detail puts in the calendar
+    assert [s for s in got['unusedSmalls'] if s != shows] == ['Ready to add · No calendar request yet.', hint], got
+    assert shows in got['unusedSmalls'], got
+    got['fetchedSmalls'] = [s for s in got['fetchedSmalls'] if s != shows]
     assert len(got['fetchedSmalls']) == 2, got
     assert re.match(r'^Fetched by a calendar app · last ', got['fetchedSmalls'][0]), got
     assert got['fetchedSmalls'][1] == hint, got

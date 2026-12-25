@@ -17,9 +17,9 @@ from .clock_support import freeze_clock
 from .governance_support import identity
 
 
-def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01"):
+def notice(h, audience=None, *, importance="normal", notify=False, name="Receipt notice", starts_on="2020-01-01", description="Synthetic notice"):
     return h.command("coordinator", "catalogue.create", {"catalogue": "department_content", "reason": "Tell the team",
-        "value": {"name": name, "description": "Synthetic notice", "starts_on": starts_on, "kind": "announcement",
+        "value": {"name": name, "description": description, "starts_on": starts_on, "kind": "announcement",
                   "audience": audience or {"everyone": True}, "importance": importance, "notify": notify}})["record"]
 
 

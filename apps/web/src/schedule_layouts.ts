@@ -26,7 +26,7 @@ export interface LayoutsInput{
   ctx:Context;data:WorkspaceData;/** Filtered, in the days shown. */sessions:readonly Row[];days:readonly string[];today:string;zone:string;weekStart:number;
   view:ScheduleView;dims:Dims;legend:Legend;name:(person:Row|undefined)=>string;
   open:(kind:OpenKind,id:string,siblings?:readonly string[])=>void;go:LayoutBoard['go'];fill?:(session:Row)=>void;
-  /** Changes one option of the view (kept, or saved, by the page). */change:(edit:(view:ScheduleView)=>void)=>void;
+  /** Changes one option of the view (kept, or saved, by the page). */change:(edit:(view:ScheduleView)=>void,o?:{/** Opens or closes a part: a locked view allows it too. */showing?:boolean})=>void;
   /** For paper: nothing to press, every name whole, no line for now. */paper?:boolean;
   /** The page's "nothing here" and its next step. */empty?:()=>HTMLElement;
   /** People away on a day, where this reader may see leave. */away?:(day:string)=>number;
@@ -108,9 +108,9 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     const day=(d:string):MatrixColumn=>({key:d,day:d,head:'',label:d,weekend:isWeekend(d),today:d===i.today});
     const time=isTime(by as string)||by==='day',dim=time?null:by as WbDim;
     matrixLayout(host,b,{view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
-      toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];})});return {};}
+      toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});return {};}
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
   coverageLayout(host,b,{columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),
-    toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];})});
+    toggle:k=>i.change(x=>{x.flipped=x.flipped.includes(k)?x.flipped.filter(f=>f!==k):[...x.flipped,k];},{showing:true})});
   return {};
 }

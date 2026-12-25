@@ -43,13 +43,15 @@ export class PageView{
   keep(){
     const now=canonical(this.#page.read());if(!this.#read||now===this.#read)return;
     const next=carry(this.view,fromSaved('schedule',JSON.parse(this.#read) as Definition),fromSaved('schedule',JSON.parse(now) as Definition));
-    this.#busy=true;let kept=false;try{kept=this.#store.change(v=>{Object.assign(v,next);});}finally{this.#busy=false;}
+    // A group opened or closed by hand changes nothing the view decides: a locked one allows it.
+    const showing=canonical({...next,flipped:this.view.flipped})===canonical(this.view);
+    this.#busy=true;let kept=false;try{kept=this.#store.change(v=>{Object.assign(v,next);},{showing});}finally{this.#busy=false;}
     // A locked view stays as it is: the page goes back to it.
     if(kept){this.#read=now;this.#shown=canonical(this.view);}else this.#show(false);
   }
   /** A change that is on screen already (an edge that was dragged): kept with the view, nothing drawn again. */
   quietly(edit:(view:ScheduleView)=>void){const shown=canonical(this.view)===this.#shown;
-    this.#busy=true;try{this.#store.change(edit);}finally{this.#busy=false;}if(shown)this.#shown=canonical(this.view);}
+    this.#busy=true;try{this.#store.change(edit,{showing:true});}finally{this.#busy=false;}if(shown)this.#shown=canonical(this.view);}
   /** The groups drawn closed, by the view's rule; opened or closed from here on, each is a change by hand. */
   fold(shut:readonly string[]){collapsed.clear();for(const g of shut)collapsed.add(g);this.#read=canonical(this.#page.read());}
   #show(first:boolean){const m=this.#store.meta;this.#page.show(toSaved('schedule',this.view).definition,m.builtin?'':m.id,first);

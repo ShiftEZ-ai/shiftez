@@ -5952,7 +5952,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // and a data file today's tables.
   const matrix=!!board&&!(weekView.forPrint&&exportTable)&&wb!.isMatrix(board.view);
   const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;
-  const changeView=(edit:(v:ScheduleView)=>void)=>void tabs!.store.change(edit);
+  const changeView=(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o);
   if(sideBySide&&draftData){
     viewPanel.append(nav);
     const two=board&&schedView!=='year'?el('div',{class:'wl-two'}):null,held=draftData;
@@ -6263,7 +6263,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const top=wb!.scheduleBar(tabs,{planner,dims:()=>board.dims,sessions:()=>unfiltered as never,weekStart:ws,
       search:{label:'Search sessions',off:()=>schedView==='year'?'Not in Year':'',options:{can:{...serverCapability('sessions')!,...(planner?{}:{kinds:[]})},
         show:{label:'Show',options:Object.entries(PLANNER_PERSON_DISPLAYS).map(([key,label])=>({key,label})),value:()=>personDisplay,defaultKey:PLANNER_PERSON_DISPLAY_DEFAULT,set:k=>changeView(v=>{v.personDisplay=k as typeof personDisplay;}),when:personPicked}}},
-      fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],counts:()=>({shown:inDays(visibleData.shifts),of:inDays(unfiltered),noun:['session','sessions']}),
+      fields:()=>planner?fields.map(f=>({key:f.key,label:f.label,choices:f.choices})):[],groupWords:peopleGroupWords,counts:()=>({shown:inDays(visibleData.shifts),of:inDays(unfiltered),noun:['session','sessions']}),
       label:{now:labelNow,preview:l=>sample?displayName(sample,l):'',part:(part,l)=>sample?labelPart(sample,part,l.honorific,labelFacts(sample)):''},tags:()=>rows('tags').filter(t=>((t.labels||[]) as string[]).includes('people')),
       supports:k=>spec.properties?.supports?.(k)!==false,layers:body=>{spec.layers?.build(body);},totals:spec.totals&&{choices:spec.totals.choices,name:spec.totals.name,hint:spec.totals.example}},nav);
     tbar.root.replaceWith(top.bar);top.bar.after(top.strip);bodyWrap.classList.add('wb-area');bodyWrap.append(top.panel);

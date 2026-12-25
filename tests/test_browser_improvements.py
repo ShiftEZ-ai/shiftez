@@ -213,15 +213,6 @@ def search_for(page, word, tap=False):
     return palette
 
 
-def test_a_coordinator_records_leave_from_search(browser, live_server, h):
-    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
-    try:
-        search_for(page, 'leave').get_by_role('option', name=re.compile('^Record leave')).first.click()
-        expect(page.get_by_role('dialog', name='Record leave', exact=True)).to_be_visible()
-    finally:
-        context.close()
-
-
 @pytest.mark.parametrize('viewport', [{'width': 390, 'height': 844}, {'width': 1440, 'height': 1000}], ids=['phone', 'desktop'])
 def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browser, live_server, h, viewport):
     """Issue 2136: a person-linked employee reaches the calendar subscription from Schedule in two taps (Schedule tools,

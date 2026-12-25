@@ -55,8 +55,8 @@ def test_admin_adds_archives_restores_and_reorders_leave_types(browser, live_ser
         dialog.get_by_role('checkbox', name='Blocks duties').uncheck()
         save_dialog(dialog)
         hajj = listed.filter(has_text='Hajj')
-        expect(hajj).to_contain_text('No · shown only')
-        expect(hajj).to_contain_text('Active')
+        expect(hajj).to_contain_text('Shown only')
+        expect(hajj).not_to_contain_text('Archived')  # in use is the usual state: said only when it is not
         made = next(t for t in h.get('staff', '/api/leave-types')['leave_types'] if t['name'] == 'Hajj')
         assert made['short_code'] == 'HAJJ' and made['colour'] == 'violet' and made['counts_as_unavailable'] is False
         assert made['sort_order'] == 5  # after the five seeded types
@@ -69,7 +69,7 @@ def test_admin_adds_archives_restores_and_reorders_leave_types(browser, live_ser
         expect(hajj).to_contain_text('Archived')
         assert 'Hajj' not in [t['name'] for t in h.get('staff', '/api/leave-types')['leave_types']]
         page.locator('.toast').filter(has_text='Hajj saved').get_by_role('button', name='Undo', exact=True).click()
-        expect(hajj).to_contain_text('Active')
+        expect(hajj).not_to_contain_text('Archived')  # in use is the usual state: said only when it is not
         assert 'Hajj' in [t['name'] for t in h.get('staff', '/api/leave-types')['leave_types']]
 
         # Reorder in place: the 1-based Order cell saves one audited 0-based sort_order change, and the picker follows it.

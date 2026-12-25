@@ -2067,7 +2067,8 @@ def inherited(policy, would=None):
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
     nearest tier that sets it, covering its people today when `would` — line id → people — is given), as the resolver
     applies them. A broader explicit None leaves nothing to take; a broader line measuring something else (a daily
-    limit beside a block quota) is not inherited — it applies on its own."""
+    limit beside a block quota) is not inherited — it applies on its own. So does a number beside a line that only
+    applies something else, such as "no duties before leave": that line has no such number to leave blank."""
     from .conditions import effective_severity
 
     rule = policy['definition']['rule']
@@ -2097,8 +2098,9 @@ def inherited(policy, would=None):
     for n, line in enumerate(lines):
         mine = (would or {}).get(line['id'])
         keys = [k for k in (line.get('numbers') or {}) if k in entry['numbers']]
+        only = _slot(entry, 'apply', rule, line, keys)['kind'] if keys == ['apply'] else None
         for k in possible:
-            if k in (line.get('numbers') or {}):
+            if k in (line.get('numbers') or {}) or only and _slot(entry, k, rule, line, keys + [k])['kind'] != only:
                 continue
             group = _group(rule, line, k, keys + [k])  # what this number would count on this line
             for t in range(tiers[n] - 1, 0, -1):  # the nearest tier that sets it; within it, the first line
@@ -2421,6 +2423,18 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
                                                              if kind != 'block_quota' or k not in ('target_amount', 'target_strength')}},
             'template_line': {'id': line.get('_source_identity', line['id']), 'line': line.get('_source_index', n),
                               'slot': '+'.join(k for _, _, k in numbers)}}
+
+
+def unlimited_copies(policy, seen):
+    """Reach only: a line that sets no limit (every number an explicit None) writes no copy for checks, yet it names
+    people and sessions. One copy without a number for each line of `policy` whose id is not in `seen`."""
+    rule = policy['definition']['rule']
+    return [{**policy, 'starts_on': _later(policy.get('starts_on'), line.get('starts_on')),
+             'ends_on': _earlier(policy.get('ends_on'), line.get('ends_on')), '_unlimited': True,
+             'definition': {**policy['definition'], 'scope': scope_of(line), 'rule': {
+                 'kind': next(iter(sorted(_kinds(rule, line))), 'catalogue')}},
+             'template_line': {'id': line['id'], 'line': n, 'slot': '+'.join(line.get('numbers') or {})}}
+            for n, line in enumerate(rule.get('lines') or []) if line['id'] not in seen]
 
 
 def overtime_offer_context(data):

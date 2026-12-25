@@ -1,6 +1,6 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
+import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
@@ -237,54 +237,6 @@ export function onboardingPanel(people:Row[],linked:Set<string>,refresh:(quiet?:
         c.conflict?note('Clear the people with a conflict, then preview again.','error'):'',outcome(view.people,view.ledger,signInNames));};
     pick();
   }});
-}
-
-/** Session limits for everyone in the department (Configuration › Department settings). */
-export function sessionsPanel(department:Row,sessions:{idle_minutes:number;max_hours:number;idle_unlimited:boolean;max_unlimited:boolean;agent_idle_days:number;agent_max_days:number;agent_limits:{min:number;max:number};inherited:{idle_minutes:boolean;max_hours:boolean;agent_idle_days:boolean;agent_max_days:boolean};defaults:{idle_minutes:number;max_hours:number;agent_idle_days:number;agent_max_days:number};limits:{idle_minutes:{min:number;max:number};max_hours:{min:number;max:number}}},saved:(result:Row)=>Promise<void>){
-  const hours=(n:number)=>`${n} hour${n===1?'':'s'}`,minutes=(n:number)=>n%60===0?hours(n/60):`${n} minute${n===1?'':'s'}`,days=(n:number)=>plural(n,'day');
-  const agentIdleDefault=sessions.defaults.agent_idle_days,agentMaxDefault=sessions.defaults.agent_max_days;
-  const agentIdleNow=sessions.agent_idle_days,agentMaxNow=sessions.agent_max_days;
-  const agentLimits=sessions.agent_limits;
-  const unlimitedWarning='Unlimited sessions increase the risk of access from an unattended device or a stolen session token. Sign out on shared devices; administrators can still revoke sessions.';
-  const edit=button('Edit session settings',()=>formDialog('Session settings','Applies to everyone in the department from their next action. Shorter limits also shorten sessions that are open now.',form=>{
-    const {idle_minutes:idleLimit,max_hours:maxLimit}=sessions.limits;
-    const legacyIdle=sessions.inherited.idle_minutes&&sessions.idle_minutes<idleLimit.min;
-    const idle=field('Sign out after inactivity (minutes)','number',sessions.idle_minutes,{required:true,min:legacyIdle?sessions.idle_minutes:idleLimit.min,max:idleLimit.max,step:1});
-    const max=field('Longest session (hours)','number',sessions.max_hours,{required:true,min:maxLimit.min,max:maxLimit.max,step:1});
-    idle.wrap.append(el('small',{class:'hint'},legacyIdle?`Inherited deployment setting: ${minutes(sessions.idle_minutes)}. Keep it unchanged or choose at least ${idleLimit.min} minutes.`
-      :`At least ${idleLimit.min} minutes. Default ${sessions.defaults.idle_minutes}.`));
-    const newIdleError=()=>Number(idle.input.value)<idleLimit.min&&!(legacyIdle&&Number(idle.input.value)===sessions.idle_minutes)
-      ?`New inactivity limits must be at least ${idleLimit.min} minutes.`:'';
-    idle.input.addEventListener('input',()=>idle.input.setCustomValidity(newIdleError()));
-    max.wrap.append(el('small',{class:'hint'},`At least ${hours(maxLimit.min)}, counted from sign-in. Default ${sessions.defaults.max_hours}.`));
-    const idleUnlimited=check('No inactivity limit',sessions.idle_unlimited);
-    const maxUnlimited=check('No maximum session length',sessions.max_unlimited);
-    const agentIdle=field('Agent connection ends after unused (days)','number',agentIdleNow,{required:true,min:agentLimits.min,max:agentLimits.max,step:1});
-    const agentMax=field('Longest agent connection (days)','number',agentMaxNow,{required:true,min:agentLimits.min,max:agentLimits.max,step:1});
-    agentIdle.wrap.append(el('small',{class:'hint'},`At least ${days(agentLimits.min)}. Default ${agentIdleDefault}.`));
-    agentMax.wrap.append(el('small',{class:'hint'},`At least ${days(agentLimits.min)}, counted from connection. Default ${agentMaxDefault}.`));
-    const warning=note(unlimitedWarning,'warning');warning.classList.add('span-2');
-    const sync=()=>{idle.input.disabled=idleUnlimited.input.checked;max.input.disabled=maxUnlimited.input.checked;
-      warning.hidden=!idleUnlimited.input.checked&&!maxUnlimited.input.checked;};
-    idleUnlimited.input.addEventListener('change',sync);maxUnlimited.input.addEventListener('change',sync);
-    form.append(idle.wrap,max.wrap,idleUnlimited.wrap,maxUnlimited.wrap,agentIdle.wrap,agentMax.wrap,warning);sync();
-    return async()=>{const iu=idleUnlimited.input.checked,mu=maxUnlimited.input.checked;
-      const i=iu?sessions.idle_minutes:Number(idle.input.value),m=mu?sessions.max_hours:Number(max.input.value);
-      const ai=Number(agentIdle.input.value),am=Number(agentMax.input.value);
-      if(!iu&&newIdleError())throw new Error(newIdleError());
-      if(!iu&&!mu&&i>m*60)throw new Error('The inactivity limit cannot be longer than the longest session.');
-      if(ai>am)throw new Error('The agent unused limit cannot be longer than the longest agent connection.');
-      const result=await command('department.sessions',{idle_minutes:sessions.inherited.idle_minutes&&i===sessions.idle_minutes?null:i,
-        max_hours:sessions.inherited.max_hours&&m===sessions.max_hours?null:m,idle_unlimited:iu,max_unlimited:mu,
-        agent_idle_days:sessions.inherited.agent_idle_days&&ai===agentIdleNow?null:ai,
-        agent_max_days:sessions.inherited.agent_max_days&&am===agentMaxNow?null:am,
-        reason:'Session settings'},department.id,department.revision);notify('Session settings saved.');await saved(result);};
-  }),'secondary');
-  const browserDescription=sessions.idle_unlimited?(sessions.max_unlimited?'No automatic sign-out for inactivity or session length.':`No inactivity limit; signed out ${hours(sessions.max_hours)} after signing in at the latest.`)
-    :`Signed out after ${minutes(sessions.idle_minutes)} without activity${sessions.max_unlimited?'; no maximum session length.':`, and ${hours(sessions.max_hours)} after signing in at the latest.`}`;
-  const agentDescription=`Agents connect again after ${days(agentIdleNow)} unused, and after ${days(agentMaxNow)} at the latest.`;
-  return el('section',{class:'panel'},sectionHead('Sign-in sessions',`${browserDescription} ${agentDescription}`,withIcon(edit,'clock')),
-    sessions.idle_unlimited||sessions.max_unlimited?note(unlimitedWarning,'warning'):null);
 }
 
 export interface SignInIdentity{

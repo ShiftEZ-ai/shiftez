@@ -989,17 +989,24 @@ def _choice_where(tree, keys, fields):
     if len(keys) < 2 or not has_session_lines(tree, fields):
         return None
 
-    def project(node):
-        if 'conditions' not in node:
-            return {k: v for k, v in node.items() if k != 'count'} if node['field'] in fields else None
-        children = [project(child) for child in node['conditions']]
-        kept = [child for child in children if child is not None]
-        if not kept or node.get('match', 'all') == 'any' and None in children:
-            return None
+    def joined(node, kept):
         if node.get('match', 'all') == 'all' and len(kept) == 2 and all(set(c) == {'field', 'op', 'values'} and c['op'] == 'any' for c in kept) \
                 and kept[0]['field'] == kept[1]['field'] and set(kept[1]['values']) <= set(kept[0]['values']):
             return kept[1]  # one value of a list: without the list, which can be hundreds of clinics
         return {'match': node.get('match', 'all'), 'conditions': kept}
+
+    def whole(node):
+        return (joined(node, [whole(child) for child in node['conditions']]) if 'conditions' in node
+                else {k: v for k, v in node.items() if k != 'count'})
+
+    def project(node):
+        if 'conditions' not in node:
+            return whole(node) if node['field'] in fields else None
+        if node.get('match', 'all') == 'any' and len(node['conditions']) > 1:
+            # One of several is enough: a part left out would let in duties that the choice does not count.
+            return whole(node) if has_session_lines(node, fields) and not has_session_lines(node, {INHERITED_LEVEL, OUTRANKED}) else None
+        kept = [child for child in map(project, node['conditions']) if child is not None]
+        return joined(node, kept) if kept else None
 
     def asked(key):
         found = project(_bound_bucket_tree(tree, key))
@@ -1552,7 +1559,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None):
         return resolved
     def chosen(start, end, duty=None):  # Whether the choice asked for counts such a duty on this part of the window.
         duty = duty if duty and not duty.get('_date_projection') else {'_date_projection': True, 'start': start, 'end': end}
-        return not choice or scope_applies(data, _choice_scope(choice), None, duty, start, end)
+        return not choice or scope_applies(data, _choice_scope(choice), person, duty, start, end)
 
     # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
@@ -1605,7 +1612,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None):
         levels = []
         for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
             duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
-            if chosen(lo, hi) and valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
+            if chosen(lo, hi, duty) and valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
                 levels.append(at(lo, hi, duty))
         levels = levels or [at(a, b)]
     else:

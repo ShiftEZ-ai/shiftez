@@ -45,10 +45,11 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   notifications:{label:'Notifications',finds:'push alerts phone email lock screen',group:'Messages & alerts',settings:true},
   email:{label:'Email',finds:'mail smtp microsoft outlook mailbox sender',group:'Messages & alerts',settings:true},
   reminders:{label:'Reminders & alerts',finds:'announcements events cover alert',address:'reminders',group:'Messages & alerts',settings:true},
-  // Department
-  department:{label:'Department details',finds:'timezone week start name general',group:'Department',settings:true},
-  branding:{label:'Name and logo',finds:'logo brand emblem icon colour',address:'name-and-logo',group:'Department',settings:true},
-  display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Department',settings:true},
+  // Organisation: what all departments share, then this one
+  organisation:{label:'Organisation details',finds:'company tenant workspace members invitations departments timezone week start name general',address:'organisation',group:'Organisation',settings:true},
+  department:{label:'Department details',finds:'weekend name general',group:'Organisation',settings:true},
+  branding:{label:'Name and logo',finds:'logo brand emblem icon colour',address:'name-and-logo',group:'Organisation',settings:true},
+  display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Organisation',settings:true},
   // Access & connections
   sign_in:{label:'Sign-in',finds:'login password institutional oidc sso provider',address:'sign-in',group:'Access & connections',settings:true},
   // Not "sessions": that is the bulk collection of rota sessions.
@@ -103,5 +104,5 @@ export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline
 export const CONFIG_GROUPS:[string,string[]][]=[...new Set(Object.values(CONFIG_KINDS).map(k=>k.group).filter(Boolean) as string[])]
   .map(group=>[group,Object.keys(CONFIG_KINDS).filter(k=>CONFIG_KINDS[k].group===group)]);
 /** Each area's icon in the section menu. */
-export const AREA_ICONS={'Duties & hours':'calendar','Places & services':'route','People':'people','Planning':'sparkle','Messages & alerts':'bell','Department':'sliders','Access & connections':'lock'} as const;
+export const AREA_ICONS={'Duties & hours':'calendar','Places & services':'route','People':'people','Planning':'sparkle','Messages & alerts':'bell','Organisation':'sliders','Access & connections':'lock'} as const;
 export const areaOf=(kind:string)=>kindOf(kind)?.group||'';

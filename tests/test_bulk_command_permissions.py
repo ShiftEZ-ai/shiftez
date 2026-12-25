@@ -96,6 +96,7 @@ HEAD_ROLES = {
     'department.leave_balance_settings': ('admin',),
     'department.sessions': ('admin',),
     'department.settings': ('admin',),
+    'organisation.settings': ('admin',),
     'department_content.remind': ('admin', 'coordinator'),
     'department_content.seen': ('staff', 'coordinator', 'approver', 'credentialer', 'admin', 'auditor', 'programme_lead', 'operator'),
     'draft.move': ('coordinator',),

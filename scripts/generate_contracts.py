@@ -84,6 +84,7 @@ CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
+CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
@@ -336,6 +337,10 @@ def render():
         if value is not None and not isinstance(value, dict):
             starting[name] = value
     content += "export const DEPARTMENT_SETTING_DEFAULTS = " + json.dumps(starting) + " as const;\n"
+    content += "export const ORGANISATION_SETTING_DEFAULTS = " + json.dumps(s.OrganisationSettings().model_dump(mode='json')) + " as const;\n"
+    content += "export const ORGANISATION_SETTING_LIMITS = " + json.dumps({
+        key: {'min': field['minimum'], 'max': field['maximum']}
+        for key, field in schemas['OrganisationSettings']['properties'].items() if 'minimum' in field}) + " as const;\n"
     content += "export const COVER_ALERT_LEAD_TIMES = " + json.dumps(s.COVER_ALERT_LEAD_TIMES) + " as const;\n"
     content += "export const DUTY_REMINDER_EVENT_ID = " + json.dumps(s.DUTY_REMINDER_EVENT_ID) + " as const;\n"
     content += "export const DUTY_REMINDER_LIMITS = " + json.dumps(s.DUTY_REMINDER_LIMITS) + " as const;\n"

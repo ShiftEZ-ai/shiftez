@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -26,18 +26,26 @@ const G=AUTO_GROUPS;
 
 /** Settings by Configuration section, in page order, keyed by the name the command sends. */
 export const SETTINGS={
-  department:{
-    department_name:{label:'Department name',group:'Names',words:'rename unit title'},
-    organisation_name:{label:'Organisation name',group:'Names',words:'rename company trust title'},
+  organisation:{
+    organisation_name:{label:'Organisation name',group:'Organisation',words:'rename company trust title'},
     timezone:{label:'Scheduling timezone',group:'Time and week',words:'time zone clock city local time'},
     week_start:{label:'First day of week',group:'Time and week',words:'week starts monday sunday saturday calendar',fallback:String(START.week_start)},
+    share_people_between_departments:{label:'Allow searches across departments',group:'People and sign-in',words:'share people other departments privacy find staff',fallback:START.share_people_between_departments,
+      line:'Finds people in other departments by name.',more:'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.'},
+    invitation_days:{label:'Invitation links last',unit:'days',group:'People and sign-in',words:'invite expire member join link',fallback:ORG.invitation_days,
+      more:'For new and resent invitations. Links already sent keep their own end.'},
+    password_reset_hours:{label:'Password reset links last',unit:'hours',group:'People and sign-in',words:'expire forgotten link',fallback:ORG.password_reset_hours,
+      more:'For new reset links. Links already sent keep their own end.'},
+    invitation_email_domains:{label:'Invite only these email domains',group:'People and sign-in',words:'allowed restrict invitation member company address',fallback:ORG.invitation_email_domains.join(', '),
+      line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People who already joined keep their access; an open invitation elsewhere cannot be sent again.'},
+  },
+  department:{
+    department_name:{label:'Department name',group:'Names',words:'rename unit title'},
     weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars, and set in new weekend rules.',more:'Saved rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
       line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
       line:'Staff never see others’ leave reasons.',more:'For coordinators, approvers, programme leads and auditors. Staff never see others’ leave reasons.'},
-    share_people_between_departments:{label:'Allow searches across departments',group:'Who sees what',words:'share people other departments privacy find staff',fallback:START.share_people_between_departments,
-      line:'Finds people in other departments by name.',more:'Enter at least two characters of a name to find people from other departments in session and invitation pickers. Linking a shared profile to a sign-in gives the inviting department access to that person’s record.'},
     print_min_scale:{label:'Minimum print scale',unit:'%',group:'Print and phones',words:'printing paper pdf fit one page small text size',fallback:Math.round(PRINT_MIN_SCALE_DEFAULT*100),
       more:'The smallest a schedule shrinks to fit one page. A larger one splits across pages.'},
     offline_duties_ttl_hours:{label:'Offline duties copy',unit:'hours',group:'Print and phones',words:'phone no internet signal connection mobile',fallback:OFFLINE_DUTIES_TTL_HOURS_DEFAULT,
@@ -220,7 +228,8 @@ export type Values=Record<string,unknown>;
 export const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
 const numbers=(list:unknown)=>[...(list as number[])].map(Number);
 
-/** The sections that save through one command, department.settings; every other field goes back as it was read. */
+/** The sections that save through one command, department.settings; every other field goes back as it was read, the
+ *  organisation's own (saved on its page, organisation.settings) included. */
 export const DEPARTMENT_SECTIONS=['department','swaps','changes','reminders','ai'] as const;
 /** The department's saved settings as their controls show them. `limits`: the effective bulk limits, null when unread. */
 export function savedSettings(dept:Row,org:Row,limits:Record<string,number>|null):Values{

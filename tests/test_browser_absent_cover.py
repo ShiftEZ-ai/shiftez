@@ -6,7 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_acceptance_support import shot
-from .test_browser import browser, live_server, sign_in, navigate, pick_view  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout, pick_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -94,8 +94,11 @@ def test_a_double_booking_is_marked_in_month_on_a_phone(browser, live_server, h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 390, 'height': 844})
     try:
         navigate(page, f"schedule/month/2026-10-04?edit={w['id']}")
-        where = page.locator('#schedule-view')
-        expect(where).to_contain_text(re.compile('Double-booked|double-booked'))
+        pick_calendar_layout(page, 'Grid')  # a phone opens Month as an agenda, which has said it before
+        mark = page.locator('#schedule-view .wk-cell .wk-cell-mark .iss-mark')
+        expect(mark).to_have_count(1)
+        expect(mark).to_be_visible()
+        expect(mark).to_have_accessible_name(re.compile('is already in'))
         shot(page, 'twice-month-phone', full_page=False)
     finally:
         context.close()

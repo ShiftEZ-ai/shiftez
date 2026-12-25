@@ -27,7 +27,8 @@ from .common import local_date_span, scoped
 from .fairness import READERS, department_data, period_records, viewer
 from .person_record import require_person
 from .planning import adjusted_rules
-from .schedule import acknowledged, current_publications, in_force_shifts, planned_publication_interval, until, window
+from .schedule import (acknowledged, counted_with_archived, current_publications, in_force_shifts, planned_publication_interval,
+                       until, window)
 from apps.api.services.common import neutral_rota_name
 
 
@@ -336,11 +337,12 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     data['exceptions'] = [record(e) for e in db.scalars(select(m.PolicyException).where(
         m.PolicyException.department_id == actor.department_id, m.PolicyException.person_id == person_id))]
     shifts, planned_intervals = [], []
-    publications = current_publications(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
-    for pub in publications:
+    counted = counted_with_archived(db, [actor.department_id], *overlap_dates(start, end, organisation.timezone))
+    publications = [pub for pub, _ in counted]
+    for pub, archived in counted:
         if chosen and pub.id == chosen.base_publication_id:
             continue
-        if chosen and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
+        if chosen and not archived and pub.starts_on < chosen.ends_on and chosen.starts_on < until(pub):
             require(acknowledged(chosen, pub), 'SCHEDULE_OVERLAP',
                     'Resolve this draft\'s overlap with the published schedule before comparing workload', 409)
         before = chosen.starts_on if chosen and pub.id == chosen.replaces_publication_id else None
@@ -385,7 +387,7 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
                        'limits': _limits(period_data, person_id, first, last), 'complete': quota['complete'] if quota else True})
     return {'person_id': person_id, 'on': on.isoformat(), 'timezone': organisation.timezone,
             'basis': 'Planned departmental work only. Hours split at local boundaries; duties count at their start. '
-                     'Current publications only; a selected draft replaces its acknowledged publication. '
+                     'Current publications, and archived ones as far as they were worked; a selected draft replaces its acknowledged publication. '
                      'Rota adjustments and target overrides apply only to the rota comparison. '
                      'Limit windows count reserved duty time, and external commitments where a limit does not depend on the kind of work.',
             'rule_basis': 'captured_rota_quotas' if chosen else 'current_rules', 'unsupported_metrics': ['nights'],

@@ -287,6 +287,7 @@ def archive(db, actor, command):
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
+        db.info.pop('_worked_publications', None)
         db.flush()
         restored = db.scalar(select(m.Publication).where(m.Publication.department_id == workspace.department_id,
                                                          m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
@@ -322,6 +323,7 @@ def archive_workspace(db, actor, workspace, access, reason):
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
     workspace.archive_reason = reason
+    db.info.pop('_worked_publications', None)
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1

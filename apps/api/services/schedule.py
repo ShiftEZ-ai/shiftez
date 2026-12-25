@@ -3,10 +3,12 @@
 A current publication is in force on [starts_on, effective_until or ends_on). A session belongs to the rota in force on
 the day it starts, so an overnight session that began the night before a replacement date stays with the old rota.
 Every reader of published duties (validation context, calendars, feeds, the published rota, fairness and wish ledgers,
-swaps) goes through `current_publications` and `in_force_shifts`.
+swaps) goes through `current_publications` and `in_force_shifts`. What counts for a person (checks, hours, fairness) also
+reads archived rotas as far as they were worked: `counted_publications`.
 """
 from datetime import date, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import defer
 from apps.api import models as m
@@ -102,11 +104,13 @@ def in_force_snapshot(db, pub):
     return result
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
-    """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation."""
+def _publications(department_ids, start, end, light, workspace_ids=None, *, archived=False):
+    """`archived`: False leaves archived rotas out, True takes only them, None both."""
     P = m.Publication
     query = select(P).join(m.Workspace, m.Workspace.id == P.workspace_id).where(
-        P.department_id.in_(list(department_ids)), P.current.is_(True), m.Workspace.archived_at.is_(None))
+        P.department_id.in_(list(department_ids)), P.current.is_(True))
+    if archived is not None:
+        query = query.where(m.Workspace.archived_at.is_not(None) if archived else m.Workspace.archived_at.is_(None))
     if workspace_ids is not None:
         query = query.where(P.workspace_id.in_(workspace_ids))
     if end:
@@ -115,8 +119,65 @@ def current_publications(db, department_ids, start=None, end=None, light=False, 
         query = query.where(func.coalesce(P.effective_until, P.ends_on) > start)
     if light:
         query = query.options(defer(P.snapshot), defer(P.validation))
-    query = query.order_by(P.starts_on, P.sequence)
+    return query.order_by(P.starts_on, P.sequence)
+
+
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
+    """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation.
+    What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`."""
+    query = _publications(department_ids, start, end, light, workspace_ids)
     return query if as_query else list(db.scalars(query))
+
+
+class Worked:
+    """A publication that was archived before its last day: in force until the end of that day, else unchanged."""
+
+    def __init__(self, publication, effective_until):
+        self._publication, self.effective_until = publication, effective_until
+
+    def __getattr__(self, name):
+        if name.startswith('_'):
+            raise AttributeError(name)
+        return getattr(self._publication, name)
+
+
+def _counted(db, department_ids, start, end, light, *, archived, options=(), stream=False):
+    """(publication as far as it counts, whether it is archived), oldest first: one query for both kinds."""
+    D, O = m.Department, m.Organisation
+    query = (_publications(department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
+             .join(O, O.id == D.organisation_id).add_columns(m.Workspace.archived_at, O.timezone).options(*options))
+    for pub, archived_at, zone in db.execute(query.execution_options(yield_per=1) if stream else query):
+        if archived_at is None:
+            yield pub, False
+            continue
+        stop = min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY)
+        if stop > max(pub.starts_on, start or pub.starts_on):
+            yield (pub if stop == until(pub) else Worked(pub, stop)), True
+
+
+def counted_publications(db, department_ids, start=None, end=None, light=False):
+    """The published duties that count for people, oldest first: rotas in force, and archived ones as far as they were
+    worked.
+
+    Until it was archived, people could see a rota and worked it, so those duties go on counting for their rest, hours,
+    limits and fairness, up to and including the department's day it was archived (a night that began that day counts
+    whole). Its later days are withdrawn and count nowhere, as does a rota archived before its first day (issue 2146)."""
+    return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=None)]
+
+
+def counted_with_archived(db, department_ids, start=None, end=None):
+    """`counted_publications` as (publication, whether its rota is archived)."""
+    return list(_counted(db, department_ids, start, end, False, archived=None))
+
+
+def stream_counted_publications(db, department_ids, start, end, *options):
+    """`counted_publications` one large snapshot at a time."""
+    return (pub for pub, _ in _counted(db, department_ids, start, end, False, archived=None, options=options, stream=True))
+
+
+def worked_publications(db, department_ids, start=None, end=None, light=False):
+    """Of `counted_publications`, only those of archived rotas."""
+    return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=True)]
 
 
 def is_current(db, publication):

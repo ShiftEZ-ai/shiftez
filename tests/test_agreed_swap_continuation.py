@@ -285,3 +285,73 @@ def test_a_colleagues_change_in_the_same_session_leaves_the_duty_as_it_was(h):  
     audience_ready(h)
     assert newest(h, named['id'])['status'] == 'reviewing'
     assert newest(h, offer['id'])['effective_status'] == 'offered' and newest(h, offer['id'])['id'] != offer['id']
+
+
+@pytest.mark.parametrize('case', ['same duties', 'without them', 'one in each rota'])
+def test_a_new_rota_from_a_date_carries_the_swap_or_ends_it(both, case):  # noqa: F811
+    h = both  # noqa: F811
+    _base_source_pair(h)
+    people = h.seed['people']
+
+    def duty(w, day, who):
+        return fast_shift(h, w, f'2026-11-{day:02}T08:00:00+01:00', f'2026-11-{day:02}T12:00:00+01:00', people=[people[who]])['workspace']
+    publication = fast_publish(h, duty(duty(fast_workspace(h, start='2026-11-01', end='2026-11-15'), 3, 0), 5, 1))['publication_id']
+    first, second = (shift['participants'][0]['id'] for shift in sorted(published_shifts(h, publication), key=lambda s: s['start']))
+    row = agree(h, publication, first, second)
+    start = 4 if case == 'one in each rota' else 2
+    w = h.command('coordinator', 'workspace.create', {'name': 'Synthetic new rota', 'starts_on': f'2026-11-{start:02}', 'ends_on': '2026-11-15',
+                                                      'replaces_publication_id': publication})['workspace']
+    for day, who in {'same duties': ((3, 0), (5, 1)), 'without them': ((9, 0),), 'one in each rota': ((5, 1),)}[case]:
+        w = duty(w, day, who)
+    latest = fast_publish(h, w)['publication_id']
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    if case == 'same duties':
+        assert swap['status'] == 'reviewing' and swap['publication_id'] == latest
+        return
+    assert swap['status'] == 'withdrawn'
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert (swaps.DUTIES_APART if case == 'one in each rota' else swaps.DUTY_CLOSED) in notice['message']
+
+
+@pytest.mark.parametrize('kind', ['exchange', 'give'])
+def test_an_unanswered_swap_with_a_named_colleague_can_still_be_answered(both, kind):  # noqa: F811
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = h.command('staff', 'swap.offer', {**payload(publication, first, kind), 'recipient_person_id': h.seed['people'][1]})['swap']
+    audience_ready(h)
+    told = {role: len(notices(h, role)) for role in READERS}
+    latest = unrelated_change(h, publication)
+    audience_ready(h)
+    assert {role: len(notices(h, role)) for role in READERS} == told
+    swap = newest(h, row['id'])
+    assert swap['id'] != row['id'] and swap['effective_status'] == 'offered' and swap['publication_id'] == latest
+    if kind == 'exchange':
+        second = next(p['id'] for shift in published_shifts(h, latest) for p in shift['participants'] if p['person_id'] == h.seed['people'][1])
+    answered = (transition(h, swap, 'accept', 'staff_two') if kind == 'give' else
+                transition(h, swap, 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'This duty in return'}))['swap']
+    # Half answered, it goes on once more: only the first person's confirmation is still missing.
+    change_published_by_a_person(h, latest, third_duty(h, latest), person_id=h.seed['people'][2])
+    audience_ready(h)
+    swap = newest(h, answered['id'])
+    assert swap['id'] != answered['id'] and swap['effective_status'] == 'counteroffered'
+    assert transition(h, swap, 'confirm')['swap']['confirmed_at']
+
+
+@pytest.mark.parametrize('answered', [False, True], ids=['unanswered', 'half answered'])
+def test_an_offer_whose_duty_changed_ends_and_leaves_no_task_behind(both, answered):  # noqa: F811
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = h.command('staff', 'swap.offer', {**payload(publication, first, 'exchange'), 'recipient_person_id': h.seed['people'][1]})['swap']
+    if answered:
+        row = transition(h, row, 'counteroffer', 'staff_two', {'assignment_id': second, 'reason': 'This duty in return'})['swap']
+    waiting = 'staff' if answered else 'staff_two'
+    assert 'my_swaps' in str(h.get(waiting, '/api/home'))
+    change_published_by_a_person(h, publication, first)
+    audience_ready(h)
+    assert h.get('staff', '/api/swaps/' + row['id'])['swap']['status'] == 'withdrawn'
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert swaps.DUTY_REASSIGNED in notice['message']
+    assert 'my_swaps' not in str(h.get(waiting, '/api/home'))

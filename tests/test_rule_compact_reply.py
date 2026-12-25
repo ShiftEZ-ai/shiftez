@@ -80,7 +80,10 @@ def test_a_compact_check_is_for_the_same_readers_and_refuses_the_same_lines(h):
     assert h.client('coordinator').post(CHECK, json={'lines': lines, 'reply': 'short'}).status_code == 422
     twice = [lines[0], {**lines[0], 'id': str(uuid4())}]
     found = answered(h, CHECK, lines=twice, reply='compact')
-    assert found['duplicates'] and found == answered(h, CHECK, lines=twice) | {'reach_details': {'ids': [], 'lines': []}}
+    full = answered(h, CHECK, lines=twice)
+    assert found['duplicates'] and found == full | {'reach_details': found['reach_details']}
+    for side, key in SIDES:
+        assert union(opened(found['reach_details']), side, key) == union(full['reach_details']['lines'], side, key)
     refused = {reply: propose(h, 'duties_per_week', twice, status=422, reply=reply)['error'] for reply in ('full', 'compact')}
     assert refused['compact']['code'] == refused['full']['code'] == 'DUPLICATE_LINES'
     assert refused['compact']['details'] == refused['full']['details']

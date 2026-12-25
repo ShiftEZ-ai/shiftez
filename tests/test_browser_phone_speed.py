@@ -9,6 +9,7 @@ from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate, reads_settled, sign_in, wait_held  # noqa: F401
 from .test_browser_operator_role_coverage import unread_item
 from .test_browser_published_changes import published
+from .test_published_operational import absence
 
 pytestmark = pytest.mark.browser
 PHONE = {'width': 390, 'height': 844}
@@ -43,6 +44,34 @@ def test_duties_are_read_beside_the_saved_views_and_drawn_before_the_leave_read(
         page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
         expect(page.locator('#schedule-view .ag-item.mine[data-kept]')).to_have_count(1)
         expect(page.locator('#schedule-view .ag-leave')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_duty_with_approved_leave_never_shows_without_it(browser, live_server, h):
+    """The one duty that waits for the leave read: it is not drawn before the read answers, then says the leave at once."""
+    workspace = h.workspace('Published with leave')
+    workspace = h.shift(workspace, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                        people=h.seed['people'][:2])['workspace']
+    h.publish(workspace)
+    absence(h, 'leave', '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00')
+    context, page = sign_in(browser, live_server, 'staff', viewport=PHONE)
+    try:
+        leave = []
+        page.route(re.compile(r'/api/availability\?'), lambda route: leave.append(route))
+        page.evaluate("""() => {window.bare = 0; new MutationObserver(() => {
+          for (const n of document.querySelectorAll('.ag-item.mine'))
+            if (!n.querySelector('.ag-leave')?.textContent.includes('Leave approved')) window.bare++;
+        }).observe(document.body, {subtree: true, childList: true});
+          location.hash = '#schedule/week/2026-10-05';}""")
+        wait_held(page, leave)
+        reads_settled(page, leave)
+        expect(page.locator('.ag-item.mine')).to_have_count(0)
+        for route in leave:
+            route.continue_()
+        expect(page.locator('.ag-item.mine .ag-leave')).to_have_text('Leave approved')
+        assert page.evaluate('window.bare') == 0
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

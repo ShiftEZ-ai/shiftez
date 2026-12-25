@@ -43,7 +43,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 #     and conversion, and only while a live offer still holds the captured one.
 # 54: count prior turns from fairness_history in DutyAlternation (#4211).
 # 70: read rule hours and quota periods at a clock change (#4561); main counts from 70, the release branch from 55.
-# 72: a person's own quota line with dates takes the broader line away on those dates only (#4887); 71 is taken by #4802.
+# 71: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
+# 72: a person's own quota line with dates takes the broader line away on those dates only (#4887).
 ALGORITHM_VERSION = "bounded-greedy-72"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',

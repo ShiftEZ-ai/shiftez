@@ -374,6 +374,17 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('organisation.settings')
+def _(h, _kind):
+    from .conftest import grant_branding_editor
+    grant_branding_editor(h)
+    organisation = h.get('admin', '/api/me')['organisation']
+    organisation = h.command('admin', 'organisation.settings', {'settings': {'invitation_days': 7, 'password_reset_hours': 48},
+        'reason': REASON}, organisation['id'], organisation['revision'])['organisation']
+    return Change('admin', {'organisation_name': 'Synthetic renamed organisation', 'settings': {'invitation_days': 5},
+                            'reason': REASON}, organisation)
+
+
 @case('branding.update', 'branding.undo')
 def _(h, kind):
     from datetime import date
@@ -693,6 +704,12 @@ def view_value(name, layout='cards'):
 @case('table_view.update', 'table_view.delete')
 def _(h, kind):
     return Change('staff', view_value('Synthetic renamed view', 'table') if kind.endswith('update') else {}, view(h))
+
+
+@case('table_view.create')
+def _(h, kind):
+    # Only a view saved in a built-in one's place has an Undo: it gives the place back.
+    return Change('staff', {'table_key': 'planner', 'name': 'Synthetic week', 'definition': {'planner': {'mode': 'week'}, 'look': {'replaces': 'week'}}})
 
 
 @case('table_view.set_default')

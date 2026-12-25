@@ -1,8 +1,8 @@
-import {el,badge,field,select,check,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
+import {departmentWeekend,weekdayOptions,el,badge,field,select,check,multiPick,button,note,table,plural,dayRange,formatDate,type Choice} from './dom.js';
 import {working} from './loading.js';import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request} from './api.js';
 import {conditionBuilder,orderedTrees,type ConditionField} from './conditions.js';
-import {GOAL_WINDOWS,MAX_SCORE_INPUT,RULE_CATALOGUE_V2} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,GOAL_WINDOWS,MAX_SCORE_INPUT,RULE_CATALOGUE_V2} from './generated.js';
 import type {Conditions,PersonAmount,BalanceGoal,FairnessViewSettings} from './generated.js';
 
 /** The Balance goal sentence: "Count WHAT for WHO over PERIOD aiming for AIM, strength S" (who is the rule scope). */
@@ -164,7 +164,7 @@ export function goalSentence(rule:Record<string,any>,name:(kind:string,id:string
 export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];services:Choice[];partners:ConditionField[];within?:ConditionField[]},strength:HTMLSelectElement,
   perPerson:(rows:PersonAmount[])=>{wrap:HTMLElement;read:()=>PersonAmount[]},onChange?:()=>void,
   ranked?:{fields:ConditionField[];weekStart:number;today:string}){
-  const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',weekend_start:4,weekend_days:2,distribution:'people',alternation_unit:'session',...given};
+  const g:Record<string,any>={metric:'duties',period:'month',aim:'equal_share',share_by:'available_days',pairing:'present',...(given.metric==='weekends'?{weekend_start:WEEKEND_START_DEFAULT,weekend_days:WEEKEND_DAYS_DEFAULT}:departmentWeekend()),distribution:'people',alternation_unit:'session',...given};
   // Ranked fair turns are offered only where this version may save them (`ranked` given), for their two counting units.
   const aimsHere=(metric:string):Choice[]=>[...aimsFor(metric),...(ranked&&RANKED_METRICS.some(c=>c.value===metric)?[{value:String(RANKED_TURNS),label:'Ranked fair turns'}]:[])];
   if(!given.share_by&&OVERTIME.includes(g.metric))g.share_by='offered';
@@ -183,7 +183,7 @@ export function goalBuilder(given:Record<string,any>,choices:{types:Choice[];ser
   const own=perPerson(Object.entries(g.person_amounts||{}).map(([person_id,amount])=>({person_id,amount:Number(amount)})));
   const share=select('Share by',SHARES,g.share_by);
   const pairing=select('Together means',[{value:'present',label:'on the same session'},{value:'supervised',label:'named supervisor'}],g.pairing);
-  const weekendStart=select('Weekend starts',['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map((l,i)=>({value:String(i),label:l})),String(g.weekend_start));
+  const weekendStart=select('Weekend starts',weekdayOptions(),String(g.weekend_start));
   const weekendDays=field('Weekend days','number',g.weekend_days,{min:1,max:3,step:1,required:true});
   const partners=conditionBuilder(choices.partners,g.partners||null);
   const alternationUnit=select('Alternation unit',[{value:'session',label:'Each session'},{value:'day',label:'Whole day (AM + PM together)'}],g.alternation_unit==='day'?'day':'session');

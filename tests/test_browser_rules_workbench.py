@@ -270,9 +270,9 @@ def test_a_finding_is_settled_only_as_the_check_found_it(browser, live_server, h
         page.get_by_role('menuitemradio').filter(has_text='Advisory').first.click()
 
     def last_day(panel):
-        until = panel.get_by_label('Last day (included)', exact=True)
-        until.first.fill('2027-06-30')
-        until.first.press('Tab')
+        until = panel.get_by_role('group', name='Valid', exact=True).get_by_label('Last day (included)', exact=True)
+        until.fill('2027-06-30')
+        until.press('Tab')
 
     def friday(panel):
         panel.get_by_role('group', name='Days', exact=True).locator('visible=true').first.get_by_role('button', name='Friday', exact=True).click()

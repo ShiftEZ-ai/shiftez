@@ -278,6 +278,35 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
 
+### Schedule
+
+The Schedule opens in its new look on a computer (`wb_switch.ts` `WB_DEFAULT`; `?look=today` opens the earlier one and is
+kept for that account in that browser). A phone always has the earlier page, so what this file says of the Schedule's
+toolbar on a phone holds there. Loading, checks, permissions and commands are one code for both looks.
+
+- **Views are tabs** over the grid: the built-in ones, then saved ones. A tab holds every option of its view, on both
+  sides of a reload; a changed one says "not saved" with Save and Undo changes. Saved views stay today's records
+  (`wb_view.ts` alone knows how), so a view saved in either look opens in both.
+- **Search, Filter, Group, Sort and View settings** sit at the end of that row. Each names its value once it is not the
+  default, and opens its page of one settings panel beside the grid, which follows every choice at once.
+- **Rows, columns, groups, colour and filters** use one list of dimensions (`wb_dims.ts`), keyed by record id.
+- **The people panel** under the grid says who can take the chosen place, and who a rule stops and why; the server
+  decides (fill-options). Cover all shows the whole answer before it saves, as one change with one Undo.
+- Speed: its part loads beside the lists (`app.ts`), and a layout's own part only when that layout is opened.
+
+### Details panel
+
+Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
+duty type, location, rank, programme, cohort, rotation type, skill or tag, with what belongs to it in tabs (Overview, Sessions,
+People, Rules; a day: Clinics, On duty, Away). A rule and
+rule line (`details_rules.ts`) say what they ask, whom they cover, their exceptions and history, read only: changing one stays on
+Rules. A person and a session open their own panels through the same call.
+A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
+"‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
+Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
+
 ### Phone scope
 
 On a phone the product is for employees. "Phone" is the one breakpoint, `@media (max-width:720px)`
@@ -342,7 +371,7 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Interaction contract
 
-- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
+- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker. The Schedule's new look (`wb_grid.ts`) is the one exception, as its approved design draws it: a Week group head shows a small chevron before its icon, beside `aria-expanded` and the count.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
   review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
@@ -448,10 +477,12 @@ and a desktop window narrowed below it gets the same rule at once.
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
 - Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
-  Messages & alerts, Department, Access & connections. The area of the section on screen is open; the others fold to
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -497,6 +528,16 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
   words (`generation_options.ts`).
+- Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
+  (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
+  status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
+  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
+  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
+  but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
+  the deployment allows it. Desktop only.
+- The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
+  installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -632,6 +673,11 @@ and a desktop window narrowed below it gets the same rule at once.
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
   goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+- **System › Audit log** (admins, auditors, developers): one row per change reads who did what, with up to two values
+  before → after; Open shows the entry in full beside the list (`openAuditDetail`). The Kind of change filter is the
+  contract's `AUDIT_GROUPS`; **Organisation-wide** (its settings, branding, sign-in settings, new
+  departments, feature flags) also finds changes made from the organisation's other departments. A feature registers its actions in `packages/contracts/audit.py` and records with `record_event`, or `note_changes`
+  inside a command (`services/audit_log.py`); the log then words, filters, shows and exports them with no page code.
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for
@@ -1111,6 +1157,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
+    opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced
+    or cleared, a value on a row not drawn yet, or a line or column left out, which the bar and Preview count. Values
+    pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
+    sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
+    one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the

@@ -14,7 +14,7 @@ from .test_browser_rules_database import entry, propose_all
 from .test_browser_uiux_sessions import switch_account
 from .test_rule_catalogue_conflicts import lines_for
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def view(page, name):

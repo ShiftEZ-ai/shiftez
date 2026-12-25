@@ -1,7 +1,7 @@
 /** A rule's lines as a picture, on its own page: a week grid where lines set numbers for one duty at one clinic, and lanes
  *  of number blocks for everything else. Places that say the same are drawn once. Every line is in one part of the
  *  picture, by what it says itself: which of several lines counts is never worked out here (whoWins says it, the check marks the rest). */
-import {el,button,icon,plural,WEEKDAYS,weekOrder,type Child} from './dom.js';
+import {el,button,icon,plural,shownName,WEEKDAYS,weekOrder,type Child} from './dom.js';
 import type {Ask} from './rule_glance.js';
 import {TERMS} from './terms.js';
 
@@ -77,9 +77,11 @@ export function rulePicture(p:RulePicture,o:PictureOptions):HTMLElement{
   const order=weekOrder();
   const block=(l:PicLine,tint:number,name:string,twins:{id:string;place:string}[],place:string):HTMLElement=>{
     const pref=l.asks.length>0&&l.asks.every(a=>a.pref===true),unit=l.asks.length===1?l.asks[0].unit.trim():'';
+    // Spoken as it is drawn, then the line's own sentence.
+    const shown=[pref?'prefer':'',l.miss||askWords(l),l.miss?'':unit,name,l.idle?TERMS.covered.toLowerCase():''].filter(Boolean);
     const b=el('button',{type:'button',class:'rg-step pic-block'+(pref?' is-pref':'')+(l.idle?' is-idle':'')+(l.lock?' is-lock':'')+(l.miss?' is-miss':'')+(o.pointed===l.id?' is-pointed':''),...(tint?{'data-tint':String(tint)}:{}),'data-line':l.id,'data-row':l.id,
-      'aria-label':[l.says,l.lock?'safety, always mandatory':'',l.idle?TERMS.covered.toLowerCase():'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. '),'data-tip':l.says},
-      l.lock?icon('lock'):'',pref?el('small',{},'prefer'):'',el('b',{},l.miss||askWords(l)),unit&&!l.miss?el('small',{},unit):'',name?el('span',{class:'rg-name'},name):'',l.idle?el('small',{},TERMS.covered.toLowerCase()):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
+      'aria-label':shownName([shown.join(' ')],[l.says,l.lock?'safety, always mandatory':'',l.idle?TERMS.covered.toLowerCase():'',l.miss?`cannot be met: ${l.miss}`:''].filter(Boolean).join('. ')),'data-tip':l.says},
+      l.lock?icon('lock'):'',pref?el('small',{},'prefer'):'',' ',el('b',{},l.miss||askWords(l)),' ',unit&&!l.miss?el('small',{},unit):'',' ',name?el('span',{class:'rg-name'},name):'',' ',l.idle?el('small',{},TERMS.covered.toLowerCase()):'',l.more?el('small',{'aria-hidden':'true'},'+'):'');
     b.addEventListener('click',()=>o.open([{id:l.id,place},...twins],b));return b;};
   const daysWords=(l:PicLine)=>[l.days?daysText(l.days,order):'',l.hours].filter(Boolean).join(' ');
   /** The lines of `twins` that say what line n of the section says. */

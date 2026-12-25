@@ -103,7 +103,7 @@ export const choiceWords=(f:{kind:string;lines?:{from:number;to:number;line_id:s
 export type FixRow={title:string;tone:FixSection;about:string;picture:HTMLElement;actions:Child[];open:boolean;toggle:()=>void;items:()=>HTMLElement[];count:number;id:string};
 /** One group: what is wrong, its picture, what one can do about all of it, and its single issues behind a button. */
 export function fixRow(r:FixRow):HTMLElement{
-  const region=`tf-${r.id}`,more=button(r.count>1?`${r.open?'Hide':'Show'} ${r.count}`:r.open?'Hide details':'Details',r.toggle,'',{class:'link-button tf-more','aria-expanded':String(r.open),'aria-controls':region,'aria-label':`${r.open?'Hide':'Show'} ${r.count>1?`the ${r.count} issues of`:'the details of'} ${r.title}: ${r.about}`,'data-key':region});
+  const region=`tf-${r.id}`,shows=r.count>1?`${r.open?'Hide':'Show'} ${r.count}`:r.open?'Hide details':'Details',more=button(shows,r.toggle,'',{class:'link-button tf-more','aria-expanded':String(r.open),'aria-controls':region,'aria-label':`${shows}${r.count>1?' issues':''}: ${r.title}, ${r.about}`,'data-key':region});
   return el('li',{class:'tf-group','data-kind-section':r.tone},el('div',{class:'tf-row'},el('div',{class:'tf-what'},el('strong',{},r.title),el('span',{class:'muted'},r.about),more),
     el('div',{class:'tf-picture'},r.picture),el('div',{class:'tf-acts'},...r.actions)),
     r.open?el('ul',{class:'tf-items',id:region},...r.items()):'');

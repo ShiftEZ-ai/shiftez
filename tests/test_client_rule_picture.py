@@ -118,3 +118,13 @@ console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.getA
     tint = dict(got)
     assert [tint[f'early{d}'] for d in range(6)] == [None] * 6 and tint['clinic'] is None
     assert tint['few'] == '1' and tint['all'] == '6'
+
+
+def test_a_block_is_spoken_as_it_is_drawn_then_in_full(client_modules):
+    """WCAG 2.5.3: who says the words on the block to their computer presses that block."""
+    lines = [line('a', ask(hi=4, unit='/ week'), who='Resident', says='Resident: at most 4 duties per calendar week', lock=True),
+             line('b', ask(hi=6, unit='/ week', pref=True), says='Everyone: at most 6 duties per calendar week', idle=True)]
+    got = run(client_modules, """const el=P.rulePicture(P.pictureOf(payload,[0,1,2,3,4,5,6]),{open(){},pointed:null,all:true,showAll(){}});
+console.log(JSON.stringify([...el.querySelectorAll('.pic-block')].map(b=>[b.textContent.replace(/\\s+/g,' ').trim(),b.getAttribute('aria-label')])));""", lines)
+    assert got == [['≤ 4 / week', '≤ 4 / week: Resident: at most 4 duties per calendar week. safety, always mandatory'],
+                   ['prefer ≤ 6 / week covered', 'prefer ≤ 6 / week covered: Everyone: at most 6 duties per calendar week. covered']]

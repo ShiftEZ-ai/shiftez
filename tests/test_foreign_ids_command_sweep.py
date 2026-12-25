@@ -46,6 +46,14 @@ NOT_REFUSED = {
         ('table_view.create:conditions', 'categories'), ('table_view.create:conditions', 'people'),
         ('table_view.create:fairness', 'categories'), ('table_view.create:fairness', 'assignment_types'))},
 }
+# Requests that name no stored record. Any other request must name one, so a case cannot quietly stop testing anything.
+NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled billing.plan.choose billing.plan.save
+    branding.undo branding.update
+    catalogue.create catalogue.create:people email.microsoft.connect email.microsoft.disconnect event_types.import_defaults
+    feedback.create integration.github.connect integration.github.disconnect integration.github.test notification.ack_all
+    policy.create policy.create:max_hours push.subscribe pwa.provider.resume pwa.system.update review_route.create
+    rule.acknowledge rule.catalogue.check rule.migrate_to_catalogue rule.propose rule.unacknowledge staff_import.preview
+    table_view.create table_view.set_tabs workspace.archive_due workspace.create'''.split())
 # One organisation shares its sign-ins, so a sibling department is told who may change one (SHARED_SIGN_IN, api_command_sweep.py).
 SHARED_SIGN_INS = {(kind, 'sibling', 'identities') for kind in (
     'account.end_sessions', 'account.resend', 'account.reset_link', 'account.revoke_invite', 'account.test_classification',
@@ -612,8 +620,11 @@ def answer(reply, ident):
 
 def problems(world, name, change, body):
     owner, found = world.client(change.role), []
-    targets = [(path, table, ident) for path, table, ident in substitutions(world, body)
-               if (name, table.name, path[-1]) not in NOT_REFUSED and table.name not in SHARED_BY_ALL]
+    # The requests that are not refused come last, since they may save something of this department.
+    targets = sorted((place for place in substitutions(world, body) if place[1].name not in SHARED_BY_ALL),
+                     key=lambda target: (name, target[1].name, target[0][-1]) in NOT_REFUSED)
+    if bool(targets) == (name in NAMES_NO_RECORD):
+        found.append(f'{name} names {len(targets)} stored records: correct NAMES_NO_RECORD or the request')
     copies = {scope: Neighbour(world, scope).copy_all(targets) for scope in SCOPES}
     for scope in SCOPES:
         for (path, table, ident), theirs in zip(targets, copies[scope]):
@@ -625,7 +636,9 @@ def problems(world, name, change, body):
                 answers.append(answer(reply, other))
             unknown, foreign = answers
             place = f'{scope} {table.name} at ' + '.'.join(step[1] if isinstance(step, tuple) else str(step) for step in path)
-            if foreign[0] < 300 and unknown[0] < 300:
+            if (name, table.name, path[-1]) in NOT_REFUSED:
+                pass  # only the neighbour's own records matter, below
+            elif foreign[0] < 300 and unknown[0] < 300:
                 found.append(f'{place} is accepted, like any id: {foreign[1]}'[:300])
             elif unknown != foreign and (name.removeprefix('bulk.apply:'), scope, table.name) not in SHARED_SIGN_INS | SHARED_PEOPLE:
                 found.append(f'{place} tells an unknown id from a real one:\n   {unknown}\n   {foreign}'[:900])
@@ -653,4 +666,6 @@ def test_a_neighbours_id_in_an_optional_field_is_refused_like_an_unknown_one(pre
     assert not found, '\n'.join(found)
     owner = world.client(change.role)
     accepted = owner.post('/api/commands', headers=headers(world, owner), json=body)
-    assert accepted.status_code == 200, accepted.text  # so each refusal above was about the one id that differs
+    # So each refusal above was about the one id that differs. A stale revision: one of NOT_REFUSED has saved it already.
+    saved = accepted.status_code == 409 and '"STALE_REVISION"' in accepted.text and any(kind == name for kind, *_ in NOT_REFUSED)
+    assert accepted.status_code == 200 or saved, accepted.text

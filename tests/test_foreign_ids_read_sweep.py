@@ -321,6 +321,11 @@ def test_a_foreign_id_reads_like_an_unknown_one(scopes, group):
                 path = {key: ids[prefix][value] for key, value in kinds.items() if key != name}
                 for role in sorted(roles):
                     foreign, unknown = (ask(prefix, role, template, name, path, ident, write) for ident in (ids[theirs][kind], str(uuid4())))
+                    if role == "operator" and GET_EXPECTATIONS[template].cross_organisation_ids:
+                        # The platform pages show the operator every organisation. Any other role gets no exception.
+                        if (foreign[0], unknown[0]) != (200, 404):
+                            problems.append(f"{prefix}{role} {where}: {foreign[:2]} on the platform page, {unknown[:2]} for an unknown id")
+                        continue
                     if foreign != unknown:
                         problems.append(f"{prefix}{role} {where}: {foreign[:2]} for a foreign id, {unknown[:2]} for an unknown one"
                                         + (", with another body" if foreign[:2] == unknown[:2] else ""))

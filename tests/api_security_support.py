@@ -649,6 +649,7 @@ def seed_security_world(h, owner, other, sibling) -> SecurityWorld:
         },
     })["staged"]
     ids["staged_id"] = staged_row["id"]
+    ids["organisation_id"] = h.seed["organisation_id"]
 
     return SecurityWorld(
         h=h,

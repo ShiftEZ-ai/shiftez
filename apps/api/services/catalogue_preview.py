@@ -20,7 +20,7 @@ from packages.domain.validation import evaluate
 from packages.domain.finding_causes import COVERAGE_CODES
 from packages.domain.finding_identity import finding_key, finding_index, recited_findings
 from .common import CATALOGUES, PROGRAMME_CATALOGUES, neutral_rota_name, scoped
-from .catalogue import CatalogueWrite, programme_write_access, write_catalogue
+from .catalogue import CatalogueWrite, enrolment_access, programme_write_access, write_catalogue
 from .credential_impact import coverage, eligibility_losses
 from .test_classification import is_test_identity
 from .schedule import LIVE, current_publications
@@ -98,11 +98,21 @@ def operational_day(db, actor, *, now=None):
     return (now or m.now()).astimezone(ZoneInfo(org.timezone)).date()
 
 
+def _unchanged_copies(db, actor, day):
+    """The working copies of published rotas with no unsent change in them, after a discard: each only repeats its
+    published rota, which is read already. With an unsent change the copy says what that change would meet."""
+    lists = db.execute(select(m.PublicationChangeList.workspace_id, m.PublicationChangeList.changes).join(
+        m.Workspace, m.Workspace.id == m.PublicationChangeList.workspace_id).where(
+        m.PublicationChangeList.department_id == actor.department_id, m.Workspace.ends_on > day,
+        m.Workspace.archived_at.is_(None)))
+    return [ident for ident, changes in lists if not any(change['status'] == 'draft' for change in changes)]
+
+
 def _candidate_query(db, actor, day):
     current = current_publications(db, [actor.department_id], as_query=True).with_only_columns(
         m.Publication.workspace_id).order_by(None)
     return select(m.Workspace).where(shared_clause(), m.Workspace.department_id == actor.department_id,
-        m.Workspace.ends_on > day,
+        m.Workspace.ends_on > day, m.Workspace.id.not_in(_unchanged_copies(db, actor, day)),
         or_(and_(m.Workspace.archived_at.is_(None), m.Workspace.status.in_(LIVE)), m.Workspace.id.in_(current)))
 
 
@@ -205,8 +215,10 @@ def _preview_source(db, actor, command):
         if source is not None:
             programme_write_access(db, actor, payload.catalogue, source)
         if payload.catalogue != "programmes":
-            programme_write_access(db, actor, payload.catalogue,
-                                   CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value))
+            proposed = CATALOGUE_SCHEMAS[payload.catalogue].model_validate(payload.value)
+            programme_write_access(db, actor, payload.catalogue, proposed)
+            if payload.catalogue == "programme_memberships":
+                enrolment_access(db, actor, proposed, source)
     before = record(source) if source is not None else None
     if before is not None and payload.catalogue == "people":
         # Match the record write_catalogue returns, so a contact-only change still compares equal.

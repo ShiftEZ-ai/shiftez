@@ -41,6 +41,7 @@ def test_a_submitted_rota_reads_ready_for_the_readers_own_step(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_turning_a_rule_on_counts_as_a_change_and_activation_and_retirement_can_be_undone(browser, live_server, h):
     """SW3-B-16: switching a rule on with its first line read "Propose 1 change" while the dialog listed two; the
     approver's panel title left out that it turns the rule on; the page said "Activate…" and the panel "Approve and
@@ -355,6 +356,7 @@ def test_an_ended_self_approval_permission_says_when_by_whom_and_why(browser, li
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_refused_line_says_why_where_it_is_marked_and_holds_propose(browser, live_server, h):
     """SW3-B-22: a line the check refused read "⚠ This line is refused" / "1 line refused" with no reason (only a
     later toast on Propose said one), and Propose stayed enabled. The reason is said beside the count and in the
@@ -568,6 +570,7 @@ def test_a_person_panel_puts_ended_records_behind_show_ended_and_add_rank_knows_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_count_what_needs_attention_in_one_unit(browser, live_server, h):
     """SW3-D-20: the badge said "186 lines need attention" while the Needs attention view said 183 (issues, not lines).
     The view now counts the badge's lines."""

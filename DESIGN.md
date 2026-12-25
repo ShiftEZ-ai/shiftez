@@ -477,10 +477,12 @@ and a desktop window narrowed below it gets the same rule at once.
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
 - Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
-  Messages & alerts, Department, Access & connections. The area of the section on screen is open; the others fold to
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
   all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -526,6 +528,16 @@ and a desktop window narrowed below it gets the same rule at once.
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
   (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
   words (`generation_options.ts`).
+- Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
+  (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
+  status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
+  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
+  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
+  but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
+  the deployment allows it. Desktop only.
+- The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
+  installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch

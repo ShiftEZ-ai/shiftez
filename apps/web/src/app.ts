@@ -63,6 +63,7 @@ import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,picke
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
+import {lostQuestion,textFile} from './text_file.js';
 import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
 import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingSection} from './branding_settings.js';
@@ -11063,13 +11064,15 @@ function subscriptionDialog(){
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */
 const yesNo=(v:unknown)=>/^(true|yes|y|1)$/i.test(String(v??'').trim())?'Yes':'No';
-async function importMapping(batchId:string){
+async function importMapping(batchId:string,said=''){
   const batch=(await get('/api/imports/'+batchId)).batch;
   if(batch.status!=='preview'){showDialog('Import source evidence',batch.source_name,body=>body.append(note('This source batch was already saved into a draft. The reviewed matches for each imported row are preserved.'),table(['Source row','Type','Location','Service','Person','Team lead','Overtime','Source note','Status'],batch.rows.map((r:any)=>[r.row_number,r.data.assignment_type,r.data.location,r.data.service,r.data.person||fullNameOf(rows('people').find(p=>p.id===r.resolved?.person_id)),yesNo(r.data.team_lead),yesNo(r.data.overtime),r.data.source_note||'',statusBadge(r.shift_id?'current':'',r.shift_id?'Mapped':'Not mapped')]))));return;}
   const w=(await rotaMeta(batch.workspace_id)).workspace;
   if(batch.workspace_revision!==w.revision){confirmAction('Refresh reconciliation preview','The draft changed since this preview. Preserve the original source batch, then reconfirm every mapping against the current draft.',async reason=>{await command('import.refresh',{workspace_id:w.id,batch_id:batch.id,reason},undefined,w.revision);await refresh();notify('Preview refreshed. Open Review row mappings again to reconfirm every row.');},'Confirm',undefined,true);return;}
   formDialog('Reconcile import identities','Every source row requires explicit reviewed catalogue selections. Suggested unique label matches are not clinical grants or approvals.',form=>{
     const mapping:Record<string,HTMLSelectElement>[]=[];
+    const lost=lostQuestion(batch.rows.flatMap((r:Row)=>Object.values(r.data as Row).map(String)));
+    form.append(...(said?[el('div',{class:'span-2'},note(said))]:[]),...(lost?[lost.wrap]:[]));
     const sharedClinics:(()=>string[])[]=[];
     const exact=(kind:string,label:string)=>{const matches=rows(kind).filter(r=>labelOf(r)===label);return matches.length===1?matches[0].id:'';};
     // Choosing a match once fills every other row with the same source text that is still unmatched (each stays reviewable).
@@ -11130,11 +11133,11 @@ async function dataPage(target:HTMLElement){
       ...(source.source_updates.length?[el('h3',{},'Source dates'),table(['Dataset','Source reports updated'],source.source_updates.map((r:Row)=>[r.label,r.updated]))]:[]),
       records.root));
   }
-  const newImport=()=>formDialog('Preview CSV source','Upload a UTF-8 CSV file, then review every identity match before saving a draft.',form=>{
-    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=field('CSV file','file','',{required:true,accept:'.csv,text/csv'});
+  const newImport=()=>formDialog('Preview CSV source','Upload a CSV file, then review every identity match before saving a draft.',form=>{
+    const workspace=select('Destination draft',choices(drafts),drafts.some(d=>d.id===workspaceId)?workspaceId:''),source=field('Source name','text','',{required:true,maxlength:160}),file=textFile('CSV file',{accept:'.csv,text/csv',limit:1_000_000,tooLarge:'This source exceeds the 1 MB limit.',later:true});
     form.append(workspace.wrap,source.wrap,file.wrap,el('div',{class:'span-2'},el('strong',{},'Required columns'),el('ul',{class:'mono'},...['assignment_type','location','service','person','start','end','overtime'].map(c=>el('li',{},c))),
       el('ul',{},el('li',{},'start and end: ISO timestamps with the UTC offset'),el('li',{},'overtime: true or false'),el('li',{},'Optional typed fields: field_<key>'),el('li',{},'Up to 1 MB and 1,000 data rows'))));
-    return async()=>{const f=file.input.files?.[0];if(!f)throw new Error('Select a CSV source.');if(f.size>1_000_000)throw new Error('This source exceeds the 1 MB limit.');const w=(await rotaMeta(workspace.input.value)).workspace;const result=await command('import.preview',{workspace_id:w.id,source_name:source.input.value,csv_text:await f.text()},undefined,w.revision);await refresh();await importMapping(result.batch.id);};
+    return async()=>{const csv_text=await file.text(),said=file.said(),w=(await rotaMeta(workspace.input.value)).workspace;const result=await command('import.preview',{workspace_id:w.id,source_name:source.input.value,csv_text},undefined,w.revision);await refresh();await importMapping(result.batch.id,said);};
   },'Parse and preview');
   // One tab per kind of import, each with its own header and upload.
   const sessionTable=()=>el('div',{},sectionHead('Session imports','',button('Upload CSV source',newImport,'primary',{disabled:!drafts.length,why:TERMS.needsDraft})),el('section',{class:'panel'},dataTable<Row>({id:'imports',noun:['import','imports'],rows:batchData.batches,rowId:r=>r.id,searchLabel:'Search imports',searchPlaceholder:'Source name',
@@ -13038,11 +13041,16 @@ const noteMessage=(n:Row)=>n.kind===DUTY_REMINDER_EVENT_ID&&n.link?.duty_start
   ?`Your published duty starts ${departmentDateTime(String(n.link.duty_start))}.`:String(n.message||'');
 function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const [glyph,tone,label]=noteKindOf(n),title=noteTitle(n),read=noteRead(n),owed=!!n.acknowledgement_required&&!n.acknowledged_at;
-  const item=el(tag,{class:'note-item'+(read?' read':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
-    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),el('span',{class:'note-msg','data-ctip':noteMessage(n)},noteMessage(n))),
+  // A message is whole where it must be acknowledged, and on a phone; elsewhere a cut one says so and opens in place.
+  const words=el('span',{class:'note-msg'},noteMessage(n)),more=el('button',{type:'button',class:'link-button small note-more',hidden:true,'aria-expanded':'false','aria-label':'More: '+title},'More');
+  const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
+    el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
+  item.append(more);
+  observeSize(words,()=>{if(!item.classList.contains('open'))more.hidden=words.scrollHeight<=words.clientHeight+1;});
+  more.addEventListener('click',()=>{const open=item.classList.toggle('open');more.setAttribute('aria-expanded',String(open));more.textContent=open?'Show less':'More';more.setAttribute('aria-label',`${more.textContent}: ${title}`);});
   // maintenance: a published change says which of your own duties went and came (the message is only a short summary).
   const dc=n.duty_changes as {removed?:Row[];added?:Row[]}|undefined,line=(x:Row,word:string)=>el('li',{},el('span',{class:'muted'},word+' '),
     [formatDay(String(x.start),zone()),`${formatTime(String(x.start),zone())}–${formatTime(String(x.end),zone())}`,x.type,(x.services as string[]|undefined)?.join(', ')||x.location].filter(Boolean).join(' · '));

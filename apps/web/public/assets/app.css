@@ -404,7 +404,6 @@ button.is-open,.pick-button.is-open,.dt-tool.is-open{background:var(--accent-sof
 .palette-list{list-style:none;margin:0;padding:var(--space-2);max-height:400px;overflow:auto}
 .palette-group{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--muted);padding:var(--space-2-5) var(--space-2-5) var(--space-1)}
 .palette-item{display:flex;align-items:center;gap:var(--space-2-5);min-height:38px;padding:0 var(--space-2-5);border-radius:var(--r);cursor:pointer;font-size:var(--text-base)}
-.palette-item[aria-selected=true]{background:var(--hover)}
 .palette-item .icon-chip{width:24px;height:24px;border-radius:var(--radius-sm);display:grid;place-items:center;background:var(--sub);color:var(--ink-2)}
 .palette-item .hint{margin-left:auto;font-size:var(--text-xs);color:var(--muted)}
 .palette-foot{display:flex;gap:var(--space-4);padding:var(--space-2-5) var(--space-4);border-top:1px solid var(--line);background:var(--subtle);font-size:var(--text-xs);color:var(--muted)}
@@ -663,6 +662,14 @@ td small{font-size:var(--text-xs);color:var(--muted)}
 .file-input-trigger{flex:none}
 .file-input-name{flex:1 1 140px;min-width:0;font-size:var(--text-sm);color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .file-input-name.muted{color:var(--muted)}
+.text-reading{display:flex;flex-direction:column;gap:var(--space-2);font-size:var(--text-sm);color:var(--ink-2)}
+.text-reading:empty{display:none}
+.text-reading>.notice.notice{margin:0}
+.text-reading>fieldset{min-width:0;margin:0;padding:0;border:0}
+.text-reading>fieldset>legend{padding:0;margin-bottom:var(--space-1-5);font-weight:600}
+.staff-import .text-reading{margin-bottom:var(--space-3)}
+.text-samples{display:flex;flex-wrap:wrap;gap:var(--space-1) var(--space-2);min-width:0}
+.text-samples bdi{padding:var(--space-px) var(--space-2);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--ink);font-weight:600;overflow-wrap:anywhere}
 /* Every dropdown opens the shared searchable picker (picker.ts), so it looks like one: the picker's caret, no native chrome. */
 :is(.field,.np-list,.dn-table) select:not([multiple]):not(.cond-line select,.cond-join select){appearance:none;-webkit-appearance:none;padding-right:calc(var(--space-7) + var(--space-0-5));
   background-image:var(--caret-left),var(--caret-right);background-position:calc(100% - 17px) 55%,calc(100% - 12px) 55%;background-size:5px 5px;background-repeat:no-repeat}
@@ -1826,7 +1833,6 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .set-find-panel[hidden]{display:none}
 .set-find-list{list-style:none;margin:0;padding:0}
 .set-find-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-0-5) var(--space-4);padding:var(--space-2) var(--space-2-5);border-radius:var(--r);cursor:pointer}
-.set-find-item[aria-selected=true]{background:var(--hover)}
 .set-find-name{font-weight:600;font-size:var(--text-base);color:var(--ink)}
 .set-find-place{font-size:var(--text-xs);line-height:20px;color:var(--muted);text-align:right}
 .set-find-line{grid-column:1/-1;font-size:var(--text-sm);line-height:1.45;color:var(--muted);display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
@@ -2901,7 +2907,10 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .note-top{display:flex;align-items:baseline;gap:var(--space-2);flex-wrap:wrap}
 .note-top strong{font-size:calc((var(--text-sm) + var(--text-base)) / 2)}
 .note-item.read .note-top strong{font-weight:500;color:var(--ink-2)}
-.note-msg{font-size:var(--text-sm);color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.note-msg{font-size:var(--text-sm);color:var(--muted);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.note-item:is(.owed,.open) .note-msg{display:block}
+@media(max-width:720px){.note-item .note-msg{display:block}.note-item>.note-acknowledge{grid-column:2;justify-self:start}}  /* read first, then acknowledge */
+.note-more{grid-column:2;justify-self:start}
 .note-ack{width:28px;height:28px;color:var(--muted)}.note-ack:hover{color:var(--ink)}
 .note-acknowledge{align-self:center;white-space:nowrap}
 .note-read{display:grid;place-items:center;width:28px;height:28px;color:var(--muted)}
@@ -3204,7 +3213,8 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker-actions{display:flex;align-items:center;gap:var(--space-1)}
 .picker-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;outline:0;scroll-padding-top:32px}
 .picker-row{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2);border-radius:var(--r-sm);cursor:pointer;line-height:1.3}
-.picker-row.active{background:var(--hover)}
+/* The row the arrow keys or the pointer are on: one look in every searched list; the outline stays in forced colours. */
+:is(.picker-row,.picker-group-toggle).active,:is(.palette-item,.set-find-item)[aria-selected=true]{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
 .picker-row.disabled{cursor:not-allowed}
 .picker-tick{width:16px;height:16px;flex:none;color:var(--accent)}
 .picker-tick .icon{width:16px;height:16px}
@@ -3220,7 +3230,7 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* Column-menu check: the table at its unwrapped width, for one measurement (table_menu.ts). */
 .plain-table.dt-measure{width:max-content}
 .plain-table.dt-measure :is(td,th){white-space:nowrap}
-.picker-group-toggle.active{background:var(--hover);color:var(--ink);border-radius:var(--r)}  /* reached by ↓, like a row */
+.picker-group-toggle.active{color:var(--ink);border-radius:var(--r)}  /* reached by ↓, like a row */
 .picker-group-toggle input{margin:0}
 .picker-count{margin-left:auto;font-weight:500}
 .picker-add{width:100%;border:0;background:none;font:inherit;color:var(--accent);font-weight:500;text-align:left}
@@ -3240,7 +3250,6 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .picker-glyph{display:inline-flex;color:var(--muted)}
 .picker-glyph .icon{width:14px;height:14px}
 .picker-row.best{background:var(--accent-soft);color:var(--accent-text)}
-.picker-row.best.active{outline:2px solid var(--accent);outline-offset:-2px}
 .picker-row.divider-before{margin-top:calc(var(--space-1-5) - var(--space-px));position:relative}
 .picker-row.divider-before::before{content:'';position:absolute;left:4px;right:4px;top:-3px;border-top:1px solid var(--line)}
 .picker-exact{flex:none;display:grid;gap:var(--space-1);border-top:1px solid var(--line);padding-top:var(--space-1-5)}
@@ -3727,6 +3736,11 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .role-chip.import-add{box-shadow:inset 0 0 0 1px var(--duty)}
 .cell-error{color:var(--err-text);font-size:var(--text-xs);margin-top:var(--space-0-5)}
 .cell-note{font-size:var(--text-xs)}
+.import-changes,.import-changes ul{margin:0;padding:0;list-style:none;font-size:var(--text-sm);color:var(--ink-2)}
+.import-changes{margin-top:var(--space-1)}
+.import-changes bdi{color:var(--ink);overflow-wrap:anywhere}
+.import-added{margin-inline-end:var(--space-2)}
+.import-changes summary{color:var(--muted);cursor:pointer}
 .matrix-summary{margin:0 0 var(--space-1-5)}
 .matrix-cell{display:inline-block;font-size:var(--text-xs);font-weight:600;padding:var(--space-px) calc(var(--space-2) - var(--space-px));border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2);white-space:nowrap}
 .matrix-cell.new{background:var(--ok-soft);color:var(--ok-text)}
@@ -6942,9 +6956,9 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .urgent-route-state{display:flex;align-items:center;gap:var(--space-2);flex-wrap:wrap;max-width:none}
 /* FE-B R end */
 
-/* maintenance: a published change's own duties under its notice; the Home / inbox lists stay one line each. */
+/* maintenance: a published change's own duties under its notice, each whole: they are what is acknowledged. */
 .note-duties{list-style:none;margin:var(--space-1) 0 0;padding:0;font-size:var(--text-xs);color:var(--ink-2)}
-.note-duties li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note-duties li{overflow-wrap:anywhere}
 .impact-list{margin:var(--space-1) 0 0;padding-left:var(--space-4-5);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 
 /* SW-22: a Fix list row's meta is one line (dates · rules · score · checks); Details and the tip carry all of it. */

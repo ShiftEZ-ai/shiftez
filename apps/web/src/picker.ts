@@ -463,7 +463,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t) && !inAnchorLabel(t)) || onBackdrop(e)) close(false); };
   let dialog = host.closest('dialog');
   const keepDialog = (e: Event) => e.preventDefault();
-  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall, below while 260px
+  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall (560 with actions under the list), below while 260px
   // fit there; a phone sheet is laid out by CSS. Started once the panel is shown.
   let placer: {place: () => void; dispose: () => void} | null = null;
   const place = () => placer?.place();
@@ -568,7 +568,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   host.append(panel);
   if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
   if (cfg.query) lookUp();
-  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => {
+  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, cfg.extra ? 560 : 420], enough: 260}, () => {
     if (current !== state) return false;
     if (!panel.isConnected || (opened && !anchor.isConnected)) {
       if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {

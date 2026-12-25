@@ -969,6 +969,7 @@ button.health-pill:hover{filter:brightness(.97)}
    in the accent (3:1, kept in forced colours); the draft open now has the tick and the heavier name, never the box. */
 .picker[aria-label=Drafts] .picker-row{display:grid;grid-template-columns:16px minmax(0,1fr) auto;gap:0 var(--space-2)}
 .picker[aria-label=Drafts] .picker-row.active{background:var(--accent-soft);outline:2px solid var(--accent);outline-offset:-2px}
+.picker[aria-label=Drafts] .picker-row.active .badge.ok{background:var(--surface)}  /* its own tint is the row's */
 .picker[aria-label=Drafts] .picker-row.chosen .picker-label{font-weight:650}
 .picker[aria-label=Drafts] .picker-hint{grid-area:2/2;margin:0;padding:0;max-width:none;white-space:normal}
 .picker[aria-label=Drafts] .picker-row.active .picker-hint{color:var(--ink-2)}

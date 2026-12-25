@@ -640,9 +640,11 @@ def test_saves_that_left_the_same_settings_restore_them_and_only_the_latest_is_u
     ids = restorable_saves(h, section, values, clock_set_back(12))
     for limit in (1, 30):
         listed = [entry for entry in every_page(h, section, limit) if not entry.get('first')]
-        assert [entry['undo']['latest'] for entry in listed] == [True] + [False] * (len(listed) - 1), limit
-        for entry in listed[1:]:
-            assert values[ids.index(entry['undo']['payload']['version_id'])] == next(iter(said(entry).values()))[1], limit
+        now = [next(iter(said(entry).values()))[1] for entry in listed]
+        # The newest goes back to the one before it; an older one that holds what is in force has nothing to bring back.
+        offers = [(undo['latest'], values[ids.index(undo['payload']['version_id'])]) if (undo := entry.get('undo')) else None for entry in listed]
+        assert offers == [(True, 20)] + [None if value == values[-1] else (False, value) for value in now[1:]], limit
+        assert not any(entry.get('no_restore') for entry in listed), limit
 
 
 @pytest.mark.parametrize('section', ['display', 'auto_schedule'])
@@ -890,6 +892,88 @@ def test_where_the_clock_went_back_over_many_saves_a_row_says_it_has_no_restore(
         assert [value for value, _, _ in deep] == list(range(64, 40, -1)), section
         assert all((version, lost) in ((own[value], False), (None, True)) for value, version, lost in deep), section
         assert any(lost for _, _, lost in deep), section
+
+
+WAYS = {'display': ('a', 'b'), 'auto_schedule': (41, 42), 'notifications': ('event', 'generic'), 'scheduling_groups': (31, 32)}
+
+
+def write(h, section, value):
+    """One save of a section, by its own command."""
+    if section == 'display':
+        return display(h, whereabouts={'area_share': 41 if value == 'a' else 42, 'max_areas': 2})
+    if section == 'auto_schedule':
+        weights = s.ScoreSettingsDefinition().model_dump(mode='json')['weights']
+        return save(h, generation_defaults={'scoring': {'weights': {**weights, 'fairness': value}}})
+    if section == 'notifications':
+        return h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+            'lock_screen_detail': value, 'reason': REASON}, revision=h.get('staff', '/api/me/notification-preferences')['policy_revision'])
+    row = h.get('admin', '/api/planning-settings')['settings']
+    return h.command('admin', 'planning.settings', {'definition': {'coordinator_identity_ids': [h.seed['identities']['coordinator']],
+        'archive_after_days': value}, 'reason': REASON}, revision=row['revision'] if row else None)
+
+
+def held(h, section):
+    """What a section has in force, as its own page reads it."""
+    if section in ('display', 'auto_schedule'):
+        return in_force(h, section)
+    if section == 'notifications':
+        return stored(h, m.NotificationPolicyVersion)[-1].definition['lock_screen_detail']
+    return h.get('admin', '/api/planning-settings')['settings']['definition']['archive_after_days']
+
+
+@pytest.mark.parametrize('section', WAYS)
+def test_a_way_back_is_offered_only_where_it_changes_something(on_each, section):
+    h, (a, b) = on_each, WAYS[section]
+    save(h, swap_open_offer_cap=7)
+    write(h, section, b)
+    values = []
+    for value in (a, b, a):
+        write(h, section, value)
+        values.append(held(h, section))
+
+    def offers():
+        return [(undo['latest'] if (undo := entry.get('undo')) else None) for entry in entries(h, section=section) if entry['changes']][:3]
+    assert values[0] == values[2] != values[1]
+    assert offers() == [True, False, None]  # taken back, brought back, and the oldest already in force
+    write(h, section, a)  # the same settings again: a version more, and no change
+    assert held(h, section) == values[2] and offers() == [True, False, None]
+    undo = next(entry for entry in entries(h, section=section) if entry['changes'])['undo']
+    redo(h, 'admin', undo)
+    assert held(h, section) == values[1]
+    # That was a change of its own: Undo is there now, and both saves of the other value can come back.
+    assert offers() == [True, False, None]
+
+
+def test_page_display_keeps_its_undo_after_other_settings_were_saved_into_its_store(on_each):
+    """Print scale and page display share one table. A save of the first is no change of the second: Undo stays with the
+    page display save, brings back what was there before it, and leaves the print scale alone."""
+    h = on_each
+    save(h, swap_open_offer_cap=7)
+    write(h, 'display', 'a')
+    write(h, 'display', 'b')
+    save(h, print_min_scale=0.75)
+    newest, older = entries(h, section='display')[:2]
+    assert newest['undo']['latest'] and not older['undo']['latest']
+    redo(h, 'admin', newest['undo'])
+    settings = me(h)[0]['display_settings']
+    assert (settings['whereabouts']['area_share'], settings['print_min_scale']) == (41, 0.75)
+
+
+@pytest.mark.parametrize('limit', [2, 100])
+def test_each_page_display_save_finds_its_version_among_many_of_another_page(on_each, monkeypatch, limit):
+    h, areas = on_each, (41, 42, 43, 44)
+    save(h, swap_open_offer_cap=7)
+    made = {}
+    for turn, area in enumerate(areas):
+        made[area] = display(h, whereabouts={'area_share': area, 'max_areas': 2})['version_id']
+        for step in range(8):
+            save(h, print_min_scale=round(.6 + (turn * 8 + step) / 100, 2))
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    listed = [entry for entry in every_page(h, 'display', limit) if entry['changes']]
+    assert [offered(entry) for entry in listed] == [(44, offered(listed[0])[1], False), *((area, made[area], False) for area in (43, 42, 41))]
+    assert listed[0]['undo']['latest']
+    redo(h, 'admin', listed[0]['undo'])
+    assert in_force(h, 'display') == 43
 
 
 def migration_0140(db):

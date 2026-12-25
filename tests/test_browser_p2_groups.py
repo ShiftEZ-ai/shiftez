@@ -380,6 +380,9 @@ def test_a_both_changed_conflict_takes_yours_only_when_chosen(browser, live_serv
         expect(choice.get_by_role('radio', name='Rota’s')).to_have_attribute('aria-checked', 'true')
         expect(panel.get_by_role('button', name='Merge 0 changes')).to_be_disabled()
         choice.get_by_role('radio', name='Yours').click()
+        # The first preview checked the rota's side: the other one is checked before it can be merged.
+        panel.get_by_role('button', name='Check again').click()
+        worked(panel, h)
         merge(panel, h, 'Merge 1 change')
         expect(page.get_by_text(f'1 change merged into {rota["name"]}.')).to_be_visible()
         assert not h.detail(rota)['shifts'][0]['participants'][0].get('team_lead')
@@ -396,6 +399,8 @@ def test_a_merge_whose_rota_changed_while_it_waited_fails_closed_and_keeps_the_d
         panel = open_merge(page, draft, h, navigate_to_draft=False)
         yours = panel.get_by_role('region', name='Need a look').get_by_role('radio', name='Yours')
         yours.click()
+        panel.get_by_role('button', name='Check again').click()
+        worked(panel, h)
         panel.get_by_role('button', name='Merge 1 change').click()
         expect(panel.locator('.merge-foot')).to_contain_text('Waiting to start')
         h.shift(rota, start=shift['start'], end=shift['end'], people=[], role='admin')  # the target moves on meanwhile

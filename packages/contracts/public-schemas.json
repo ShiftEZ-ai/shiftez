@@ -91053,6 +91053,19 @@
         "default": true,
         "title": "Background",
         "type": "boolean"
+      },
+      "choices": {
+        "additionalProperties": {
+          "enum": [
+            "rota",
+            "yours",
+            "left_out",
+            "not_merged"
+          ],
+          "type": "string"
+        },
+        "title": "Choices",
+        "type": "object"
       }
     },
     "required": [

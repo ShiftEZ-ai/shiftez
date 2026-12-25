@@ -82,7 +82,8 @@ export type MergeBundle={id:string;kind:'fits'|'both_changed'|'protected_couplin
 /** `workspace.merge.preview` reply's `merge`: `after` is the canonical Fix-list summary of the default batch (fits);
  *  `can_apply` false when that batch would add or worsen a must-fix observation. */
 export type MergePreview={id:string;target_revision:number;bundles:MergeBundle[];can_apply?:boolean;/** Changes the rota has too: nothing to merge. */already_in_rota?:number;
-  after:{must:number;could?:number;places_open?:number;submit_blocked?:boolean};new_or_worse_findings?:{message?:string}[];copied_at?:string|null};
+  after:{must:number;could?:number;places_open?:number;submit_blocked?:boolean};new_or_worse_findings?:{message?:string;shift_id?:string|null;person_id?:string|null}[];copied_at?:string|null;
+  /** What this preview checked, bundle by bundle: only that may be merged. */choices?:Record<string,Choice>};
 const KIND:Record<MergeBundle['kind'],{glyph:Parameters<typeof icon>[0];label:string;sentence:string}>={
   fits:{glyph:'check',label:'Fits',sentence:'Changes that fit'},
   both_changed:{glyph:'swap',label:'Both changed',sentence:'You and the rota both changed this'},
@@ -150,12 +151,19 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
   const again=async(choices:Map<string,Choice>,why='')=>{const now=await get<{revision:number}>(`/api/workspaces/${h.rota.id}/summary`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices,why);};
   dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${w.name} → ${h.rota.name}`,width:480,build:({body,close})=>{
     body.append(working('Checking your changes against the rota…'));
-    mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota'},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
+    mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota',...(kept.size?{choices:Object.fromEntries(kept)}:{})},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
       .then(r=>{if(r)draw(r.merge);},e=>{if(sessionChanged(e))return;body.replaceChildren(note((e as Error).message,'error',e),el('div',{class:'actions'},button('Try again',()=>again(kept),'secondary small')));});
     function draw(p:MergePreview){
       const fits=p.bundles.filter(b=>b.kind==='fits'),look=p.bundles.filter(b=>b.kind!=='fits');
       // Choices made before a failed merge are kept for its new preview (bundle ids are stable), where still allowed.
-      const chosen=new Map<string,Choice>(look.map(b=>[b.id,b.allowed_choices.find(c=>c===kept.get(b.id))||b.allowed_choices[0]]));
+      // The preview checked these choices; after another one it is checked again, so what is pressed is what was checked.
+      const checked=(b:MergeBundle)=>p.choices?.[b.id]||b.allowed_choices[0];
+      const chosen=new Map<string,Choice>(p.bundles.map(b=>[b.id,checked(b)])),unchecked=()=>p.bundles.some(b=>chosen.get(b.id)!==checked(b));
+      // Only what the planner decided goes along to the next preview: a change that merely fitted may be contested by then.
+      const decided=new Map<string,Choice>([...kept].filter(([id])=>chosen.has(id)));
+      // Which changes a new must-fix comes from: they stand first, each with Leave out.
+      const worst=p.can_apply===false?p.new_or_worse_findings||[]:[];
+      const guilty=(b:MergeBundle)=>worst.some(f=>f.shift_id&&(b.facts?.shift_ids||(b.changes||[]).map(c=>c.shift_id)).includes(f.shift_id)&&(!f.person_id||who(b).includes(f.person_id)));
       const total=p.bundles.reduce((n,b)=>n+count(b),0),fit=fits.reduce((n,b)=>n+count(b),0);
       const inputs=[...new Map(p.bundles.flatMap(b=>b.changed_inputs||[]).map(x=>[`${x.at}|${x.what}`,x])).values()];
       const already=p.already_in_rota||0,has=already?`The rota already has ${plural(already,'other change')} of yours.`:'';
@@ -163,9 +171,10 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         :look.length?outcome('warn',`${fit} of ${plural(total,'change')} fit · the rest need a look`,inputs.length&&p.copied_at?`The rota changed since you copied it on ${h.day(p.copied_at)}, ${h.time(p.copied_at)}.`:'',has)
         :outcome('ok',`All ${plural(total,'change')} fit`,has);
       const changed=inputs.length?el('ul',{class:'changed-list','aria-label':'What changed in the rota'},...inputs.slice(0,8).map(x=>el('li',{},x.at?el('span',{class:'mono'},h.time(x.at)):'',el('span',{},[x.by_name,x.what].filter(Boolean).join(' '))))):'';
-      const merging=()=>fit+look.filter(b=>chosen.get(b.id)==='yours').reduce((n,b)=>n+count(b),0);
+      const merging=()=>p.bundles.filter(b=>chosen.get(b.id)==='yours').reduce((n,b)=>n+count(b),0);
       // Its wait is the line beside it (stage, time, Cancel), not a second spinner on the button.
-      const go=button('',()=>void apply(),'primary',{type:'button'});const label=()=>{go.replaceChildren(icon('fork'),el('span',{class:'label'},`Merge ${plural(merging(),'change')}`));go.disabled=blocked||!merging();};
+      const go=button('',()=>void (unchecked()?again(decided).catch(reportError):apply()),'primary',{type:'button'});
+      const label=()=>{const recheck=unchecked()&&!!merging();go.replaceChildren(icon(recheck?'reset':'fork'),el('span',{class:'label'},recheck?'Check again':`Merge ${plural(merging(),'change')}`));go.disabled=!merging()||blocked&&!recheck;};
       // A row: its kind as an icon pill (a change that fits: how many), the sentence and the choices it allows.
       // Assignment changes in the same unit as the counts above, naming who they touch (SX-26: the server's sentence
       // counts assignment rows); a rota adjustment keeps the server's sentence.
@@ -179,16 +188,20 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         return {text:[(short?fold(all):all).join(' · '),why].filter(Boolean).join('. '),tip:short&&all.length>FIRST_SESSIONS+1?all.join(' · '):undefined};};
       const row=(b:MergeBundle)=>{const k=KIND[b.kind],sentence=named(b),fitting=b.kind==='fits',said=line(b,fitting?'':b.facts?.detail?String(b.facts.detail):k.label);
         const glyph=b.facts?.causes?.some(c=>STAYS.has(c))?'lock' as const:k.glyph;
-        const end:Child=fitting?'':b.allowed_choices.length>1?segment(b,()=>label()):badge(CHOICE_WORDS[b.allowed_choices[0]]||k.label,'neutral');
-        const li=el('li',{'data-bundle':b.id},needRow(needCount(fitting?count(b):icon(glyph),fitting?'ok':'warn',{cls:'g-ipill',hidden:true}),
-          needText(sentence,said.text,{tip:said.tip}),end));
+        const end:Child=fitting?(b.allowed_choices.includes('not_merged')?leaveOut(b,()=>li):''):b.allowed_choices.length>1?segment(b,()=>label()):badge(CHOICE_WORDS[b.allowed_choices[0]]||k.label,'neutral');
+        const li:HTMLElement=el('li',{'data-bundle':b.id,class:fitting&&chosen.get(b.id)!=='yours'?'left-out':undefined},needRow(needCount(fitting?count(b):icon(glyph),fitting?'ok':'warn',{cls:'g-ipill',hidden:true}),
+          needText(guilty(b)?[sentence,' ',badge('Causes a must-fix','err')]:sentence,said.text,{tip:said.tip}),end));
         // The page behind shows the draft, whose sessions have ids of their own.
         const shifts=[...b.facts?.shift_ids||(b.changes||[]).map(c=>String(c.shift_id||'')),...(b.facts?.sessions||[]).map(x=>String(x.draft_shift_id||''))].filter(Boolean);
         if(shifts.length)li.addEventListener('mouseenter',()=>h.ring(shifts));
         return li;};
+      // One change that does not work never stops the rest: it can be left out, and put back.
+      const leaveOut=(b:MergeBundle,at:()=>HTMLElement)=>{const out=()=>chosen.get(b.id)!=='yours',words=()=>out()?'Put back':'Leave out';
+        const x=button(words(),()=>{if(out()){chosen.set(b.id,'yours');decided.delete(b.id);}else{chosen.set(b.id,'not_merged');decided.set(b.id,'not_merged');}x.textContent=words();x.setAttribute('aria-label',`${words()}: ${named(b)}`);
+          at().classList.toggle('left-out',out());label();},'ghost small',{type:'button','aria-label':`${words()}: ${named(b)}`});return x;};
       const segment=(b:MergeBundle,changed:()=>void)=>{const seg=el('div',{class:'segmented',role:'radiogroup','aria-label':'Keep: '+named(b)});
         for(const c of b.allowed_choices){const x=el('button',{type:'button',role:'radio','aria-checked':String(chosen.get(b.id)===c)},CHOICE_WORDS[c]);
-          x.addEventListener('click',()=>{chosen.set(b.id,c);for(const y of seg.querySelectorAll('button'))y.setAttribute('aria-checked',String(y===x));changed();});seg.append(x);}
+          x.addEventListener('click',()=>{chosen.set(b.id,c);decided.set(b.id,c);for(const y of seg.querySelectorAll('button'))y.setAttribute('aria-checked',String(y===x));changed();});seg.append(x);}
         return seg;};
       const before=h.before,blocked=p.can_apply===false,UNDO='You can undo',slot=el('span',{class:'muted'},UNDO),dismiss=button('Cancel',close,'ghost');
       const after=el('section',{'aria-label':'After merging'},el('h3',{},'After merging'),el('div',{class:'auto-stats',role:'group','aria-label':'After merging'},
@@ -196,12 +209,12 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         p.after.places_open!=null?tile('Open places',String(p.after.places_open),change(p.after.places_open,before?.places_open),''):'',
         p.after.could!=null?tile('Could improve',String(p.after.could),'',''):''));
       // A merge may never add a must-fix or make one worse (D20): said, and Merge stays off.
-      const worse=blocked?[outcome('err','Merging would add or worsen a must-fix cause'),issueList((p.new_or_worse_findings||[]).map(f=>({severity:'error' as const,words:String(f.message||'')})),{limit:3,expand:true})]:null;
+      const worse=blocked?[outcome('err','Merging would add or worsen a must-fix cause'),issueList((p.new_or_worse_findings||[]).map(f=>({severity:'error' as const,words:String(f.message||'')})),{limit:3,expand:true}),el('p',{class:'g-held'},'Leave out what causes it, then check again.')]:null;
       const disclose=w.visibility==='private'?el('p',{class:'g-held'},icon('eye'),'Merging shares this draft and its history with department planners'):'';
       body.replaceChildren(said?note(`${said} This is how it stands now.`,'warning'):'',...(worse||[head]),changed,
         look.length?el('section',{'aria-label':'Need a look'},el('div',{class:'decide-head'},el('h3',{},'Need a look'),badge(String(look.length),'warn')),el('ul',{class:'fix-list merge-look'},...look.map(row))):'',
         after,
-        fits.length?el('section',{'aria-label':'Changes that fit'},el('h3',{},`${plural(fit,'change')} that fit${fit===1?'s':''}`),el('ul',{class:'fix-list merge-fits'},...fits.map(row))):'',
+        fits.length?el('section',{'aria-label':'Changes that fit'},el('h3',{},`${plural(fit,'change')} that fit${fit===1?'s':''}`),el('ul',{class:'fix-list merge-fits'},...[...fits].sort((x,y)=>Number(guilty(y))-Number(guilty(x))).map(row))):'',
         look.some(b=>b.allowed_choices[0]==='not_merged')?el('p',{class:'g-held'},icon('inbox'),'What is not merged stays in this draft. Merging archives it; Restore brings it back.'):'',
         disclose,
         el('footer',{class:'form-footer merge-foot'},go,dismiss,el('span',{class:'grow'}),slot));
@@ -215,8 +228,8 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
           return;
         }
         go.disabled=true;dismiss.hidden=true;body.querySelector('.merge-error')?.remove();
-        // The changes that fit and the conflicts taken as yours; every conflict's choice is sent.
-        const ids=[...fits.map(b=>b.id),...look.filter(b=>chosen.get(b.id)==='yours').map(b=>b.id)];
+        // Exactly what this preview checked; every choice is sent.
+        const ids=p.bundles.filter(b=>chosen.get(b.id)==='yours').map(b=>b.id);
         const payload={merge_id:p.id,bundle_ids:ids,choices:Object.fromEntries(chosen),reason:`Merge ${w.name} into ${h.rota.name}`};
         try{const result=await mergeJob('workspace.merge.apply',payload,h.rota,p.target_revision,line=>slot.replaceChildren(line));
           if(!result)return;  // signed out meanwhile
@@ -228,11 +241,11 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         catch(e){
           if(!body.isConnected){if((e as ApiError).code==='CANCELLED')notify((e as Error).message,'info');else notify((e as Error).message,'error',undefined,e);return;}
           // A press on what is no longer so merges nothing and shows how it is now, with the choices already made.
-          if(e instanceof ApiError&&outdated(e.code))return void await again(chosen,MOVED_ON).catch(reportError);
+          if(e instanceof ApiError&&outdated(e.code))return void await again(decided,MOVED_ON).catch(reportError);
           label();dismiss.hidden=false;slot.replaceChildren(UNDO);
           // Said where the button is; the draft and these choices stay, and a new preview keeps them.
           if(!sessionChanged(e))body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note((e as Error).message,'error',e),
-            el('div',{class:'actions'},button('Preview again',()=>again(chosen),'secondary small'))));}}
+            el('div',{class:'actions'},button('Preview again',()=>again(decided),'secondary small'))));}}
     }
   }});
 }

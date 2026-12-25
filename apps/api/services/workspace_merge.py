@@ -194,13 +194,16 @@ def preview(db, actor, command):
     expected(target, command.expected_revision)
     source = scoped(db, m.Workspace, value.source_workspace_id, actor)
     content, data, bundles, binding, fork, already = prepare(db, actor, source, target)
-    selected = {b['id']: 'yours' for b in bundles if b['kind'] == 'fits'}
+    # Each bundle's first choice is the careful one: what fits is merged, what is contested stays the rota's.
+    choices = {b['id']: value.choices[b['id']] if value.choices.get(b['id']) in b['allowed_choices'] else b['allowed_choices'][0]
+               for b in bundles}
+    selected = {key: choice for key, choice in choices.items() if choice == 'yours'}
     check = checked(db, data, content, bundles, selected, binding)
     payload = {'source_workspace_id': source.id, 'target_workspace_id': target.id,
         'source_revision': source.revision, 'source_content_revision': source.content_revision,
         'target_revision': target.revision, 'target_content_revision': target.content_revision,
         'fork_base_id': fork.id, 'copied_at': fork.created_at.isoformat(), 'binding': binding, 'bundles': bundles,
-        'already_in_rota': already, 'selected_bundle_ids': sorted(selected), 'after': check['fix_list']['summary'],
+        'already_in_rota': already, 'choices': choices, 'selected_bundle_ids': sorted(selected), 'after': check['fix_list']['summary'],
         'new_or_worse_findings': check['comparison']['new_or_worse_findings'],
         'can_apply': check['comparison']['no_new_problems']}
     proposal = m.WorkspaceMergeProposal(id=command_id(db), created_at=command_time(db),

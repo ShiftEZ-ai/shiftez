@@ -8485,6 +8485,7 @@ export type WorkspaceMergePreviewInput = {
   "reason": string;
   "source_workspace_id": string;
   "background"?: boolean;
+  "choices"?: Record<string, "rota" | "yours" | "left_out" | "not_merged">;
 };
 
 export type WorkspacePartPage = {

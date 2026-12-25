@@ -79,7 +79,7 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
     bundles, people, links = [], {}, []
     def person_bundle(pid):
         return people.setdefault(pid, {'id': bundle_id(source_id, 'person', pid), 'kind': 'fits',
-            'allowed_choices': ['yours'], 'person_id': pid, 'changes': [],
+            'allowed_choices': ['yours', 'not_merged'], 'person_id': pid, 'changes': [],
             'facts': {'sessions': [], 'people': [pid], 'causes': []}, 'changed_inputs': []})
     def left_out(kind, key, causes, sessions, pids=(), **facts):
         bundles.append({'id': bundle_id(source_id, kind, key), 'kind': 'out_of_scope', 'allowed_choices': ['not_merged'],
@@ -230,7 +230,7 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             bundles.append({'id': bundle_id(source_id, field, key), 'kind': kind, 'field': field,
                 'key': list(key), 'before': before, 'yours': yours, 'rota': rota, 'changes': [], 'facts': {},
                 'changed_inputs': [], 'allowed_choices': ['not_merged'] if kind == 'out_of_scope' else
-                ['rota', 'yours'] if kind == 'both_changed' else ['yours']})
+                ['rota', 'yours'] if kind == 'both_changed' else ['yours', 'not_merged']})
     # One row for all locks (or all sessions of one duty type), not one per session.
     for (cause, key), (sessions, pids) in sorted(unmerged.items(), key=lambda item: item[0]):
         left_out('stays', (cause, key), [cause], list(sessions.values()), pids)

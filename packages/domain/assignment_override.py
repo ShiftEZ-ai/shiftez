@@ -113,6 +113,19 @@ def policy_override_allowed(data, finding) -> bool:
     return any(bool((p.get('definition') or {}).get('exception_allowed')) for p in matched)
 
 
+def retained_override_reason(previous, person_id, start, end):
+    """The stored reason an edit of one duty keeps: only while the same person stays on it at the same times.
+
+    `previous` holds that duty's own bookings before the edit, by person (saved rows or their records)."""
+    prior = previous.get(person_id)
+    if prior is None:
+        return None
+    booked = prior if isinstance(prior, dict) else {key: getattr(prior, key) for key in ('start', 'end', 'override_reason')}
+    if (aware(booked['start']), aware(booked['end'])) != (aware(start), aware(end)):
+        return None
+    return booked.get('override_reason')
+
+
 def limit_override_allowed(data, policy, code) -> bool:
     """Whether a stored reason can excuse this rule line at all: a mandatory, non-safety line that allows exceptions."""
     line = policy.get('template_line') or {}

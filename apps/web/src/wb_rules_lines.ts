@@ -192,7 +192,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
-    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* The same finding at another clinic is settled with this one: its lines may read otherwise by now. */if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
+    const win=(first:boolean)=>()=>{r.edit(d=>{for(const x of g){const [p,q]=x.line_ids.map(id=>d.lines.find(l=>l.id===id));const w=first?p:q,loser=first?q:p;/* Settled with the first of the group: a line of another clinic may have moved since the last check. */if(w&&loser&&saysAll(w,loser))loser.who=without(loser.who,w.who);}});};
     const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!leftOut(w.who)&&(!loser.who||loser.who.match!=='any'||loser.who.conditions.length===1);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;

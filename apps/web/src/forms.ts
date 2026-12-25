@@ -562,7 +562,8 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const training=field('Educational credits per scheduled hour','number',d.training_credit_per_hour??0,{step:'any',min:0,max:10,required:true});
         const sessionLength=()=>{const a=defaultStart.input.value,b=defaultEnd.input.value;if(a&&b){const [ah,am]=a.split(':').map(Number),[bh,bm]=b.split(':').map(Number);let m=bh*60+bm-(ah*60+am);if(m<=0)m+=1440;return m;}return Number(maximumDuration.input.value)||480;};
         const requirements=requirementsBuilder(ctx,d.requirements||[],sessionLength);
-        if(row)form.append(partNode(PARTS.dutyStaffing,'what waits for approval',m=>m.pendingDutyStaffing(row.id)));
+        if(row)form.append(partNode(PARTS.dutyStaffing,'what waits for approval',m=>m.pendingDutyStaffing(row.id),
+          ()=>[...form.querySelectorAll<HTMLElement>('button[type=submit]')]));
         const resources=resourceRequirementsBuilder(ctx,d.resources||[]);
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);

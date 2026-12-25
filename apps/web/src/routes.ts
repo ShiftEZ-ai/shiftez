@@ -5,10 +5,25 @@ import {recordCurrentRoute} from './feedback_context.js';
 export let routeSeen='';
 export function rememberAddress(){routeSeen=location.hash;}
 
-/** Replacing an address keeps its history step unless the router assigns a new one. */
-export function writeAddress(url?:string|URL,{push=false,state}:{push?:boolean;state?:unknown}={}){
+/** The app filling in or tidying the address it was given (`#schedule?approve=R` → `#schedule` → `#schedule/week/2026-10-04?edit=R`):
+ *  nothing the address named is named otherwise now. Another page, record, week or rota is not that. */
+function settles(from:string,to:string):boolean{
+  const [was='',asked='']=from.slice(1).split('?'),[now='',next='']=to.slice(1).split('?'),parts=now.split('/'),q=new URLSearchParams(next);
+  return was.split('/').every((p,i)=>p===parts[i])&&[...new URLSearchParams(asked)].every(([k,v])=>!q.has(k)||q.get(k)===v);
+}
+let visit=0,visitAt='';
+/** The visit the address on screen belongs to: another number once somebody went elsewhere, the same while the app only
+ *  settles the address itself (lazy_part.ts opening). */
+export function addressVisit():number{
+  const now=globalThis.location?.hash||'';if(now!==visitAt){visitAt=now;visit++;}return visit;
+}
+
+/** Replacing an address keeps its history step unless the router assigns a new one. `asked`: somebody chose to go there. */
+export function writeAddress(url?:string|URL,{push=false,state,asked=push}:{push?:boolean;state?:unknown;asked?:boolean}={}){
+  const from=location.hash;addressVisit();
   if(push)history.pushState(state??null,'',url);
   else history.replaceState(state??history.state,'',url);
+  if(!asked&&settles(from,location.hash))visitAt=location.hash;
   recordCurrentRoute();
   if(url!==undefined)rememberAddress();
 }

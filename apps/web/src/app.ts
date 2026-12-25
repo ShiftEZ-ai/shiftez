@@ -40,7 +40,7 @@ const staffingDialog=later(PARTS.staffing,m=>m.staffingDialog),dutyStaffingRevie
   closureProposalPanel=later(PARTS.closureProposal,m=>m.closureProposalPanel),draftConfigPanel=later(PARTS.draftConfigPanel,m=>m.draftConfigPanel),
   setRuleNumber=later(PARTS.bulkRule,m=>m.setRuleNumber),openReconciliationPanel=later(PARTS.reconciliationPanel,m=>m.openReconciliationPanel),
   ruleReview=later(PARTS.ruleReview,m=>m.ruleReview),candidateReview=later(PARTS.candidateReview,m=>m.candidateReview),simplifyPanel=later(PARTS.ruleSimplify,m=>m.simplifyPanel),
-  leaveAllowanceSettings=later(PARTS.leaveBalances,m=>m.leaveAllowanceSettings),approvalDialog=later(PARTS.governance,m=>m.approvalDialog),
+  leaveAllowanceSettings=later(PARTS.leaveBalances,m=>m.leaveAllowanceSettings),
   changePasswordDialog=later(PARTS.accounts,m=>m.changePasswordDialog);
 /** Pages and Configuration sections: the page being built waits for its part, and one overtaken meanwhile draws nothing. */
 const pageOf=<M,A extends unknown[]>(part:Part<M>,pick:(m:M)=>(...a:A)=>unknown)=>async(...a:A):Promise<void>=>{
@@ -2458,7 +2458,7 @@ function navigate(target:string,step=false){
   const to=routeHash(view,routeParts,routeQuery);
   // The page already open, chosen again: the person asks for it afresh, so its kept replies do not answer (never a dead click).
   if(location.hash===to)forgetReads(new Set((paths[view]||paths.home).live));
-  if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to);
+  if((step||pageStep()!==from)&&location.hash!==to)writeAddress(to,{push:true,state:{step:++shownStep}});else writeAddress(to,{asked:true});
   return openPage();
 }
 /** A page left on screen as possibly old because the server was only unavailable is read again by itself, after a growing
@@ -3431,7 +3431,7 @@ async function pageTabs(target:HTMLElement,build:Record<string,(t:HTMLElement)=>
 /** Every issue of a check, paged (check_issues.ts). */
 const checkHooks:CheckHooks={person:id=>name('people',id),rule:id=>find('policies',id)?.name,code:f=>findingCodeLabel(f as unknown as Row),zone};
 const findingsTable=(findings:Finding[])=>partNode(PARTS.checkIssues,'the issues',m=>m.checkIssues(findings,checkHooks).root);
-const findingsBlock=(evaluation:Evaluation|null|undefined,source:CheckSource={},again?:()=>unknown)=>partNode(PARTS.checkIssues,'the issues',m=>m.checkSection(evaluation,checkHooks,source,again));
+const findingsBlock=(evaluation:Evaluation|null|undefined,source:CheckSource={},again?:()=>unknown,decides?:()=>HTMLElement[])=>partNode(PARTS.checkIssues,'the issues',m=>m.checkSection(evaluation,checkHooks,source,again),decides);
 
 // Drag one person onto another to exchange (draft.swap), or onto an open place to move (draft.move), draft only.
 let dragWorkspace:WorkspaceData|null=null;
@@ -5484,11 +5484,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         const mid=stepSaveBlock(String(d.workspace.id));
         if(mid)return refuseStep(d.workspace,mid.words,{action:stepBlockAction(String(d.workspace.id),mid),gone:()=>!stepSaveBlock(String(d.workspace.id))});
         if(!decidesStep(d))return notDecider(d);
-        const read=await readRotaReview(d);
-        if(!live())return;
+        // The dialog itself is a part: read with what it shows and opened under this run's own rule (`live`), like Submit and
+        // Publish. The page finishing its draw settles the address meanwhile, and that never drops the review.
+        const [read,governance]=await Promise.all([readRotaReview(d),PARTS.governance().catch(e=>{
+          if(live()&&!sessionChanged(e))refuseStep(d.workspace,couldntLoad('the review',e),{error:e,retry:openApproval});return null;})]);
+        if(!live()||!governance)return;
         const after=stepSaveBlock(String(d.workspace.id));
         if(after)return refuseStep(d.workspace,after.words,{action:stepBlockAction(String(d.workspace.id),after),gone:()=>!stepSaveBlock(String(d.workspace.id))});
-        return approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})();
+        return governance.approvalDialog(ctx(),d,form=>rotaReviewSummary(form,d,read,'approve'));})();
     },()=>notify(`${WAIT_WORDS.slow} the review…`,'info'));
     const approveButton=()=>holdPress(formButton(approveLabel,openApproval,'primary keep-label',{'data-rota-step':'','data-step-rota':String(w.id)}),reviewRuns.get(reviewRun('approve',w.id)),busyLabel(approveLabel));
     // D25 (maintenance): Home's "Rota to review" (?approve=<rota>) opens the review at once, on a phone too; asked once.
@@ -11911,6 +11914,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
   // Support detail (timing, evidence, the whole rota check) is one disclosure at the end: the result comes first.
   const details=el('details',{class:'auto-run-details'},el('summary',{},'Run details'),el('p',{class:'run-metrics'},jobTiming(result)));
   const r:Row|null=result.result;
+  let applies:HTMLElement[]=[];  // the buttons that apply this proposal
   const outsideGroup=outsideGroupLine(result);
   if(outsideGroup)body.append(outsideGroup);
   if(r?.phase_timings){
@@ -12092,7 +12096,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
         ...(additions.some(a=>a.participant.supervisor_person_id)?[{key:'supervisor',label:'Supervisor',cell:(a:Row)=>a.participant.supervisor_person_id?bidi(name('people',a.participant.supervisor_person_id)):'—'}]:[]),
         {key:'overtime',label:'Overtime',facet:a=>a.participant.overtime?'Yes':'No',cell:a=>a.participant.overtime?'Yes':'No'},
       ]}).root);
-    if(editable){syncChosen();actions.append(button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),...(total>1?[applyChosen]:[]));
+    if(editable){syncChosen();applies=[button(rechecked(result)?'Check again and apply':total===1?'Apply the change':`Apply all ${total} changes`,()=>applyJob(),'primary'),...(total>1?[applyChosen]:[])];actions.append(...applies);
       actions.prepend(preview);
       laterCheck=laterDraftCheck(result,rota!,chosen,close,details,onClose);body.append(selectionHint,actions,applyStatus,laterCheck.root);}
   }
@@ -12100,7 +12104,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     ...(r.objective_approximations||[]).map((a:Row)=>el('p',{},`${name('policies',a.rule_id)}: ${a.searched_opportunities} of ${a.opportunities} pairing opportunities searched.`)));
   if(r.redistribution?.attempted)details.append(el('p',{},r.redistribution.improved?'Reconsidering new suggestions reduced the remaining gaps.':'Reconsidering new suggestions did not reduce the remaining gaps.'));
   if(r.candidate_evidence_count)details.append(el('div',{class:'actions'},formButton('View candidates considered',()=>candidateReview(result.id,name,zone(),undefined,undefined,undefined,reviewBinding(result)),'secondary small')));
-  if(r.validation)details.append(findingsBlock(r.validation,checkOf));
+  if(r.validation)details.append(findingsBlock(r.validation,checkOf,undefined,()=>applies));
   body.append(details);
 } );}
 

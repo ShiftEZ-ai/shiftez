@@ -17,7 +17,7 @@ Define every shared concept once across backend and frontend—never duplicate d
 
 - **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
 - **Domain logic:** Shared scheduling, validation, scoring, and condition evaluation live once in `packages/domain` (e.g., `conditions.active_rules`, mirrored by `apps/web/src/conditions.ts`)—do not duplicate across `apps/api` and `apps/worker`.
-- **Web parts loaded when first opened:** `PARTS` in `apps/web/src/lazy_part.ts` is the one list, and the only place that writes `import(…)`: it says when a part needs a connection or, after a release, a reload. Every file of the start-up set is a request on every screen, so a new page, dialog or export gets a line there (`tests/test_client_lazy_module_loading.py`).
+- **Web parts loaded when first opened:** `PARTS` in `apps/web/src/lazy_part.ts` is the one list, and the only place that writes `import(…)`: it says when a part needs a connection or, after a release, a reload. Every module of the start-up set is downloaded on every screen, so a new page, dialog or export gets a line there (`tests/test_client_lazy_module_loading.py`).
 - **Branding & UI:** Brand strings live in `BRANDING_DEFAULTS` only; shared DOM helpers live in `apps/web/src/dom.ts` and design tokens in [DESIGN.md](DESIGN.md).
 - **Immutability:** Domain readers and evaluators (rule lines, conditions, validation, scoring, solver) never mutate caller snapshots; return caches/findings or copy.
 

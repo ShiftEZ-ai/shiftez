@@ -1,6 +1,6 @@
 /**
  * The parts of the app that are read when first needed (#4914): pages, dialogs, exports and the look of a page that is not
- * the one on screen. Each file of the start-up set is a request on every screen, so what one page or one press needs is
+ * the one on screen. Every module of the start-up set is downloaded on every screen, so what one page or one press needs is
  * listed in `PARTS` below and reached only through it: no other module writes `import(…)`.
  *
  * A part that does not arrive always says so:
@@ -11,8 +11,9 @@
  * Nothing is remembered of a failure, so the next press or Retry asks again.
  */
 import {ApiError,OWN_BUILD,sessionKey} from './api.js';
-import {el,readFailed,reportError,whenPageMounts} from './dom.js';
+import {addStepHold,button,el,readFailed,removeStepHold,reportError,whenPageMounts} from './dom.js';
 import {observeSize,skeleton,track} from './loading.js';
+import {addressVisit} from './routes.js';
 import {slotTurn} from './side_panel.js';
 import {offerUpdate} from './stale_bundle.js';
 
@@ -61,16 +62,15 @@ export function lazyPart<M>(read:()=>Promise<M>):Part<M>{
 const fieldNow=()=>{const n=document.activeElement as HTMLInputElement|null;
   return n&&(n.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName))?{n,held:n.value??n.textContent}:null;};
 const windowNow=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
-const hashNow=()=>globalThis.location?.hash||'';
 let asks=0;
 /** One thing opens at a time: call it at the press, and what it returns when the answer is in. False once something newer
- *  was asked for or opened, the address (all of it: another person is another `?open=`), the account, the window or the
- *  panel on screen is no longer the one of the press (closed and opened again is another), or the person has gone on to type in a field. */
+ *  was asked for or opened, the address (all of it: another person is another `?open=`; the app settling its own address is
+ *  no move, routes.ts addressVisit), the account, the window or the panel on screen is no longer the one of the press (closed and opened again is another), or the person has gone on to type in a field. */
 export function opening(stillWanted:()=>boolean=()=>true):()=>boolean{
-  const ask=++asks,key=sessionKey(),hash=hashNow(),panel=slotTurn(),over=windowNow(),field=fieldNow();
+  const ask=++asks,key=sessionKey(),visit=addressVisit(),panel=slotTurn(),over=windowNow(),field=fieldNow();
   // This ask's own mark: the event comes a moment after the close, when a newer ask may already be waiting.
   let closed=false;over?.addEventListener('close',()=>{closed=true;},{once:true});
-  return ()=>{if(closed||ask!==asks||key!==sessionKey()||hash!==hashNow()||panel!==slotTurn()||over!==windowNow())return false;
+  return ()=>{if(closed||ask!==asks||key!==sessionKey()||visit!==addressVisit()||panel!==slotTurn()||over!==windowNow())return false;
     const now=fieldNow();return (!now||now.n===field?.n&&now.held===field.held)&&stillWanted();};
 }
 // Away and back again is the same address, but no longer the same visit: every move counts, as its event may come only
@@ -100,17 +100,24 @@ function onPage(box:HTMLElement,run:()=>void){
 /** What a part draws, in place: a waiting line until the part is here, or why it is not, with Retry. The waiting line is
  *  the read's own mark: once a newer read, or anything else, took its place, a late answer draws nothing. A box that is
  *  not on the page is never drawn: one still to come (a page or a form being built) is drawn when it is put there, and one
- *  that was dropped, however early, is not. */
-export function partNode<M>(part:Part<M>,what:string,build:(m:M)=>HTMLElement):HTMLElement{
+ *  that was dropped, however early, is not.
+ *  `decides`: the buttons beside it that decide something (Save, Apply). Nobody decides on what they could not see: they are
+ *  held until the part is drawn, and a part that does not arrive says so beside the first of them, with Retry. */
+export function partNode<M>(part:Part<M>,what:string,build:(m:M)=>HTMLElement,decides?:()=>HTMLElement[]):HTMLElement{
   const here=part.now();if(here)return build(here);
-  const box=el('div',{}),key=sessionKey();
-  const read=()=>{const waiting=skeleton('lines',`Loading ${what}…`);box.replaceChildren(waiting);
+  const box=el('div',{}),key=sessionKey();let held:HTMLElement[]=[],drawn=false,failed=false;
+  const hold=()=>held.forEach((b,i)=>{const why=failed?`Couldn’t load ${what}.`:`Loading ${what}…`,first=failed&&!i;
+    if(drawn)removeStepHold(b,'part');
+    else addStepHold(b,'part',{why,shown:first,more:first?[' ',button('Retry',read,'secondary small')]:[],...(failed?{action:{label:'Retry',run:read}}:{})});});
+  // A form's own button is made after its fields, in the same turn.
+  if(decides)queueMicrotask(()=>{held=drawn?[]:decides();hold();});
+  const read=()=>{failed=false;hold();const waiting=skeleton('lines',`Loading ${what}…`);box.replaceChildren(waiting);
     const wanted=()=>waiting.parentElement===box&&key===sessionKey()&&box.isConnected;
     // What it draws may focus something of its own; a field in use elsewhere keeps the focus.
     const draw=(put:()=>void)=>{if(!wanted())return;const field=fieldNow();put();
       if(field?.n.isConnected&&document.activeElement!==field.n)field.n.focus({preventScroll:true});};
-    void part().then(m=>onPage(box,()=>draw(()=>box.replaceWith(build(m)))),
-      e=>onPage(box,()=>draw(()=>box.replaceChildren(readFailed(what,e,read)))));};
+    void part().then(m=>onPage(box,()=>draw(()=>{box.replaceWith(build(m));drawn=true;hold();})),
+      e=>onPage(box,()=>draw(()=>{box.replaceChildren(readFailed(what,e,read));failed=true;hold();})));};
   read();return box;
 }
 

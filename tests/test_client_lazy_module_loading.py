@@ -1,22 +1,20 @@
 """#4914: what every screen loads at start-up, and what a part says when it does not arrive (apps/web/src/lazy_part.ts).
 
-Before: 174 modules at start-up on every screen, and up to 225 requests for the Schedule. Every file of the start-up set
-is one more request on all of them, against MAX_REQUESTS = 200 in tests/route_screens.py."""
+Before: 174 modules at start-up on every screen. Every module of the start-up set is downloaded and run on all of them."""
 from pathlib import Path
 import re
 
 import pytest
 
+from packages.web_assets import WEB, bundle_directory
 from scripts.check_web_import_cycles import graph
-from tests.route_screens import MAX_REQUESTS
+from scripts.preload_web import module_names
 from tests.test_client_app_fragments import cut
 from tests.test_client_read_recovery import run
 
 SRC = Path(__file__).resolve().parents[1] / 'apps/web/src'
 START_UP = 132  # modules, app.js included: 130 when this landed. Give a new page or dialog a line in PARTS instead.
-BUILT_IN = {'loading_clock'}  # scripts/preload_web.py writes it into the modules that use it: never a request of its own
-# The most any screen asked for beside its modules (document, start-up script, styles, fonts, pictures and reads): 36.
-BESIDE = 40
+MAX_FILES = 60  # bundle files of one screen: 39 when this landed (scripts/bundle_web.mjs shares code between the parts)
 
 
 @pytest.fixture(scope='module')
@@ -44,14 +42,28 @@ def registry():
 
 
 def test_the_start_up_set_stays_small(modules):
-    eager = modules('app') - BUILT_IN
+    eager = modules('app')
     assert len(eager) <= START_UP, sorted(eager)
 
 
-def test_the_built_page_asks_ahead_for_the_start_up_set_only(modules):
-    dist = SRC.parents[1] / 'web/dist/index.html'
-    ahead = {Path(name).stem for name in re.findall(r'<link rel="modulepreload"[^>]*href="([^"]+)"', dist.read_text(encoding='utf-8'))}
-    assert ahead == modules('app') - {'app'} - BUILT_IN
+def built(*parts):
+    """The bundle files behind these parts' modules, themselves included."""
+    folder, seen = bundle_directory(), set()
+    todo = [next(folder.glob(f'{name}-*.js')).name for name in parts]
+    while todo:
+        name = todo.pop()
+        if name not in seen:
+            seen.add(name)
+            todo += re.findall(r"""\b(?:from|import)\s*["']\./([\w-]+\.js)["']""", (folder / name).read_text(encoding='utf-8'))
+    return seen
+
+
+def test_the_built_page_asks_ahead_for_the_start_up_set_only():
+    ahead = {Path(name).name for name in re.findall(r'<link rel="modulepreload"[^>]*href="([^"]+)"', (WEB / 'index.html').read_text(encoding='utf-8'))}
+    assert ahead and ahead == set(module_names(WEB))
+    folder = bundle_directory()
+    own = {next(folder.glob(f'{module}-*.js')).name for names in registry().values() for module in names}
+    assert len(own) > 40 and not ahead & own  # each part's own file is asked for when it opens
 
 
 def test_no_part_is_in_the_start_up_set(modules):
@@ -89,15 +101,11 @@ def test_a_schedule_layout_loads_alone(modules):
         assert not (modules(module) - eager) & (set(layouts.values()) - {module}), name
 
 
-def test_the_heaviest_screens_keep_a_margin(modules):
-    heaviest = {
-        'schedule': ('schedule_layouts', 'wb_schedule', 'wb_dims', 'schedule_matrix'),
-        'rules': ('wb_rules', 'rules_tree'),
-        'people': ('person_profile', 'person_card', 'person_timeline'),
-        'home': ('home',),
-    }
-    counts = {page: len(modules('app', *roots) - BUILT_IN) + BESIDE for page, roots in heaviest.items()}
-    assert max(counts.values()) <= MAX_REQUESTS - 10, counts
+@pytest.mark.parametrize('roots', [('schedule_layouts', 'wb_schedule', 'wb_dims', 'schedule_matrix'), ('wb_rules', 'rules_tree'),
+                                   ('person_profile', 'person_card', 'person_timeline'), ('home',)], ids=['schedule', 'rules', 'people', 'home'])
+def test_the_heaviest_screens_ask_for_few_files(roots):
+    files = {'app.js', *module_names(WEB)} | built(*roots)
+    assert len(files) <= MAX_FILES, sorted(files)
 
 
 # A part's file that did not arrive, in each browser's own words; `served`: what the server's /sw.js answers.
@@ -356,4 +364,44 @@ await moves(press,false);await moves(press,true);press();await moves(schedule,tr
 await moves(()=>toggle(auto),false);await moves(()=>toggle(auto),true);toggle(auto);await moves(hide,true);toggle(auto);await moves(close,true);
 // Hidden already: nothing moved.
 for(const still of [schedule,hide]){opened.length=0;const p=slow();open(p,'kept');still();await p.arrive();assert.deepEqual(opened,['kept']);}
+""")
+
+
+def test_the_app_settling_its_own_address_is_no_move(client_modules):
+    """The page fills in its address when its draw ends. What was pressed before that still opens."""
+    run(client_modules, SLOW + r"""
+const {writeAddress}=await mod('routes.js');
+globalThis.history={state:null,replaceState(state,_,url){if(url!==undefined)location.hash=String(url);},pushState(state,_,url){location.hash=String(url);}};
+const late=async(from,...rewrites)=>{location.hash=from;opened.length=0;const p=slow();open(p,'it');
+  for(const [url,o] of rewrites)writeAddress(url,o);await p.arrive();return opened.length===1;};
+const R='#schedule/week/2026-10-04?edit=R';
+assert.ok(await late('#schedule?approve=R',['#schedule'],[R]));  // the review link, spent and then filled in
+assert.ok(await late('#schedule',[R]));assert.ok(await late(R,[R+'&range=week']));
+// Somebody chose something else: another rota, week, record or page, whichever way its address is written.
+assert.ok(!await late(R,['#schedule/week/2026-10-04?edit=S']));assert.ok(!await late(R,['#schedule/week/2026-10-11?edit=R']));
+assert.ok(!await late('#rules/one',['#rules/two']));assert.ok(!await late('#people?open=A',['#people?open=B']));assert.ok(!await late('#people',['#home']));
+assert.ok(!await late('#rules',['#rules/one',{asked:true}]));assert.ok(!await late('#people',['#people?open=A',{push:true}]));
+// Moved by hand, and settled before anything looked.
+location.hash='#schedule';opened.length=0;const p=slow();open(p,'it');location.hash='#rules';writeAddress('#rules/one');await p.arrive();assert.deepEqual(opened,[]);
+""")
+
+
+def test_nobody_decides_before_the_part_beside_it_is_drawn(client_modules):
+    run(client_modules, SLOW + r"""
+const held=b=>b.getAttribute('aria-disabled')==='true',form=dom.el('form',{});main.append(form);
+const button=name=>dom.button(name,()=>{}),say=b=>{b.click();return toasts().at(-1)||'';};
+// Made after the part, as a form's own button is.
+const p=slow();form.append(lazy.partNode(p.part,'the issues',()=>dom.el('p',{},'drawn'),()=>[save,more]));const save=button('Save'),more=button('More');form.append(save,more);
+await turn();assert.ok(held(save)&&held(more));assert.match(say(save),/Loading the issues…/);
+dom.addStepHold(more,'other',{why:'Another reason.'});
+await p.arrive();assert.match(form.textContent,/drawn/);assert.ok(!held(save));assert.ok(held(more));  // each reason ends by itself
+// It does not come: said beside the decision, which stays back until Retry has drawn it.
+online=false;served='';const lost=failing(WORDS[0]),apply=button('Apply'),box=dom.el('div',{});main.append(box);
+box.append(lazy.partNode(lost,'the changes',m=>dom.el('p',{},m.open('all','here')),()=>[apply]),apply);
+await until(()=>/Couldn’t load the changes\./.test(apply.dataset.tip||''));
+assert.ok(held(apply));assert.match(say(apply),/Couldn’t load the changes/);
+works=online=true;box.querySelectorAll('button').find(b=>b.textContent==='Retry').click();
+await until(()=>box.textContent.includes('all here'));assert.ok(!held(apply));assert.doesNotMatch(box.textContent,/Couldn’t load/);
+// Here already: never held.
+const now=button('Now');box.append(lazy.partNode(lost,'it',()=>dom.el('p',{}),()=>[now]),now);await turn();assert.ok(!held(now));
 """)

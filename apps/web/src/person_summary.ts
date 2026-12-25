@@ -4,7 +4,7 @@
  *  rests on a name, kept until something changes. What a reader may see is the server's.
  *  The card draws what this reader's lists and person card already show. */
 import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,holdsLists,type IconName} from './dom.js';
-import {get,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
+import {get,forgetInflight,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
 import {sessionPlace} from './schedule_item.js';
 import {onPersonHover} from './person_label.js';
@@ -39,8 +39,9 @@ onSessionReset(()=>{window.clearTimeout(rest);failed.clear();});
 const cardKey=(id:string)=>`${id}|${departmentToday()}`;
 /** One person's card, read once for whoever draws it: pointing at the name, then opening it, also while it is on its way.
  *  `partial`: rather some of the rules, with how many are left open, than a refusal of the whole card. */
-export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>
-  keptRead<PersonCard>(cardKey(id),()=>get<PersonCard>(`/api/people/${encodeURIComponent(id)}/card?partial=true`,{quiet}),KEPT).p;
+export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>{const path=`/api/people/${encodeURIComponent(id)}/card?partial=true`;
+  // A read of yesterday may still be on its way, from before a change: the new day's never joins it (its key is another).
+  return keptRead<PersonCard>(cardKey(id),()=>{forgetInflight(path);return get<PersonCard>(path,{quiet});},KEPT).p;};
 /** Whether this is still the answer kept for the person today: a change, a save or a new day has it read again. */
 export const cardCurrent=(id:string,card:PersonCard)=>keptAnswers(KEPT).get(cardKey(id))?.data===card;
 

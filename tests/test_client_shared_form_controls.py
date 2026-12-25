@@ -47,6 +47,19 @@ class FakeCustomEvent extends FakeEvent {
 }
 
 class FakeNode {
+  static DOCUMENT_POSITION_PRECEDING = 2;
+  static DOCUMENT_POSITION_FOLLOWING = 4;
+  // The order on the page: a form with several bad fields asks which comes first.
+  compareDocumentPosition(other) {
+    if (other === this) return 0;
+    const path = n => { const way = []; for (; n; n = n.parentNode) way.unshift(n); return way; };
+    const mine = path(this), theirs = path(other), at = mine.findIndex((n, i) => n !== theirs[i]);
+    if (at === 0) return 1;  // not on the same page
+    if (at < 0) return 16 | 4;  // the other is inside this one
+    if (!theirs[at]) return 8 | 2;
+    const beside = mine[at - 1].childNodes;
+    return beside.indexOf(theirs[at]) < beside.indexOf(mine[at]) ? 2 : 4;
+  }
   constructor(nodeType = 1) {
     this.nodeType = nodeType;
     this.parentNode = null;

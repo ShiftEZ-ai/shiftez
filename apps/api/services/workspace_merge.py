@@ -186,6 +186,17 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
     return {**result, 'data': after_data}
 
 
+def reasoned_blockers(findings, rows):
+    """What the merged reasons admit into the rota, for its audit event: codes and ids, never the reason itself."""
+    reasoned = {(row['shift_id'], row['person_id']) for row in rows if row['override_reason']}
+    people = {person_id for _, person_id in reasoned}
+    # A rule finding may name another session of the same person; an absence names the assignment itself.
+    found = [{key: f[key] for key in ('code', 'person_id', 'shift_id', 'rule_id') if f.get(key)} for f in findings
+             if (f.get('detail') or {}).get('override_applied')
+             and (f['person_id'] in people if f.get('rule_id') else (f['shift_id'], f['person_id']) in reasoned)]
+    return [row for index, row in enumerate(found) if row not in found[:index]]
+
+
 def preview(db, actor, command):
     value = s.WorkspaceMergePreviewInput.model_validate(command.payload)
     if value.background:
@@ -284,13 +295,17 @@ def apply(db, actor, command):
             if c.get('source', {}).get('source_actor_id'):
                 authors.add(c['source']['source_actor_id'])
             if c['yours'] is not None:
-                p = s.ParticipantInput.model_validate(c['yours']).model_dump(mode='json')
+                reason = c['yours']['override_reason']
+                p = s.ParticipantInput.model_validate(
+                    {key: value for key, value in c['yours'].items() if key != 'override_reason'}).model_dump(mode='json')
                 p['start'], p['end'] = aware(p['start']), aware(p['end'])
                 planned = planned_assignments[c['shift_id'], c['person_id']]
                 rows.append({'id': planned['id'], 'created_at': command_time(db), 'revision': planned['revision'],
-                    'shift_id': c['shift_id'], **p, **assignment_source(actor, 'manual')})
+                    'shift_id': c['shift_id'], **p, **assignment_source(actor, 'manual'), 'override_reason': reason})
     for batch in chunks(rows):
         db.execute(insert(m.Assignment), batch)
+    if blockers := reasoned_blockers(check['validation']['findings'], rows):
+        db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     for row in shifts.values():
         row.revision += 1
         if row.series_id:

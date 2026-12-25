@@ -155,6 +155,28 @@ def test_the_leave_wording_setting_decides_who_reads_an_absence_category_in_the_
             assert event['detail'].get('absence_category') == expected, role
 
 
+@pytest.mark.parametrize('role', ['admin', 'auditor', 'operator'])
+def test_bulk_rows_of_the_log_never_carry_the_stored_detail(h, role):
+    """The log decides per reader what a detail shows: an absence category, a removed person's name, a leave balance."""
+    hidden = {'absence_category': 'sick', 'target_label': 'Removed person name', 'leave_balance_overdrawn': True}
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).leave_reason_display = 'none'
+        event = m.AuditEvent(department_id=h.seed['department_id'], actor_id=h.seed['identities']['staff'],
+            action='request.create', reason='Absence reported', target_id=None, correlation_id=str(uuid4()), detail=hidden)
+        db.add(event)
+        db.flush()
+        ident = event.id
+    client, body = h.client(role), {'selection': {'collection': 'history'}, 'limit': 100}
+    for response in (client.post('/api/bulk/rows', json=body), client.get('/api/bulk/rows', params={'query': json.dumps(body)})):
+        assert response.status_code == 200, response.text
+        [row] = [row for row in response.json()['rows'] if row['id'] == ident]
+        assert row['action'] == 'request.create' and 'detail' not in row
+        assert not any(value in response.text for value in ('absence_category', 'Removed person name', 'leave_balance_overdrawn'))
+    for asked in ({'columns': ['detail']}, {'sort': [{'field': 'detail'}]}, {'group': 'detail'}):
+        response = client.post('/api/bulk/rows', json={**body, **asked})
+        assert response.status_code == 422 and 'Removed person name' not in response.text, (asked, response.text)
+
+
 def test_old_and_new_absence_audit_reasons_are_masked_on_every_read_path(h):
     identity_id = h.seed['identities']['coordinator']
     with transaction(h.app.state.engine, write=True) as db:

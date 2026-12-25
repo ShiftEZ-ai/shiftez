@@ -1407,7 +1407,9 @@ def event_scope(actor, group=None):
     e = m.AuditEvent
     here = e.department_id == actor.department_id
     if group == ORGANISATION_AUDIT_GROUP:
-        here = e.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id))
+        here = and_(e.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)),
+            # A new department's log starts with a copy of the entry its creator's department has.
+            or_(e.action != 'department.create', e.department_id != e.target_id))
     return here if group is None else and_(here, e.action.in_(AUDIT_GROUP_ACTIONS[group]))
 
 

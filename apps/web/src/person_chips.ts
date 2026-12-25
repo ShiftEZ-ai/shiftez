@@ -1,0 +1,44 @@
+/** Who a person is, in chips (rank, programme, rotation, cohort, tags), from the lists this reader holds: for the hover
+ *  card (person_summary.ts), the Schedule's name card and the person card. Needs only dom.ts, so any screen may use it. */
+import {bidi,el,icon,tagChip,rankColour,labelOf,holdsLists,overflowMore,type IconName} from './dom.js';
+import type {Row,Catalogues} from './types.js';
+
+export type Named={id:string;name:string};
+export type MainFacts={ranks:Named[];programmes:Named[];rotations:Named[];cohorts:Named[];tags:string[]};
+
+export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name);
+/** From the lists in the browser (rank, programme, rotation, cohort, tags as the server projected them for today); null
+ *  for a reader without lists, or a person they do not hold. */
+export function listFacts(c:Catalogues,id:string,person?:Row):MainFacts|null{
+  const p=person||(holdsLists(c)?((c.people||[]) as Row[]).find(x=>x.id===id):undefined);
+  if(!holdsLists(c)||!p)return null;
+  const of=(kind:string,ids:unknown)=>{const held=new Set((ids||[]) as string[]);
+    return ((c[kind]||[]) as Row[]).filter(r=>held.has(r.id)).map(r=>({id:String(r.id),name:labelOf(r)}));};
+  return {ranks:of('categories',p.current_category_ids),programmes:of('programmes',p.current_programme_ids),rotations:of('rotation_types',p.current_rotation_type_ids),
+    cohorts:of('cohorts',p.current_cohort_ids),tags:[...((p.tags||[]) as string[])]};
+}
+/** Programme, rotation and cohort would look alike: each has its own icon, and says its kind in its tip and name. */
+const KIND:Record<'programme'|'rotation'|'cohort',[IconName,string,string]>={programme:['book','Programme','violet'],rotation:['route','Rotation','slate'],cohort:['people','Cohort','slate']};
+export function kindChip(kind:keyof typeof KIND,name:string):HTMLElement{
+  const [mark,word,hue]=KIND[kind];
+  return el('span',{class:`tag-chip kind-chip duty-${hue}`,'data-lg-self':'','data-tip':`${word}: ${name}`},icon(mark),el('span',{class:'sr-only'},word+': '),el('span',{class:'chip-text'},bidi(name)));
+}
+export const rankChip=(r:Named)=>el('span',{class:`role-chip duty-${rankColour(r.id)}`,'data-lg-self':''},el('span',{class:'sr-only'},'Rank: '),el('span',{class:'chip-text'},bidi(r.name)));
+/** Rank first, then programme, rotation and cohort; null when there is nothing to say. */
+export function whoChips(f:MainFacts,cohort=true):HTMLElement|null{
+  const chips=[...f.ranks.map(rankChip),...f.programmes.map(x=>kindChip('programme',x.name)),...f.rotations.map(x=>kindChip('rotation',x.name)),...(cohort?f.cohorts.map(x=>kindChip('cohort',x.name)):[])];
+  return chips.length?el('div',{class:'who-chips'},...chips):null;
+}
+/** How many tags fill two rows of the hover card (its inner width, a chip's padding and about 7 px a letter), leaving
+ *  room for "+N" when some do not fit. */
+export function tagsInTwoRows(tags:readonly string[],width=276):number{
+  const wide=(t:string)=>Math.min(width,16+t.length*7),fit=(more:number)=>{let row=1,x=0,n=0;
+    for(const t of tags){const w=wide(t);if(x&&x+4+w>width-(row===2?more:0)){if(++row>2)break;x=0;}x+=(x?4:0)+w;n++;}return n;};
+  const all=fit(0);return all===tags.length?all:Math.max(1,fit(40));
+}
+/** The tags as chips; `two`: two rows, then "+N" (the hover card; the person card lists them all). */
+export function tagChips(tags:readonly string[],two=false):HTMLElement|null{
+  if(!tags.length)return null;
+  const n=two?tagsInTwoRows(tags):tags.length;
+  return el('div',{class:'who-chips'},...tags.slice(0,n).map(tagChip),n<tags.length?overflowMore(tags.length-n,['tag','tags'],{as:'span'}):null);
+}

@@ -4198,6 +4198,7 @@ export type PersonCard = {
   "availability"?: PersonAvailability | null;
   "can_work"?: Record<string, unknown> | null;
   "rules"?: Array<Record<string, unknown>> | null;
+  "rules_incomplete"?: number | null;
 };
 
 export type PersonCardDuty = {
@@ -7165,6 +7166,40 @@ export type SessionSupervisionItem = {
   "supervisor_person_id": string;
   "trainee_ids"?: Array<string>;
   "pairing_credit"?: number;
+};
+
+export type SettingChange = {
+  "section": string;
+  "field": string;
+  "known": boolean;
+  "was"?: unknown;
+  "now"?: unknown;
+  "about"?: string | null;
+};
+
+export type SettingsHistory = {
+  "sections": Array<string>;
+  "entries": Array<SettingsHistoryEntry>;
+  "next_cursor": string | null;
+};
+
+export type SettingsHistoryEntry = {
+  "id": string;
+  "at": string;
+  "actor": string;
+  "reason": string;
+  "changes": Array<SettingChange>;
+  "first"?: boolean;
+  "department"?: string | null;
+  "undo"?: SettingsUndo | null;
+};
+
+export type SettingsUndo = {
+  "kind": string;
+  "target_id": string | null;
+  "expected_revision": number;
+  "payload": Record<string, string>;
+  "latest": boolean;
 };
 
 export type ShareAdjustment = {

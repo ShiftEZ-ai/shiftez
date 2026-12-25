@@ -3,7 +3,7 @@ import {SEVERITY_WORDS,LEVEL_WORDS} from './issue_marker.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {describePerson,fullNameOf,distinctNames,paperLabels,withoutContact} from './person_label.js';
 import {get,onSessionReset,sessionChanged} from './api.js';
-import {addDays,isWeekend,LAYER_DEFAULTS,findingsNow,outOfDate,checkWords} from './planner_logic.js';
+import {ABSENCE_CODES,addDays,isClosed,isWeekend,LAYER_DEFAULTS,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dutyColour,attachMenu,weekView,coverOf,openPlaces,openAssignment,scheduleWidths,colourRule,type WeekHooks,markOpen,markWeekend,markToday,roving,showPairs,emptyRow,waitMark} from './planner_week.js';
 import {propertiesOf,sessionCode,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {teamOf} from './planner_teams.js';
@@ -35,10 +35,17 @@ export const tagChips=(p:Row)=>((p.tags||[]) as string[]).slice(0,2).map(t=>{con
 export function dutyIssues(w:WorkspaceData['workspace']):Map<string,Row[]>{
   const out=new Map<string,Row[]>();for(const f of findingsNow(w))if(f.person_id&&f.shift_id&&f.severity==='error'){const k=f.person_id+':'+f.shift_id;out.set(k,[...(out.get(k)||[]),f]);}
   return out;}
-/** What is wrong with one person's duty: the check's must fixes, and a double booking the rota holds that the check has not said. */
+/** Somebody away on their own duty (leave, another rotation, a reported absence), which the server sends with the session:
+ *  said without waiting for a check, unless the check has said it already. */
+export function awayProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:string):Issue[]{
+  if(isClosed(s)||found?.get(person+':'+s.id)?.some(f=>ABSENCE_CODES.includes(String(f.code))))return [];
+  const at={severity:'error' as const,shift:String(s.id)},sent=clashesOf(s,person,true).filter(c=>ABSENCE_CODES.includes(String(c.code))),said=new Set(sent.map(c=>c.person_id));
+  return [...sent.map(c=>({...at,code:c.code,words:clashText(c)})),
+    ...((s.absence_reports||[]) as Row[]).filter(r=>(person?r.person_id===person:(s.participants as Row[]).some(p=>p.person_id===r.person_id))&&!said.has(r.person_id)).map(()=>({...at,code:'UNAVAILABLE',words:'Reported absent'}))];}
+/** What is wrong with one person's duty: the check's must fixes, and an absence or a double booking the rota holds that the check has not said. */
 export function dutyProblems(found:ReadonlyMap<string,Row[]>|null,s:Row,person:string):Issue[]{
   const mine=found?.get(person+':'+s.id)||[],clash=mine.some(f=>f.code==='TIME_OVERLAP')?undefined:clashesOf(s,person)[0];
-  return [...mine.map(f=>findingIssue(f)),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
+  return [...mine.map(f=>findingIssue(f)),...awayProblems(found,s,person),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),shift:String(s.id)}]:[])];}
 /** A trainee's recorded supervisor on the same session (never rank or team lead): their id, or ''. */
 export const supervisorOn=(s:Row,p:Row):string=>p.participation==='trainee'&&p.supervisor_person_id&&(s.participants as Row[]).some(x=>x.person_id===p.supervisor_person_id)?String(p.supervisor_person_id):'';
 let redrawPeople:(()=>void)|null=null;

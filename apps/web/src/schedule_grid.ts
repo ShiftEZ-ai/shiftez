@@ -5,7 +5,7 @@
 import {el,legend,type Legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving,attachMenu,openPlaces,markOpen,emptyRow,showPairs,waitMark} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
-import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,supervisorOn} from './planner_people.js';
+import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson,tagChips,dutyIssues,dutyProblems,awayProblems,supervisorOn} from './planner_people.js';
 import {issueList,findingIssue,carryIssues,type Issue} from './issue_marker.js';
 import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
@@ -17,7 +17,7 @@ import {scheduleEmpty} from './schedule.js';
 import {describePerson,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
-import {clashTag,clashText,clashesOf} from './double_booking.js';
+import {clashTag} from './double_booking.js';
 import type {LiveHost} from './autoschedule_live.js';
 import {groupToggle,empty} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8)
@@ -166,7 +166,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     return `${extra}${s.type_snapshot.name}, ${formatDate(s.start,zone)} ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}${clash?', double-booked':''}`;};
   // The new look's duties say what People × Days says of them: a must-fix rule, and a trainee's supervisor.
   const pairs=!!table&&showPairs('chip'),issues=table?dutyIssues(data.workspace):null;
-  const issuesOf=(list:Unit[])=>issues?list.flatMap(u=>(issues.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f))):[];
+  const issuesOf=(list:Unit[])=>list.flatMap(u=>[...(issues?.get(u.pid+':'+u.s.id)||[]).map(f=>findingIssue(f)),...awayProblems(issues,u.s,u.pid)]);
   const pairOf=(u:Unit)=>{const p=table&&u.pid?(u.s.participants as Row[]).find(x=>x.person_id===u.pid):undefined,lead=p?supervisorOn(u.s,p):'';return {lead:lead?people.get(lead):undefined,alone:p?.participation==='trainee'&&!lead};};
   // What stands for several duties ("+N", "2×M") carries what is wrong with every one, a double booking too: no tag of theirs is drawn.
   const heldIssues=(list:Unit[])=>list.flatMap(u=>dutyProblems(issues,u.s,u.pid));
@@ -188,7 +188,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     if(alone){b.classList.add('alone');key.mark(b,'alone',el('span',{class:'pg-chip alone','aria-hidden':'true'},'TR'),'Trainee without their supervisor',1);}
     const c=weekView.colourBy==='type'?dutyColour(s):colours.seenChip(s,u.pid,b);b.classList.add('duty-'+c);colours.codeMark(s,b);table?.chip(b,s,parts.some(x=>x.key==='time'));markIssues(b,all,problem);
     hoverCard(b,()=>[el('div',{class:'hc-head'},el('span',{class:`hc-badge duty-${c}`},sessionCode(ctx,s)),el('div',{},el('strong',{},s.type_snapshot.name),el('small',{},`${formatDate(s.start,zone)} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${shiftPlace(ctx,s)}${lead?' · with '+fullNameOf(lead):''}`))),
-      ...(problem.length?[issueList(problem,{interactive:false})]:clashesOf(s,u.pid||undefined,true).map(x=>el('p',{class:'clash-tag'},clashText(x)))),
+      ...(problem.length||clash?[issueList(heldIssues(all),{interactive:false})]:[]),
       // One line per cell: the day's protected time, which the chip shows only as its corner.
       ...(b.parentElement?.dataset.pt?[el('p',{class:'hc-pt'},b.parentElement.dataset.pt)]:[])]);
     return b;};

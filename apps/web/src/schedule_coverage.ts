@@ -8,6 +8,7 @@ import {markToday,markWeekend} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markAround,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
 import {factsOf,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
+import type {SessionFacts} from './schedule_facts.js';
 import type {Row} from './types.js';
 
 export interface CoverColumn{key:string;/** A day column draws the day's own head. */day?:string;head:string;sub?:string;label:string}
@@ -16,20 +17,23 @@ export interface CoverageOptions{columns:readonly CoverColumn[];/** On paper: no
 export type CoverTone='bad'|'short'|'over'|'ok'|'unchecked'|'closed'|'published';
 export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/** Sessions changed since their check. */old:number;/** Published sessions beside the draft's, which its numbers leave out. */beside?:number;/** What the numbers alone would not say, the worst first (troublesOf's order) and nothing left out. */words:readonly string[]}
 const openWord=(n:number)=>`${n} open`;
+/** Somebody away or in two places: known without a check, so said of published sessions too. */
+const peopleWords=(all:readonly SessionFacts[])=>{const kinds=all.flatMap(f=>f.troubles.map(x=>x.kind)),away=kinds.filter(k=>k==='away').length;
+  return [away?`${away} away`:'',kinds.includes('clash')?'Double-booked':''].filter(Boolean);};
 const ofDraft=(sessions:readonly Row[])=>sessions.filter(s=>!s.context);
 /** One cell: its sessions added up. An open place on one session is never hidden by extra people on another. */
 export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,given:readonly Row[]):CoverSum{
   // Around a draft: who is on the published sessions, which the draft's check does not judge and its sums never take in.
   const sessions=ofDraft(given);
   if(!sessions.length&&given.length){const f=factsOf(b),on=given.map(s=>f.of(s)).filter(x=>x.state!=='closed');
-    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',words:[on.length?'published, read-only':'Closed']};}
+    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',words:on.length?[...peopleWords(on),'published, read-only']:['Closed']};}
   const facts=factsOf(b),live=sessions.filter(s=>facts.of(s).state!=='closed'),all=live.map(s=>facts.of(s)),t=facts.tally(live);
   const open=all.reduce((n,f)=>n+f.open,0),must=all.filter(f=>f.state==='fix'),known=all.some(f=>f.known);
   const said:string[]=live.flatMap((s,i)=>coverageProjection(coverageRowsOf(b.data.workspace,s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels);
-  const troubles=all.flatMap(f=>f.troubles),away=troubles.filter(x=>x.kind==='away').length,role=said.includes('Mandatory qualification gap')||troubles.some(x=>x.kind==='lead'||x.kind==='supervisor');
+  const troubles=all.flatMap(f=>f.troubles),role=said.includes('Mandatory qualification gap')||troubles.some(x=>x.kind==='lead'||x.kind==='supervisor');
   // A broken rule of another kind than the gap the cell names already.
   const other=must.some(f=>f.troubles.some(x=>x.kind==='rule'&&!f.must.some(m=>COVERAGE_CODES.has(m.code)&&m.message===x.words)));
-  const words=[away?`${away} away`:'',troubles.some(x=>x.kind==='clash')?'Double-booked':'',role?'Role gap':'',open?openWord(open):'',other?'To fix':'',said.includes('Advisory gap')?'Advisory gap':''].filter(Boolean);
+  const words=[...peopleWords(all),role?'Role gap':'',open?openWord(open):'',other?'To fix':'',said.includes('Advisory gap')?'Advisory gap':''].filter(Boolean);
   // People on a session whose places are not known now would fill another's: they count only when nothing is known.
   const base={have:all.reduce((n,f)=>n+(f.known||!known?f.have:0),0),need:t.need,open,old:t.old,beside:given.length-sessions.length};
   if(!live.length)return {...base,tone:'closed',words:['Closed']};

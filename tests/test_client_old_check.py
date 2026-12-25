@@ -35,11 +35,11 @@ SETUP = """
   if(input.edited)data.workspace.validation={scope:'command_changes',fingerprint:'',findings:[],coverage:[],stale_since:at(days[0],1),stale_shift_ids:['broke'],counted_shift_ids:[]};
   // Two days before the draft: a publication covers the second alone, with one session.
   const drawnDays=input.around?['2026-10-03','2026-10-04',...days]:days;
-  if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true});}
+  if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
   if(input.locked)shifts[0].locked=true;
   if(input.absent)shifts[0].absence_reports=[{person_id:'a',status:'approved'}];
   // Leave recorded after the last check: the session itself says it, no finding does.
-  if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
+  if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
   if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});}
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
@@ -65,7 +65,7 @@ SETUP = """
   if(input.only)pw.weekView[input.only]=true;
   const DRAW={
     grid:()=>pw.weekGrid(ctx,data,shifts,period,()=>{},hooks),todayMonth:()=>pw.weekGrid(ctx,data,shifts,{...period,unit:'month',label:'2026-10-01'},()=>{},hooks),matrix:()=>other({layout:'grid',rows:'type',columns:'day'}),matrixCounts:()=>other({layout:'grid',rows:'type',cells:'counts'}),
-    people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
+    peopleToday:()=>pp.peopleTimeline(ctx,data,shifts,hooks,false,days),people:()=>grid({}),peopleCodes:()=>grid({cells:'codes'}),peopleCounts:()=>grid({rows:'type',group:'none',cells:'counts'}),
     hours:()=>other({layout:'hours',range:'day'}),month:()=>other({layout:'month',range:'month'}),monthDiff:()=>other({layout:'month',range:'month',monthShow:'diff'}),monthMarks:()=>other({layout:'month',range:'month',monthShow:'marks'}),
     monthPaper:()=>other({layout:'month',range:'month'},{paper:true}),coverage:()=>other({layout:'coverage'}),coveragePaper:()=>other({layout:'coverage'},{paper:true}),board:()=>other({layout:'board'}),boardStatus:()=>other({layout:'board',columns:'status'}),
     openOnTrouble:()=>other({layout:'coverage',group:'service',open:'trouble',flipped:input.flipped||[]}),
@@ -90,7 +90,7 @@ READ = """
 
 
 def drawn(client_modules, layouts=LAYOUTS, **state):
-    names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'sp': 'schedule_print', 'sg': 'schedule_grid', 'pt': 'planner_tools',
+    names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'sp': 'schedule_print', 'sg': 'schedule_grid', 'pt': 'planner_tools', 'pp': 'planner_people',
              'sch': 'schedule', 'pr': 'planner_logic', 'sc': 'schedule_compare', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view', 'wb': 'wb_schedule'}
     imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
     script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{SETUP}{READ}}})();console.log(JSON.stringify(got));process.exit(0);'
@@ -317,6 +317,27 @@ def test_every_view_says_who_is_away_without_waiting_for_a_check(client_modules,
             assert re.search(r'1 open|\+1|0/1|needs cover|to fix', said), (view, said[:400])
     if not state:
         assert '1 open place: a away' in away['panel']['said'], away['panel']['said'][:300]
+
+
+@pytest.mark.parametrize('state', [{}, {'changed': True}, {'never': True}], ids=['checked', 'checking', 'never'])
+@pytest.mark.parametrize('away', [True, 'rotation'], ids=['leave', 'rotation'])
+def test_people_marks_a_duty_of_somebody_away_without_waiting_for_a_check(client_modules, away, state):
+    """The Leave layer can be off and draws no outside rotation: the duty itself says it, in both looks."""
+    views, words = ['peopleToday', 'people', 'peopleCodes'], 'away on another rotation' if away == 'rotation' else 'Unavailable'
+    gone, here = drawn(client_modules, views, away=away, **state), drawn(client_modules, views, **state, cover='filled')
+    for view in views:
+        assert words in gone[view].get('said', '') and gone[view]['marks'] > 0, (view, gone[view])
+        assert words not in here[view]['said'], view
+    absent = drawn(client_modules, views, absent=True, **state)
+    for view in views:
+        assert 'Reported absent' in absent[view]['said'], (view, absent[view]['said'][:400])
+
+
+def test_a_published_day_beside_a_draft_names_the_absence_its_head_counts(client_modules):
+    away, there = (drawn(client_modules, ['coverage'], around=state)['coverage'] for state in ('away', True))
+    assert any('1 person, 1 away, published, read-only' in cell for cell in away['cells']), away['cells']
+    assert '1 away · published, read-only' in away['said'] and '1 to fix' in away['said'], away['said'][:400]
+    assert any('1 person, published, read-only' in cell for cell in there['cells']) and ' away' not in there['said'], there['cells']
 
 
 def test_a_session_with_enough_people_without_the_one_away_stays_covered_and_says_so(client_modules):

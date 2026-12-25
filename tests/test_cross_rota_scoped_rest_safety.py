@@ -626,6 +626,24 @@ def test_the_fill_options_name_the_same_pair_as_the_check(h, hour_is, evening_in
         assert ids[day] not in proposed(result)
 
 
+def test_the_short_reply_after_an_edit_keeps_both_gaps_of_one_duty(h):
+    """The evening is too close to two duties of the next rota. Both findings stand on it, from the same moment."""
+    own = h.seed['people'][0]
+    late, day, code = limited(h, 'rest after a late')
+    hour = h.configure('assignment_types', {'name': 'Hour', 'starts_on': '2020-01-01',
+                                            'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    after = h.shift(h.workspace('Rota B', *B), '2026-10-11T00:00:00+02:00', '2026-10-11T01:00:00+02:00', people=[own], typ=hour)['workspace']
+    h.publish(h.shift(after, *MORNING, people=[own], typ=day)['workspace'])
+    w = rota(h, 'Rota A', A, LATE, late, [own])
+    both = breaches(h, w, code)
+    assert sorted(f['detail']['actual_hours'] for f in both) == [2, 10] and len({f['finding_key'] for f in both}) == 1
+    # Another duty of the same person, days before: the reply replaces what the page holds about that person.
+    reply = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[own], typ=day)
+    said = [f for f in reply['delta']['findings']['items'] if f['code'] == code]
+    assert own in reply['delta']['findings']['person_ids']
+    assert sorted(f['detail']['actual_hours'] for f in said) == [2, 10]
+
+
 @pytest.mark.parametrize('first', ['the evening', 'the morning'])
 def test_external_work_between_two_rotas_does_not_let_the_second_be_published(h, first):
     own = h.seed['people'][0]

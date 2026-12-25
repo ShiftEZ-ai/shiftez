@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from packages.domain.time import now
 from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
-from .test_browser_rule_catalogue import rules_action
+from .test_browser_rule_catalogue import flag, rules_action
 
 pytestmark = pytest.mark.browser
 REASON = 'Synthetic exception'
@@ -37,6 +37,7 @@ def excepted(h):
 
 
 def test_beside_the_rules_a_number_that_an_exception_lifts_is_struck_out(browser, live_server, h):
+    flag(h, legacy=False)  # the new page: with the rule catalogue on
     policy, weekly = excepted(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -59,7 +60,6 @@ def test_beside_the_rules_a_number_that_an_exception_lifts_is_struck_out(browser
         context.close()
 
 
-@pytest.mark.todays_rules
 def test_which_rule_applies_shows_the_exception_instead_of_the_number(browser, live_server, h):
     policy, weekly = excepted(h)
     context, page = sign_in(browser, live_server, 'coordinator')
@@ -97,6 +97,7 @@ def four_states(h):
 
 
 def test_the_new_page_says_when_an_exceptions_rule_changed_or_its_last_day_passed(browser, live_server, h):
+    flag(h, legacy=False)
     cases = four_states(h)
     context, page = sign_in(browser, live_server, 'approver')
     try:
@@ -115,7 +116,6 @@ def test_the_new_page_says_when_an_exceptions_rule_changed_or_its_last_day_passe
         context.close()
 
 
-@pytest.mark.todays_rules
 def test_exceptions_say_when_their_rule_changed_or_their_last_day_passed(browser, live_server, h):
     cases = four_states(h)
     context, page = sign_in(browser, live_server, 'approver')

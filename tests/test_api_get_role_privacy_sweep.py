@@ -317,6 +317,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/rule-map": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/rules-explained": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/score-review": GetSpec(TEAM, object_scoped=True),
+    "/api/workspaces/{workspace_id}/days/{day}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/history": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/shifts/{shift_id}/rules": GetSpec(TEAM, object_scoped=True),
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
@@ -324,7 +325,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
 
 
 def _resolve_path(template: str, world, spec: GetSpec) -> str:
-    values = dict(world.ids)
+    values = {'day': START, **world.ids}
     for param, key in spec.path_id_map.items():
         values[param] = world.ids[key]
     return template.format_map(values)

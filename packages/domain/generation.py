@@ -2409,7 +2409,7 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                                      local_midnight(date.fromisoformat(row['ends_on']), zone))
                         and scope_applies(data, row['scope'], row['person_id'], shift, a, b)
                         and ('count_bucket' not in row or counting_key(row) in bucket_keys(
-                            scope_tree(row['scope']), rule_holds(data, row['person_id'], shift, a, b)))):
+                            scope_tree(row['scope']), rule_holds(safety_scope_inputs(data, row['scope']), row['person_id'], shift, a, b)))):
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in finding_observations(baseline) if f['code'] in PLACEMENT_GAPS
                 and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]

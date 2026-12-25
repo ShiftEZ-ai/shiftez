@@ -713,8 +713,8 @@ def _baseline_inputs_view(payload):
             for key, value in payload.items()}
 
 
-DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_and_catalogue_safety'
-REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety'
+DRAFT_POLICY_BASIS = 'live_mandatory_on_todays_lists_with_resolved_zero_limits_and_catalogue_safety'
+REVIEW_POLICY_BASIS = 'current_mandatory_on_todays_lists_with_captured_and_live_catalogue_safety'
 
 
 def draft_policy_hint(workspace, *, current_mandatory=False):
@@ -1784,7 +1784,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     baseline = None
     policies_captured = False
     projected_overrides = set()
-    prospective_facts = None
+    prospective_facts = todays_lists = None
     captured_locations = {}
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
@@ -1871,6 +1871,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                               validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational,
                                               prospective_policies=prospective, prospective_facts=prospective_facts)
+            todays_lists = shared_inputs.pop('_todays_lists', None)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
@@ -2142,6 +2143,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
+    if todays_lists is not None:
+        from .workspace_baselines import bind_todays_lists
+        bind_todays_lists(result, todays_lists)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2254,8 +2258,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
     if before.get('baseline'):
-        from .workspace_baselines import prospective_safety_policies
-        if prospective_safety_policies(before, current, [policy])[1]:
+        from .workspace_baselines import prospective_safety_policies, reads_todays_lists
+        if reads_todays_lists(before, current, policy) or prospective_safety_policies(before, current, [policy])[1]:
             return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))

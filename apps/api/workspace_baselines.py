@@ -824,8 +824,8 @@ def _scope_revision(row):
     return row["id"], row.get("revision", 1)
 
 
-def _current_safety_scopes(frozen, current, policies):
-    """Split differently bound safety obligations before combining numeric limits."""
+def _changed_lists(frozen, current):
+    """Return today's rows of every list that moved since the draft was made, and the entries that moved."""
     captured_tags = frozen.get("tags") or {}
     live_tags = current.get("tags") or {}
 
@@ -852,6 +852,15 @@ def _current_safety_scopes(frozen, current, policies):
     if "tags" in changes:
         changes["tags"].update(row[ident]["name"].lower() for row in (captured_tags, live_tags)
                                for ident in changes["tags"] & row.keys())
+        # Preserve the normal tag names held by each person when today's view has a different definition.
+        inputs["_safety_person_tags"] = {ident: {"tags": row.get("tags", [])}
+                                         for ident, row in (current.get("people") or {}).items()}
+    return inputs, changes, (captured_tags, live_tags)
+
+
+def _current_safety_scopes(frozen, current, policies, *, lists=None):
+    """Split differently bound safety obligations before combining numeric limits."""
+    inputs, changes, tag_views = lists or _changed_lists(frozen, current)
     if not changes:
         return inputs, {}
     affected = {}
@@ -861,13 +870,69 @@ def _current_safety_scopes(frozen, current, policies):
         projected = (_captured_safety_numbers(policy)
                      if policy["definition"]["rule"]["kind"] == "catalogue" else policy)
         if projected is not None and safety_scope_uses_changes(
-                projected["definition"], changes, tag_views=(captured_tags, live_tags)):
+                projected["definition"], changes, tag_views=tag_views):
             affected[_scope_revision(policy)] = projected
-    if affected and "tags" in inputs:
-        # Preserve the normal tag names held by each person when the safety view has a different definition.
-        inputs["_safety_person_tags"] = {ident: {"tags": row.get("tags", [])}
-                                         for ident, row in (current.get("people") or {}).items()}
     return inputs, affected
+
+
+def _ordinary_kinds(policy):
+    """The kinds of mandatory limits, safety kinds apart, that a rule can hold; expansion decides a blank strength."""
+    from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
+    from packages.domain.rule_lines import strength_of
+
+    definition = policy["definition"]
+    rule = definition["rule"]
+    if policy.get("status", "active") != "active" or not policy.get("active", True):
+        return set()
+    if rule["kind"] != "catalogue":
+        mandatory = definition.get("severity", "mandatory") == "mandatory" and not s.safety_rule(definition)
+        return {rule["kind"]} if mandatory else set()
+    entry = catalogue_entry(rule["id"], rule.get("catalogue_version", 1))
+    if entry is None:
+        return set()
+    kinds = set()
+    for line in rule.get("lines") or ():
+        numbers = line.get("numbers") or {}
+        for key, number in numbers.items():
+            if strength_of(number) in (None, "mandatory"):
+                kinds.add(slot_for_number(entry, key, rule, line, numbers)["kind"])
+    return kinds - s.NEVER_OVERRIDDEN
+
+
+def binds_on_todays_lists(definition):
+    """Whether a rule, once active, holds a mandatory limit; a check of it is then only as current as today's lists."""
+    return s.safety_rule(definition) or bool(_ordinary_kinds({"definition": definition}))
+
+
+def _needs_todays_lists(policy, memberships, changes, tag_views):
+    """A rule that names a moved entry; or a quota, which counts a person's days in the department by their rank."""
+    kinds = _ordinary_kinds(policy)
+    return bool(kinds) and (
+        "block_quota" in kinds and any(row["category_id"] in changes.get("categories", ()) for row in memberships)
+        or safety_scope_uses_changes(policy["definition"], changes, tag_views=tag_views))
+
+
+def bind_todays_lists(data, lists):
+    """Let every mandatory limit read today's lists, as safety kinds do; advice keeps the draft's lists.
+
+    The rule stays one rule: ``active_rules`` decides line by line, because only expansion knows a strength left blank.
+    """
+    inputs, changes, tag_views = lists
+    if not changes:
+        return
+    moved = [not policy.get("_current_safety_scope")
+             and _needs_todays_lists(policy, data.get("memberships", ()), changes, tag_views) for policy in data["policies"]]
+    if any(moved):
+        data["policies"] = [{**policy, "_todays_lists": True} if needs else policy
+                            for policy, needs in zip(data["policies"], moved, strict=True)]
+        data["_current_safety_scope_inputs"] = inputs
+
+
+def reads_todays_lists(before, current, policy):
+    """Whether a changed rule reads today's lists, or did before."""
+    _, changes, tag_views = _changed_lists(before, current)
+    return bool(changes) and (any(row["id"] == policy["id"] and "_todays_lists" in row for row in before["policies"])
+                              or _needs_todays_lists(policy, before.get("memberships", ()), changes, tag_views))
 
 
 def prospective_safety_policies(frozen, current, overrides):
@@ -1194,6 +1259,14 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
     # still resolves its selectors on the basis on which it independently binds.
     result["_duty_categories"] = current["categories"]
     result["_duty_capabilities"] = current["capabilities"]
+    # Whether a rotation allows leave is a setting, not advice: rotations on this rota's days use today's.
+    types, live_types = result.get("rotation_types") or {}, current.get("rotation_types") or {}
+    held = {row.get("rotation_type_id") for row in rows(current.get("rotations"))
+            if row["department_id"] == workspace.department_id and str(row["starts_on"]) < str(workspace.ends_on)
+            and (not row.get("ends_on") or str(workspace.starts_on) < str(row["ends_on"]))}
+    result["rotation_types"] = {**types, **{
+        ident: {**types.get(ident, live_types[ident]), "leave_policy": live_types[ident]["leave_policy"]}
+        for ident in sorted(held & live_types.keys())}}
     frozen_policies = checked_policy_shapes(frozen.get("policies", []))
     if current_mandatory:
         captured_active_rules = {row["id"]: row["definition"]["rule"] for row in frozen_policies
@@ -1339,8 +1412,9 @@ def live_safety_inputs(db, workspace, frozen, *, kinds=LIVE_SAFETY_KINDS, curren
              if prospective_facts is None else prospective_facts)
     protection = [fact for fact in facts if fact["kind"] == "protected_time"
                   and fact.get("status", "active") == "active" and fact.get("on", True)]
+    lists = result["_todays_lists"] = _changed_lists(frozen, current)
     scope_inputs, current_scopes = _current_safety_scopes(
-        frozen, current, chain(active_current_policies, map(fact_policy, protection)))
+        frozen, current, chain(active_current_policies, map(fact_policy, protection)), lists=lists)
     fact_scopes = {_scope_revision(fact) for fact in protection if _scope_revision(fact) in current_scopes}
     for version in fact_scopes:
         del current_scopes[version]

@@ -22,7 +22,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_advisory_catalogue_slot', '_allocation_strengths', '_apply_quality', '_catalogue_v2_materialized', '_catalogue_sources',
     '_catalogue_source_id', '_captured_locations', '_current_locations', '_current_openings', '_preview_openings',
     '_current_safety_scope', '_current_safety_scope_inputs', '_skip_safety_scope', '_safety_person_tags',
-    '_scoped_cover_key', '_series_write_types',
+    '_scoped_cover_key', '_series_write_types', '_todays_lists',
     '_count_scope', '_draft_type_safety', '_quota_full_window', '_protected_interval',
     '_draft_exclusions', '_duty_capabilities', '_duty_categories', '_fact_person_id', '_fact_source',
     '_lead_count_sources', '_lead_source', '_live_validity_changes', '_live_zero', '_live_zero_line_ids',

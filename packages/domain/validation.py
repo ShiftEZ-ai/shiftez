@@ -2651,6 +2651,7 @@ def workload_gap_blockers(selected, index, *, limit=None):
 def workload_gaps(data, rule, selected, targets):
     """Latest-end rest/travel gaps with the target, ancestor and unknown-place gates."""
     kind = rule['kind']
+    data = safety_scope_inputs(data, rule)
     required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
     for previous, current in workload_predecessors(selected):
         s, _, _, b = previous

@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from .conditions import conditions_match, counting_views
+from .conditions import conditions_match, counting_views, safety_scope_inputs
 from .recurrence import inactive
 from .solver_provenance import policy_name
 from .time import aware, local_midnight
@@ -201,7 +201,7 @@ def _supervisor_matches(data, rule, sup_id, shift, a, b):
     conds = rule.get('supervisor_conditions')
     if not conds:
         return True
-    return conditions_match(data, conds, sup_id, shift, a, b)
+    return conditions_match(safety_scope_inputs(data, rule), conds, sup_id, shift, a, b)
 
 
 def evaluate_supervision_continuity(data, shifts, focus, policies, add, check):

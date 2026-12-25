@@ -25,7 +25,7 @@ from .weekends import presence_weekends
 from .conditions import (absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
                          freeze_key, has_session_lines, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
-                         quota_target_scope, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
+                         quota_target_scope, safety_scope_inputs, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
 from .time import aware, local_midnight, local_stamp, overlaps, union_hours, duration_hours, zone_info
 
@@ -458,6 +458,7 @@ def departmental_dates(data, person_id, scope, first, last, *, budget=None, reas
     from .conditions import rule_holds, _condition_points
     from .fairness import AWAY
     from .validation import category_scope_ids, person_rows
+    data = safety_scope_inputs(data, scope)
     ranks = category_scope_ids(scope)
     programme_id = scope.get('programme_id')
     tree, zone = scope_tree(scope), data['organisation']['timezone']
@@ -590,6 +591,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
     from .recurrence import series_candidate_allowed, usual_assignee_ids
     from .validation import effective_type_definition, every_day_all_day, person_rows, qualified, supervision_scope
 
+    data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     full = dated(policy, starts_on=first.isoformat(), ends_on=last.isoformat(), comparison='maximum')
     session_scope = session_prefill_scope(full['definition']['scope'])
@@ -1207,7 +1209,8 @@ def quota_contribution(data, policy, pid, shift, participant, members, a, b):
             or rule['overtime'] == 'only' and not p.get('overtime', False)
             or rule['metric'] == 'lead_turns' and not p.get('team_lead')
             or scope.get('service_id') and scope['service_id'] not in shift['service_ids']
-            or scope.get('location_id') and scope['location_id'] not in ancestor_ids(data, shift['location_id'])):
+            or scope.get('location_id') and scope['location_id'] not in ancestor_ids(
+                safety_scope_inputs(data, scope), shift['location_id'])):
         return None
     start, end = aware(p['start']), aware(p['end'])
     if policy.get('_live_zero'):

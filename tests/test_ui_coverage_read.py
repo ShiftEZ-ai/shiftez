@@ -24,8 +24,10 @@ def test_a_case_that_reaches_less_than_before_says_what_is_missing():
 
 
 def test_what_the_walk_reached_is_kept_only_when_asked_for(tmp_path, monkeypatch):
-    (tmp_path / 'one.json').write_text(json.dumps({'pressed': [], 'reached': {
-        'staff home 1440': {'pages': 1, 'windows': 9, 'panels': 0}, 'admin people 390': {'pages': 2, 'windows': 40, 'panels': 1}}}))
+    for half, name, counts in ((1, 'staff home 1440', (1, 9, 0)), (2, 'admin people 390', (2, 40, 1))):
+        (tmp_path / f'ui-coverage-{half}').mkdir()  # As the two jobs' artifacts unpack.
+        (tmp_path / f'ui-coverage-{half}/one.json').write_text(
+            json.dumps({'pressed': [], 'reached': {name: dict(zip(walk.KINDS, counts))}}))
     monkeypatch.setattr(walk, 'FLOORS', tmp_path / 'floors')
     walk.main(tmp_path)
     assert not walk.FLOORS.exists()

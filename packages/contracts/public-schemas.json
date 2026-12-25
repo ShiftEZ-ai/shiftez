@@ -41050,7 +41050,7 @@
       },
       "reply": {
         "default": "full",
-        "description": "`compact` leaves `check` out of the reply and its receipt, and the reach is not worked out. The same checks still decide whether the proposal is saved.",
+        "description": "`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.",
         "enum": [
           "full",
           "compact"

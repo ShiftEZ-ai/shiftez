@@ -7419,7 +7419,7 @@ class RuleProposalInput(Decision):
     settings: dict[str, dict[str, Any]] = Field(default_factory=dict, max_length=8, json_schema_extra={"bulk": True})
     lines: list[RuleLine] = Field(default_factory=list, max_length=2000, json_schema_extra={"bulk": True})
     acknowledged_overlaps: list[ID] = Field(default_factory=list, max_length=2000, description='Ignored legacy input; ordered overrides need no acknowledgement.', json_schema_extra={"writeOnly": True})
-    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and the reach is not worked out. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
+    reply: Literal['full', 'compact'] = Field(default='full', description='`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.', json_schema_extra={"writeOnly": True})
     consolidates: list[RevisionRef] = Field(default_factory=list, max_length=MAX_MERGED_RULES - 1, description='Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.', json_schema_extra={"writeOnly": True})
 
 

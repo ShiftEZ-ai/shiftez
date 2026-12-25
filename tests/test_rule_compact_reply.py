@@ -4,6 +4,8 @@ import json
 from collections import Counter
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import duty_relative, rule_catalogue
@@ -172,3 +174,26 @@ assert.ok(sent.every(body=>body.reply==='compact'));
 assert.ok(new Set(full.map(x=>x[1])).size>1,'the lines reach different people');
 assert.deepEqual(compact,full);
 """)
+
+
+def test_both_forms_refuse_a_line_whose_reach_cannot_be_worked_out(h):
+    """A skill held at one clinic, at any of 15 clinics a duty may share: too many possible duties to try them all."""
+    with transaction(h.app.state.engine, write=True) as db:
+        base = db.get(m.Service, h.seed['services'][0])
+        kept = {c.key: getattr(base, c.key) for c in m.Service.__table__.columns if c.key not in ('id', 'seq')}
+        clinics = [m.Service(id=str(uuid4()), **{**kept, 'name': f'Synthetic clinic {n}'}) for n in range(13)]
+        db.add_all(clinics)
+        services = [*h.seed['services'], *(clinic.id for clinic in clinics)]
+        for kind in db.scalars(select(m.AssignmentType)):
+            kind.definition = {**kind.definition, 'allow_shared_services': True}
+        for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.capability_id == h.seed['capability'])):
+            grant.service_id = h.seed['services'][0]
+    who, where = condition('capability_ids', h.seed['capability']), condition('service_ids', *services)
+    lines = [line(who=tree(who), where=tree(where), numbers={'max': {'value': 5}})]
+    definition = {'rule': {'kind': 'max_duties', 'maximum': 5}, 'scope': {'conditions': tree(who, where)}}
+    for path, body in ((CHECK, {'lines': lines}), ('/api/policies/check', {'definition': definition})):
+        replies = [h.client('coordinator').post(path, json={**body, 'reply': reply}) for reply in ('full', 'compact')]
+        assert [reply.status_code for reply in replies] == [422, 422], (path, [reply.text for reply in replies])
+        assert replies[0].json()['error']['code'] == replies[1].json()['error']['code']
+    refused = [propose(h, 'duties_per_week', lines, status=422, reply=reply)['error'] for reply in ('full', 'compact')]
+    assert refused[0]['code'] == refused[1]['code'] and refused[0]['message'] == refused[1]['message']

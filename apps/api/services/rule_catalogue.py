@@ -1921,7 +1921,8 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach=True)
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
     changes), warnings (a narrower safety line weaker than a broader one: the broader still binds; lines of equal tier
     that both apply to people today) and issues (each line through the old schemas and the solver). Pure.
-    `reach`: False leaves out whom each line reaches, for a caller that reads only the findings."""
+    `reach`: False leaves out whom each line reaches, for a caller that reads only the findings; what cannot be worked
+    out is still refused."""
     from packages.contracts.rule_catalogue import catalogue_entry
     require_role(actor, "admin", "coordinator", "approver")
     entry = catalogue_entry(catalogue_id, body.get("catalogue_version", 1))
@@ -1934,7 +1935,7 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach=True)
         preview = conversion_plan(db, actor, s.LegacyLeadCheckInput.model_validate(
             {'legacy_effective_on': body['legacy_effective_on']}).legacy_effective_on)
         body = {**body, 'lines': preview['lines']}
-    result = _check(db, actor, entry, body, reach_preview=reach, strength_context=context)
+    result = _check(db, actor, entry, body, reach_preview=reach, reach_refusals=not reach, strength_context=context)
     if context is not None and context.reply == 'compact' and 'reach_details' in result:
         result['reach_details'] = _compact_reach(result['reach_details'])
     if preview is not None:
@@ -2090,8 +2091,8 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
     return found
 
 
-def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
-           strength_context=None):
+def _check(db, actor, entry, body, people=None, reach_preview=False, *, reach_refusals=False, policy_ends_on=None,
+           stored=False, strength_context=None):
     from pydantic import ValidationError
     from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
@@ -2201,9 +2202,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                         'lines': lines, 'relations': {}, 'line_specificity': {}}
             row = {**row, 'definition': definition}
             [row] = _tagged(data, [row])
-        if reach_preview:
+        if reach_preview or reach_refusals:
             from packages.domain.rule_map import reach
-            details = reach(data, [row], a, b, details=True)['details'].get(row['id'], {'lines': []})
+            details = reach(data, [row], a, b, details=True, refusals=reach_refusals)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
         if defaults_changed:
             would, _ = _reach(data, [row], a, b, include_held=False)

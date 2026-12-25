@@ -154,15 +154,19 @@ export function limitPill(ls:Limits[]):string{
   const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
   return text&&u?`${text} ${u}`:text;
 }
-/** A count over a window: "per day", "per week", "in any 7 days" (a one-day window: "per day"). */
-const windowWords=(rule:Row)=>rule.window==='rolling'?(Number(rule.window_days)===1?'per day':`in any ${rule.window_days} days`):rule.window==='day'?'per day':'per week';
-/** A quota's period: "each week", "each month", "every 14 days", "in any 7 days", "each day", "over the whole period". */
+/** Any run of days. A limit counts real time, so a night across midnight counts whole. A quota (a line with a minimum or a
+ *  target, its maximum too) counts calendar days, from midnight to midnight (quotas.applicable_policies). */
+export const runWords=(days:number,quota:boolean)=>quota?(days===1?CALENDAR_DAY:`in any ${days} calendar days`):days===1?'in any 24 hours':`in any ${days} days`;
+export const CALENDAR_DAY='per calendar day',NIGHT_ON_BOTH='a night counts on both days';
+/** A count over a window: "per calendar day", "per week", "in any 7 days", "in any 24 hours". */
+const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.window_days),false):rule.window==='day'?CALENDAR_DAY:'per week';
+/** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
   const days=Number(rule.window_days);
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';
-  return days===1?'each day':rule.window_alignment==='fixed'?`every ${days} days`:`in any ${days} days`;
+  return rule.window_alignment==='fixed'?(days===1?'each day':`every ${days} days`):runWords(days,true);
 }
 /** What a number is counted per: "per session", "each week", "per day". */
 export function perWords(rule:Row):string{
@@ -266,7 +270,7 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
     case 'min_rest':return `At least ${plural(rule.hours,'hour')} rest between duties.`;
-    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
+    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}${rule.window==='day'?`; ${NIGHT_ON_BOTH}`:''}.`;
     case 'max_duties':{const scope=rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':'';
       return isZero(rule.maximum)?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
     case 'max_consecutive_days':return isZero(rule.maximum)?'No working days.':`At most ${plural(rule.maximum,'day')} in a row.`;

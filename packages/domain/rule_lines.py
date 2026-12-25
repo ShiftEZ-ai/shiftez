@@ -2525,7 +2525,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
+ATTENTION = ('inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2570,7 +2570,8 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
     shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
-    planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
+    planned outlasts: `planned`, the day after the last of them), calendar_day (a mandatory maximum of hours or duties
+    in one day beside a minimum or target: it counts from midnight to midnight, not any 24 hours), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
@@ -2627,6 +2628,10 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             if n in counting_ends:
                 out.append(issue('counting_ends', [n], {key: counting_ends[n][key] for key in ('counting_end', 'validity_end')},
                                  fixes=[_fix('acknowledge', True)]))
+            block, most = _settings(rule, line).get('block_quota', {}), (line.get('numbers') or {}).get('max') or {}
+            if (active[n] and most.get('value') and most.get('level', 'mandatory') in (None, 'mandatory') and _kinds(rule, line) == ['block_quota']
+                    and block.get('window_days') == 1 and block.get('window_alignment', 'rolling') == 'rolling' and block.get('metric') in ('duties', 'scheduled_hours')):
+                out.append(issue('calendar_day', [n], {'max': most['value'], 'metric': block['metric']}, fixes=[_fix('acknowledge')]))
             end = end and date.fromisoformat(str(end))
             soon_over = end and today < end and (end - today).days - 1 <= soon
             if n in running_out or soon_over and not (one_block(rule, line) and _continued(lines, n, today)):

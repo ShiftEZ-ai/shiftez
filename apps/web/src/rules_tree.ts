@@ -97,6 +97,7 @@ export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level
   ended:{label:'Ended',tone:'warn',level:'could',about:'a mandatory limit that is no longer checked'},
   ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
+  calendar_day:{label:'Counts by calendar day',tone:'warn',level:'could',about:'a daily maximum beside a minimum or target is counted from midnight to midnight'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
@@ -850,6 +851,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(x.kind==='ending'&&f.days<0)return `Ended ${formatDate(f.last_day)}. No longer checked`;
     if(x.kind==='ending')return `Ends ${formatDate(f.last_day)} (${plural(f.days,'day')})`;
     if(x.kind==='counting_ends')return countingEndText(f as unknown as {counting_end:string;validity_end:string|null});
+    if(x.kind==='calendar_day')return `${cap(L(x.line_ids[0]))}: the maximum of ${f.max} counts from midnight to midnight, not any 24 hours${f.metric==='scheduled_hours'?'; a night counts on both days':''}`;
     if(x.kind==='nobody')return 'No active person matches this scope today';
     // Every number it sets is replaced, for all its people today, by more specific lines: it holds for no one.
     if(x.kind==='shadowed'){const w=(f.winners as string[]|undefined)||[],ks=(f.numbers as string[]|undefined)||[];

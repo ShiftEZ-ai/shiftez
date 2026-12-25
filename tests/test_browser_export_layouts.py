@@ -637,7 +637,8 @@ def test_the_next_account_in_the_same_tab_finds_no_title_and_no_layout_of_the_la
             dialog, preview = open_export(page)
             choose(dialog, 'Layout', 'Coverage bars')
             dialog.get_by_text('Customise', exact=True).click()
-            dialog.get_by_role('textbox', name='Title', exact=True).fill('Words of the last person')
+            title = dialog.get_by_role('textbox', name='Title', exact=True)
+            title.fill('Words of the last person'); title.press('Tab')  # the page takes a title when its field is left
             expect(preview.locator('.export-title').first).to_have_text('Words of the last person')
             dialog.get_by_role('button', name='Cancel', exact=True).click()
             expect(dialog).to_have_count(0)

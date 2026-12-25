@@ -5,6 +5,8 @@ import {el,icon,plural,formatDate,LEGEND_ORDER,type Legend} from './dom.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
 import {wbIcon} from './wb_icons.js';
+import type {WeekHooks} from './planner_week.js';
+import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 
@@ -27,6 +29,9 @@ export interface LayoutBoard{
   /** People away on a day and staff wishes for it, where this reader may see them. */away?:(day:string)=>number;wishes?:(day:string)=>number;
   /** Opens a session on its open place, where this reader can fill it. */fill?:(session:Row)=>void;
   /** Two drafts: who is only in this one, and (one over the other) who only in the other. */marks?:DraftMarks;
+  /** What this reader can do beyond opening: menus, cards, selection, a proposal (schedule_dress.ts). None on paper or over two drafts. */hooks?:WeekHooks;
+  /** Whether the view shows a property (its Show chips); unset, everything. */shows?:(key:PropKey)=>boolean;
+  /** How the view shows a value of a dimension. */shown?:(dim:string,key:string)=>Shown;
   heads:{count:boolean;trouble:boolean;away:boolean;wish:boolean};density:'compact'|'cosy'|'roomy';shadeWeekends:boolean;
 }
 

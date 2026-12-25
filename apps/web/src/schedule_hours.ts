@@ -6,6 +6,7 @@ import {addDays,isClosed} from './planner_logic.js';
 import {ownDutyNotice,markToday,roving} from './planner_week.js';
 import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
+import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
 import {factsOf,planned,troubleOn,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
@@ -44,6 +45,7 @@ export interface HoursOptions{window?:{start:string;end:string}|null;/** The wee
 /** Returns how many sessions differ from what is published, where both are drawn. */
 export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{changes:number}{
   const props=o.props?.length?propertiesOf(o.props,'bar'):null,on=(k:PropKey)=>!props||props.some(p=>p.key===k&&p.on),words=new Set<PropKey>([...ITEM_DRAWS.bar].filter(k=>!['label','supervisor','lead','people','time'].includes(k)));
+  const written=props?.filter(p=>p.on&&(p.key==='time'||p.key==='people'||words.has(p.key))).map(p=>p.key),timeFirst=!written||written[0]==='time'||!written.includes('time');
   const facts=factsOf(b),key=b.legend,show=o.show||{time:on('time'),people:on('people')},root=el('div',{class:'wl-hours '+b.density});
   const minutes=(iso:string,day:string)=>{const l=toLocal(iso,b.zone),d=l.slice(0,10);return (d<day?-DAY:d>day?DAY:0)+Number(l.slice(11,13))*60+Number(l.slice(14,16));};
   if(o.week&&b.days.length===1){
@@ -88,10 +90,13 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');
         const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troubleOn(b,f),change.toLowerCase(),notice].filter(Boolean).join(', ');
         const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<6&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
-          type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&(o.still||wide>11)?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
+          type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&timeFirst&&(o.still||wide>11)?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
         head.addEventListener('click',()=>b.open('session',String(s.id),sessions.map(x=>String(x.id))));
+        // What the bar says, in the view's order: its people where the view has them among the rest.
+        const names=()=>show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:!o.still&&wide<9&&!spill}):[],parts=props?itemParts(b.ctx,s,'',b.zone,props,{only:new Set([...words,...(timeFirst?[]:['time' as const])])}):[];
+        const content=written?written.flatMap(k=>k==='people'?names():itemNodes(parts.filter(p=>p.key===k),key,()=>'wl-bar-word truncate')):names(),issues=published||o.still?null:issuesMark(b,[s],type.name);
         const bar=el('div',{class:`wl-session duty-${b.tint(s)} ${f.state==='closed'?'closed':f.state==='fix'&&!published?'bad':''} ${published?'under':''}${spill?' spill':''}`.trim(),'data-session':String(s.id)},head,
-          el('div',{class:'wl-bar-people'},notice?el('strong',{},notice):null,...(props?itemNodes(itemParts(b.ctx,s,'',b.zone,props,{only:words}),key,()=>'wl-bar-word truncate'):[]),f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...(show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:!o.still&&wide<9&&!spill}):[]),change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
+          el('div',{class:'wl-bar-people'},notice?el('strong',{},notice):null,issues,f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...content,change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
         bar.style.setProperty('--at',axis.at(from).toFixed(2)+'%');bar.style.setProperty('--long',Math.max(1.5,wide).toFixed(2)+'%');if(spill)bar.style.setProperty('--room',(free/Math.max(1.5,wide)*100-8).toFixed(0)+'%');  // what does not fit runs on into free time
         key.mark(bar,'c:'+type.key,el('span',{class:`wl-ico duty-${type.hue}`,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
         if(under.length&&!published)key.mark(bar,'draft',el('span',{class:'wl-session key','aria-hidden':'true'}),'Draft',LEGEND_ORDER.layer);
@@ -99,6 +104,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troubleOn(b,f)+(f.must.length>1&&!published?` · ${f.must.length} to fix in all`:''))]:[]),
           el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
           el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
+        if(!published&&!o.still){dressSessions(b,bar,[s],{menu:false});withMenu(b,head,'Actions for '+type.name,()=>sessionEntries(b,[s]));}
         return bar;})));
       grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'clamp-2 wl-rh-name'},shown.name),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
     }

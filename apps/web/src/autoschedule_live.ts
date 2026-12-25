@@ -324,8 +324,31 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
         play:()=>list.forEach((x,i)=>{const l=lasts[i];if(l)glide(x.chip,firsts[i],l,1,m);else flying--;})});
       return list.length;}};
 }
+/** Live lines a day of the Month draws before they are a number. */
+const LIVE_LINES=4;
+/** Month, Coverage, Board, Day by the hour and the grids of names: a Month day lists who joins and who leaves, Coverage
+ *  counts its places up, and in all of them what changed is ringed. The page draws the result when the run is done. */
+export function layoutView(grid:HTMLElement,c:Ctx):View{
+  const counts=new Map<string,HTMLElement[]>(),at=(s:string)=>[...grid.querySelectorAll<HTMLElement>(`[data-session~="${esc(s)}"]`)];
+  for(const n of grid.querySelectorAll<HTMLElement>('[data-have]'))for(const s of (n.dataset.sessions||'').split(' '))counts.set(s,[...(counts.get(s)||[]),n]);
+  const card=(s:string)=>grid.classList.contains('wl-month')?grid.querySelector<HTMLElement>(`.wl-day-head[data-day="${esc(c.day(s))}"]`)?.closest<HTMLElement>('.wl-day'):null;
+  const change=(s:string,p:string,sign:number,style:Style,m:Motion)=>{
+    for(const n of counts.get(s)||[]){n.dataset.have=String(Math.max(0,Number(n.dataset.have)+sign));const to=`${n.dataset.have}/${n.dataset.need}`,num=n.querySelector<HTMLElement>('.wl-n');
+      if(num&&num.textContent!==to){num.textContent=to;enter(num,style==='none'?style:'roll',m);}}
+    const day=card(s);if(!day)return;
+    const list=day.querySelector<HTMLElement>(':scope>.wl-live')||day.appendChild(el('div',{class:'wl-live','data-live-preview':''})),k=`${s}~${p}`,was=[...list.children].find(n=>(n as HTMLElement).dataset.line===k);
+    // Someone the run takes off again, or gives back, leaves no line.
+    if(was)was.remove();
+    else{const n=el('span',{class:'wl-line '+(sign>0?'proposed-add':'proposed-remove'),'data-line':k},el('b',{class:'truncate'},(sign>0?'+ ':'')+c.name(p)));list.append(n);enter(n,style==='fly'?'fade':style,m);}
+    const lines=[...list.children].filter(n=>n.matches('[data-line]')) as HTMLElement[];lines.forEach((n,i)=>{n.hidden=i>=LIVE_LINES;});
+    list.querySelector('.wl-more')?.remove();if(lines.length>LIVE_LINES)list.append(el('span',{class:'wl-more'},'+'+(lines.length-LIVE_LINES)));};
+  return {kind:'week',grid,rows:()=>0,
+    ring:op=>pairsOf(op).flat().flatMap(([s])=>{const day=card(s);return day?[day]:at(s);}),
+    apply(op,style,f,m){const [removes,adds]=pairsOf(op);f.add({write:()=>{for(const [s,p] of removes)change(s,p,-1,style,m);for(const [s,p] of adds)change(s,p,1,style,m);}});return 0;}};
+}
 function viewIn(root:ParentNode,c:Ctx):View|null{
-  const grid=root.querySelector<LiveHost>('.people-grid,.wk-grid');if(!grid)return null;
+  const grid=root.querySelector<LiveHost>('.people-grid,.wk-grid:not(.mx-grid)');
+  if(!grid){const other=root.querySelector<HTMLElement>('.wl-month,.wl-cover,.wl-board,.wl-hours,.mx-grid');return other&&layoutView(other,c);}
   return grid.live?rowsView(grid,c,grid.live):grid.classList.contains('wk-grid')?weekView(grid,c):peopleView(grid,c);
 }
 /** Shows a list of changes on a view in one frame: each in its style, flights within the cap, the rest in place.

@@ -29,24 +29,27 @@ export function awayLines(card:PersonCard,zone:string,now=Date.now()):{dates:str
       return {dates:first===last?first:`${first} – ${last}`,label:String(r.label||'')};});
 }
 
-/** The card's answer for a hover: dropped by any live change but the inbox's, a save or sign-out (api.ts keptRead). */
+/** One person's card, read once for whoever draws it (pointing at the name, then opening it): kept until any live change
+ *  but the inbox's, a save, another day or sign-out (api.ts keptRead). A failed read is never kept. */
 const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30};
 /** A name must be rested on this much longer than the card takes to open before anything is asked. */
 const REST=220;
 let rest=0;const failed=new Map<string,number>();
 onSessionReset(()=>{window.clearTimeout(rest);failed.clear();});
-export const cardPath=(id:string)=>`/api/people/${encodeURIComponent(id)}/card`;
+const cardKey=(id:string)=>`${id}|${departmentToday()}`;
+export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>
+  keptRead<PersonCard>(cardKey(id),()=>get<PersonCard>(`/api/people/${encodeURIComponent(id)}/card?partial=true`,{quiet}),KEPT).p;
 
 /** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
 export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{
-  const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=`${cardPath(id)}|${departmentToday()}`;
+  const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=cardKey(id);
   const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own,holdsLists(ctx.catalogues)):null);
   const gone=Date.now()-(failed.get(key)??-Infinity)<30_000;
   if(!card&&!gone){
     window.clearTimeout(rest);
     const still=()=>openCardTarget()===target;
     rest=window.setTimeout(()=>{if(!still())return;
-      keptRead<PersonCard>(key,()=>get<PersonCard>(cardPath(id),{quiet:true}),KEPT).p.then(()=>{if(still())refreshHoverCard();},
+      cardRead(id,true).then(()=>{if(still())refreshHoverCard();},
         ()=>{failed.set(key,Date.now());if(still())refreshHoverCard();});},REST);  // a click says what went wrong
   }
   const line=(mark:IconName,word:string,when:string,what:string)=>el('li',{},icon(mark),el('span',{class:'sr-only'},word+': '),el('b',{class:'mono'},when),what?el('span',{},what):null);

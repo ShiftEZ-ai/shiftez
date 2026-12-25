@@ -15,7 +15,7 @@ import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
 import {hoursNow,PERIOD_WORDS} from './person_hours.js';
-import {awayLines,cardFacts,dutyWords} from './person_summary.js';
+import {awayLines,cardFacts,cardRead,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -41,7 +41,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
       const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
+      const [card,types]=await Promise.all([cardRead(p.id),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
       box.replaceChildren(...draw(ctx,p,card,types,hooks));

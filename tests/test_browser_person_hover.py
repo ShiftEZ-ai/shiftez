@@ -31,7 +31,7 @@ def test_a_name_shows_the_main_facts_once_rested_on_and_escape_closes_them(brows
     trainee = facts(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     asked = []
-    page.on('request', lambda r: asked.append(r.url) if r.url.endswith('/card') else None)
+    page.on('request', lambda r: asked.append(r.url) if '/card?' in r.url else None)
     try:
         navigate(page, 'people')
         page.get_by_label('Search people', exact=True).fill(TRAINEE)
@@ -59,6 +59,33 @@ def test_a_name_shows_the_main_facts_once_rested_on_and_escape_closes_them(brows
         expect(card).to_have_count(0)
         expect(opener).to_be_focused()
         assert len(asked) == 1, asked
+    finally:
+        context.close()
+
+
+def test_pointing_at_a_name_and_opening_it_share_one_answer_until_the_person_changes(browser, live_server, h):
+    facts(h)
+    context, page = sign_in(browser, live_server, 'admin')
+    asked = []
+    page.on('request', lambda r: asked.append(r.url) if '/card?' in r.url else None)
+    try:
+        navigate(page, 'people')
+        page.get_by_label('Search people', exact=True).fill(TRAINEE)
+        name = page.locator('#main .person-cell strong span').filter(has_text=TRAINEE).first
+        name.hover()
+        expect(page.locator('.hovercard.who-card .who-lines')).to_contain_text('Fictional card clinic')
+        name.click()
+        panel = page.get_by_role('region', name=TRAINEE, exact=True)
+        expect(panel.locator('.pc-duty')).to_contain_text('Fictional card clinic')
+        assert len(asked) == 1, asked
+        # A changed contact: the open card asks again and says the new number.
+        pager = next(t['name'] for t in h.get('admin', '/api/contact-types')['contact_types'] if t['legacy_field'] == 'pager')
+        panel.get_by_role('button', name='Edit ' + pager, exact=True).click()
+        form = page.get_by_role('dialog', name='Edit ' + pager)
+        form.get_by_label(pager, exact=True).fill('4418')
+        form.get_by_role('button', name='Save', exact=True).click()
+        expect(panel.get_by_role('list', name='Contact')).to_contain_text('4418')
+        assert len(asked) > 1, asked
     finally:
         context.close()
 

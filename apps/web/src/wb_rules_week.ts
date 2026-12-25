@@ -4,6 +4,7 @@ import {el,segmented,WEEKDAYS,weekOrder,typeColour,labelOf,plural,emptyLine,sele
 import {get,sessionChanged} from './api.js';
 import {personName} from './person_label.js';
 import {peopleChoices} from './forms.js';
+import {treeMatches} from './conditions.js';
 import {treeText,valuesOf,effectiveOf,tier,linesOf,type Entry} from './rule_catalogue.js';
 import {ruleIcon,storedNumber,daysOf,wholeDay,placeName,type RulesDesk} from './wb_rules_model.js';
 import type {ShownRule} from './rules_tree.js';
@@ -17,9 +18,8 @@ type Block={duty:string;days:number;from:number;to:number;timed:boolean;asks:{e:
 const minutes=(t:string)=>{const [h,m]=t.split(':').map(Number);return h*60+(m||0);},clock=(m:number)=>`${String(Math.floor(m/60)%24).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
 /** Whether a where can hold at a clinic and duty type. A condition on something else (a date, a place) does not rule it out. */
 export function holdsAt(t:Conditions|null|undefined,at:{service_ids:string;assignment_type_ids?:string;location_ids?:string}):boolean{
-  if(!t?.conditions?.length)return true;
-  const one=(c:Conditions['conditions'][number]):boolean=>{if('conditions' in c)return holdsAt(c,at);const v=(at as Record<string,string|undefined>)[c.field];if(v===undefined)return true;const has=c.values.includes(v);return c.op==='none'?!has:!c.values.length||has;};
-  return t.match==='any'?t.conditions.some(one):t.conditions.every(one);}
+  return !t?.conditions?.length||treeMatches(t,c=>{const v=(at as Record<string,string|undefined>)[c.field];if(v===undefined)return true;
+    const has=c.values.includes(v);return c.op==='none'?!has:!c.values.length||has;});}
 /** Blocks side by side where their hours meet. */
 function lanes(blocks:Block[]):{b:Block;lane:number;of:number}[]{
   const out:{b:Block;lane:number;of:number}[]=[];let run:{b:Block;lane:number;of:number}[]=[],end=-1;

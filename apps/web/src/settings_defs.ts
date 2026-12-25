@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -31,7 +31,7 @@ export const SETTINGS={
     organisation_name:{label:'Organisation name',group:'Names',words:'rename company trust title'},
     timezone:{label:'Scheduling timezone',group:'Time and week',words:'time zone clock city local time'},
     week_start:{label:'First day of week',group:'Time and week',words:'week starts monday sunday saturday calendar',fallback:String(START.week_start)},
-    weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars only.',more:'Calendars shade these days. Rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
+    weekend_days:{label:'Weekend days',group:'Time and week',line:'Shaded on calendars, and set in new weekend rules.',more:'Saved rules keep their own weekend.',words:'friday saturday sunday shaded',fallback:START.weekend_days.map(String)},
     operating_calendar_id:{label:'Working days for prorated targets',group:'Time and week',words:'prorate part period rotation minimum target opening hours',
       line:'For rotas that cover part of a period.',more:'When only part of a rule’s period is in a rota, its minimum or target is prorated by the working days of these opening hours, holidays included. Days a person is away are not working days for them.'},
     leave_reason_display:{label:'Leave on planning issues',group:'Who sees what',words:'privacy absence reason sick hide leave type note',fallback:START.leave_reason_display,
@@ -174,6 +174,16 @@ export const SETTINGS={
     icon_background:{label:'Icon background',group:'On phones and computers',words:'colour app icon home screen',more:'Installed apps pick it up when they next update. Some phones need the app added again.'},
   },
 } satisfies Record<string,Record<string,SettingDef>>;
+/** The kinds of swap, and the kinds of wish: name, short name, and the wish in a sentence. */
+export const SWAP_KIND_WORDS:Record<typeof SWAP_KINDS[number],string>={exchange:'Exchange',give:'Give away'};
+export const WISH_KIND_WORDS:Record<typeof WISH_KINDS[number],[string,string,string]>={prefer_off:['Day off','Off','day off'],prefer_on:['Day on duty','On','on duty'],
+  prefer_shift_type:['A particular duty','Duty','wants'],avoid_shift_type:['Not a particular duty','Not','not'],
+  max_days_in_row:['Most days in a row','Run','at most {limit} days in a row'],min_days_off_together:['Fewest days off together','Off run','at least {limit} days off together'],
+  max_weekends_in_row:['Most weekends in a row','Weekends','at most {limit} weekends in a row'],whole_weekends:['Whole weekends','Weekends','whole weekends']};
+/** How much an alert may show on a locked screen, least first. */
+export const LOCK_SCREEN_CHOICES:{value:'generic'|'event'|'event_date';label:string}[]=[{value:'generic',label:'Generic'},{value:'event',label:'Event'},{value:'event_date',label:'Event and date'}];
+/** How a name shows on dense views. */
+export const NAME_MODES:Record<'code'|'short'|'full'|'number',string>={code:'Short code',short:'Initial + family name',full:'Full name',number:'Staff number'};
 export type SettingsKind=keyof typeof SETTINGS;
 /** One setting's definition by section and key. */
 export const defOf=(kind:string,key:string):SettingDef=>(SETTINGS as Record<string,Record<string,SettingDef>>)[kind][key];

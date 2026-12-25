@@ -11,7 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from apps.api import live, models as m
 from apps.api.auth import Actor, current_roles
-from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
+from apps.api.db import DatabaseWriteDeferred, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.settings import Settings
 from apps.api.services import score_check_provider as provider
@@ -129,7 +129,8 @@ def claim_job(db):
     job.state, job.claim_token = 'running', m.uid()
     job.started_at, job.lease_expires_at = m.now(), m.now() + timedelta(seconds=JOB_LEASE_SECONDS)
     job.revision += 1
-    return {'id': job.id, 'token': job.claim_token, 'department_id': job.department_id}
+    return {'id': job.id, 'token': job.claim_token, 'department_id': job.department_id,
+            'organisation_id': db.get(m.Department, job.department_id).organisation_id}
 
 
 def safe_error(error):
@@ -248,7 +249,7 @@ def process_one(engine, settings):
     if claim.get('finished'):
         log.warning('score_check_failed', extra=claim['failure_log'])
         return True
-    engine = engine.execution_options(rota_defer_busy_writer=False)
+    engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     finished, stopped = threading.Event(), threading.Event()
     def renew():
         while not finished.wait(max(1, JOB_LEASE_SECONDS // 3)):

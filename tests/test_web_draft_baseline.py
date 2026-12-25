@@ -261,3 +261,23 @@ console.log(JSON.stringify({
     assert out['status'] == 'future_status'
     assert out['groupName'] == 'Future_group'
     assert out['plan']['count'] == 1 and out['plan']['missing'] == 'Future_source' and out['plan']['apply'] is True
+
+
+def test_a_department_change_is_said_in_a_line_before_its_table(client_modules):
+    """#4627: "1 department change" opens with what changed, by kind and way, never with field names; what only this draft
+    changed is not the department's."""
+    def field(key, before, after):
+        return {'field': key, 'label': key, 'baseline': before, 'department': after, 'draft': before, 'baseline_known': True}
+    def record(catalogue, name, *fields):
+        return {'catalogue': catalogue, 'key': catalogue, 'id': name, 'name': name, 'fields': list(fields)}
+    changes = [
+        {'source': 'duties', 'status': 'department', 'catalogue_changes': [
+            record('recurring_series', 'Monday clinic', field('name', None, 'Monday clinic')),
+            record('recurring_series', 'Friday clinic', field('name', None, 'Friday clinic')),
+            record('locations', 'Old room', field('name', 'Old room', None)),
+            record('assignment_types', 'Ward round', field('definition.minimum_staff', 1, 2))]},
+        {'source': 'rules', 'status': 'draft', 'rule_changes': [{'id': 'r', 'name': 'Own', 'baseline': ['a'], 'department': ['b'], 'draft': ['c'], 'baseline_known': True}]},
+        {'source': 'receipts', 'status': 'department'}]
+    out = node(client_modules, f"const m=await mod('draft_baseline.js');console.log(JSON.stringify(m.departmentChangeLines({json.dumps(changes)},(list,n)=>n+' '+list)));")
+    assert out == ['2 recurring_series added: Monday clinic, Friday clinic', '1 locations removed: Old room',
+                   '1 assignment_types changed: Ward round', 'Scheduler version changed']

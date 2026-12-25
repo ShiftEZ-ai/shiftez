@@ -6,6 +6,7 @@ import {el,button,field,sectionHead,note,notify,armed,badge,ruleFacts,formatDate
 import {get,background,command,ownErrors} from './api.js';
 import {watchChangedWhileEditing,type ChangedWhileEditingWatcher} from './changed_while_editing.js';
 import {SETTINGS} from './settings_defs.js';
+import {historyButton} from './settings_history.js';
 import type {GithubIntegrationStatus} from './generated.js';
 
 const NEW_TOKEN='https://github.com/settings/personal-access-tokens/new',TOKENS='https://github.com/settings/personal-access-tokens';
@@ -18,7 +19,7 @@ const DAY=86_400_000;
 export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(dirty:(()=>boolean)|null)=>void){
   let s=await get<GithubIntegrationStatus>('/api/integrations/github');
   const panel=el('section',{class:'panel integration','aria-labelledby':'integration-github'});
-  target.append(sectionHead('Integrations',''),panel);
+  target.append(sectionHead('Integrations','',historyButton('integrations',{done:()=>{}})),panel);
   const when=(v:string|null)=>v?`${formatDate(v,zone)} ${formatTime(v,zone)}`:'—';
   /** A late answer (Test, Connect, Disconnect) after leaving the page must not redraw it or clear the next page's guard. */
   const apply=(next:GithubIntegrationStatus)=>{s=next;if(panel.isConnected)draw();};

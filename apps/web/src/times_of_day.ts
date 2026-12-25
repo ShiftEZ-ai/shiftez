@@ -4,6 +4,7 @@ import {background,command,undoInPlace} from './api.js';
 import {drawnBase} from './settings_base.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {sayChanges,settingDiff,type Change} from './settings_changes.js';
+import {historyButton} from './settings_history.js';
 import {dayBar} from './settings_visuals.js';
 import {TERMS} from './terms.js';
 import type {Me,Row} from './types.js';
@@ -89,5 +90,5 @@ export function timesOfDayPage(target:HTMLElement,d:TimesOfDayDeps){
   // Undo of a save (or of an earlier display change) draws this page again from the department it returns.
   undoInPlace(async done=>{if(!list.isConnected||done.some(x=>!['department.display','department.display.restore'].includes(x.kind)))return false;
     for(const x of done)await d.saved(x.result);return true;});
-  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,''),conflict,el('section',{class:'panel'},day.node,list,actions),saveBar(save,d.discard),footerStatus(footText));
+  target.append(sectionHead(CONFIG_KINDS.times_of_day.label,'',historyButton('times_of_day',{done:d.saved,dirty:()=>!save.disabled})),conflict,el('section',{class:'panel'},day.node,list,actions),saveBar(save,d.discard),footerStatus(footText));
 }

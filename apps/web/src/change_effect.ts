@@ -74,9 +74,10 @@ function issueLines(ctx:Context,list:Row[],solved=false,places=true):HTMLElement
 /** The issues: new ones first and always open, then solved, then what stays on these sessions; the rest is folded. */
 export function effectLines(ctx:Context,e:Effect):HTMLElement|string{
   const part=(title:string,list:Row[],solved=false)=>list.length?el('section',{class:'fx-part'},el('h4',{},title),issueLines(ctx,list,solved)):'';
-  const n=e.rest.length,{m}=levels(e.rest),count=e.must!==undefined?`${e.must} must fix`:m?`${m} must fix`:plural(n,'issue');
+  // The footer's number or none: a count of its own would be a second one beside it.
+  const n=e.rest.length,count=e.must===undefined?'':` · ${e.must} must fix`;
   const parts=[part('New',e.added),part('Solved',e.solved,true),part(e.compared?'Still there':'On these sessions and people',e.near),
-    n?el('details',{class:'fx-rest'},el('summary',{},`${e.compared?'Already in the rota':'Elsewhere in the rota'} · ${count}`),issueLines(ctx,e.rest,false,false),el('small',{},'The Fix list says who and when.')):''].filter(Boolean);
+    n?el('details',{class:'fx-rest'},el('summary',{},(e.compared?'Already in the rota':'Elsewhere in the rota')+count),issueLines(ctx,e.rest,false,false),el('small',{},'The Fix list says who and when.')):''].filter(Boolean);
   return parts.length?el('div',{class:'fx-effect'},...parts):'';
 }
 

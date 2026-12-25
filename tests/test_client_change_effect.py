@@ -41,6 +41,15 @@ const got={...seen(e),open:html.querySelectorAll('section').map(s=>s.children[0]
     assert got['rest'].startswith('Already in the rota · 29 must fix')  # the footer's own number
 
 
+def test_without_the_footers_number_the_folded_line_has_none(client_modules):
+    got = show(client_modules, r"""
+const line=held=>ce.effectLines(cx,ce.changeEffect(held,[f('GAP','s8'),f('GAP','s9')],move)).querySelector('details').querySelector('summary').textContent;
+const same={findings:[f('GAP','s8'),f('GAP','s9')]};
+const got=[line(same),line(null),line({...same,must:1})];
+""")
+    assert got == ['Already in the rota', 'Elsewhere in the rota', 'Already in the rota · 1 must fix']
+
+
 def test_a_warning_that_becomes_a_must_fix_is_new(client_modules):
     got = show(client_modules, "const got=seen(ce.changeEffect({findings:[f('GAP','s9',{severity:'warning'})]},[f('GAP','s9')],move));")
     assert got['added'] == ['GAP@s9'] and got['words'] == '1 new must fix.'
@@ -171,6 +180,39 @@ await wait(150);const got=form.textContent;
     assert 'The rota needs a check before new and solved issues can be told apart.' in got and 'No new issues' not in got
 
 
+def test_the_fields_only_show_from_the_moment_the_save_leaves_until_its_answer(client_modules):
+    """Typed after the command left, a reason was lost: the window closed over the answer to the one before."""
+    got = show(client_modules, MOVING + r"""
+const quick=globalThis.fetch;let answer=null;
+globalThis.fetch=(path,options)=>String(path)==='/api/commands'?new Promise(done=>{saved.push(JSON.parse(options.body));answer=done;}):quick(path,options);
+const now=()=>({typed:reason.readOnly===true,button:ask().inert===true,cancel:form.querySelector('.form-footer').querySelectorAll('button')[0].inert===true,text:reason.value});
+await wait(150);type('First');await wait(20);const before=now();
+submit();await wait(50);const sent=now();
+answer(reply({error:{code:'DOMAIN_ERROR',message:'Not now'}},422));await wait(100);const refused={...now(),open:!!body.querySelector('dialog'),said:form.textContent.includes('Not now')};
+type('Second');await wait(20);submit();await wait(50);const again=now();
+answer(reply({workspace:{id:'w1',revision:4},shifts:[]}));await wait(100);
+const got={before,sent,refused,again,closed:!body.querySelector('dialog'),saved:saved.map(q=>q.payload.reason)};
+""")
+    free, held = {'typed': False, 'button': False, 'cancel': False}, {'typed': True, 'button': True, 'cancel': False}
+    assert got['before'] == {**free, 'text': 'First'} and got['sent'] == {**held, 'text': 'First'}
+    assert got['refused'] == {**free, 'text': 'First', 'open': True, 'said': True}
+    assert got['again'] == {**held, 'text': 'Second'} and got['closed'] and got['saved'] == ['First', 'Second']
+
+
+def test_a_bulk_change_that_could_not_be_checked_never_offers_to_save_without_the_check(client_modules):
+    got = show(client_modules, MOVING + r"""
+const whole=globalThis.fetch;let down=true;
+globalThis.fetch=async(path,options)=>down&&String(path).includes('/planner/preview')?(asks.push(1),reply({error:{code:'BUSY',message:'Busy'}},503)):whole(path,options);
+await wait(150);type('Double entry');await wait(20);const failed=form.textContent,asked=asks.length;
+submit();await wait(150);const pressed={asked:asks.length,saved:saved.length,text:form.textContent};
+down=false;submit();await wait(150);const first={saved:saved.length,text:form.textContent};submit();await wait(150);
+const got={failed,asked,pressed,first,saved:saved.length};
+""")
+    assert 'Could not be checked. Press again to try.' in got['failed'] and 'save directly' not in got['failed']
+    assert got['pressed']['asked'] > got['asked'] and got['pressed']['saved'] == 0 and 'Nothing was saved.' in got['pressed']['text']
+    assert got['first']['saved'] == 0 and 'Look at what this changes, then press again.' in got['first']['text'] and got['saved'] == 1
+
+
 def test_a_reason_typed_while_the_save_is_on_its_way_is_never_replaced_by_the_one_before(client_modules):
     """The rota moved on, so the save checks again and would go on by itself. A reason typed meanwhile stops it, as any edit does."""
     got = show(client_modules, MOVING + r"""
@@ -215,5 +257,5 @@ def test_the_page_compares_only_with_a_whole_current_check():
     source = (SRC / 'app.ts').read_text(encoding='utf-8')
     held = source[source.index('  issuesAt:(id,revision)'):source.index('  fill:(id,s,person)')]
     for need in ('d.workspace.revision!==revision', '!d.partial', '!d.inputs_behind', 'validation_current===true', "scope!=='command_changes'",
-                 'footerFrom.get(id)||heldFixSummary(id,d)'):  # the count is the footer's, never one of its own
+                 'must:footerFrom.get(id)?.must}'):  # the count is the footer's, never one of its own
         assert need in held, need

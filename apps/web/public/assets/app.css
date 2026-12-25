@@ -643,7 +643,7 @@ td small{font-size:var(--text-xs);color:var(--muted)}
 .field input:hover,.field select:hover,.field textarea:hover,:is(.np-list,.dn-table) select:hover{border-color:var(--muted)}
 .field input:focus,.field select:focus,.field textarea:focus,:is(.np-list,.dn-table) select:focus{outline:2px solid transparent;outline-offset:0;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 .field input:disabled,.field select:disabled,.field textarea:disabled{background:var(--sub);color:var(--muted)}
-.field input[readonly]{background:var(--sub);color:var(--muted)}
+.field input[readonly]:not([data-sent]){background:var(--sub);color:var(--muted)}
 .field>label{text-wrap:balance}
 .field-head{display:flex;align-items:center;gap:var(--space-1);min-width:0}
 .field-head>:is(label,.field-label,.pick-label){min-width:0;text-wrap:balance}
@@ -679,7 +679,7 @@ select{--caret-left:linear-gradient(to top right,transparent calc(50% - 1px),var
 .date-box{position:relative;display:flex;align-items:center}
 .date-box>input.date-text[type]{padding-right:calc(var(--space-9) + var(--space-0-5))}
 .date-box>.date-open{position:absolute;right:3px;width:32px;height:32px}
-.date-box:has(>.date-text:disabled,>.date-text[readonly])>.date-open{display:none}
+.date-box:has(>.date-text:disabled,>.date-text[readonly]:not([data-sent]))>.date-open{display:none}
 .field .date-box.range{gap:var(--space-1-5);flex-wrap:wrap;min-height:38px;padding:0 var(--space-10) 0 var(--space-1);border:1px solid var(--control-line);border-radius:var(--r);background:var(--surface)}
 /* A date and time: the date field, a 24-hour time and optional time zone suffix (date_picker.ts dateTimeInput). */
 .datetime-box{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1-5);min-width:0}.datetime-box>.date-box{flex:1 1 12em;min-width:0}.datetime-box>.date-box>input{width:100%;min-width:0}

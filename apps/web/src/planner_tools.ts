@@ -224,7 +224,7 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
     form.append(note('A draft can be saved with issues. Its must fix issues are cleared before review.'));
     return async()=>{
       // Pressed before the check was there: it is shown first, and the next press saves what was seen.
-      if(!checkShown(form)){await checkNow(form);throw new Error(checkShown(form)?'Look at what this changes, then press again.':'What this changes could not be checked, so nothing was saved.');}
+      if(!checkShown(form)){await checkNow(form);throw new Error(checkShown(form)?'Look at what this changes, then press again.':'Nothing was saved.');}
       await save();notify('Draft changes saved and checked. Nothing published.');after();
     };
   },title);

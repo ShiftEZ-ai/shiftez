@@ -29,8 +29,10 @@ export function previewFindings(ctx:Context,findings:Row[],exchange=false){
 export const draftImpactSummary=(effect:Effect)=>`Not saved yet. ${effectWords(effect)}`;
 
 /** Plain wording when the read-only preview fails (busy, timeout, network): never conflated with a failed save. */
-export function previewUnavailableWords(message?:string):string{
+export function previewUnavailableWords(message?:string,first=false):string{
   const detail=String(message||'').trim();
+  // A bulk change is only saved once its check was seen.
+  if(first)return 'Could not be checked. Press again to try.'+(detail?' '+detail:'');
   return 'Preview unavailable — nothing has been saved. You can still save directly or calculate the preview again.'+(detail?' '+detail:'');
 }
 
@@ -421,7 +423,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       if(session&&draftEnded(error)){session.requireReopen(NOT_DRAFT);return;}
       // Busy, timeout, 5xx or network preview failures never block Save and never look like a failed save.
       if(transientPreview(error)){
-        const warn=note(previewUnavailableWords((error as Error).message),'warning');
+        const warn=note(previewUnavailableWords((error as Error).message,first),'warning');
         warn.classList.add('preview-unavailable');
         paint(warn);
         return;

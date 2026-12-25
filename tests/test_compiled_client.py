@@ -12,7 +12,7 @@ def checkout(tmp_path):
     root = tmp_path / 'repo'
     root.mkdir()
     subprocess.run(['git', 'init', '-q', str(root)], check=True)
-    files = {'.gitignore': '/apps/web/dist/\n', 'apps/web/src/a.ts': 'export const value = 1;',
+    files = {'.gitignore': '/apps/web/dist/\n/.run/\n', 'apps/web/src/a.ts': 'export const value = 1;',
              'apps/web/tsconfig.json': '{}', 'apps/web/public/index.html': '<main></main>',
              'package-lock.json': '{}', 'requirements/ci-runtimes.json': '{}', 'scripts/compiled_client.py': '# compiler'}
     for name, text in files.items():
@@ -37,11 +37,10 @@ def test_key_changes_for_source_tree_toolchain_or_builder_but_not_build_output(c
 
 
 def test_exact_stamped_artifact_is_shared_and_worker_mutations_stay_private(checkout, tmp_path, monkeypatch):
-    bundle = checkout / 'apps/web/dist'
-    assets = bundle / 'assets' / ('a' * 64)
-    assets.mkdir(parents=True)
-    (bundle / 'index.html').write_text('<script type="module" src="/assets/' + 'a' * 64 + '/app.js"></script>')
-    (assets / 'a.js').write_text('export const value = 1;')
+    bundle, modules = checkout / 'apps/web/dist', checkout / client.COMPILED
+    bundle.mkdir(parents=True)
+    modules.mkdir(parents=True)
+    (modules / 'a.js').write_text('export const value = 1;')
     (bundle / client.STAMP).write_text(client.source_key(checkout))
     original_run = subprocess.run
     def no_compile(command, **kwargs):

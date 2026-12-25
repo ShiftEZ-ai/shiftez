@@ -179,6 +179,7 @@ const opened = [];
 pl.onPersonOpen((id, label) => opened.push([id, label]));
 const zone = () => 'UTC', toLocal = v => v, formatTime = v => v.slice(11, 16);
 const rovingList = () => {{}}, iconButton = () => el('button', {{}}), navigate = () => {{}};
+const auditReference = () => '';
 {words}
 {feed}
 const frag = auditFeed([

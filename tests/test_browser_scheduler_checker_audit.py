@@ -235,6 +235,7 @@ def test_note_only_edit_preserves_inherited_and_nondefault_advisory_strengths(br
     finally:
         context.close()
 
+@pytest.mark.todays_rules
 def test_bulk_new_target_defaults_to_advisory_without_weakening_bounds(browser, live_server, h):
     flag(h)
     numbers = {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 5, 'level': 'mandatory'}}
@@ -271,6 +272,7 @@ def test_unfinished_catalogue_check_never_reports_a_pass(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_old_catalogue_response_cannot_attach_to_values_changed_before_debounce(browser, live_server, h):
     """An obsolete check is delivered late (checks are shared between their callers and never aborted, f12
     rule_catalogue.ts checkLines): the version guard alone keeps its answer off the newer values."""

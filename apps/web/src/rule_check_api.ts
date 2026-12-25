@@ -27,8 +27,8 @@ export const relationOf=(c:Checked|null|undefined,lineId:string):Relation|null=>
 /** An unsaved line's effect on the drafts its dates overlap (maintenance POST /api/rules/catalogue/{id}/effect): that one line
  *  over the active rule, nothing saved; one Effect row per draft. */
 type EffectRow=Omit<Effect,'effect'>&{effect:{status:string;clears:number;adds:number;effect:Effect['effect']}};
-export const lineEffect=(catalogueId:string,body:RuleLineEffectInput)=>request<{effects:Record<string,EffectRow[]>}>(
-  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',question:true,body:JSON.stringify(body)})
+export const lineEffect=(catalogueId:string,body:RuleLineEffectInput,signal?:AbortSignal)=>request<{effects:Record<string,EffectRow[]>}>(
+  `/api/rules/catalogue/${encodeURIComponent(catalogueId)}/effect`,{method:'POST',question:true,signal,body:JSON.stringify(body)})
   .then(r=>(r.effects[body.line.id]||[]).map(x=>({...x,...x.effect}) as Effect));
 
 const RUNNING=['queued','running','checking'];

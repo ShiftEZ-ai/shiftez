@@ -604,7 +604,8 @@ def test_refused_drag_exchange_and_selected_copy_use_the_dialog_actions(client_m
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const drag={str(drag).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id;
@@ -637,7 +638,8 @@ def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     dialogs = cut(source, r'\n(const routineNote = .*?\nfunction copySelected\(.*?\nfunction swapDialog\(.*?\n\})\n')
     run(client_modules, f"const phase='{phase}',gone={str(gone).lower()},edited={str(edited).lower()};" + REFUSE + r"""
-const {draftImpact}=await mod('draft_impact.js'),{isClosed}=await mod('planner_logic.js');
+const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
+Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;

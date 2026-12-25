@@ -480,6 +480,7 @@ def test_request_panel_replaced_value_failure_retry_and_refusal(browser, live_se
     assert not errors, errors
 
 
+@pytest.mark.todays_rules
 def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live_server, h):
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {

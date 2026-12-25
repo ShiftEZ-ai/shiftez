@@ -11,7 +11,7 @@ from playwright.sync_api import expect
 from .test_browser import browser, live_server, navigate, sign_in, pause_clock  # noqa: F401
 from .test_browser_rule_catalogue import catalogue_rule, flag, line
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 LINES = 1000
 
 

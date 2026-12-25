@@ -196,6 +196,7 @@ def test_unsupported_person_predicates_keep_the_whole_session(browser, live_serv
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_real_columns_and_schedule_widths_survive_save_reload_and_undo(browser, live_server, h):
     flag(h)
     weekly(h)

@@ -373,10 +373,10 @@ def test_audit_jsonl_truncation_header_and_rbac_and_rate_limit(h, monkeypatch):
     with TestClient(h.app, base_url=h.settings.public_origin) as anon:
         assert anon.get("/api/audit.jsonl").status_code == 401
 
-    # RBAC: non-audit roles (including admin, since auditor is an explicit role) -> 403; audit.read roles -> 200
-    for role in ("admin", "staff", "coordinator", "approver", "credentialer"):
+    # RBAC: non-audit roles -> 403; audit.read roles -> 200
+    for role in ("staff", "coordinator", "approver", "credentialer"):
         assert h.client(role).get("/api/audit.jsonl").status_code == 403
-    for role in ("auditor", "operator"):
+    for role in ("admin", "auditor", "operator"):
         assert h.client(role).get("/api/audit.jsonl").status_code == 200
 
     # Truncation header when capped at AUDIT_EXPORT_MAX

@@ -574,10 +574,15 @@ export function legend(label='Legend'){
       const lis=[...root.querySelectorAll<HTMLElement>(':scope>li[data-lg-entry]')];for(const l of lis)l.hidden=false;
       const list=()=>lis.map(l=>{const k=l.dataset.lgK||'',i=live.get(k);return i?el('span',{class:'lg-pop'},...entry(k,{...i,mark:i.mark.cloneNode(true) as HTMLElement})):'';});
       let keep:(()=>HTMLElement|null)|undefined;
-      for(let i=lis.length-1,n=1;i>0&&root.scrollWidth>width+1;i--,n++){lis[i].hidden=true;root.querySelector(':scope>.lg-more')?.remove();
-        const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});
-        more.replaceChildren(el('span',{class:'lg-more-mark','aria-hidden':'true'},more.textContent));
-        root.append(el('li',{class:'lg-more'},more));}
+      // Read once, with the widest "+N" it can need: a read after each entry it hides would lay the whole page out again.
+      if(lis.length<2||root.scrollWidth<=width+1)return;
+      const mark=el('span',{class:'lg-more-mark','aria-hidden':'true'}),said=(n:number)=>{const more=overflowMore(n,['legend item','legend items'],{all:live.size,title:label,list,keep:keep??=successor()});mark.textContent=more.textContent;more.replaceChildren(mark);return more;};
+      const last=el('li',{class:'lg-more'},said(lis.length-1));root.append(last);
+      const box=root.getBoundingClientRect(),ends=[...lis,last].map(l=>{const r=l.getBoundingClientRect();return [r.left-box.left,r.right-box.left];}),at=ends.length-1;
+      const more=ends[at][1]-ends[at-1][1],edge=ends[0][0];let shown=lis.length;
+      while(shown>1&&ends[shown-1][1]+more+edge>width+1)shown--;
+      const put=()=>{lis.forEach((l,i)=>{l.hidden=i>=shown;});last.replaceChildren(said(lis.length-shown));};put();
+      while(shown>1&&root.scrollWidth>width+1){shown--;put();}  // what no box says, one at a time
     });
   };
   legendFits.set(root,(force=false)=>queued||force?paint(force):fit(undefined,false));
@@ -3660,6 +3665,15 @@ export function keepFocus(old:Element,swap:()=>void){
   if(!next)return;dismissedHover=next;returningFocus=true;try{next.focus({preventScroll:true});}finally{returningFocus=false;}
   if(caret!==null&&textInput(next))try{next.setSelectionRange(caret,caret);}catch{/* a type without a caret */}
 }
+/** The sections (<details>) the reader opened or folded in `old` stay so in what replaces it, matched by their own words
+ *  without the counts, in order. Read before the redraw; the answer sets the new ones. */
+export function keepSections(old:ParentNode):(next:ParentNode)=>void{
+  const sections=(root:ParentNode)=>{const seen=new Map<string,number>();
+    return [...root.querySelectorAll('details')].map(d=>{const name=(d.querySelector(':scope>summary')?.textContent||'').replace(/\d+/g,''),n=seen.get(name)||0;
+      seen.set(name,n+1);return [`${n}:${name}`,d] as const;});};
+  const was=new Map(sections(old).map(([key,d])=>[key,d.open]));
+  return next=>{if(was.size)for(const [key,d] of sections(next)){const open=was.get(key);if(open!==undefined&&d.open!==open)d.open=open;}};
+}
 /** One Tab stop across a vertical list of controls (DESIGN.md roving focus): the active item keeps tabindex="0",
  *  the rest tabindex="-1", and ArrowUp / ArrowDown / Home / End move focus within the list. */
 export function rovingList(items:readonly HTMLElement[]){
@@ -4094,12 +4108,14 @@ export function revealSelectedTab(strip:HTMLElement){
   syncTabStripFade(strip);
 }
 
+/** The row the tabs are in, for tabs() and for tabs that change the page itself (saved views): its arrow keys are el()'s. */
+export const tabStrip=(label:string,cls:string,activation?:Activation)=>el('div',{class:cls,role:'tablist',activation,'aria-label':label});
 /** Tabs over panels, each built the first time it opens (arrows move focus; Enter/Space or a click selects). */
 /** The one tab set (WAI-ARIA APG Tabs): a tablist and lazily built panels. `activation` 'auto' for cheap local panels
  *  (default manual: arrows move, Enter/Space opens); `cls` / `panelsCls`: the surface's own classes. */
 export function tabs(label:string,items:[string,Child,()=>Node][],initial='',onSelect?:(key:string)=>void,
   o:{activation?:Activation;cls?:string;panelsCls?:string}={}):HTMLElement{
-  const id='tabs-'+(++fieldSequence),list=el('div',{class:o.cls||'rule-tabs page-tabs',role:'tablist',activation:o.activation,'aria-label':label}),body=el('div',{class:o.panelsCls||'tab-panels'});
+  const id='tabs-'+(++fieldSequence),list=tabStrip(label,o.cls||'rule-tabs page-tabs',o.activation),body=el('div',{class:o.panelsCls||'tab-panels'});
   const entries=items.map(([key,text,build])=>{
     const tab=el('button',{type:'button',role:'tab',id:`${id}-${key}-tab`,'aria-controls':`${id}-${key}`,'aria-selected':'false'},text);
     const panel=el('div',{role:'tabpanel',id:`${id}-${key}`,'aria-labelledby':`${id}-${key}-tab`,tabindex:0,hidden:true});

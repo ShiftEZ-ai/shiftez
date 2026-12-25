@@ -238,7 +238,7 @@ TABLES = {
     "swap_events": Table(via("swap_id", "swap_requests"), "detail"),
     "swap_offer_audience": Table(via("swap_id", "swap_requests")),
     "swap_requests": Table(DEPARTMENT),
-    "table_view_defaults": Table(DEPARTMENT),
+    "table_view_defaults": Table(DEPARTMENT, "tabs"),
     "table_views": Table(DEPARTMENT, "definition"),
     "tag_members": Table(DEPARTMENT),
     "tags": Table(DEPARTMENT, "labels"),
@@ -399,6 +399,6 @@ CACHES = {
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
     "domain/rule_damage:_judged": scoped("policies"),
-    **_names("domain/time", "_parsed local_midnight _local_stamp zone_info parse_date", platform("Calendar arithmetic")),
+    **_names("domain/time", "_parsed local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),
 }

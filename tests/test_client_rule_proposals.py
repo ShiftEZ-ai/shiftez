@@ -42,8 +42,9 @@ const commands=async()=>{
 def screen(client_modules, tmp_path):
     """Run one case in Node; what it hands to `done()` comes back."""
     def show(case, role, **given):
-        answer = tmp_path / 'answer.json'
-        run(client_modules, f"const given={json.dumps(given)};ctx.me.roles=[{json.dumps(role)}];"
+        answer, asked = tmp_path / 'answer.json', tmp_path / 'given.json'
+        asked.write_text(json.dumps(given))  # a whole Rules list does not fit a command line
+        run(client_modules, f"const given=JSON.parse((await import('node:fs')).readFileSync({json.dumps(str(asked))},'utf8'));ctx.me.roles=[{json.dumps(role)}];"
             f"const done=value=>writeFileSync({json.dumps(str(answer))},JSON.stringify(value));" + SCREEN + case)
         return json.loads(answer.read_text())
     return show

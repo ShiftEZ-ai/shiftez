@@ -12,7 +12,7 @@ from sqlalchemy import event, func, select, update
 from .clock_support import freeze_clock
 from .conftest import LISTED_PASSWORD, TEST_PASSWORD
 from apps.api import models as m
-from apps.api.auth import keep_alive, digest, login_keys, SESSION_COOKIE_MAX_AGE_SECONDS
+from apps.api.auth import keep_alive, digest, login_account_bucket_keys, login_keys, SESSION_COOKIE_MAX_AGE_SECONDS
 from apps.api.db import transaction
 from apps.api.identity_store import HASHER, hash_password
 from apps.api.main import create_app
@@ -362,6 +362,9 @@ def test_reset_link_sets_a_new_password_and_ends_sessions(acc, monkeypatch):
         revoked = db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == "auth.session_revoke",
                                                        m.AuditEvent.detail["identity_id"].as_string() == identity)).one()
         assert revoked.actor_id == identity and revoked.reason == "Session revoked"
+    # The refusal's last step drops delay rows that have run out: a sign-in that stands still for a second would lose its own.
+    moment = freeze_clock(monkeypatch)
+    monkeypatch.setattr('apps.api.auth.now', lambda: moment)
     assert sign_in(acc, "new.person", PASSWORD)[1] == 401
     with transaction(acc.app.state.engine) as db:
         deadline = aware(db.get(m.RateLimit, digest("login-delay:" + login_keys("new.person", "testclient", acc.settings)[2])).expires_at)
@@ -1458,3 +1461,45 @@ def test_invitation_and_session_limits_on_postgres(pg, tmp_path):
     from sqlalchemy.exc import IntegrityError
     with pytest.raises(IntegrityError), transaction(acc.app.state.engine, write=True) as db:  # the database refuses it too
         db.execute(update(m.Department).values(session_idle_minutes=4))
+
+
+def test_a_reset_link_ends_the_wait_that_someone_elses_guesses_built_up(acc):
+    identity = accepted(acc)
+    failures, delay = login_account_bucket_keys("new.person", acc.settings)
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.merge(m.RateLimit(key_hash=failures, hits=110, expires_at=m.now() + timedelta(days=30)))
+        db.merge(m.RateLimit(key_hash=delay, hits=0, expires_at=m.now() + timedelta(minutes=15)))
+    assert sign_in(acc, "new.person", PASSWORD)[1] == 429
+    reset = acc.command("admin", "account.reset_link", {"reason": "Locked out"}, identity)
+    assert anonymous(acc).post(f"/api/account-links/{token_of(reset)}", json={"password": "another passphrase 34"}).status_code == 200
+    assert sign_in(acc, "new.person", "another passphrase 34")[1] == 200
+
+
+def test_ending_all_sessions_ends_the_calendar_link(h):
+    identity = h.seed["identities"]["staff"]
+    path = h.command("staff", "calendar_feed.create", {})["path"]
+    outside = TestClient(h.app, base_url=h.settings.public_origin)
+    assert outside.get(path).status_code == 200
+    ended = h.command("admin", "account.end_sessions", {"reason": "Shared computer"}, identity)
+    assert ended["calendar_links_ended"] == 1
+    assert outside.get(path).status_code == 404
+
+
+def test_another_departments_reset_link_ends_when_a_role_is_given_here(acc):
+    from .governance_support import second_department
+    identity = accepted(acc)
+    reset = acc.command("admin", "account.reset_link", {"reason": "Forgot password"}, identity)
+    second = second_department(acc)
+    with transaction(acc.app.state.engine, write=True) as db:
+        db.get(m.Organisation, acc.seed["organisation_id"]).share_people_between_departments = True
+        other = db.scalar(select(m.Department.id).where(m.Department.id != acc.seed["department_id"],
+                                                        m.Department.organisation_id == acc.seed["organisation_id"]))
+        db.add(m.RoleBinding(department_id=other, identity_id=identity, role="staff", starts_on=date(2020, 1, 1)))
+    acc.command("separate-admin", "role.grant", {"identity_id": identity, "role": "coordinator", "starts_on": "2020-01-01",
+                                                 "reason": "Covers both departments"})
+    assert anonymous(acc).post(f"/api/account-links/{token_of(reset)}", json={"password": "another passphrase 34"}).status_code != 200
+
+
+def test_everyone_reads_their_department_without_its_email_configuration(h):
+    for role in ("staff", "admin"):
+        assert "email_settings" not in h.get(role, "/api/me")["department"]

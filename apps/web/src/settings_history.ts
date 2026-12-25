@@ -3,7 +3,7 @@
  *  the reason in full when opened. The server answers only what this person may change (services/settings_history.py).
  *  Where a value was not kept the row says "changed"; it never guesses. Undo and Restore are the ones each setting
  *  already has. */
-import {alive,announce,avatar,button,confirmAction,departmentTimeZone,duration,el,emptyLine,formButton,formatDay,formatTime,departmentToday,iconButton,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
+import {alive,announce,avatar,button,confirmAction,departmentTimeZone,departmentToday,duration,el,emptyLine,formatDay,formatTime,formButton,iconButton,moreWords,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
 import {skeleton} from './loading.js';
 import {addDays} from './planner_logic.js';
 import {command,get,onSessionReset,request,sessionChanged} from './api.js';
@@ -183,4 +183,40 @@ export function settingsHistory(kind:string){
     top.append(which);
     box.append(top,list,more,...(SHARED.includes(kind)?[el('p',{class:'sh-foot'},'Shared by every department.')]:[]),status);
     body.append(box);beside={kind,again:()=>{if(alive(box))void page(true);}};void page(true);}});
+}
+
+// The audit log words its values as this history does; kept here so no page loads one more file.
+/** The values an event was stored with (audit_log.py change_list), worded as the settings history words them. */
+export const auditValues=(e:Row):Said[]=>changesInWords(((e.detail?.changes||[]) as {field:string;before:unknown;after:unknown}[])
+  .map(c=>({section:'',field:c.field,known:true,was:c.before,now:c.after})));
+
+/** Values a row of the log shows; the panel shows them all. */
+const SHOWN=2;
+export function auditValueLines(e:Row):HTMLElement[]{
+  const said=auditValues(e),rest=said.length-SHOWN;
+  return [...said.slice(0,SHOWN).map(c=>el('span',{class:'audit-value'},`${c.setting} `,step(c))),
+    ...(rest>0?[el('span',{class:'audit-value'},moreWords(rest))]:[])];
+}
+
+/** What support needs to find an entry. */
+export const auditReference=(e:Row)=>`Account ${e.actor_id} · Reference ${e.correlation_id} · ${e.action}`;
+export async function copyAuditReference(e:Row){
+  const ref=auditReference(e);
+  try{await navigator.clipboard.writeText(ref);notify('Reference copied.');}
+  catch{notify('Copying is blocked here. The reference is '+ref,'info');}
+}
+
+/** One audit entry in full, beside the log. `events`: the entry, or every repeat the log folded into one row, newest first. */
+export function openAuditDetail(events:Row[],summary:string){
+  const e=events[0],zone=departmentTimeZone(),said=auditValues(e);
+  const at=(x:Row)=>`${formatDay(toLocal(x.created_at,zone).slice(0,10),undefined,true)}, ${formatTime(x.created_at,zone)}`;
+  const line=(label:string,...value:(Node|string)[])=>[el('dt',{},label),el('dd',{},...value)];
+  dockPanel({key:'audit-entry:'+e.id,title:'Audit entry',width:460,build:({body})=>{
+    body.append(el('p',{class:'audit-said'},summary),
+      said.length?el('dl',{class:'sh-list audit-changes','aria-label':'What changed'},...said.flatMap(c=>line(c.setting,step(c)))):'',
+      el('dl',{class:'sh-list'},...line(events.length>1?`When (${events.length})`:'When',...events.map(x=>el('div',{},at(x)))),
+        ...(e.department?line('Department',e.department):[]),...(e.reason?line('Reason',e.reason):[]),
+        ...line('Reference',el('span',{class:'mono'},e.correlation_id))),
+      button('Copy reference',()=>void copyAuditReference(e),'secondary small'));
+  }});
 }

@@ -106,13 +106,17 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         const v2Url='/api/rules/catalogue?version=2&include_hidden=true';
         const v1Url='/api/rules/catalogue';
 
-        // 1. Admin role (uses full catalogue for both list and detail): boot ahead -> list -> detail -> list -> +60s -> list.
+        // Every opening of a rule's page asks for that rule once, whoever reads it.
+        const detailReads=()=>sent.filter(p=>p.startsWith('/api/rules/catalogue/workload_limit/detail')).length,perOpening=[];
+        const openRule=async(ctx,...more)=>{const before=detailReads();await openPage(ctx,['workload_limit'],...more);perOpening.push(detailReads()-before);};
+
+        // 1. Admin role: boot ahead -> list -> detail -> list -> +60s -> list.
         const adminCtx=makeCtx(['admin'],2);
         const ahead=rc.readRulesAhead(adminCtx);
         api.leavePage();
         await openPage(adminCtx,[],ahead);
         const afterBoot=catCount(v2Url);
-        await openPage(adminCtx,['workload_limit']);
+        await openRule(adminCtx);
         const afterDetail=catCount(v2Url);
         // Advance well past WEB_KEPT_READS.fresh_ms (5s).
         nowMs+=60_000;
@@ -126,7 +130,7 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         // In-place draws of the detail and list still share the unsent draft and the same catalogue.
         const e=makeEntry(1);
         const draft=rc.draftOf(e);draft.lines[0].numbers.max.value=3;rc.keepDraft(e,draft);
-        await openPage(adminCtx,['workload_limit'],null,false);
+        await openRule(adminCtx,null,false);
         await openPage(adminCtx,[],null,false);
         const afterDraftRedraw=catCount(v2Url);
         rc.discardDraft(e.id);
@@ -144,11 +148,10 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         const coordCtx=makeCtx(['coordinator'],2);
         const beforeCoord=catCount(v2Url);
         await openPage(coordCtx,[]);
-        await openPage(coordCtx,['workload_limit']);
+        await openRule(coordCtx);
         nowMs+=60_000;
         await openPage(coordCtx,[]);
         const coordCatalogueReads=catCount(v2Url)-beforeCoord;
-        const coordDetailReads=sent.filter(p=>p.startsWith('/api/rules/catalogue/workload_limit/detail')).length;
 
         // Navigate back with an unsent edit before the activation pulse arrives. The replacement
         // has the same revision but a different policy id. Keep the old edit for comparison only.
@@ -167,7 +170,7 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
 
         console.log(JSON.stringify({
           replacement,afterBoot,afterDetail,afterReturnPastFreshMs,afterDirectRender,afterDraftRedraw,
-          v1Reads,v2StillOne,coordCatalogueReads,coordDetailReads,
+          v1Reads,v2StillOne,coordCatalogueReads,perOpening,
         }));
         """,
     )
@@ -185,7 +188,7 @@ def test_rules_list_and_detail_navigation_shares_one_catalogue_read(client_modul
         'v1Reads': 1,
         'v2StillOne': 1,
         'coordCatalogueReads': 1,
-        'coordDetailReads': 1,
+        'perOpening': [1, 1, 1],
     }
 
 
@@ -220,6 +223,9 @@ def test_concurrent_rules_surfaces_share_inflight_read_and_unrelated_route_abort
               if(gate)gate.push(finish);else finish();
             });
           }
+          // The rule's own read has no answer, so its page falls back on the whole catalogue, as the list does.
+          if(p.startsWith('/api/rules/catalogue/workload_limit/detail'))return Promise.resolve(new Response(JSON.stringify({error:{code:'NOT_FOUND',message:'Not found'}}),{status:404,headers:{'Content-Type':'application/json'}}));
+          if(p.startsWith('/api/workspaces'))return Promise.resolve(new Response(JSON.stringify({workspaces:[]}),{status:200}));
           if(p.startsWith('/api/rules-explained'))return Promise.resolve(new Response(JSON.stringify({at:'2026-11-20',groups:[],rules:[],conflicts:[]}),{status:200}));
           if(p.startsWith('/api/table-views'))return Promise.resolve(new Response(JSON.stringify({views:[]}),{status:200}));
           if(p.startsWith('/api/rules/catalogue/conversions'))return Promise.resolve(new Response(JSON.stringify({records:[]}),{status:200}));
@@ -243,8 +249,9 @@ def test_concurrent_rules_surfaces_share_inflight_read_and_unrelated_route_abort
         body.replaceChildren(t1,t2);
         const p1=rc.ruleCataloguePage(ctx,t1,{parts:[],openTag(){},navigate(){}});
         const p2=rc.ruleCataloguePage(ctx,t2,{parts:['workload_limit'],openTag(){},navigate(){}});
-        await settle(2);
-        const concurrentSent=catCount();
+        for(let i=0;i<50&&!sent.some(p=>p.includes('/detail'));i++)await settle(1);
+        await settle(4);  // the rule's page has joined the read the list still waits for
+        const concurrentSent=catCount(),askedAlone=sent.filter(p=>p.includes('/detail')).length;
         gate.splice(0).forEach(fn=>fn());
         await Promise.all([p1,p2]);
         const afterConcurrent=catCount();
@@ -280,12 +287,13 @@ def test_concurrent_rules_surfaces_share_inflight_read_and_unrelated_route_abort
         const afterReturn=catCount()-beforeAbort;
 
         console.log(JSON.stringify({
-          concurrentSent,afterConcurrent,aheadSent,afterAhead,leftCode,abortsAfterLeave,afterReturn,
+          concurrentSent,askedAlone,afterConcurrent,aheadSent,afterAhead,leftCode,abortsAfterLeave,afterReturn,
         }));
         """,
     )
     assert got == {
         'concurrentSent': 1,
+        'askedAlone': 1,
         'afterConcurrent': 1,
         'aheadSent': 1,
         'afterAhead': 1,

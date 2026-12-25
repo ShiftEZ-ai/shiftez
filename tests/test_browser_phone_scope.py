@@ -349,6 +349,29 @@ def test_schedule_planning_notice_opens_the_published_schedule_on_a_phone(browse
         context.close()
 
 
+def test_the_planning_notice_takes_the_place_of_the_published_schedule(browser, live_server, h):
+    """A draft's link opened while the published schedule is on screen: the notice stands alone, never under the grid."""
+    draft = _schedule_planning_draft(h)
+    context, page = phone(browser, live_server, 'coordinator', route='schedule')
+    try:
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        page.locator('.planner-toolbar button:visible').first.focus()
+        page.evaluate('a => location.hash = a', f"schedule/week?edit={draft['id']}")
+        box = notice(page, 'Schedule planning')
+        expect(page.locator('#main')).to_be_focused()
+        expect(page.locator('#main .planner-main, .planner-bar')).to_have_count(0)
+        assert page.locator('#main > *').count() == 1
+        box.get_by_role('button', name=OPEN_PUBLISHED, exact=True).click()
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        expect(page.locator('#main .desktop-only')).to_have_count(0)
+        page.go_back()
+        notice(page, 'Schedule planning').get_by_role('button', name='Continue anyway', exact=True).click()
+        expect(page.locator('#main .planner-main')).to_be_visible()
+        expect(page.locator('#main .desktop-only')).to_have_count(0)
+    finally:
+        context.close()
+
+
 @pytest.mark.parametrize('view', ['home', 'requests'])
 def test_phone_home_primary_is_an_icon_in_the_title_row_before_the_bell(browser, live_server, h, view):
     """H-24: on a phone, a page's icon-only action (New request; also Inbox's Mark all as read, by the same rule) sits in the top bar row (not

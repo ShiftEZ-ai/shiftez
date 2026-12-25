@@ -77,7 +77,7 @@ const heard=job=>[m.generationAnnouncement(job,false,up),m.generationLiveness(jo
 const queued={...run,status:'queued',error_code:'WORKER_LEASE_EXPIRED'};
 console.log(JSON.stringify({first,last,silent:heard(run),label:m.generationLiveness(run,up).label,queued:heard(queued)}));""")
     waits = 'The run was interrupted and waits for the scheduler to take it up again. Restarted · attempt 2'
-    assert out == {'first': SILENT, 'last': LAST, 'label': 'No sign of life', 'silent': ['4/5 Scoring. ' + SILENT[:-1], SILENT],
+    assert out == {'first': SILENT, 'last': LAST, 'label': 'No sign of life', 'silent': ['4/5 Checking result. ' + SILENT[:-1], SILENT],
                    'queued': ['Waiting for the scheduler to restart. ' + waits, waits]}
 
 

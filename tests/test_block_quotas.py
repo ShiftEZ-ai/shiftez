@@ -10,6 +10,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import BlockQuota, PolicyInput
+from packages.domain.time import aware
 from packages.domain.validation import evaluate
 from packages.domain.quotas import project_report, quota_csv
 from .governance_support import identity
@@ -761,13 +762,36 @@ def test_other_department_and_external_duties_are_not_counted_as_this_department
     assert row(evaluate(data))["actual"] == 4
 
 
-def test_quota_local_midnight_dst_ambiguity_is_not_guessed(h):
-    # Use a historical repeated midnight rather than a forecast transition.
-    quota(h, starts_on="2025-10-01", ends_on="2025-11-02")
-    w = h.workspace(start="2025-10-01", end="2025-11-02")
-    w = h.shift(w, start="2025-10-04T08:00:00-04:00", end="2025-10-04T12:00:00-04:00")["workspace"]
+def test_a_quota_period_ends_at_the_first_of_two_midnights(h):
+    """Havana, 2 November 2025: 00:00 to 01:00 comes twice. That day begins with the first 00:00, for the period that ends
+    there and for the one that begins there: every duty and every hour is counted in one of the two, and only once."""
+    october, november = {"starts_on": "2025-10-01", "ends_on": "2025-11-02"}, {"starts_on": "2025-11-02", "ends_on": "2025-11-05"}
+    ids = {(metric, name): quota(h, metric=metric, amount=100, **period)["id"] for metric in ("duties", "scheduled_hours")
+           for name, period in (("october", october), ("november", november))}
+    w = h.workspace(start="2025-10-01", end="2025-11-05")
+    duties = {"before": ("2025-11-01T20:00:00-04:00", "2025-11-01T23:30:00-04:00", 3.5),
+              "first hour": ("2025-11-02T00:00:00-04:00", "2025-11-02T00:30:00-04:00", .5),
+              "second hour": ("2025-11-02T00:00:00-05:00", "2025-11-02T00:45:00-05:00", .75),
+              "after": ("2025-11-02T01:30:00-05:00", "2025-11-02T03:30:00-05:00", 2)}
+    for start, end, _ in duties.values():
+        w = h.shift(w, start=start, end=end)["workspace"]
     data = h.snapshot(w); data["organisation"]["timezone"] = "America/Havana"
-    assert "QUOTA_TIME_AMBIGUOUS" in codes(evaluate(data))
+
+    def counted(*names):
+        kept = [duties[name][:2] for name in names]
+        some = {**data, "shifts": [s for s in data["shifts"] if any(aware(s["start"]) == aware(a) for a, _ in kept)]}
+        assert len(some["shifts"]) == len(names)
+        result = evaluate(some)
+        assert result["quota_report"]["complete"] and not {c for c in codes(result) if c.startswith("QUOTA_")}
+        rows = {r["policy_id"]: r["actual"] for r in result["quota_report"]["rows"]}
+        return {key: rows[ident] for key, ident in ids.items()}
+
+    for name, (_, _, hours) in duties.items():
+        own, other = ("october", "november") if name == "before" else ("november", "october")
+        assert counted(name) == {("duties", own): 1, ("scheduled_hours", own): hours,
+                                 ("duties", other): 0, ("scheduled_hours", other): 0}, name
+    assert counted(*duties) == {("duties", "october"): 1, ("scheduled_hours", "october"): 3.5,
+                                ("duties", "november"): 3, ("scheduled_hours", "november"): 3.25}
 
 
 def test_quota_subject_report_and_participation_bounds_are_explicit(h, monkeypatch):

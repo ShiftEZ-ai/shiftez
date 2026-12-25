@@ -226,12 +226,13 @@ def test_empty_filtered_and_loading_states(browser, live_server, all_roles):
         # Once a programme exists with no members yet, the toolbar renders and Plan rotations says why it cannot run (P-17).
         h.configure("programmes", {"name": "Fictional empty programme", "starts_on": "2026-01-01"}, role="programme_lead")
         page.reload()
-        expect(page.locator("#main").get_by_role("button", name="Add programme members", exact=True)).to_be_visible()
+        expect(page.locator("#main").get_by_text("A coordinator adds people to a programme")).to_be_visible()
+        expect(page.locator("#main").get_by_role("button", name="Add programme members", exact=True)).to_have_count(0)
         plan = page.get_by_role("button", name="Plan rotations")
         expect(plan).to_have_attribute("aria-disabled", "true")
         plan.focus()
         page.keyboard.press("Enter")  # aria-disabled keeps it focusable: pressing it says why
-        expect(page.locator("#toast-tray")).to_contain_text("Add programme members first.")
+        expect(page.locator("#toast-tray")).to_contain_text("Ask a coordinator to add programme members first.")
         expect(page.get_by_role("dialog", name="Plan rotations")).to_have_count(0)
         residency(h)
         # Loading: the timeline's own skeleton, busy, while the board is read.

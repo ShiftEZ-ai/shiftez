@@ -146,6 +146,24 @@ def test_shift_history_lists_who_changed_the_session(h):
     assert all(label not in change for entry in history for change in entry['changes'])
 
 
+def test_day_history_lists_every_session_of_the_day_and_a_moved_one_on_both(h):
+    people = h.seed["people"]
+    w = h.shift(h.workspace("Day history", "2026-10-04", "2026-10-11"), start="2026-10-05T08:00:00+02:00", end="2026-10-05T12:00:00+02:00",
+                people=[people[0]])["workspace"]
+    w = h.shift(w, start="2026-10-05T14:00:00+02:00", end="2026-10-05T18:00:00+02:00", people=[people[1]])["workspace"]
+    shift = min(h.detail(w)["shifts"], key=lambda x: x["start"])
+    w = h.command("coordinator", "shift.update", {"workspace_id": w["id"], "shift_id": shift["id"], "assignment_type_id": shift["assignment_type_id"],
+        "location_id": shift["location_id"], "service_ids": shift["service_ids"], "start": "2026-10-06T08:00:00+02:00", "end": "2026-10-06T12:00:00+02:00",
+        "attributes": shift["attributes"], "participants": []}, revision=w["revision"])["workspace"]
+    path = f"/api/workspaces/{w['id']}/days/"
+    monday, tuesday = (h.get("coordinator", path + day + "/history")["entries"] for day in ("2026-10-05", "2026-10-06"))
+    # The move shows on both days; the two creations only on the day they were made for.
+    assert [e["changes"][-1] for e in monday] == ["Time changed", "Session created", "Session created"]
+    assert [e["changes"][-1] for e in tuesday] == ["Time changed"] and tuesday[0]["session"]["id"] == shift["id"]
+    assert h.get("coordinator", path + "2026-10-07/history")["entries"] == []
+    h.get("staff", path + "2026-10-05/history", status=403)
+    h.get("coordinator", path + "not-a-day/history", status=422)
+
 
 def test_department_display_defaults_are_admin_only_and_visible_to_everyone(h):
     me = h.get("admin", "/api/me")

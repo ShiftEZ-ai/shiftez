@@ -27,6 +27,7 @@ export type ProfileParts={
   /** Rank, clinics, skills, programmes (and access): from the department catalogues or, for a staff member's own
    *  profile, from /api/me/profile, then read-only. */records:(source:Catalogues,readOnly:boolean)=>Node[];
   /** Rules that apply and this person's exceptions (roles that may look rules up). */rules?:()=>Node;
+  /** Who they work with most (whoever reads the team's schedule, or the person). */team?:()=>Node;
   /** The audit feed rows, shared with System › Audit. */feed:(events:Row[])=>Node};
 const permits=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const self=(ctx:Context,p:Row)=>ctx.permits(CAPABILITY.STAFF)&&!!ctx.me.person_id&&ctx.me.person_id===p.id;
@@ -92,6 +93,7 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
       // Rotations, leave, academic time and conflicts over a year, above the duties: the person timeline's readers (staff: their own).
       timeline?profileSection('Timeline','',personTimelineTab(p)):'',
       own?loadingSection('Schedule',async t=>{t.append(personWork({...ctx,catalogues:await ownRecords()},p,calendar));}):personWork(ctx,p,calendar))] as PersonPanel]:[]),
+    ...(calendar&&parts.team?[['team','Team',parts.team] as PersonPanel]:[]),
     ...(workload?[['workload','Workload',()=>personWorkload(ctx,p)] as PersonPanel]:[]),
     ...(requests||wishes?[['leave','Requests',()=>el('div',{class:'ph'},
       ...(requests?[team||mine?personLeave(ctx,p):'',loadingSection('Requests',async t=>{
@@ -107,12 +109,12 @@ export function personProfilePanels(ctx:Context,p:Row,parts:ProfileParts):Person
 
 /** Tabs whose short label stands for a longer name (the name screen readers hear and the tooltip shows). */
 const FULL:Record<string,string>={workload:'Workload & fairness',leave:'Leave & requests',facts:'Quotas & offers'};
-const SECTION_ICON:Record<string,IconName>={schedule:'calendar',workload:'scale',leave:'leave',rules:'rules',facts:'chart',history:'history',access:'shield'};
+const SECTION_ICON:Record<string,IconName>={schedule:'calendar',team:'team',workload:'scale',leave:'leave',rules:'rules',facts:'chart',history:'history',access:'shield'};
 /** The sections after Overview this reader may open for `p`, by their full names: the People row's ⋯ menu lists them.
  *  Read from personProfilePanels itself, so the menu and the panel's tabs never disagree (its builders are lazy and are
  *  not run here; `rules`: whether this reader may look rules up, as the panel's Rules part says). */
 export const personSections=(ctx:Context,p:Row,rules:boolean):[key:string,name:string,icon:IconName][]=>
-  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
+  personProfilePanels(ctx,p,{contact:()=>el('div'),records:()=>[],team:()=>el('div'),rules:rules?()=>el('div'):undefined,feed:()=>el('div')})
     .filter(([key])=>key!=='overview').map(([key,label])=>[key,FULL[key]||label,SECTION_ICON[key]||'menu']);
 /** The hub's tab row: short labels fit one row at the panel's width; where it still scrolls (a phone), the shared
  *  tab strip fades the side with more and keeps the open tab in view. */
@@ -329,8 +331,8 @@ function personAccess(ctx:Context,p:Row,mine:boolean):HTMLElement{
     // Someone else's record: one command per sign-in ends all its sessions. One's own: every other device (this one stays).
     const all=mine?(others.length?armed(button('Sign out other devices',async()=>{const r=await command<{ended:number}>('account.end_other_sessions',{reason:'Signed out of other devices'});
         notify(`Signed out of ${r.ended===1?'1 other device':r.ended+' other devices'}.`);draw();},'secondary small'),'Sign out all?',undefined,'other-sessions:'+p.id):null)
-      :open.length&&s.sessions.some(r=>r.active)?armed(button('Sign out everywhere',async()=>{let ended=0;for(const x of open)ended+=(await command<{ended:number}>('account.end_sessions',{reason:'Signed out everywhere from the person record'},x.identity_id)).ended;
-        notify(`${isolate(fullNameOf(p))} was signed out everywhere (${ended===1?'1 session':ended+' sessions'}).`);draw();},'secondary small'),'Sign out everywhere?',undefined,'all-sessions:'+p.id):null;
+      :open.length&&s.sessions.some(r=>r.active)?armed(button('Sign out everywhere',async()=>{let ended=0,links=0;for(const x of open){const r=await command<{ended:number;calendar_links_ended:number}>('account.end_sessions',{reason:'Signed out everywhere from the person record'},x.identity_id);ended+=r.ended;links+=r.calendar_links_ended;}
+        notify(`${isolate(fullNameOf(p))} was signed out everywhere (${ended===1?'1 session':ended+' sessions'}).${links?' Their calendar link stopped too.':''}`);draw();},'secondary small'),'Sign out and stop calendar link?',undefined,'all-sessions:'+p.id):null;
     const status=(r:Session)=>r.current?`This device${r.expires_at===null?' · No automatic expiry':''}`:r.active?(r.expires_at===null?'No automatic expiry':`Expires in ${length(Date.parse(r.expires_at)-Date.now())}`):r.revoked?'Signed out':'Expired';
     t.append(el('section',{class:'ph-section pr-card'},el('div',{class:'ph-head'},el('h3',{},'Sessions and devices'),all),
       s.sessions.length?dataTable<Session>({id:'person-sessions',noun:['session','sessions'],rows:s.sessions,rowId:r=>r.id,toolbar:false,resultScope:()=>p.id,defaults:{wrap:['device']},

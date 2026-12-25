@@ -50,6 +50,7 @@ def shot(page, name, width, theme):
         page.screenshot(path=f"{folder}/{name}-{width}-{theme}.png", animations='disabled')
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, live_server, h, width, theme):
     flag(h)

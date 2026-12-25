@@ -94,6 +94,8 @@ def test_schedule_days_splits_open_places_by_severity_for_advisory_mandatory_and
     w = h.shift(w, '2026-10-08T13:00:00+02:00', '2026-10-08T17:00:00+02:00', typ=advisory_type['id'], people=[])['workspace']
     # 9 Oct: advisory target warning without open places (minimum 1 met, target 2 short).
     w = h.shift(w, '2026-10-09T08:00:00+02:00', '2026-10-09T12:00:00+02:00', typ=target_type['id'], people=[b])['workspace']
+    # 12 Oct: more people than places.
+    w = h.shift(w, '2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', people=[a, b])['workspace']
     h.lifecycle(h.detail(w)['workspace'], 'validate')
 
     found = _days(h)['days']
@@ -131,6 +133,13 @@ def test_schedule_days_splits_open_places_by_severity_for_advisory_mandatory_and
     assert target_only['places_open_mandatory'] == 0
     assert target_only['places_open_advisory'] == 0
     assert target_only['errors'] == 0 and target_only['warnings'] >= 1
+
+    [over] = found['2026-10-12']
+    assert (over['places_needed'], over['places_filled'], over['people_on']) == (1, 1, 2)  # 2/1, as Week counts it
+    assert mixed['people_on'] == mixed['places_filled'] == 0
+
+    # Sessions to fix, not findings: an advisory open place is not one, and a day with none says 0.
+    assert [d['sessions_to_fix'] for d in (healthy, advisory, mandatory, mixed, target_only)] == [0, 0, 1, 1, 0]
 
 
 def test_schedule_days_splits_mixed_mandatory_and_advisory_open_places_on_one_session(h):
@@ -173,6 +182,7 @@ def test_schedule_days_ignores_info_findings_and_withholds_open_place_split_from
         'findings': [{'shift_id': 's1', 'start': None, 'severity': 'info', 'message': 'Informational notice'}],
     }
     planner_days = _day_summary(source, 'UTC', staff=False)
+    assert planner_days['2026-10-05']['sessions_to_fix'] == 0
     assert planner_days['2026-10-05']['errors'] == 0
     assert planner_days['2026-10-05']['warnings'] == 0
 
@@ -373,3 +383,23 @@ out.staffYear = await inspect('year', '2026-10-04', { checks: false, drafts: [],
     assert 'Published' in out['staffYear']['legendItems']
     for health_label in ('No issues', 'Must fix', 'Could improve or open places', 'Not checked yet'):
         assert health_label not in out['staffYear']['legendItems']
+
+
+def test_a_gap_shared_by_sessions_is_one_to_fix_on_each_of_them():
+    from apps.api.services.schedule_view import _day_summary
+    from types import SimpleNamespace
+    from datetime import datetime, timezone
+
+    rows = [SimpleNamespace(id=x, start=datetime(2026, 10, day, 6, 0, tzinfo=timezone.utc),
+                            end=datetime(2026, 10, day, 10, 0, tzinfo=timezone.utc),
+                            name='Session', short_code='S', colour='', assignment_type_id='t1')
+            for x, day in (('s1', 5), ('s2', 5), ('s3', 6))]
+    source = {
+        'rows': rows, 'day_of': {'s1': '2026-10-05', 's2': '2026-10-05', 's3': '2026-10-06'},
+        'people': {}, 'sessions': [],
+        # The third session named is outside the days read.
+        'findings': [{'shift_id': 's1', 'start': None, 'severity': 'error', 'message': 'One place open', 'shared': ['s1', 's2', 'gone']}],
+    }
+    days = _day_summary(source, 'UTC', staff=False)
+    assert [days[d]['sessions_to_fix'] for d in ('2026-10-05', '2026-10-06')] == [2, 0]
+    assert days['2026-10-05']['errors'] == 1

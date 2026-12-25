@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .test_browser import browser, holding, live_server, navigate, sign_in, wait_until  # noqa: F401
 from .test_browser_rule_catalogue import rule_action, catalogue_rule, duplicate, flag, line, set_numbers, shot, weekly, weekly_group_conflict
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def cell(row, label):

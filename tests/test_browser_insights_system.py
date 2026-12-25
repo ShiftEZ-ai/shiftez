@@ -442,7 +442,7 @@ def test_review_routes_reachable_without_the_admin_tabs(browser, live_server, h,
         context.close()
 
 
-@pytest.mark.parametrize('role, tabs', [('admin', ['Imports', 'Bulk editor']), ('approver', []), ('auditor', ['Bulk editor', 'Operations', 'Audit log', 'Feedback']),
+@pytest.mark.parametrize('role, tabs', [('admin', ['Imports', 'Bulk editor', 'Audit log']), ('approver', []), ('auditor', ['Bulk editor', 'Operations', 'Audit log', 'Feedback']),
                                         ('coordinator', ['Imports', 'Bulk editor']), ('credentialer', ['Imports', 'Bulk editor']),
                                         ('operator', ['Operations', 'Delivery', 'Audit log', 'Feedback']), ('programme_lead', [])])
 def test_system_tabs_lift_their_own_status_into_the_footer(browser, live_server, h, role, tabs):

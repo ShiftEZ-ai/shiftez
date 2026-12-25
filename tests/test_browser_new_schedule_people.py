@@ -1,0 +1,107 @@
+"""People rows of the new Schedule (`?look=new`), with codes (the People by rank tab) as with duties: search by person,
+rotations and protected time, the academic calendar, and one line a row."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from apps.api import models as m
+from apps.api.db import transaction
+from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .test_browser_new_schedule_layouts import show_new
+from .test_browser_operator_role_coverage import all_roles  # noqa: F401
+from .test_browser_people_rotations import TYPE, placed  # noqa: F401
+from .test_browser_workbench_schedule import CHANGE
+
+pytestmark = pytest.mark.browser
+
+
+def tab(page, name):
+    page.get_by_role('button', name=re.compile('^All views')).click()
+    page.get_by_role('menuitemradio', name=name, exact=True).click()
+
+
+def test_search_finds_people_by_name_code_or_tag_with_codes_and_with_duties(browser, live_server, h):
+    from .test_browser_schedule import october, watch
+    _, d = october(h)
+    alex, _, off = h.seed['people']  # the third has no duty in the draft
+    with transaction(h.app.state.engine, write=True) as db:
+        who = db.get(m.Person, off)
+        who.short_code, who.tags = 'ZQ7', ['Night crew']
+        name = who.display_name
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        for view in ('People by rank', 'Supervision'):
+            tab(page, view)
+            rows = page.locator('#schedule-view .people-grid [data-row-person]')
+            expect(rows.first).to_be_visible()
+            box = page.get_by_role('searchbox', name='Search people')
+            for words, person in (('zq7', off), ('night cr', off), (name, off)):
+                box.fill(words)
+                expect(page.locator('.wb-strip')).to_contain_text(re.compile(r'^\d+ of \d+ people'))
+                expect(page.locator('.wb-strip')).to_contain_text(f'Search: {words}')
+                expect(rows).to_have_count(1)
+                expect(rows.first).to_have_attribute('data-row-person', person)
+            box.fill('nobody at all')
+            expect(page.locator('#schedule-view .people-grid')).to_contain_text('No one matches')
+            box.fill('')
+            expect(page.locator(f'#schedule-view [data-row-person="{alex}"]')).to_be_visible()
+        tab(page, 'Week')
+        expect(page.get_by_role('searchbox', name='Search sessions')).to_be_visible()
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_codes_show_rotations_protected_time_and_the_academic_calendar(browser, live_server, placed):  # noqa: F811
+    w, person, day, other = placed
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        page.route('**/api/calendar?*', lambda route: route.fulfill(json={'programme_calendar': [
+            {'programme_id': 'x', 'programme_name': 'Fictional programme', 'name': 'Exam week', 'starts_on': '2026-10-01', 'ends_on': '2026-10-08', 'confirmed_members': 0}]}))
+        show_new(page, f"schedule/week/{day}?edit={w['id']}&look=new")
+        tab(page, 'People by rank')
+        cell = lambda d: page.locator(f'#schedule-view .sg-grid [data-row-person="{person}"] .pg-cell[data-col="{d}"]')  # noqa: E731
+        expect(cell(other).locator('.pg-rot')).to_have_text('EM')
+        expect(cell(other)).to_have_attribute('aria-label', re.compile(re.escape(f'none · Rotation · {TYPE}')))
+        expect(cell(day).locator('.pg-chip')).to_have_count(1)
+        expect(cell(day).locator('.pg-rot')).to_have_count(0)
+        expect(cell(day).locator('.pg-pt')).to_be_visible()
+        expect(cell(day)).not_to_have_class(re.compile(r'(^|\s)leave(\s|$)'))
+        band = page.locator('#schedule-view .cal-academic')
+        expect(band).to_contain_text('No confirmed members cover this period')
+        expect(band.get_by_role('button', name='Add members')).to_be_visible()
+        # The heading adds up its people's hours; a row says their code.
+        expect(page.locator('.sg-grid .pg-group .wk-toggle').first).to_contain_text(re.compile(r'\d+ (person|people) · \d+ h'))
+        expect(page.locator(f'.sg-grid [data-row-person="{person}"] .pg-name small')).not_to_be_empty()
+        # One line a row: every row is as tall as the next, the protected time a corner of the duty.
+        page.evaluate(CHANGE, {'size.row': 'same'})
+        expect(page.locator('.sg-grid.uniform')).to_be_visible()
+        heights = page.locator('.sg-grid [data-row-person]>.pg-name').evaluate_all('l => l.map(x => Math.round(x.getBoundingClientRect().height))')
+        assert max(heights) - min(heights) <= 1, heights
+        expect(cell(day).locator('.pg-chip')).to_have_attribute('aria-label', re.compile('Protected time$'))
+        page.evaluate(CHANGE, {'layers.rotations': False, 'layers.leave': False})
+        expect(page.locator('#schedule-view .pg-rot, #schedule-view .pg-pt, #schedule-view .cal-academic')).to_have_count(0)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_a_must_fix_duty_opens_what_is_wrong_from_its_mark(browser, live_server, h):
+    from .test_browser_schedule import at, checked
+    a = h.seed['people'][0]
+    d = h.shift(h.workspace('Clash draft', '2026-10-11', '2026-10-18'), *at(12), people=[a])['workspace']
+    d = checked(h, h.shift(d, *at(12, '10', '14'), people=[a])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-12?edit={d['id']}&look=new")
+        tab(page, 'People by rank')
+        cell = page.locator(f'.sg-grid [data-row-person="{a}"] .pg-cell[data-col="2026-10-12"]')
+        mark = cell.locator('.iss-mark').first
+        expect(cell.locator('.pg-chip').first).to_have_attribute('aria-label', re.compile('Must fix'))
+        mark.click()
+        expect(page.locator('.popover .iss-pop')).to_be_visible()
+    finally:
+        context.close()

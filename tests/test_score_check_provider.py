@@ -191,6 +191,16 @@ def test_private_resolution_is_blocked_before_credentials_leave(setup, monkeypat
     assert [event["result"] for event in events] == ["started", "error"]
 
 
+@pytest.mark.parametrize("address", ["169.254.169.254", "::ffff:169.254.169.254", "fe80::1"])
+def test_private_opt_in_never_reaches_a_link_local_address(setup, monkeypatch, address):
+    setup[1].base_url, setup[1].allow_private_endpoint = "http://localhost:11434/v1", True
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs:
+        [(socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 11434))])
+    with pytest.raises(provider.ProviderError) as error:
+        call(setup, [(200, "chat_valid")])
+    assert error.value.code == "SCORE_PROVIDER_ENDPOINT"
+
+
 def test_mixed_public_and_private_dns_is_blocked(setup, monkeypatch):
     monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs:
         [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443)) for address in ["93.184.216.34", "127.0.0.1"]])

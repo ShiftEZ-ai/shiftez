@@ -92,6 +92,7 @@ def test_postgres_template_migration_failure_drops_owned_template(postgres_worke
     def broken_migration(url):
         attempted.append(make_url(url).database)
         raise RuntimeError('Synthetic migration failure')
+    conftest._load_integration_dependencies()  # `migrate` is a name of conftest only once the app is loaded
     monkeypatch.setattr(conftest, 'migrate', broken_migration)
     with pytest.raises(RuntimeError, match='Synthetic migration failure'):
         next(conftest.postgres_template.__wrapped__(postgres_worker_url))

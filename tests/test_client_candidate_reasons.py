@@ -61,6 +61,20 @@ assert.equal(row.querySelector('.pill-more').getAttribute('aria-label'),'1 more 
 """)
 
 
+def test_one_reason_given_by_several_rules_is_said_and_never_plus_none(client_modules):
+    run_dom(client_modules, SETUP + r"""
+const twice=[rule('X_ONE','Too many hours.','error','r1'),rule('X_ONE','Too many hours.','error','r2')];
+const drawn=(findings,more={})=>show([person('A','blocked',findings,{override_allowed:false,...more})]).list.querySelector('.wk-blocked').querySelectorAll('li')[0];
+const one=drawn(twice);
+assert.equal(one.querySelector('.pill-more'),null);
+assert.deepEqual(one.querySelector('.wk-blocked-also').querySelectorAll('small').map(n=>n.textContent),['Too many hours · 2 times']);
+assert.equal(buttons(one,'Break rule and assign').length,0);
+// Another reason, sent or only counted, is still counted.
+assert.equal(drawn([...twice,rule('X_TWO','Second limit')]).querySelector('.pill-more').textContent,'+1 more');
+assert.equal(drawn(twice,{findings_total:3}).querySelector('.pill-more').textContent,'+1 more');
+""")
+
+
 def test_no_warning_is_dropped(client_modules):
     run_dom(client_modules, SETUP + r"""
 const advice=n=>Array.from({length:n},(_,i)=>rule('X_'+i,'Advice '+i,'warning'));

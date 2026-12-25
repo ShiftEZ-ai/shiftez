@@ -12,7 +12,7 @@ from .test_browser import browser, live_server, navigate, open_rota, reads_settl
 from .test_browser_rule_catalogue import flag, shot
 from .test_browser_rule_catalogue_v2 import v2_rule
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def proposed(h):

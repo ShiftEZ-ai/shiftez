@@ -70,7 +70,8 @@ assert.equal(document.activeElement.textContent,'Subscribe');
 
 def test_phone_fields_do_not_zoom_and_calendar_days_are_full_targets():
     phone = re.findall(r'@media ?\(max-width:720px\)\{(\.dt-search,.*?)\}\}', CSS)
-    assert phone and 'font-size:16px' in phone[0]
+    assert phone and 'font-size:var(--text-lg)' in phone[0]
+    assert '--text-lg:16px' in CSS
     for name in ('.dt-search', '.dt-toolbar .field :is(select,input)', 'input[type=search]', '.picker-search'):
         assert name in phone[0]
     assert '.dp-day{width:100%;height:44px}' in CSS

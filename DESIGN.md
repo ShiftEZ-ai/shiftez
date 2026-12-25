@@ -827,6 +827,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,

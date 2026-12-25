@@ -22,9 +22,10 @@ ORDER = ['low', 'medium', 'high', 'critical', MUST]
 
 def hours(lines, **how):
     """`lines`: (tier, hours a week, strength, first day, end day)."""
-    policy = rule('a limit a week', lines, **how)
-    for line in policy['definition']['rule']['lines']:
+    policy = rule('a limit a week', [(tier, 1, *rest) for tier, _, *rest in lines], **how)
+    for line, (_, value, *_) in zip(policy['definition']['rule']['lines'], lines, strict=True):
         line['settings'] = {'max_hours': {'window': 'week'}}
+        line['numbers']['max']['value'] = value  # hours can be parts of one, duties cannot
     return policy
 
 

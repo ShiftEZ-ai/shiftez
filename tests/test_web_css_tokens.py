@@ -422,9 +422,23 @@ def test_audit_log_kind_chips_use_shared_badge_tones_only():
     assert '.audit-row .role-chip' not in ALL_CSS and '.ov-changes .role-chip' not in ALL_CSS
 
 
+def waiting_styles(sheets):
+    """(sheet, selector, declarations) of every rule for something that waits for an answer."""
+    return [(name, s.strip(), b) for name, css in sheets.items()
+            for s, b in re.findall(r'([^{}]*(?:\[aria-busy|\.page-behind)[^{}]*)\{([^{}]*)\}', _strip_css_comments(css))]
+
+
+def pale(rules):
+    return [(name, s) for name, s, b in rules if re.search(r'(?<![-\w])opacity\s*:', b)]
+
+
 def test_what_waits_for_an_answer_stays_readable():
-    """#4700: a view, list or count still on screen while the next answer is read turns grey, never pale."""
-    waiting = [(s.strip(), b) for s, b in re.findall(r'([^{}]*(?:\[aria-busy|\.page-behind)[^{}]*)\{([^{}]*)\}', CSS)]
-    assert not [s for s, b in waiting if re.search(r'(?<![-\w])opacity\s*:', b)]
-    for part in ('.schedule-view[aria-busy="true"]', '.dt-body[aria-busy="true"]', '.page-behind :is(.fix-pills'):
-        assert any(part in s and 'filter:grayscale(1)' in b for s, b in waiting), part
+    """#4700: a view, list or count still on screen while the next answer is read turns grey, never pale. In every
+    stylesheet there is, those loaded with a page of their own and later ones too."""
+    sheets = {p.name: p.read_text(encoding='utf-8') for p in (PUBLIC / 'assets').glob('*.css')}
+    assert {'app.css', 'wb_schedule.css', 'wb_rules.css'} <= set(sheets)
+    rules = waiting_styles(sheets)
+    assert not pale(rules)
+    for part in ('.schedule-view[aria-busy="true"]', '.dt-body[aria-busy="true"]', '.page-behind :is(.fix-pills', '.wg-pbody[aria-busy=true]'):
+        assert any(part in s and 'filter:grayscale(1)' in b for _, s, b in rules), part
+    assert pale(waiting_styles({'later.css': '.later[aria-busy=true] .name{opacity:.6}'})) == [('later.css', '.later[aria-busy=true] .name')]

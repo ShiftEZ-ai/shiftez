@@ -4796,7 +4796,7 @@ function showBaselineReview(w:Row,refreshPage:()=>Promise<unknown>,preview:Basel
     // What changed in a line each; every value, field by field, is folded unless one of them needs a decision
     // or a new comparison put the choices back to the department's.
     const lines=departmentChangeLines(preview.changes||[],(kind,n)=>plural(n,...({settings:['setting','settings'],policies:['rule','rules']} as Record<string,[string,string]>)[kind]||[singularOf(kind),kindLabel(kind).toLowerCase()]));
-    if(lines.length)body.append(el('div',{class:'span-2'},el('ul',{},...lines.map(x=>el('li',{},bidi(x)))),decide||editable?el('strong',{},'Take this into this rota?'):null));
+    if(lines.length)body.append(el('div',{class:'span-2'},el('ul',{},...lines.map(x=>el('li',{},bidi(x)))),decide?el('strong',{},'Take this into this rota?'):null));
     body.append(el('details',{class:'span-2',open:!lines.length||!!message||groups.some(g=>g.conflict||g.required)},el('summary',{},decide?'Compare and choose':'Compare values'),list));
   };
   if(!editable){

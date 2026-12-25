@@ -856,7 +856,7 @@ def saved_by_command(h, values):
 def offered(entry):
     """(what the save set, the version its Restore names or None, whether the row says that there is none)."""
     changes = said(entry)
-    value = next(changes[name][1] for name in ('whereabouts.area_share', 'scoring.weights.fairness') if name in changes)
+    value = next(changes[name][1] for name in ('area_share', 'scoring.weights.fairness') if name in changes)
     return value, (entry.get('undo') or {}).get('payload', {}).get('version_id'), entry.get('no_restore', False)
 
 

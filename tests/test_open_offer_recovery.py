@@ -2,9 +2,8 @@
 
 On PostgreSQL the worker's own login reads and writes, as in an installation."""
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 import threading
-import time
 
 import pytest
 from sqlalchemy import delete, event, func, select
@@ -65,6 +64,11 @@ class Organisation:
 @pytest.fixture
 def two(tenants):  # noqa: F811
     h, owner, other, _ = tenants
+    rank = h.configure('categories', {'name': 'Second organisation staff', 'starts_on': '2020-01-01'}, role=OTHER + 'admin')['record']
+    with transaction(owner, write=True) as db:  # its people may work there, as the seeded organisation's may
+        for person in other['people']:
+            common = dict(person_id=person, department_id=other['department_id'], starts_on=date(2020, 1, 1))
+            db.add_all([m.Membership(category_id=rank['id'], **common), m.Eligibility(service_id=other['service'], **common)])
     first = Organisation(h, owner, '', h.seed['organisation_id'], h.seed['department_id'], h.seed['people'],
                          (h.seed['services'][0], h.seed['locations'][0], h.seed['type']))
     second = Organisation(h, owner, OTHER, other['organisation_id'], other['department_id'], other['people'],
@@ -84,6 +88,13 @@ def at_worker_start(monkeypatch):
 def start():
     for memory in ('_refused_offers_resumed', '_refused_offers_waiting', '_REFUSED_OFFER_RETRIES'):
         getattr(worker, memory, {}).clear()
+
+
+def count_statements(engine, statements):
+    def seen(conn, cursor, statement, *rest):
+        if not statement.startswith('BEGIN'):  # SQLite opens a transaction with a statement of its own
+            statements.append(statement)
+    event.listen(engine, 'before_cursor_execute', seen)
 
 
 def statuses(owner, jobs):
@@ -145,7 +156,7 @@ def test_the_query_names_the_organisation_whatever_the_transaction_is_bound_to(t
 def test_organisations_with_nothing_to_take_up_cost_no_statement(two, monkeypatch):
     engine, first, _ = two
     statements, asked = [], []
-    event.listen(engine, 'before_cursor_execute', lambda conn, cursor, statement, *rest: statements.append(statement))
+    count_statements(engine, statements)
     ask = swaps.refused_automation
     monkeypatch.setattr(swaps, 'refused_automation', lambda db, organisation_id, *a, **k: asked.append(organisation_id)
                         or ask(db, organisation_id, *a, **k))
@@ -243,8 +254,9 @@ def test_an_old_worker_beside_the_new_one_costs_an_offer_only_time(two):
     assert worker.resume_refused_offers(engine) == 1
     start()
     assert worker.resume_refused_offers(engine) == 0, 'queued once, not twice'
-    while worker.process_one(engine):
-        pass
+    for _ in range(30):
+        if not worker.process_one(engine):
+            break
     assert statuses(first.owner, [job_id]) == {'succeeded'}
     assert owners_told(first.owner) == 0
     start()
@@ -283,25 +295,21 @@ def test_a_missing_notice_holds_up_no_other_offer(two):
         assert not swaps.resume_audience(db, db.get(m.Job, lost).input_snapshot['swap_id'], lost)
 
 
-def test_a_hundred_good_offers_in_two_organisations_are_one_short_round(two, request):
+def test_a_hundred_good_offers_in_two_organisations_are_taken_up_in_one_round(two):
     engine, first, second = two
     statements = []
-    event.listen(engine, 'before_cursor_execute', lambda conn, cursor, statement, *rest: statements.append(statement))
+    count_statements(engine, statements)
 
-    def measured(count):
+    def round_with(count):
         jobs = first.offers(count) + second.offers(count)
         start()
         statements.clear()
-        began = time.perf_counter()
         assert worker.resume_refused_offers(engine) == 2 * count and statuses(first.owner, jobs) == {'queued'}
-        return len(statements), time.perf_counter() - began
+        return len(statements)
 
-    few, _ = measured(1)
-    many, seconds = measured(50)
-    each = (many - few) / 98
-    request.node.user_properties.append(('hundred_offers', {'statements': many, 'per_offer': each, 'seconds': seconds}))
-    print(f'\nHUNDRED {engine.dialect.name}: statements={many} per_offer={each:.1f} two_offers={few} seconds={seconds:.2f}')
-    assert each <= 25, 'each offer costs a fixed handful of statements'
+    few, many = round_with(1), round_with(50)
+    print(f'\nHUNDRED {engine.dialect.name}: statements={many} per_offer={(many - few) / 98:.1f} two_offers={few}')
+    assert (many - few) / 98 <= 25, 'each offer costs a fixed handful of statements'
 
 
 def test_the_search_for_colleagues_uses_the_rule_as_published_for_both_logins(two):

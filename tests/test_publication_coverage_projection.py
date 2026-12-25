@@ -181,7 +181,7 @@ def test_check_ignores_every_field_its_reuse_key_leaves_out(h):
                 row[field] = 'Synthetic edited elsewhere' if field == 'description' else 9999
                 dropped += 1
     edited['input_manifest'] = {**edited['input_manifest'], 'dirty_hint': {'input_revision': 9999}}
-    assert dropped >= 6 and {'services', 'organisation', '_live_safety_departments'} <= data.keys()
+    assert dropped >= 6 and 'people' in CHECK_UNREAD and {'services', 'organisation', '_live_safety_departments'} <= data.keys()
     assert check_key(edited, toolchain) == check_key(data, toolchain)
     assert data == kept  # the key reads the snapshot without changing it
     result = evaluate(data)

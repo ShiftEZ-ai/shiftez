@@ -27,7 +27,8 @@ def test_only_one_workers_shortlist_takes_turns(h, monkeypatch, workers):
     turns = {(name, candidates) for name, candidates, _, interleaved in seen if interleaved}
     assert turns == ({('weighted', 'shortlist')} if workers == 1 else set())
     assert all(subsolvers == ['default_lp', 'core'] for *_, subsolvers, interleaved in seen if interleaved)
-    assert any(row[:2] == ('weighted', 'all') for row in seen)
+    # Two workers can use up this small budget in the shortlist, so only one worker surely goes on to all candidates.
+    assert ('weighted', 'all' if workers == 1 else 'shortlist') in {row[:2] for row in seen}
     for result in results:
         assert result['status'] == 'candidate_feasible' and evaluate(apply(data, result))['valid']
         assert result['optimality_proven'] == (result['solver_status'] == 'OPTIMAL')

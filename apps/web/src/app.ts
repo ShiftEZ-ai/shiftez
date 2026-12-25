@@ -5470,7 +5470,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // The chosen rota's own row (`named` is looked up before a plain Schedule visit picks its default draft).
     // QA cycle 3 (maintenance): one source. The Fix list held for the rota as it is now (the panel's, the page's, an edit's delta)
     // is the footer's too; the rota list's summary only until one is held.
-    const fixSum=heldFixSummary(w.id,draftData)||fixSummaryOf(draftData?.health?.summary||work.find(r=>r.id===w.id)?.health?.summary);footerFrom.set(w.id,fixSum);
+    const fixSum=footerCounts(w,draftData,work);footerFrom.set(w.id,fixSum);
     const resolveNow=(d:WorkspaceData)=>{const first=resolveQueue(d)[0];if(!first){notify('No problems to resolve one by one.','info');return;}startResolve(w.id);schedulingSettings.open=schedulingSettings.editing=false;toCalendar(first.shift);void redraw();};
     // Archived drafts can show saved runs. Only a live draft can capture a baseline or run.
     const missingBaseline=draft&&!w.baseline,hasProposal=!!draftData&&proposalShown(draftData);
@@ -5965,7 +5965,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         const [mod,dims,mine,other]=await Promise.all([import('./schedule_two.js'),import('./wb_dims.js'),wholeRota(String(held.workspace.id),true),wholeRota(id,true),loadStyle('wb_layouts.css')]);if(!current())return;
         const o=other.workspace,m=mine.workspace,rotaOf=(a:Row,b:Row)=>a.purpose==='sandbox'&&a.owner_identity_id===me!.identity_id&&a.status==='draft'&&!a.archived_at&&rotaFor(a,[b])?()=>mergeDraft(a,b):undefined;
         const view:ScheduleView={...board!.view,layout:lay};
-        const side=(d:WorkspaceData)=>({name:String(d.workspace.name),data:d,health:heldFixSummary(String(d.workspace.id),d)||fixSummaryOf(d.health?.summary),shown:applyFilters(d.shifts.filter(s=>!s.context),scheduleCatalogues)});
+        const side=(d:WorkspaceData)=>({name:String(d.workspace.name),data:d,health:footerCounts(d.workspace,d,work),shown:applyFilters(d.shifts.filter(s=>!s.context),scheduleCatalogues)});
         mod.drawTwo(two!,{ctx:sctx(),mine:side(mine),other:side(other),state:twoState,period,said:'in the days shown',days:period.days,today,zone:zone(),weekStart:ws,view,name:displayName,
           change:changeView,go:(day,to)=>{planDay=day;switchView(to);plannerViewId='';void redraw();},
           dimsOf:d=>dims.dimensions({catalogues:scheduleCatalogues,data:d,times:timesOfDay(me!.department),zone:zone(),name:displayName,test:sessionTest as never},view),
@@ -7632,6 +7632,8 @@ const listMatchesCheck=(l:FixList,w:Row)=>l.workspace_id===w.id&&l.revision===w.
 /** The Fix list summary held for the rota as it is now (same key as fixListFor), or null: the footer's counts. */
 const heldFixSummary=(id:string,data:WorkspaceData|null)=>{const h=fixCache.get(id);
   return h&&data&&h.key===fixKey(data.workspace.revision,data.workspace.validation as Row|undefined)?h.list.summary:null;};
+/** What a footer counts for a rota: the held Fix list's, until one is held the draft's own summary, else the rota list's. */
+const footerCounts=(w:Row,data:WorkspaceData|null,rows:readonly Row[])=>heldFixSummary(String(w.id),data)||fixSummaryOf(data?.health?.summary||rows.find(r=>r.id===w.id)?.health?.summary);
 /** The list a footer was last drawn from, per rota: a panel read that changes the counts draws the footer again, once. */
 const footerFrom=new Map<string,FixSummary|null>(),footerRedrawn=new WeakSet<FixList>();
 const sessionsOf=(c:FixCause,data:WorkspaceData)=>{const ids=new Set(causeShifts(c));return data.shifts.filter(s=>ids.has(s.id)).sort((a,b)=>String(a.start).localeCompare(String(b.start)));};

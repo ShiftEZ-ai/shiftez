@@ -17,17 +17,17 @@ export interface HourAxis{from:number;to:number;/** Where a minute of the day fa
 /** The hours drawn. Without hours of its own (`window`) the axis fits the sessions, an hour either side. Late evening to
  *  morning is drawn shorter, so the working day keeps the room its names need; every bar still starts and ends on the
  *  hours above it. A day of mostly night work keeps one scale throughout. */
-export function hourAxis(spans:readonly (readonly [number,number])[],window?:{start:string;end:string}|null):HourAxis{
+export function hourAxis(spans:readonly (readonly [number,number])[],window?:{start:string;end:string}|null,/** Length of a quiet hour beside a working one. */quietHour=0.35):HourAxis{
   const minute=(t:string)=>Number(t.slice(0,2))*60+Number(t.slice(3,5));
   let from=window?minute(window.start):spans.length?Math.max(0,Math.floor(Math.min(...spans.map(s=>Math.max(0,s[0])))/60)*60-60):7*60;
   let to=window?minute(window.end):spans.length?Math.min(2*DAY,Math.ceil(Math.max(...spans.map(s=>Math.min(2*DAY,s[1])))/60)*60+60):from+12*60;
   if(from%120)from-=60;
   if(to-from<360)to=from+360;
   const nights=spans.filter(([a,b])=>Math.max(0,Math.min(b,DAWN)-a)+Math.max(0,b-Math.max(a,NIGHT))>(b-a)/2).length;
-  const quiet=!window&&nights*2<=spans.length&&from<NIGHT-360,late=quiet&&to>NIGHT+120?0.35:1,early=quiet&&from<DAWN-120?0.35:1;
+  const quiet=!window&&nights*2<=spans.length&&from<NIGHT-360,late=quiet&&to>NIGHT+120?quietHour:1,early=quiet&&from<DAWN-120?quietHour:1;
   const length=(m:number)=>(Math.min(m,DAWN)-Math.min(from,DAWN))*early+Math.max(0,Math.min(m,NIGHT)-Math.max(from,DAWN))+Math.max(0,m-NIGHT)*late;
   const total=length(to),ticks:number[]=[],step=to-from<=8*60?60:120;
-  for(let t=from;t<=to;t+=t>=NIGHT&&late<1?240:t<DAWN&&early<1?DAWN-t:step)ticks.push(t);
+  for(let t=from;t<=to;t+=t>=NIGHT&&late<1?quietHour<0.3?480:240:t<DAWN&&early<1?DAWN-t+(quietHour<0.3?120:0):step)ticks.push(t);
   return {from,to,ticks,at:m=>length(Math.max(from,Math.min(to,m)))/total*100};
 }
 /** Sessions packed into as few lanes as they need: each takes the first lane free by its start. */
@@ -57,7 +57,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   // With the published rota under the draft: what the draft adds or changes is said on its own bar.
   const under=b.sessions.filter(s=>s.context),differ=under.length?draftDifferences(b.sessions.filter(s=>!s.context),under):null;
   const spansOf=(day:string)=>b.sessions.map(s=>({s,from:minutes(s.start,day),to:minutes(s.end,day)})).filter(x=>x.to>0&&x.from<DAY&&(x.from>=0||b.days.length===1));
-  const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window);
+  const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window,o.still?0.15:undefined);
   const lines=()=>axis.ticks.slice(1).map(t=>{const n=el('i',{class:'wl-tick','aria-hidden':'true'});n.style.setProperty('left',axis.at(t)+'%');return n;});
   const scroll=el('div',{class:'wl-hours-scroll'}),grid=el('div',{class:'wl-hours-body',role:'grid','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});
   const nows:{line:HTMLElement;day:string}[]=[];
@@ -87,16 +87,16 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
         const f=facts.of(s),type=b.duty(s),times=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`,published=!!s.context,d=published?undefined:differ?.get(String(s.id));
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');
         const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troubleOn(b,f),change.toLowerCase(),notice].filter(Boolean).join(', ');
-        const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<11&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
+        const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<6&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
           type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&wide>11?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
         head.addEventListener('click',()=>b.open('session',String(s.id),sessions.map(x=>String(x.id))));
         const bar=el('div',{class:`wl-session duty-${b.tint(s)} ${f.state==='closed'?'closed':f.state==='fix'&&!published?'bad':''} ${published?'under':''}${spill?' spill':''}`.trim(),'data-session':String(s.id)},head,
-          el('div',{class:'wl-bar-people'},f.must.length>1&&!published?fixCount(key,f.must.length):null,notice?el('strong',{},notice):null,...(props?itemNodes(itemParts(b.ctx,s,'',b.zone,props,{only:words}),key,()=>'wl-bar-word truncate'):[]),f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...(show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:wide<9&&!spill}):[]),change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
+          el('div',{class:'wl-bar-people'},notice?el('strong',{},notice):null,...(props?itemNodes(itemParts(b.ctx,s,'',b.zone,props,{only:words}),key,()=>'wl-bar-word truncate'):[]),f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...(show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:wide<9&&!spill}):[]),change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
         bar.style.setProperty('--at',axis.at(from).toFixed(2)+'%');bar.style.setProperty('--long',Math.max(1.5,wide).toFixed(2)+'%');if(spill)bar.style.setProperty('--room',(free/Math.max(1.5,wide)*100-8).toFixed(0)+'%');  // what does not fit runs on into free time
         key.mark(bar,'c:'+type.key,el('span',{class:`wl-ico duty-${type.hue}`,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
         if(under.length&&!published)key.mark(bar,'draft',el('span',{class:'wl-session key','aria-hidden':'true'}),'Draft',LEGEND_ORDER.layer);
         if(published)key.mark(bar,'under',el('span',{class:'wl-session under key','aria-hidden':'true'}),'Published',LEGEND_ORDER.layer);
-        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troubleOn(b,f))]:[]),
+        hoverCard(bar,()=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},type.name),el('small',{},`${times} · ${shown.name}`))),...(f.trouble?[el('p',{},troubleOn(b,f)+(f.must.length>1&&!published?` · ${f.must.length} to fix in all`:''))]:[]),
           el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
           el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
         return bar;})));

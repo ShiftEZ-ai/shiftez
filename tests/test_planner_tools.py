@@ -25,7 +25,9 @@ def test_compare_empty_rota_has_no_score_or_delta_and_keeps_stored_evidence(h, h
     for before, after, empty_side in ((empty, populated, 'before'), (populated, empty, 'after')):
         scores = h.get('coordinator', f"/api/workspaces/{before['id']}/compare?other_id={after['id']}")['scores']
         assert scores[empty_side] is None and scores['detail'] is None
-        assert scores['after' if empty_side == 'before' else 'before']['score'] is not None
+        scored = scores['after' if empty_side == 'before' else 'before']
+        # The score before the cap and the must-fix count too: the comparison says what the rota's footer says.
+        assert scored['score'] is not None and scored['uncapped_score'] >= scored['score'] and scored['blocking_count'] >= 0
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, empty['id']).validation == original
 

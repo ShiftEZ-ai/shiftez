@@ -2052,7 +2052,7 @@ function onGrid(shift:Row,leaving:(string|undefined)[],joining=''){
     try{const saved=await saving;
       if(saved.reread)clear();
       // Saved: the grid says who is on it now, not only once the page has read the rota again.
-      else{going.forEach(c=>{c.hidden=true;});pending?.classList.remove('is-saving','is-pending');pending?.replaceChildren(el('span',{class:'pchip-name'},joining));}
+      else{going.forEach(c=>{c.hidden=true;});pending?.replaceWith(personPill({label:joining}));}
       return saved;}
     catch(error){
       clear();

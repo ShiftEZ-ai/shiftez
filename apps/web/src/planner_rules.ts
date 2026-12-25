@@ -18,6 +18,8 @@ import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picke
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {staffingTally} from './planner_logic.js';
+import {beyond} from './planner_totals.js';
+import type {QuotaRow} from './quotas.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -772,14 +774,15 @@ export function quotaFactChips(rows:readonly Row[]):[string,string][]{
     const k=[r.policy_id||'',r.policy_name||'',r.starts_on||'',r.ends_on||'',r.metric||'',r.line_id??r.line??'',JSON.stringify(r.count_bucket??null)].join('|');
     const list=groups.get(k);if(list)list.push(r);else groups.set(k,[r]);
   }
+  const extra=(r:Row)=>beyond(r as unknown as QuotaRow),count=(r:Row)=>`${numOne(Number(r.in_department??r.actual))}${extra(r)?' +'+numOne(extra(r)):''}/${numOne(Number(r.amount))}`;
   const chips:[string,string][]=[];
   for(const list of groups.values()){
     const minRow=list.find(r=>r.comparison==='minimum'),maxRow=list.find(r=>r.comparison==='maximum');
     if(minRow&&maxRow){
-      const lo=Number(minRow.amount),hi=Number(maxRow.amount),actual=numOne(Number(minRow.actual));
+      const lo=Number(minRow.amount),hi=Number(maxRow.amount),actual=`${numOne(Number(minRow.actual))}${extra(maxRow)?' +'+numOne(extra(maxRow)):''}`;
       chips.push([Math.abs(lo-hi)<1e-9?`${actual}/${numOne(lo)}`:`${actual}/${numOne(lo)}–${numOne(hi)}`,String(minRow.policy_name||'')]);
-      for(const r of list)if(r!==minRow&&r!==maxRow)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
-    }else for(const r of list)chips.push([`${numOne(Number(r.actual))}/${numOne(Number(r.amount))}`,String(r.policy_name||'')]);
+      for(const r of list)if(r!==minRow&&r!==maxRow)chips.push([count(r),String(r.policy_name||'')]);
+    }else for(const r of list)chips.push([count(r),String(r.policy_name||'')]);
   }
   return chips;
 }

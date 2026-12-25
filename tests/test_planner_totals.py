@@ -116,6 +116,14 @@ def test_cell_words(client_modules):
                "t.totalText('duties',3,4),t.totalText('type:t1',2.5,3)]") == ['12 h', '13 / 40 h', '3', '3 / 4', '2.5 / 3']
 
 
+def test_a_limit_that_counts_more_than_these_duties_shows_both_numbers(client_modules):
+    """40 hours here and 10 that only the limit counts, at most 48 (issue 4633): over, also while the hours move."""
+    row = quota(amount=48, actual=50, in_department=40, status='above_maximum', comparison='maximum')
+    assert run(client_modules, """[t.beyond(i.q),t.beyond(i.plain),t.beyond(undefined),t.quotaOver(i.q),t.quotaOver(i.q,40),t.quotaOver(i.q,38),
+      t.totalText('hours',40,48,10),t.totalLabel('Hours','hours',40,48,true,'',10)]""", {'q': row, 'plain': quota()}) == [
+        10, 0, 0, True, True, False, '40 +10 / 48 h', 'Hours: 40 h and 10 h more that the limit counts of 48 · over target']
+
+
 def test_a_live_count_is_over_as_the_server_check_would_say(client_modules):
     """The live auto-schedule view judges hours the server has not checked yet (quotas.py: above the amount by more than
     1e-9): crossing a maximum or target either way, equal is not over, a minimum is never over, and an excepted or

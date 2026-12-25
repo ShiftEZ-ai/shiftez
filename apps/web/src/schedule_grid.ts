@@ -9,7 +9,7 @@ import {leaveLayer,rotationLayer,personBreaches,breachTag,peopleView,findsPerson
 import {issueMarker,issueLabel,issueList,findingIssue,openMarkerFrom} from './issue_marker.js';
 import {tag,addsToSelection} from './planner_rules.js';
 import {openDetails} from './details.js';
-import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,totalText,totalLabel} from './planner_totals.js';
+import {totalsOf,totalName,totalCount,indexQuotas,quotaOver,beyond,totalText,totalLabel} from './planner_totals.js';
 import {timesOfDay} from './times_of_day.js';
 import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
 import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
@@ -129,11 +129,11 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>)=>{
     let most=-1,anyOver=false;const said:string[]=[];
     cell.replaceChildren(...totals!.flatMap((t,i)=>{
-      const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
-      if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,n[t.key]/Math.max(1e-9,own)));
-      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over));
-      if(match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q!.actual,q!.amount)}`);
-      return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own))];}));
+      const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined,more=own===undefined?0:beyond(q);
+      if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,(n[t.key]+more)/Math.max(1e-9,own)));
+      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,'',more));
+      if(match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q!.in_department??q!.actual,q!.amount,beyond(q))}`);
+      return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own,more))];}));
     if(most>=0){const bar=el('span',{class:'pg-bar'+(anyOver?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(most));cell.append(bar);}
     if(anyOver)cell.prepend(icon('alert'));cell.classList.toggle('over',anyOver);
     cell.setAttribute('aria-label',said.join(', '));cell.dataset.tip=said.join(' · ');};

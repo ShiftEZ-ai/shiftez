@@ -10,6 +10,8 @@ export interface QuotaRow {
   target_calculation?:{default_amount:number;reference_days:number;department_days:number;calculated_amount:number;rounding:string;override_amount?:number;override_reason?:string};
   /** The server's working-day proration of this amount (quotas.py), shown as it was calculated. */
   proration?:QuotaProration|null;
+  /** Where a maximum counts more than this department's duties on these days (quotas.py): their own count, and why. */
+  in_department?:number; count_note?:string;
   difference:number; status:string; severity:string; overtime:string;
   /** The duty types the quota counts (none: every type). */assignment_type_ids?:string[];
 }
@@ -45,7 +47,7 @@ export function quotaPanel(report:QuotaReport, fresh=true, id='quotas'):HTMLElem
       {key:'kind',label:'Kind',cell:r=>r.comparison},
       {key:'calc',label:'Target calculation',cell:calculation},
       {key:'amount',label:'Amount',num:true,sort:r=>r.amount,cell:r=>`${r.amount}${prorated(r.proration)}`},
-      {key:'actual',label:'Scheduled amount',num:true,sort:r=>r.actual,cell:r=>String(r.actual)},
+      {key:'actual',label:'Scheduled amount',num:true,sort:r=>r.actual,cell:r=>r.count_note?el('span',{},String(r.actual),el('small',{class:'muted'},' '+r.count_note)):String(r.actual)},
       {key:'difference',label:'Difference',num:true,sort:r=>r.difference,cell:r=>String(r.difference)},
       {key:'status',label:'Result',facet:result,sort:result,cell:r=>badge(result(r),!fresh||!report.complete?'warn':r.status==='met'?'ok':r.severity==='mandatory'&&r.status!=='excepted'?'err':'warn')},
       {key:'overtime',label:'Overtime',cell:r=>r.overtime},

@@ -426,6 +426,17 @@ class RealPeriods:
                       for shift, p, lo, hi in sorted(own, key=lambda row: (row[0]['start'], row[0]['id'], row[1]['id']))))
 
 
+def count_note(row, zone):
+    """Why a maximum counts more than this department's duties on the row's days: how much of it lies outside this department,
+    never whose or where, and from when a period of any N days runs."""
+    start, said = aware(row['counted_from']).astimezone(zone_info(zone)), []
+    if row.get('elsewhere'):
+        said.append(f"{row['elsewhere']:g}{' h' if row['metric'] == 'scheduled_hours' else ''} outside this department")
+    if (start.date().isoformat(), start.hour, start.minute) != (row['starts_on'], 0, 0):
+        said.append(f"counted from {start.day} {start:%b} {start:%H:%M}")
+    return ', '.join(said) or 'with the gap in a split duty'
+
+
 def applicable_policies(data):
     w = data["workspace"]
     policies = workspace_quotas(w, active_rules(data.get("policies", []), context=data))
@@ -1842,7 +1853,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
             if include_evaluation_policy:
                 row['_evaluation_policy'] = policy
             report["rows"].append(row)
-            row['display'] = f"{row['actual']:g} of {amount:g}"
+            if told:
+                told['count_note'] = row['count_note'] = count_note(row, data['organisation']['timezone'])
+            row['display'] = f"{row['actual']:g} of {amount:g}" + (f" ({row['count_note']})" if told else '')
             if proration and proration.get('status') is not None:
                 row['proration'] = proration
                 row['display'] = explicit_display(row['actual'], proration, metric)
@@ -1979,6 +1992,8 @@ def quota_csv(report, publication_id, sequence):
                "assignment_type_ids", "participation", "scope", "exception_id"]
     if any('count_bucket' in row for row in report['rows']):
         columns.append('count_bucket')
+    if any('in_department' in row for row in report['rows']):
+        columns += ['in_department', 'count_note']
     note = [report['rules_note']] if report.get('rules_note') else []
     calculation_columns = ['default_amount', 'reference_days', 'department_days', 'calculated_amount', 'rounding', 'override_amount', 'override_reason']
     # Explicit-policy provenance, the same values the row and its finding carry; absent rows keep the legacy columns.

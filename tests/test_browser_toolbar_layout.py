@@ -27,7 +27,7 @@ TOP_BAR = '''() => {
 @pytest.mark.parametrize('route,bar,listed', [
     ('people', '#main .dt-toolbar', '#main .dt-body'),
     ('requests', '#main .dt-toolbar', '#main .dt-body'),
-    ('rules', '#main .dt-toolbar', '#main .rt-body'),
+    pytest.param('rules', '#main .dt-toolbar', '#main .rt-body', marks=pytest.mark.todays_rules),
     ('calendar', '#main .planner-toolbar', '#main #schedule-view'),
 ])
 def test_toolbar_spans_its_list_with_one_gap(browser, live_server, h, route, bar, listed):

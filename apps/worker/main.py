@@ -31,7 +31,8 @@ from apps.api.services.organisation_pause import not_paused
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
 from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
-                         bind_organisation, is_transient_database_error, make_engine, retry_write, transaction)
+                         bind_organisation, is_transient_database_error, make_engine, organisation_engine, retry_write,
+                         transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
 from apps.api.schema import require_current_schema
@@ -1653,6 +1654,7 @@ def claim_job(db, *, kinds=None, first=()):
     return {"id": job.id, "kind": job.kind, "input": job.input_snapshot, "input_fingerprint": job.input_fingerprint,
             "attempt": attempt,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
+            "organisation_id": db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id)),
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
             "search_control": job.search_control, "progress": job.progress}
@@ -2730,8 +2732,10 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     except Exception as exc:
         log.warning('generation_resume_prune_failed', extra={'error_code': type(exc).__name__})
     if claim:
-        # Once claimed, checkpoints and results retain their lease-bound retry budget.
-        engine = engine.execution_options(rota_defer_busy_writer=False)
+        # Once claimed, checkpoints and results retain their lease-bound retry budget, and every transaction is bound
+        # to the job's organisation.
+        pass_writer = engine.execution_options(rota_defer_busy_writer=False)
+        engine = organisation_engine(pass_writer, claim['organisation_id'])
         claim['resume_days'] = settings.generation_resume_days
         result, error, error_detail = None, None, None
         started = time.monotonic()
@@ -2949,11 +2953,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             nonlocal sign_again_at
             now = time.monotonic()
             if claim['kind'] == 'generation' and now - computed >= 10 and now >= sign_again_at:
-                heartbeat(engine, deadline=min(lease_deadline, now + within), ping=False)
-                if _beat.get(engine, -60.0) < now - 10:  # it keeps the time of the last one written
+                heartbeat(pass_writer, deadline=min(lease_deadline, now + within), ping=False)
+                if _beat.get(pass_writer, -60.0) < now - 10:  # it keeps the time of the last one written
                     sign_again_at = time.monotonic() + 30
                 elif ping:  # also if the wait for the lock wrote the last sign and told nobody; at most once a minute
-                    ping_app_heartbeat(engine)
+                    ping_app_heartbeat(pass_writer)
         def wait_for_saves():
             """While a finish try waits for the lock every save needs: nobody asks for that lock during this call.
 
@@ -3125,7 +3129,7 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                     return
                 try:
                     if not page_ready:
-                        heartbeat(engine, deadline=lease_deadline)
+                        heartbeat(pass_writer, deadline=lease_deadline)
                     if not renew_lease():
                         return
                 except DatabaseWriteDeferred:
@@ -3568,6 +3572,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             _release_job_memory(probe_claim)
     if interactive:
         return bool(claim)
+    if claim:
+        engine = pass_writer  # what follows serves every organisation again
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
         departments |= housekeeping(pass_engine, settings)

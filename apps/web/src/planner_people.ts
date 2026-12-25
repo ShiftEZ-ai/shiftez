@@ -272,8 +272,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         if(!keys.includes(k))keys.push(k);const at=k+'|'+pid;if(!scoped.has(at))scoped.set(at,new Set());scoped.get(at)!.add(shift.id);}
       return keys.length?keys:[NONE];};
     for(const p of people){const keys=state.group==='rank'?[rankOf(p.id)]:state.group==='team'?teamsOf(p.id):state.group==='tag'?(((p.tags||[]) as string[]).length?[(p.tags as string[])[0]]:['No tag']):['Everyone'];for(const k of keys){if(!groups.has(k)){groups.set(k,[]);groupRank.set(k,state.group==='rank'?roleRow(p.id)?.id||'':'');}groups.get(k)!.push(p);}}
-    // A team starts with its supervisor, then their trainees in the order chosen.
-    if(state.group==='team')for(const [k,list] of groups){const at=list.findIndex(p=>k==='team:'+p.id);if(at>0)list.unshift(...list.splice(at,1));}
+    // The new look's team starts with its supervisor, then their trainees in the order chosen.
+    if(weekView.look&&state.group==='team')for(const [k,list] of groups){const at=list.findIndex(p=>k==='team:'+p.id);if(at>0)list.unshift(...list.splice(at,1));}
     const nameOfGroup=(k:string)=>groupName.get(k)||k;
     // One team's sessions of a person (null: all of them, every grouping but Supervision team).
     const onlyIn=(k:string,pid:string)=>state.group==='team'?scoped.get(k+'|'+pid)||new Set<string>():null;

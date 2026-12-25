@@ -227,8 +227,9 @@ export class ViewStore<V extends WbView=WbView>{
     if(after)this.#arranged('order');}
   async #update(t:Tab<V>,change:{name?:string;scope?:'personal'|'department'},view=t.view,mark:Partial<WbExtra>={}){
     const saved=toSaved(this.page,view),was=t.row!.definition,definition=withExtra(this.page,saved.definition,{...t.extra,...mark,...saved.extra});
-    // What no option of the new page holds stays as it was saved (print settings).
-    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:t.meta.name,...change,definition:{...definition,...(was.print?{print:was.print}:{})}},t.row!.id,t.row!.revision);
+    // What no option of the new page holds stays as it was saved: print settings, and the sort of the layouts beside a List.
+    const {planner}=definition,old=was.planner,list=planner?.mode==='list'&&old?.mode==='list'&&!(view as unknown as {sort:unknown[]}).sort.length;
+    const r=await this.#sending<{view:Saved}>('table_view.update',{table_key:KEY[this.page],name:t.meta.name,...change,definition:{...definition,...(list?{planner:{...planner,sort_by:old.sort_by,group_sort:old.group_sort}}:{}),...(was.print?{print:was.print}:{})}},t.row!.id,t.row!.revision);
     this.#rows=this.#rows.map(x=>x.id===r.view.id?r.view:x);this.#build();this.#view=this.#shown(this.#open);this.#keep();this.#say('tabs');}
   // ---- the arrangement of the tabs, one for this account
   /** What was arranged here alone is sent: another window's changes to the rest stay. */

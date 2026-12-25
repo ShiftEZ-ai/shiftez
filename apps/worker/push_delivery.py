@@ -14,7 +14,7 @@ from sqlalchemy import func, or_, select, update
 from apps.api import models as m
 from apps.api.auth import current_roles, department_roles, session_active, session_activity_state, session_limits
 from apps.api.data_crypto import decrypt_secret, encrypt_secret
-from apps.api.db import retry_write, transaction
+from apps.api.db import organisation_engine, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.schema import require_current_schema
 from apps.api.settings import WORKER_IDLE_MAX_SECONDS
@@ -214,6 +214,7 @@ def claim_batch(db, settings):
             event.state, event.last_error = 'failed', TIMED_DUTY_UNCONFIRMED[delivery.event_id]
         subscription.last_attempt_at = m.now()
         prepared.append({'outbox_id': event.id, 'department_id': delivery.department_id, 'generation': lease.generation,
+            'organisation_id': db.get(m.Department, delivery.department_id).organisation_id,
             'owner': lease.owner, 'authorization': authorization,
             'timeout': config.timeout_seconds, 'origin': origin, 'key_id': subscription.vapid_key_id,
             'concurrency': policy['delivery']['concurrency']})
@@ -297,7 +298,7 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
 
 
 def _send(engine, settings, claim):
-    engine = engine.execution_options(rota_defer_busy_writer=False)
+    engine = organisation_engine(engine.execution_options(rota_defer_busy_writer=False), claim['organisation_id'])
     # A fresh projection narrows privacy/access immediately before I/O; no transaction spans the send.
     denied, prepared = None, None
     with transaction(engine) as db:

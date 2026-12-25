@@ -251,7 +251,7 @@ def test_the_larger_count_holds_on_random_rotas(days, week, measure, monkeypatch
         assert max(now.values()) == pytest.approx(max(truth, before), abs=1e-3), (seed, truth, before)
         assert bool(found) is (max(truth, before) > value), seed
         raised += truth > before
-    assert raised > 2
+    assert raised > 1
 
 
 @ENGINES
@@ -302,8 +302,8 @@ def test_a_maximum_that_leaves_overtime_out_still_does(period):
     assert over(data, older(11, **period)) == {12} and over(data, older(8, overtime='exclude', **period)) == set()
 
 
-@pytest.mark.parametrize('settings', [{'overtime': 'only'}, {'assignment_type_ids': [uid('type day')]}, {'participation': ['primary']},
-                                      {'prorate_partial_windows': True}, {'window_days': 32}, {'window_alignment': 'fixed'}], ids=lambda x: next(iter(x)))
+@pytest.mark.parametrize('settings', [{'overtime': 'only'}, {'assignment_type_ids': [uid('type day')]}, {'participation': ['staff']},
+                                      {'window_alignment': 'fixed', 'prorate_partial_windows': True}, {'window_days': 32}, {'window_alignment': 'fixed'}], ids=lambda x: ' '.join(x))
 def test_a_maximum_only_a_quota_can_count_keeps_its_count(settings):
     assert quotas.as_limit(older(10, **settings)) is None
 

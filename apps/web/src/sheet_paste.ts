@@ -85,7 +85,8 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
   /** Columns that name the record or its person (name, staff number, short code): matched by the server's name
    *  matcher (`resolve`: each pasted line → the ids it names), never compared here. */
   identity?:(key:string)=>boolean;resolve?:(names:string[])=>Promise<{line:string;ids:string[]}[]>;
-  text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;stage:(edits:Edit[])=>void;
+  text:(row:SheetRow,key:string)=>string;title:(row:SheetRow)=>string;differs:(row:SheetRow,key:string,value:unknown)=>boolean;
+  /** `clashes`: how many lines were left out because they give one record different values. */stage:(edits:Edit[],clashes:number)=>void;
   /** A type whose pasted lines may also be added as new records (no fields to change: only that). */add?:AddRows}){
   const intro=o.add?.leaveFile?`Copy columns from Excel or a CSV, or choose a file, including the header row. Nothing is saved yet. ${LEAVE_IMPORT_NOTE}`
     :'Copy columns from Excel or a CSV, including the header row. Nothing is saved yet.';
@@ -443,6 +444,6 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       if(adding){const r=records();if(!r.length)throw new Error('Nothing to add: no line is ready.');
         const retractions=source?Object.fromEntries(r.flatMap(({token},index)=>token?[[index,token]]:[])):undefined;
         await o.add!.create(r.map(({value})=>value),retractions);return;}
-      const e=changes().edits;if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
+      const {edits:e,clashes}=changes();if(!e.length)throw new Error('Nothing to stage: no matched row has a new value.');o.stage(e,clashes.size);announce(`${plural(e.length,'change')} staged · not saved yet.`);};
   },!o.fields.length&&o.add?'Review 0 new rows':'Stage 0 changes');
 }

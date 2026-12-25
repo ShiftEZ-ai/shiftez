@@ -78,17 +78,20 @@ def test_two_lines_that_agree_or_complete_each_other_are_one_change(client_modul
     assert len(paste(client_modules, [("a", ["200"]), ("a", [""])], ["pager"], clear=True)["clashes"]) == 2
 
 
-@pytest.mark.parametrize("saved, pasted, value, shown", [
-    ("100", True, "200", True),   # replaces
-    ("100", True, None, True),    # clears
-    (None, True, "200", True),    # fills an empty value, perhaps on a row that is not drawn
-    ("100", False, "200", False),  # typed in the cell, not pasted
+@pytest.mark.parametrize("saved, pasted, value, drawn, left, shown", [
+    ("100", True, "200", True, None, True),     # replaces a saved value
+    ("100", True, None, True, None, True),      # clears one
+    (None, True, "200", False, None, True),     # on a row that is not drawn
+    (None, True, "200", True, {"lines": 1, "columns": 0}, True),   # a line had no row
+    (None, True, "200", True, {"lines": 0, "columns": 0, "clashes": 2}, True),  # two lines for one record
+    (None, True, "200", True, None, False),     # into an empty cell in sight: one step, as before
+    ("100", False, "200", True, None, False),   # typed in the cell, not pasted
 ])
-def test_a_paste_is_shown_before_it_is_saved(client_modules, saved, pasted, value, shown):
+def test_preview_opens_for_what_a_paste_did_out_of_sight(client_modules, saved, pasted, value, drawn, left, shown):
     assert node(client_modules, "sheet.js",
                 "m.stageReview(new Map([['a',{row:{id:'a',pager:input.saved},cells:new Map([['pager',input.value]]),"
-                "pasted:new Set(input.pasted?['pager']:[])}]]))",
-                {"saved": saved, "pasted": pasted, "value": value}) is shown
+                "pasted:new Set(input.pasted?['pager']:[])}]]),new Set(input.drawn?['a']:[]),input.left??undefined)",
+                {"saved": saved, "pasted": pasted, "value": value, "drawn": drawn, "left": left}) is shown
 
 
 @pytest.mark.parametrize("lines, at, rows, landed, outside", [
@@ -153,4 +156,30 @@ pasteAt(grid,20,1,'');assert.match(bar(grid).textContent,said);
 bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard…').click();
 bar(grid).querySelectorAll('button').find(b=>b.textContent==='Discard all?').click();
 pasteAt(grid,0,1,lines(1));assert.match(bar(grid).textContent,/1 change in 1 row/);assert.doesNotMatch(bar(grid).textContent,/no row here/);
+""")
+
+
+def test_a_small_paste_into_empty_cells_in_sight_saves_in_one_step(client_modules):
+    """A row further down needs Preview only until it is drawn."""
+    run(client_modules, SHEET + r"""
+const button=grid=>bar(grid).querySelectorAll('button').at(-1).textContent;
+const grid=sheet(people(150));pasteAt(grid,0,1,lines(3));assert.equal(button(grid),'Save 3 changes');
+pasteAt(grid,98,1,lines(4));assert.equal(button(grid),'Preview 7 changes');
+grid.querySelectorAll('button').find(b=>b.textContent==='Show 50 more').click();
+assert.equal(drawn(grid).length,150);assert.equal(button(grid),'Save 7 changes');
+""")
+
+
+def test_copying_everything_copies_the_whole_list_and_says_how_many(client_modules):
+    """Ctrl A, Ctrl C on 240 rows with 100 drawn: all of them, in the list's order. A smaller selection stays what it is."""
+    run(client_modules, SHEET + r"""
+const rows=people(240).reverse(),grid=sheet(rows);assert.equal(drawn(grid).length,100);
+const cellAt=(r,c)=>drawn(grid)[r].querySelectorAll('td')[c];
+const key=(r,c,init)=>cellAt(r,c).dispatchEvent(Object.assign(new Event('keydown',{bubbles:true,cancelable:true}),init));
+const copy=()=>{let text='';cellAt(0,0).dispatchEvent(Object.assign(new Event('copy',{bubbles:true,cancelable:true}),
+  {clipboardData:{setData:(_,t)=>{text=t;}}}));return text.trimEnd().split('\n').map(l=>l.split('\t')[0]);};
+cellAt(0,0).dispatchEvent(new Event('focusin',{bubbles:true}));key(0,0,{key:'a',ctrlKey:true});
+assert.deepEqual(copy(),rows.map(r=>r.display_name));assert.match(document.body.textContent,/240 rows copied/);
+key(0,0,{key:'ArrowUp',ctrlKey:true});key(0,0,{key:'ArrowLeft',ctrlKey:true});key(0,0,{key:'ArrowDown',shiftKey:true});
+assert.deepEqual(copy(),rows.slice(0,2).map(r=>r.display_name));assert.match(document.body.textContent,/2 rows copied/);
 """)

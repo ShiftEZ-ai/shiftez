@@ -145,7 +145,7 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         for tag in TAGS:
             expect(facts_of(card, facts)).to_contain_text(tag)
         expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
-        page.mouse.move(1, 1)
+        page.mouse.move(720, 1)  # not over the collapsed sidebar, which opens over the grid
         expect(card).to_have_count(0)
     try:
         show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
@@ -196,7 +196,7 @@ def test_a_duty_says_no_more_of_a_person_than_the_readers_lists(browser, live_se
             expect(card).to_contain_text('12 Oct')  # the duty's card, not another tip
             expect(card.locator('.hc-who, .role-chip, .tag-chip')).to_have_count(0)
             expect(card).not_to_contain_text(re.compile('|'.join(TAGS)))
-            page.mouse.move(1, 1)
+            page.mouse.move(720, 1)
             expect(card).to_have_count(0)
     try:
         # Everyone's published duties, as every member of staff may open them.

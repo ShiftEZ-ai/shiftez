@@ -28,7 +28,7 @@ import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRe
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import {exportDialog,awayMap,publishedExportSource,type ExportSource,type ExportGroups,type ServerExportContext,type ServerExportRota,type ServerExportShiftRef} from './schedule_export.js';
-import {buildPrintData} from './schedule_print.js';
+import {buildPrintData,nameOnce} from './schedule_print.js';
 import {layoutOfView} from './export_layout.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
@@ -6688,7 +6688,7 @@ function exportView(){
         const taken=await take(starts[i]);if(!taken)return [];
         pages[i]=taken;
       }
-      const out=pages.map(x=>x.page);
+      const out=nameOnce(pages.map(x=>x.page));
       revision=latestDuties(out);
       if(out.some(x=>olderDuties(x,revision)))throw new Error(DUTIES_CHANGED);
       if(groups&&!stopped()){

@@ -204,7 +204,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
   // Names: the view's label or the layout's own, told apart where two people would read the same. Someone on a draft
   // whose record is gone has the screen's words for one, whatever the label, and never an id.
   const row=(id:string):Row=>{const p=data.people[id];return {id,revision:0,display_name:fullNameOf(p as Row|undefined),short_code:p?.short_code||'',pager:p?.pager||'',staff_number:p?.staff_number||''};};
-  const rows=new Map<string,Row>();for(const s of sessions)for(const p of [...s.participants,...(s.proposed_additions||[])])if(!rows.has(p.person_id))rows.set(p.person_id,row(p.person_id));
+  const rows=new Map<string,Row>();for(const id of [...(data.everyone||[]),...sessions.flatMap(s=>[...s.participants,...(s.proposed_additions||[])].map(p=>p.person_id))])if(!rows.has(id))rows.set(id,row(id));
   const label=paperLabels(rows.values(),l.label||data.label),names=new Map<string,string>(),same=new Map<string,string[]>();
   for(const [id,r] of rows){const n=data.people[id]&&label(r)||r.display_name!;names.set(id,n);same.set(n,[...(same.get(n)||[]),id]);}
   for(const [n,ids] of same)if(ids.length>1){const codes=ids.map(id=>shortCode(rows.get(id))),plain=new Set(codes).size===ids.length&&codes.every(c=>c&&c!=='—');

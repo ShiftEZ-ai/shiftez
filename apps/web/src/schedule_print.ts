@@ -132,8 +132,23 @@ export interface PrintData{
   tallies?:boolean;
   /** The server kept some participants from this reader: a session without names is never said to have no one. */
   people_partial?:boolean;
+  /** Everyone named in any part of the same export, so names told apart by a number are the same in each part. */
+  everyone?:readonly string[];
   /** Sessions of the day before the first that run on into it: they belong to that day, so an export counts them. */
   earlier?:number;
+}
+
+const namedOn=(s:PrintSession)=>[...s.participants,...(s.proposed_additions||[])].map(p=>p.person_id);
+/** One export drawn in parts (a page a week): people who would read the same are told apart once, over all of it. A part
+ *  may hold only its own people, so a record one part has serves the others: no one is gone in one week and named in the next. */
+export function nameOnce<T extends {data?:PrintData;schedule?:PrintData}>(parts:readonly T[]):T[]{
+  const once=(all:(PrintData|undefined)[]):(PrintData|undefined)[]=>{
+    const everyone=[...new Set(all.flatMap(d=>d?d.sessions.filter(s=>d.days.includes(s.day)).flatMap(namedOn):[]))].sort();
+    const known=Object.fromEntries(everyone.flatMap(id=>{const p=all.find(d=>d?.people[id])?.people[id];return p?[[id,p]]:[];}));
+    return all.map(d=>d&&{...d,everyone,people:{...known,...d.people}});
+  };
+  const data=once(parts.map(x=>x.data)),schedule=once(parts.map(x=>x.schedule));
+  return parts.map((x,i)=>({...x,data:data[i],schedule:schedule[i]}));
 }
 
 export interface PrintRenderResult{
@@ -210,7 +225,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const outside=(d:string)=>!!data.draft_bounds&&(d<data.draft_bounds[0]||d>=data.draft_bounds[1]);
   const inForce=(d:string)=>outside(d)&&(data.published_ranges||[]).some(([a,b])=>d>=a&&d<b);
 
-  // Scope paperLabels strictly to people actually printed in `inView` (never unprinted catalogue rows).
+  // Scope paperLabels strictly to people actually printed, here or in another part of this export (never unprinted catalogue rows).
   const personRows=new Map<string,Row>();
   const printedRows=new Map<string,Row>();
   const rowFor=(id:string)=>{
@@ -222,10 +237,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     }
     return row;
   };
-  for(const s of inView){
-    for(const p of s.participants)printedRows.set(p.person_id,rowFor(p.person_id));
-    for(const a of s.proposed_additions||[])printedRows.set(a.person_id,rowFor(a.person_id));
-  }
+  for(const id of [...(data.everyone||[]),...inView.flatMap(namedOn)])printedRows.set(id,rowFor(id));
   const labelFor=paperLabels(printedRows.values(),data.label);
   // Someone on a draft whose record is gone has the screen's words for one, two of them told apart, and never an id.
   const gone=[...printedRows.keys()].filter(id=>!data.people[id]).sort(),noRecord=(id:string)=>fullNameOf(undefined)+(gone.length>1&&gone.includes(id)?` (${gone.indexOf(id)+1})`:'');

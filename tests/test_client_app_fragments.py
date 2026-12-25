@@ -92,7 +92,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,formButton=button;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -320,7 +320,7 @@ def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modu
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
     resume = cut(source, r'\n\s*(const resumeControls = .*?)\n\s*const load = async \(firstRead,')
-    twice = cut(source, r'\n\s*(const twice = button\(.*?;)\n\s*if \(reviewable\)')
+    twice = cut(source, r'\n\s*(const twice = formButton\(.*?;)\n\s*if \(reviewable\)')
     got = node(r"""
 const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
 const latest={id:'prior'},job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
@@ -330,7 +330,7 @@ const renderPage=async()=>events.push('redraw');
 const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
 const stillShown=id=>events.push(['still shown',id]);
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
-const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
+const button=(_,press)=>press,formButton=button,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
 // No other check request of the draft on its way, and no check of it going (app.ts claimCheckRequest,
 // checkObserved): the background check is asked for, and its job followed (followCheckJob).
@@ -3166,7 +3166,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
     got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
-const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+const name=()=> 'Room A', button=label=>label, formButton=button, solverReceipt=()=>null;
 function views(quality){
   const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
     reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};

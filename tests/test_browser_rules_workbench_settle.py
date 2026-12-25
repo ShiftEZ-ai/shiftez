@@ -244,3 +244,54 @@ def test_a_rule_as_a_table_folds_the_right_side(browser, live_server, h):
         assert errors == []
     finally:
         context.close()
+
+
+def test_many_findings_open_in_one_draw_and_a_finding_out_of_view_waits_for_its_turn(browser, live_server, h):
+    """Every finding is in the page at once, but one out of view is not laid out until it is scrolled to: hundreds held the
+    page for seconds. What was read keeps its place when the list is drawn again (a tick, or back from a rule)."""
+    flag(h, legacy=False)
+    clash_at_two_clinics(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        def many(route):
+            response = route_fetch(route)
+            data = response.json()
+            data['attention'] = [{**x, 'id': f'{x["id"]}-{n}'} for n in range(40) for x in data['attention']]
+            route.fulfill(response=response, json=data)
+
+        page.route(re.compile(r'/api/rules/catalogue(\?|$)'), many)
+        navigate(page, 'rules?look=new')
+        view(page, 'To settle')
+        draws = page.evaluate("""() => {const real=Element.prototype.replaceChildren;let n=0;
+            Element.prototype.replaceChildren=function(...a){if(this.classList.contains('wr-nav'))n++;return real.apply(this,a);};
+            try{document.querySelector('.wr-nav [data-key=all]').click();}finally{Element.prototype.replaceChildren=real;}return n;}""")
+        assert draws == 1
+        rows = page.locator('.rt-issue')
+        expect(rows).to_have_count(80)
+        assert all('both apply' in words for words in rows.locator('.rt-what-text').all_text_contents())
+        laid_out = "row => row.querySelector('.rt-what-text').checkVisibility({contentVisibilityAuto: true})"
+        page.wait_for_function(f"() => ({laid_out})(document.querySelector('.rt-issue'))")
+        assert not rows.last.evaluate(laid_out)
+
+        place = """() => {const main=document.querySelector('.wr-main'),y=main.getBoundingClientRect().top+60,rows=[...main.querySelectorAll('.rt-issue')];
+            const row=rows.find(x=>x.getBoundingClientRect().bottom>y);return [row.dataset.issue,Math.round(row.getBoundingClientRect().top)];}"""
+        page.locator('.wr-main').hover()
+        for _ in range(25):
+            page.mouse.wheel(0, 500)
+            page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        read = page.evaluate(place)
+        assert read[0] != rows.first.get_attribute('data-issue')
+        page.evaluate("id => document.querySelector(`[data-issue='${id}'] input`).click()", read[0])
+        expect(page.locator('.selection-bar:not([hidden])')).to_be_visible()
+        assert page.evaluate(place) == read
+        side(page).get_by_role('button', name=re.compile('^Workload limit,')).click()
+        expect(page.locator('.wr-head h2')).to_have_text('Workload limit')
+        side(page).get_by_role('button', name=re.compile('^All findings')).click()
+        expect(rows).to_have_count(80)
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert page.evaluate(place) == read
+
+        rows.last.scroll_into_view_if_needed()
+        page.wait_for_function(f"() => ({laid_out})([...document.querySelectorAll('.rt-issue')].at(-1))")
+    finally:
+        context.close()

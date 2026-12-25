@@ -8,7 +8,7 @@ from playwright.sync_api import expect
 
 from packages.web_assets import WEB
 from scripts.preload_web import module_names
-from .test_browser import browser, live_server, bundle_file  # noqa: F401
+from .test_browser import browser, live_server, bundle_file, route_fetch  # noqa: F401
 from .test_browser_rule_catalogue import shot
 
 pytestmark = pytest.mark.browser
@@ -220,7 +220,7 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         }''')
 
         def released(route):
-            reply = route.fetch()
+            reply = route_fetch(route)
             route.fulfill(response=reply, body=reply.text().replace('name="rota-web-commit" content="', 'name="rota-web-commit" content="abcdef1'))
         context.route(live_server + '/', released)
         page.reload()
@@ -235,7 +235,7 @@ def test_the_offline_page_is_the_last_one_the_server_sent(browser, live_server):
         context.unroute(live_server + '/')
 
         def other_files(route):
-            reply = route.fetch()
+            reply = route_fetch(route)
             route.fulfill(response=reply, body=re.sub(r'/assets/[0-9a-f]{64}/', '/assets/' + 'b' * 64 + '/', reply.text()))
         context.route(live_server + '/', other_files)
         page.evaluate("async () => {await (await fetch('/')).text(); await new Promise(r=>setTimeout(r,500));}")

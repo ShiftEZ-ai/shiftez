@@ -524,8 +524,12 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0 and first['logo'] == '1', first
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
-        # Printed during those 300 ms (the wait set again by hand), it is on the paper.
-        page.evaluate("() => document.documentElement.classList.add('starting')")
+        page.evaluate("() => document.documentElement.classList.add('starting')")  # the wait, set again by hand
+        if lost == ('app.js',):  # a start that failed says so at once: it never waits
+            expect(page.locator('#main.boot-failed')).to_have_count(1)
+            assert page.evaluate(START)['opacity'] == '1'
+            return
+        # Printed during those 300 ms, it is on the paper.
         assert page.evaluate(START)['opacity'] == '0'
         page.emulate_media(media='print')
         assert page.evaluate(START)['opacity'] == '1'

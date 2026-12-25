@@ -1157,6 +1157,11 @@ def lost_jobs(db, *, recovering_worker=None, kinds=None):
                       .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
 
 
+def unfinished_statuses(db):
+    """Which of queued and running any job has, from the status index: most polls need no more than this."""
+    return set(db.scalars(select(m.Job.status).where(m.Job.status.in_(('queued', 'running'))).distinct()))
+
+
 def queued_job_available(db, *, kinds=None):
     """Read-only poll: whether claim_job would admit a queued job."""
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
@@ -1167,7 +1172,9 @@ def queued_job_available(db, *, kinds=None):
 def check_admitted(engine):
     """A queued check, such as a saved edit's validation, that the claim would admit now."""
     with transaction(engine) as db:
-        return bool(lost_jobs(db, kinds=CHECK_KINDS)) or queued_job_available(db, kinds=CHECK_KINDS)
+        statuses = unfinished_statuses(db)
+        return ('running' in statuses and bool(lost_jobs(db, kinds=CHECK_KINDS))
+                or 'queued' in statuses and queued_job_available(db, kinds=CHECK_KINDS))
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1179,8 +1186,9 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
         _touch_alive_file()
         end_lease(engine, job_id, attempt)
     with transaction(engine) as db:
-        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
-        available = lost or queued_job_available(db, kinds=kinds)
+        statuses = unfinished_statuses(db)
+        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds) if 'running' in statuses else []
+        available = lost or 'queued' in statuses and queued_job_available(db, kinds=kinds)
     recovered = ()
     if lost:  # never waits on full slots; whether a job can start is only known after it
         recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
@@ -2422,6 +2430,7 @@ def fill_supersessions(engine, *, settings=None):
     if now < _supersessions_retry_after.get(engine, -3600.0):
         return 0
     if _supersessions_done(engine):
+        _supersessions_filled[engine] = now  # the stored marker is read again only after the interval
         return 0
     _supersessions_filled[engine] = now
     try:

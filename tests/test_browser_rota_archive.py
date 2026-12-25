@@ -92,8 +92,8 @@ def test_archive_a_published_rota_hides_it_from_staff_until_restored(browser, li
         page.get_by_role('menu', name='Schedule tools').get_by_role('menuitem', name='Archive…', exact=True).click()
         dialog = page.get_by_role('dialog', name=re.compile('^Archive · October rota'))
         expect(dialog).to_contain_text('Staff will stop seeing this rota.')
-        expect(dialog).to_contain_text('Its duties no longer count for rest, hours and fairness in other rotas.')
-        expect(dialog.get_by_role('list', name='Rotas that lose its duties')).to_contain_text('Mid-October draft · Draft')
+        expect(dialog).to_contain_text('still to come')
+        expect(dialog.get_by_role('list', name='Rotas that stop counting its duties')).to_contain_text('Mid-October draft · Draft')
         # A published rota needs a reason: the empty form does not arm.
         submit = dialog.locator('button[type=submit]')
         submit.click()

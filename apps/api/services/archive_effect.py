@@ -1,7 +1,9 @@
-"""Which other rotas lose this published rota's duties when it is archived (read only, for the Archive dialog).
+"""What archiving a published rota does: which duties were worked and go on counting, which are still to come and are
+withdrawn, who is told, and which other rotas read them.
 
 A check reads published duties for some days around its own rota, and further back where a duty run, a quota or a
-fairness goal looks back further. An archived rota is left out of all of them (`schedule.current_publications`).
+fairness goal looks back further. Of an archived rota it reads only the days that were worked
+(`schedule.worked_publications`).
 
 Checks in other departments change too where somebody works in both. Neither those rotas nor that fact is said here: a
 planner is shown the memberships of their own department only, so it would tell them who works elsewhere."""
@@ -16,9 +18,9 @@ from apps.api.snapshots import SNAPSHOT_WINDOW_PADDING, domain_snapshot, snapsho
 from packages.domain.duty_runs import context_padding
 from packages.domain.fairness import balance_goals
 from packages.domain.patterns import duty_alternation_policies
-from packages.domain.time import aware
+from packages.domain.time import aware, local_midnight
 from . import schedule
-from .common import rota_names
+from .common import neutral_rota_name, outbox, rota_names
 from .fairness import history_start
 from .workspace_access import visible_ids
 
@@ -36,6 +38,76 @@ def first_day_read(db, workspace):
     first = lo.astimezone(ZoneInfo(zone)).date()
     history = history_start(data, balance_goals(data), duty_alternation_policies(data))
     return min(first, history) if history else first
+
+
+def cut(db, department_id):
+    """The first day that is withdrawn when a rota is archived now, and its first moment."""
+    zone = schedule.zone_of(db, department_id)
+    day = m.now().astimezone(ZoneInfo(zone)).date() + schedule.DAY
+    return day, local_midnight(day, zone)
+
+
+def extent(db, workspace):
+    """How many duties of this published rota were worked until today, how many are to come, and for how many people."""
+    A, S = m.Assignment, m.Shift
+    _, moment = cut(db, workspace.department_id)
+    rows = db.execute(select(A.person_id, S.start).join(S, S.id == A.shift_id).where(
+        S.workspace_id == workspace.id, S.cancelled.is_(False))).all()
+    coming = [pid for pid, start in rows if aware(start) >= moment]
+    return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': len(set(coming))}
+
+
+def withdrawn_key(publication_id):
+    return f'publication:{publication_id}:withdrawn:'
+
+
+def tell_withdrawn(db, actor, workspace):
+    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties. Waits
+    like every notice that can be undone, so an Undo at once tells nobody."""
+    from .published_changes import personal_shift_changes
+    publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+    if publication is None:
+        return False
+    _, moment = cut(db, workspace.department_id)
+    snapshot = schedule.in_force_snapshot(db, publication)
+    coming = [row for row in snapshot['shifts'] if aware(row['start']) >= moment]
+    changes = personal_shift_changes(coming, [], snapshot, snapshot)
+    if not changes:
+        return False
+    return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
+        'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
+        # Only the people named here are told, not everybody on the rota.
+        'supersedes_id': publication.id, 'person_changes': changes, 'withdrawn': True}, undoable=True)
+
+
+def withheld(db, event):
+    """A publication notice of a rota that is archived meanwhile is not sent: only that its duties are withdrawn is."""
+    if event.kind != 'publication' or event.payload.get('withdrawn'):
+        return False
+    return db.scalar(select(m.Workspace.archived_at).join(m.Publication, m.Publication.workspace_id == m.Workspace.id).where(
+        m.Publication.id == event.payload.get('publication_id'))) is not None
+
+
+def unanswered(db, actor):
+    """Published rotas archived before the coordinator was asked whether they were worked, whose worked days a rota that
+    is open or still to come reads. Until somebody answers they count as worked.
+    shortcut: looks at the days every check reads; a limit or goal over a longer time can reach further back."""
+    W = m.Workspace
+    asked = [p for p in schedule.worked_publications(db, [actor.department_id], light=True)]
+    if not asked:
+        return []
+    today = cut(db, actor.department_id)[0] - schedule.DAY
+    rows = {w.id: w for w in db.scalars(select(W).options(defer(W.validation), defer(W.review_snapshot)).where(
+        W.id.in_([p.workspace_id for p in asked]), W.archive_state['worked'].as_boolean().is_(None)))}
+    starts = list(db.scalars(select(W.starts_on).where(W.department_id == actor.department_id, W.archived_at.is_(None),
+        W.status.in_((*schedule.LIVE, 'published')), W.ends_on > today))) if rows else []
+    if not starts:
+        return []
+    names = rota_names(db, actor.roles, actor.person_id, {wid: w.name for wid, w in rows.items()})
+    return [{'workspace_id': p.workspace_id, 'revision': rows[p.workspace_id].revision, 'name': names[p.workspace_id],
+             'starts_on': p.starts_on.isoformat(), 'ends_on': schedule.until(p).isoformat()}
+            for p in asked if p.workspace_id in rows
+            and any(p.starts_on < day and schedule.until(p) > day - SNAPSHOT_WINDOW_PADDING for day in starts)]
 
 
 def readers(db, actor, workspace, *, archived=False):

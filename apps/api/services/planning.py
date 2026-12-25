@@ -218,7 +218,8 @@ def _delete_draft_data(db, workspace):
 
 def archive(db, actor, command):
     """Archive/restore every rota state, or permanently delete an untouched draft."""
-    value = (s.WorkspaceSubmitInput if command.kind == 'workspace.restore' else s.Decision).model_validate(command.payload)
+    value = {'workspace.restore': s.WorkspaceSubmitInput, 'workspace.archive': s.WorkspaceArchiveInput,
+             'workspace.worked': s.WorkspaceWorkedInput}.get(command.kind, s.Decision).model_validate(command.payload)
     workspace = scoped(db, m.Workspace, command.target_id, actor)
     from .workspace_access import require_edit
     from .planning_groups import admit_private
@@ -229,6 +230,8 @@ def archive(db, actor, command):
                 'Only the Rota Coordinator can change the integrated rota lifecycle', 403)
     expected(workspace, command.expected_revision)
 
+    if command.kind == 'workspace.worked':
+        return say_worked(db, actor, workspace, value.worked)
     if command.kind == 'workspace.delete_draft':
         require_role(actor, 'coordinator', 'admin')
         require(workspace.status == 'draft', 'WORKFLOW_STATE', 'Only a draft can be permanently deleted', 409)
@@ -311,13 +314,30 @@ def archive(db, actor, command):
                               'has_baseline': _has_baseline(db, workspace),
                               'allowed_actions': allowed_actions(db, actor, workspace)}}
 
-    archive_workspace(db, actor, workspace, access, command.payload['reason'])
-    return {'workspace': {**record(workspace, exclude=('validation',)),
+    archive_workspace(db, actor, workspace, access, command.payload['reason'], worked=getattr(value, 'worked', True))
+    return {**({'worked': value.worked} if workspace.status == 'published' else {}),
+            'workspace': {**record(workspace, exclude=('validation',)),
                           'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
 
 
-def archive_workspace(db, actor, workspace, access, reason):
+def say_worked(db, actor, workspace, worked):
+    """A coordinator says whether an archived published rota was worked: if not, none of its duties counts for anybody."""
+    publication = db.scalar(select(m.Publication.id).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+    require(workspace.archived_at is not None and publication is not None, 'WORKFLOW_STATE',
+            'Only an archived published rota can be marked as worked or not worked', 409)
+    workspace.archive_state = {**(workspace.archive_state or {}), 'worked': worked}
+    workspace.revision += 1
+    db.info.pop('_worked_publications', None)
+    # The archive state is no check input of its own; what counts for people is.
+    from apps.api.db import bump_snapshot_input_revisions
+    bump_snapshot_input_revisions(db, {actor.organisation_id})
+    db.flush()
+    return {'worked': worked, 'workspace': {**record(workspace, exclude=('validation',)),
+                                            'allowed_actions': allowed_actions(db, actor, workspace)}}
+
+
+def archive_workspace(db, actor, workspace, access, reason, *, worked=True):
     """Archive a live rota (also a closed swap's amendment, services/swaps.py); Restore brings back its captured state."""
     require(workspace.archived_at is None, 'WORKFLOW_STATE', 'This rota is already archived', 409)
     require(_running_workspace_job(db, workspace.id) is None, 'ROTA_JOB_RUNNING',
@@ -338,8 +358,10 @@ def archive_workspace(db, actor, workspace, access, reason):
     if workspace.status == 'published':
         # Restore asks nothing while these still stand (restore_check.unchanged): read after this archive's own move.
         from .restore_check import input_revisions
-        workspace.archive_state = {**state, 'inputs': input_revisions(db, workspace.department_id)}
+        workspace.archive_state = {**state, 'worked': worked, 'inputs': input_revisions(db, workspace.department_id)}
         db.flush()
+        from .archive_effect import tell_withdrawn
+        tell_withdrawn(db, actor, workspace)
 
 
 def _check_manifest(manifest):

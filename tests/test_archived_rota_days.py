@@ -2,7 +2,7 @@
 database refuses another one on its days. A new rota there is refused when it is made; a draft that exists already is
 refused at Submit, Approve and Publish. The refusal names the archived rota, its days and the way out: restore it.
 
-Its duties also leave the checks of other rotas, on purpose (issue 2146): the Archive dialog names those rotas first."""
+Its withdrawn duties leave the checks of other rotas: the Archive dialog names those rotas first."""
 from datetime import date
 
 import pytest
@@ -187,7 +187,8 @@ def test_a_draft_on_archived_days_is_marked_in_the_list_and_on_home(h):
 
 
 def readers(h, publication, role='coordinator'):
-    return h.get(role, f"/api/workspaces/{publication['workspace']['id']}/archive-effect")
+    reply = h.get(role, f"/api/workspaces/{publication['workspace']['id']}/archive-effect")
+    return {key: reply[key] for key in ('rotas', 'unread')}
 
 
 def finished(h):
@@ -196,7 +197,7 @@ def finished(h):
     return h.publish(h.shift(w, '2026-10-02T18:00:00+02:00', '2026-10-03T00:00:00+02:00')['workspace'])
 
 
-def test_archiving_a_finished_rota_takes_its_last_night_out_of_the_next_drafts_rest_until_it_is_restored(rotas):
+def test_a_finished_rota_names_the_draft_that_reads_its_last_night_which_goes_on_counting(rotas):
     h = rotas
     h.policy({'kind': 'min_rest', 'hours': 11})
     publication = finished(h)
@@ -211,7 +212,7 @@ def test_archiving_a_finished_rota_takes_its_last_night_out_of_the_next_drafts_r
     assert readers(h, publication) == {'rotas': [{'workspace_id': draft['id'], 'name': 'Planned again', 'status': 'draft',
                                                   'starts_on': '2026-10-03', 'ends_on': '2026-10-10'}], 'unread': 0}
     archived = archive(h, publication)
-    assert short_rest() == []  # what a check reads is unchanged: an archived rota is left out
+    assert short_rest() == [h.seed['people'][0]]  # it was worked (tests/test_archived_rota_counts.py)
     assert readers(h, publication) == {'rotas': [], 'unread': 0}
     h.lifecycle(archived, 'restore')
     assert short_rest() == [h.seed['people'][0]]

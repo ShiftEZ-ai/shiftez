@@ -26,6 +26,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services.archive_effect import withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
@@ -520,7 +521,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             if isinstance(cover_duty, Exception):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))):
+                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                    or withheld(db, event)):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
                 continue

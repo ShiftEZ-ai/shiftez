@@ -3,10 +3,9 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {formButton,el,button,icon,empty,unavailableNote,plural,area,formDialog,formatDay,formatTime,note,disabledWhy,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentTimeZone,departmentToday,toLocal,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {formButton,el,button,icon,empty,plural,area,formDialog,formatDay,formatTime,note,disabledWhy,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentTimeZone,departmentToday,toLocal,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
-import {working} from './loading.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 
@@ -62,44 +61,66 @@ const consequence=(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>)=>!lifecycl
   :['submitted','approved'].includes(w.status)?'Its review is withdrawn.'
   :w.purpose==='integrated'?'It stops being this period’s rota.':'';
 
-/** Archive or delete `w`: its reason (optional for a draft), then the armed second press. */
+/** Archive or delete `w`: its reason (optional for a draft), then the armed second press. What archiving a published rota
+ *  does is read first, so the dialog opens with it and its button says it. */
 export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown){
-  const {label,archives}=lifecyclePresentation(w,kind);
-  const lost=archives&&w.status==='published'?archiveEffect(w):null;
-  confirmAction(`${label} · ${w.name}`,consequence(w,kind),async reason=>{
-    const r=await command(kind,{reason},w.id,w.revision);
+  if(w.status!=='published')return confirmLifecycle(w,kind,done);
+  void get<ArchiveEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`).then(x=>confirmLifecycle(w,kind,done,x),reportError);
+}
+type ArchiveEffect={worked:number;coming:number;people:number;rotas:Row[];unread:number};
+function confirmLifecycle(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown,effect?:ArchiveEffect){
+  const presented=lifecyclePresentation(w,kind),label=effect?.coming?`Withdraw ${duties(effect.coming)}`:presented.label;
+  const said=effect?archiveEffect(w,effect):null;
+  confirmAction(`${presented.label} · ${w.name}`,consequence(w,kind),async reason=>{
+    const r=await command(kind,{reason,...(said?{worked:said.worked()}:{})},w.id,w.revision);
     if(kind==='workspace.delete_draft'&&r==null){await done();return confirmDelete(w,done);}
     // The one message: notify claims the command's Undo (api.ts UNDO), so a recoverable archive offers it here.
     notify(kind==='workspace.archive'||deleteWasRecoverable(r)?`${w.name} archived.`:`${w.name} deleted.`);
     await done();
   // Owner, 8 Nov: Archive always arms, and a baseline-backed Delete is archive-like, so every Delete arms too (Undo follows).
-  },label,lost?.root,w.status==='draft',true);
-  void lost?.load();
+  },label,said?.root,w.status==='draft',true);
 }
+const duties=(n:number)=>plural(n,'duty','duties');
 
-/** What archiving a published rota, finished or not, takes from other rotas: its duties leave their checks. The rotas
- *  that read it are named before the press, so the button waits for them (or for the read to fail). */
-function archiveEffect(w:Row){
-  const others=el('div',{id:`archive-effect-${w.id}`,'aria-live':'polite'});
-  const root=el('div',{class:'span-2'},el('div',{class:'notice warning',role:'note'},
-      el('strong',{},'Its duties no longer count for rest, hours and fairness in other rotas. Archive only a rota that was not worked.'),others),
+/** What archiving a published rota does. Duties until today were worked and go on counting for their people, unless the
+ *  coordinator says that nobody worked them; later ones are withdrawn and their people told (services/archive_effect.py). */
+function archiveEffect(w:Row,x:ArchiveEffect){
+  const name='worked-'+w.id,choice=(value:string,title:string,text:string,on:boolean)=>{
+    const input=el('input',{type:'radio',name,value}) as HTMLInputElement;input.checked=on;
+    return {input,row:el('label',{class:'sd-option'},input,el('span',{class:'sd-option-body'},el('strong',{},title),el('span',{},text)))};};
+  const yes=choice('yes','These duties were worked',`${duties(x.worked)} until today go on counting for rest, hours and fairness.`,true);
+  const no=choice('no','This rota was not worked','A test, for example. None of its duties counts for anybody.',false);
+  const lost=el('div',{'aria-live':'polite'});
+  // The rotas that read it are named where something stops counting.
+  const draw=()=>{lost.replaceChildren(...(x.coming||no.input.checked)&&x.rotas.length?[el('p',{},'No longer counted in:'),
+    el('ul',{'aria-label':'Rotas that stop counting its duties'},...x.rotas.map(r=>el('li',{},`${r.name} · ${statusLabel(r.status)}`))),
+    ...(x.unread?[el('p',{},`${plural(x.unread,'later rota')} not checked.`)]:[])]:[]);};
+  for(const c of [yes,no])c.input.addEventListener('change',draw);
+  draw();
+  const root=el('div',{class:'span-2'},
+    x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${plural(x.people,'person is','people are')} told.`)):null,
+    x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until today'),yes.row,no.row):null,
+    lost,
     // Archiving is no way to plan published days anew: the two that work are named.
     keepsDays(w)?el('div',{class:'notice info',role:'note'},el('strong',{},'To plan these days again, keep it published'),
       el('ul',{},el('li',{},'New rota › Replace from a date'),el('li',{},'Schedule tools › Change a published rota…'))):null);
-  const load=async():Promise<void>=>{
-    const submit=root.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]');
-    if(submit){submit.disabled=true;submit.setAttribute('aria-describedby',others.id);}
-    others.replaceChildren(working('Looking for rotas that read it…'));
-    try{
-      const {rotas,unread}=await get<{rotas:Row[];unread:number}>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`);
-      others.replaceChildren(...(rotas.length?[el('p',{},`${rotas.length===1?'This rota loses':'These rotas lose'} them:`),
-          el('ul',{'aria-label':'Rotas that lose its duties'},...rotas.map(r=>el('li',{},`${r.name} · ${statusLabel(r.status)}`)))]
-        :[el('p',{},'No open draft or coming rota reads them now.')]),
-        ...(unread?[el('p',{},`${plural(unread,'later rota')} not checked.`)]:[]));
-    }catch(e){others.replaceChildren(unavailableNote('the rotas that read it',e,{retry:load,what:'the rotas that read it',compact:true}));}
-    finally{if(submit){submit.disabled=false;submit.removeAttribute('aria-describedby');}}
-  };
-  return {root,load};
+  return {root,worked:()=>!no.input.checked};
+}
+
+/** Home's question about rotas archived before anybody was asked: one press each. Until then they count as worked. */
+export function askWorked(rows:readonly Row[],done:()=>unknown){
+  const list=el('ul',{class:'dock-list','aria-label':'Archived rotas to answer'});
+  const {dialog}=formDialog('Were these rotas worked?','They were archived earlier. Their duties count for rest, hours and fairness until you say that nobody worked them.',form=>{
+    list.append(...rows.map(r=>{
+      const li=el('li',{class:'rc-issue'},el('span',{class:'issue-text'},el('strong',{},r.name),el('small',{},dayRange(r.starts_on,lastIncludedDate(r.ends_on)))));
+      const answer=(worked:boolean,words:string)=>button(words,async()=>{
+        await command('workspace.worked',{worked,reason:worked?'Answered on Home: worked':'Answered on Home: not worked'},r.workspace_id,r.revision);
+        li.remove();if(!list.children.length)dialog.remove();await done();
+      },'secondary small',{'aria-label':`${words}: ${r.name}`});
+      li.append(answer(true,'Worked'),answer(false,'Not worked'));return li;}));
+    form.append(list);
+    return async()=>{/* each row saves itself */};
+  },'Close');
 }
 
 /** A Delete with no reply claims neither outcome: the rota read again says which (gone, archived), else Retry. */
@@ -214,7 +235,7 @@ export function lifecycleItem(w:Row,item:(label:string,glyph:IconName,run:()=>un
 export function archivedLine(w:Row,me:string){
   // The server leaves the name out when this person may not see it: then only "Archived".
   const by=w.archived_by===me?'Archived by you':w.archived_by_name?`Archived by ${w.archived_by_name}`:'Archived';
-  return [`${by} ${departmentDateTime(w.archived_at)}`,w.archive_reason].filter(Boolean).join(' · ');
+  return [`${by} ${departmentDateTime(w.archived_at)}`,w.archive_state?.worked===false?'Not worked':'',w.archive_reason].filter(Boolean).join(' · ');
 }
 
 /** Archived rotas: a docked list, newest first, 100 a page. */
@@ -227,6 +248,13 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
       const restoreLabel=lifecyclePresentation(w,'workspace.restore').label;
       const deleteLabel=lifecyclePresentation(w,'workspace.delete_draft').label;
       const restore=actions.includes('workspace.restore')?button(restoreLabel,()=>restoreRota(w,x=>{const shown=restored(x);close();return shown;}).catch(reportError),'secondary small',{'aria-label':`${restoreLabel} ${w.name}`}):null;
+      // Said at Archive or on Home, and changed here: whether the duties of a published rota were worked.
+      const worked=was==='published'&&actions.includes('workspace.restore')?formButton(w.archive_state?.worked===false?'It was worked…':'It was not worked…',()=>{
+        const now=w.archive_state?.worked===false;
+        confirmAction(`${now?'This rota was worked':'This rota was not worked'} · ${w.name}`,now?'Its duties until the day it was archived count again for rest, hours and fairness.':'None of its duties counts for anybody.',async reason=>{
+          await command('workspace.worked',{worked:now,reason},w.id,w.revision);
+          await archivedRotas(me,restored,offset);
+        },now?'It was worked':'Take all duties out');},'secondary small',{'aria-label':`${w.archive_state?.worked===false?'It was worked':'It was not worked'}: ${w.name}`}):null;
       const remove=actions.includes('workspace.delete_draft')?formButton(`${deleteLabel}…`,()=>lifecycleDialog(w,'workspace.delete_draft',()=>archivedRotas(me,restored,list.length===1&&offset>0?Math.max(0,offset-100):offset)),'danger small',{'aria-label':`${deleteLabel} ${w.name}`}):null;
       const clear=w.allowed_actions?.includes('workspace.context')?formButton('Clear earlier draft link…',()=>{
         confirmAction(`Clear earlier draft link · ${w.name}`,'This rota stays archived.',async reason=>{
@@ -235,7 +263,7 @@ export async function archivedRotas(me:string,restored:(w:Row)=>unknown,offset=0
           await archivedRotas(me,restored,offset);
         },'Clear earlier draft link',undefined,true,true);
       },'secondary small',{'aria-label':`Clear earlier draft link for ${w.name}`}):null;
-      const controls=[clear,restore,remove].filter((b):b is HTMLButtonElement=>b!==null);
+      const controls=[clear,worked,restore,remove].filter((b):b is HTMLButtonElement=>b!==null);
       return el('li',{class:'discarded-row'},
         el('span',{class:'archived-text'},el('strong',{},w.name),
           el('small',{class:'muted'},[`${formatDate(w.starts_on)} – ${formatDate(lastIncludedDate(w.ends_on))}`,was?statusLabel(was):''].filter(Boolean).join(' · ')),

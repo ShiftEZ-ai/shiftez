@@ -162,13 +162,16 @@ class Worked:
 
 def _counted(db, department_ids, start, end, light, *, archived, options=(), stream=False):
     """(publication as far as it counts, whether it is archived), oldest first: one query for both kinds."""
-    D, O = m.Department, m.Organisation
+    D, O, W = m.Department, m.Organisation, m.Workspace
     query = (_publications(db, department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
-             .join(O, O.id == D.organisation_id).add_columns(m.Workspace.archived_at, O.timezone).options(*options))
+             .join(O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean())
+             .options(*options))
     restored = db.info.get('_counted_archived')
-    for pub, archived_at, zone in db.execute(query.execution_options(yield_per=1) if stream else query):
+    for pub, archived_at, zone, worked in db.execute(query.execution_options(yield_per=1) if stream else query):
         if archived_at is None or pub.workspace_id == restored:
             yield pub, False
+            continue
+        if worked is False:  # said by a coordinator (planning.say_worked)
             continue
         stop = min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY)
         if stop > max(pub.starts_on, start or pub.starts_on):
@@ -181,7 +184,8 @@ def counted_publications(db, department_ids, start=None, end=None, light=False):
 
     Until it was archived, people could see a rota and worked it, so those duties go on counting for their rest, hours,
     limits and fairness, up to and including the department's day it was archived (a night that began that day counts
-    whole). Its later days are withdrawn and count nowhere, as does a rota archived before its first day (issue 2146)."""
+    whole). Its later days are withdrawn and count nowhere, as does a rota archived before its first day, and
+    one a coordinator said was not worked (issue 2146)."""
     return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=None)]
 
 

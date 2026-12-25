@@ -2978,13 +2978,14 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/workspaces/{workspace_id}/archive-effect")
     def archive_effect(workspace_id: str, request: Request):
-        """The open drafts and coming rotas whose checks stop counting this published rota's duties once it is archived."""
+        """What archiving this published rota does: duties worked and still to come, and the rotas whose checks read them."""
         from .services import archive_effect as effect
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_role(actor, "coordinator", "admin")
-            return effect.readers(db, actor, scoped(db, m.Workspace, workspace_id, actor, options=(
-                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))))
+            workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
+                defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
+            return {**effect.extent(db, workspace), **effect.readers(db, actor, workspace)}
 
     @app.get("/api/workspaces/{workspace_id}/restore-effect")
     def restore_effect(workspace_id: str, request: Request):

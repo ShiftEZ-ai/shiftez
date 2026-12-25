@@ -205,12 +205,18 @@ def require_solved(db, actor, workspace, publication, reasons):
 
 
 def tell(db, actor, workspace, publication, *, quietly):
-    """The notice of a publication, once: not for a rota that is over, nor while the first one still waits to be sent."""
-    from .common import outbox
+    """The notice of a publication, once: not for a rota that is over, nor while the first one still waits to be sent.
+    People who never heard that their duties were withdrawn need not hear that they are back."""
+    from .archive_effect import withdrawn_key
+    from .common import outbox, supersede_outbox
+    unheard = supersede_outbox(db, actor, (), prefixes=(withdrawn_key(publication.id),))
     today = m.now().astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
     waiting = db.scalar(select(m.Outbox.id).where(m.Outbox.department_id == workspace.department_id, m.Outbox.state == 'queued',
         m.Outbox.event_key == 'publication:' + publication.id).limit(1))
-    if quietly or waiting or schedule.until(publication) <= today:
+    # A publication notice that waited while the rota was archived was dropped (worker), so its people know nothing yet.
+    dropped = db.scalar(select(m.Outbox.id).where(m.Outbox.department_id == workspace.department_id, m.Outbox.state == 'superseded',
+        m.Outbox.event_key == 'publication:' + publication.id).limit(1))
+    if waiting or schedule.until(publication) <= today or (quietly or unheard) and not dropped:
         return False
     outbox(db, actor, f'publication:{publication.id}:restored:{workspace.revision}', 'publication', {
         'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),

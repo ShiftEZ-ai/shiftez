@@ -1,5 +1,5 @@
-"""Archiving a published rota (issue 4840), from the real compiled client in Node: the dialog says before the press that
-its duties leave the checks of other rotas, names those rotas, and says that its days stay taken; where a new rota is refused, Restore is offered to whoever may do
+"""Archiving a published rota (issue 4840), from the real compiled client in Node: the dialog says before the press what
+goes on counting and what is withdrawn, names the rotas concerned, and says that its days stay taken; where a new rota is refused, Restore is offered to whoever may do
 it and everyone else reads whom to ask."""
 import pytest
 
@@ -10,17 +10,22 @@ HELD = {'id': 'p1', 'workspace_id': 'w1', 'revision': 7, 'name': 'October rota',
         'can_restore': True, 'ask': 'coordinator'}
 
 DIALOG = r"""
-const {w, reply} = JSON.parse(process.argv[1]), asked = [];
-let answer; const held = new Promise(done => { answer = done; });
-globalThis.fetch = async url => { asked.push(String(url)); await held;
+const {w, reply, choose} = JSON.parse(process.argv[1]), asked = [], sent = [];
+globalThis.fetch = async (url, init) => {
+  if (init?.body) { sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 7}}); }
+  asked.push(String(url));
   return reply ? json(reply) : new Response(JSON.stringify({error: {code: 'NOT_FOUND', message: 'Rota not found'}}), {status: 404, headers: {'Content-Type': 'application/json'}}); };
 const item = (label, glyph, run) => { const n = document.createElement('button'); n._run = run; return n; };
 mod.lifecycleItems(w, item, () => {})[0]._run();
+await settle(); await settle();
 const dialog = [...document.querySelectorAll('dialog')].at(-1);
-const submit = dialog.querySelector('button[type="submit"]'), waited = Boolean(submit.disabled);
-answer(); await settle(); await settle();
-console.log(JSON.stringify({text: dialog.textContent, asked, waited, ready: !submit.disabled,
-  rotas: dialog.querySelectorAll('li').map(n => n.textContent), failures}));
+const no = dialog?.querySelectorAll('input').find(n => n.value === 'no'), yes = dialog?.querySelectorAll('input').find(n => n.value === 'yes');
+if (choose && no) { yes.checked = false; no.checked = true; no.dispatchEvent(new Event('change')); }
+const text = dialog?.textContent || '', rotas = dialog?.querySelectorAll('li').map(n => n.textContent) || [];
+if (dialog && w.status === 'published') {
+  dialog.querySelector('textarea').value = 'Tidy up'; const go = dialog.querySelector('button[type="submit"]');
+  go.click(); await settle(); go.click(); await settle(); await settle(); }
+console.log(JSON.stringify({open: Boolean(dialog), text, asked, rotas, asks: Boolean(no), sent: sent.map(c => [c.kind, c.payload]), failures}));
 process.exit(0);
 """
 
@@ -57,30 +62,38 @@ def rota(**changes):
             'starts_on': '2020-01-01', 'ends_on': '2999-01-01', 'allowed_actions': ['workspace.archive'], **changes}
 
 
-LOST = 'Its duties no longer count for rest, hours and fairness in other rotas. Archive only a rota that was not worked.'
 READERS = {'rotas': [{'workspace_id': 'n', 'name': 'November rota', 'status': 'published'},
-                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2}
+                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2, 'worked': 3, 'coming': 0, 'people': 0}
+TO_COME = {**READERS, 'worked': 0, 'coming': 12, 'people': 5}
 
 
-def dialog(client_modules, w, reply=READERS):
-    got = _run_node(client_modules, DIALOG, {'w': w, 'reply': reply})
+def dialog(client_modules, w, reply=READERS, choose=False):
+    got = _run_node(client_modules, DIALOG, {'w': w, 'reply': reply, 'choose': choose})
     assert got['failures'] == []
     return got
 
 
-@pytest.mark.parametrize('ends_on', ['2020-02-01', '2999-01-01'])
-def test_every_published_rota_finished_or_not_names_what_other_rotas_lose_before_the_press(client_modules, ends_on):
-    got = dialog(client_modules, rota(ends_on=ends_on))
-    assert LOST in got['text'] and got['asked'][0].endswith('/api/workspaces/w1/archive-effect')
-    assert {'November rota · Published', 'December plan · Draft'} <= set(got['rotas'])
-    assert '2 later rotas not checked.' in got['text']
-    assert got['waited'] and got['ready']  # the press waits for the names
+def test_worked_duties_go_on_counting_unless_the_coordinator_says_otherwise(client_modules):
+    got = dialog(client_modules, rota(ends_on='2020-02-01'))
+    assert '3 duties until today go on counting for rest, hours and fairness.' in got['text'] and 'still to come' not in got['text']
+    assert 'No longer counted in' not in got['text']  # nothing stops counting
+    assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
+    said = dialog(client_modules, rota(ends_on='2020-02-01'), choose=True)
+    assert 'No longer counted in' in said['text'] and {'November rota · Published', 'December plan · Draft'} <= set(said['rotas'])
+    assert '2 later rotas not checked.' in said['text']
+    assert said['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': False}]]
 
 
-def test_a_published_rota_nobody_reads_says_so_and_a_failed_read_never_locks_the_dialog(client_modules):
-    assert 'No open draft or coming rota reads them now.' in dialog(client_modules, rota(), {'rotas': [], 'unread': 0})['text']
-    failed = dialog(client_modules, rota(), None)
-    assert LOST in failed['text'] and 'Couldn’t load the rotas that read it.' in failed['text'] and failed['ready']
+def test_duties_to_come_are_withdrawn_by_name_and_number(client_modules):
+    got = dialog(client_modules, rota(), TO_COME)
+    assert 'Withdraw 12 duties' in got['text'] and '12 duties still to come leave the schedule. 5 people are told.' in got['text']
+    assert 'November rota · Published' in got['rotas'] and not got['asks']  # nothing was worked yet, so nothing to ask
+    assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
+
+
+def test_without_an_answer_no_dialog_opens_and_nothing_is_archived(client_modules):
+    got = _run_node(client_modules, DIALOG, {'w': rota(), 'reply': None})
+    assert not got['open'] and got['sent'] == []
 
 
 def test_archiving_a_published_rota_says_first_that_its_days_stay_taken_and_what_to_do_instead(client_modules):
@@ -93,7 +106,7 @@ def test_archiving_a_published_rota_says_first_that_its_days_stay_taken_and_what
 def test_a_rota_that_is_over_or_never_published_gets_no_such_advice(client_modules, changes):
     got = dialog(client_modules, rota(**changes))
     assert 'stay taken' not in got['text'] and 'Replace from a date' not in got['text']
-    assert (LOST in got['text']) is (changes.get('status') != 'draft') is bool(got['asked'])
+    assert bool(got['asked']) is got['asks'] is (changes.get('status') != 'draft')
 
 
 def test_the_archived_rota_is_named_with_its_days_and_restored_from_there(client_modules):
@@ -178,3 +191,23 @@ def test_advice_is_shown_beside_a_restore_that_is_ready(client_modules):
     got = restoring(client_modules, alone=False, advice=[{'key': 'a', 'kind': 'advice', 'person': 'Staff 01', 'what': 'Two duties in a week', 'duties': [NIGHT]}])
     assert got['open'] and not got['off'] and got['reasons'] == 0 and not got['first'] and got['sent'] == []
     assert 'Good to know' in got['text'] and 'Two duties in a week' in got['text']
+
+
+def test_home_asks_once_about_rotas_archived_earlier_with_one_press_each(client_modules):
+    got = _run_node(client_modules, r"""
+const rows = JSON.parse(process.argv[1]), sent = []; let done = 0;
+globalThis.fetch = async (url, init) => { sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 8}}); };
+mod.askWorked(rows, () => { done++; });
+const dialog = [...document.querySelectorAll('dialog')].at(-1), press = name => dialog.querySelectorAll('button').find(b => b.getAttribute('aria-label') === name);
+const text = dialog.textContent;
+press('Not worked: Test rota').click(); await settle(); await settle();
+const left = dialog.querySelectorAll('li').length;
+press('Worked: September rota').click(); await settle(); await settle();
+console.log(JSON.stringify({text, left, done, sent: sent.map(c => [c.kind, c.target_id, c.expected_revision, c.payload.worked]), failures}));
+process.exit(0);
+""", [{'workspace_id': 'w1', 'revision': 3, 'name': 'Test rota', 'starts_on': '2026-09-01', 'ends_on': '2026-09-08'},
+      {'workspace_id': 'w2', 'revision': 5, 'name': 'September rota', 'starts_on': '2026-09-08', 'ends_on': '2026-10-01'}])
+    assert got['failures'] == []
+    assert 'until you say that nobody worked them' in got['text'] and '1–7 Sep 2026' in got['text']
+    assert got['sent'] == [['workspace.worked', 'w1', 3, False], ['workspace.worked', 'w2', 5, True]]
+    assert got['left'] == 1 and got['done'] == 2

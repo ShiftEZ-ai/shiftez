@@ -1192,7 +1192,7 @@ def current_reported_duties(db, actor, *filters):
     R, S = m.RequestRecord, m.Shift
     zone = schedule.zone_of(db, actor.department_id)
     at = m.now()
-    publications = schedule.current_publications(db, [actor.department_id], at.astimezone(ZoneInfo(zone)).date(), light=True)
+    publications = schedule.running_publications(db, actor.department_id, at.astimezone(ZoneInfo(zone)).date(), zone=zone, light=True)
     if not publications:
         return None
     duties = reported_duties(db, actor.department_id, R.end > at, *filters)

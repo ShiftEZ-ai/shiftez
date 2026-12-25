@@ -2419,6 +2419,8 @@ def create_workspace(db, actor, command, settings, *, trial=False):
         require(base.current, "SUPERSEDED_BASE", "Start an amendment from the current publication", 409)
         require(value.starts_on == base.starts_on and value.ends_on == base.ends_on,
                 "AMENDMENT_SCOPE", "A change to a published rota keeps that rota's dates")
+    if value.replaces_publication_id:
+        scoped(db, m.Publication, value.replaces_publication_id, actor)
     if not trial:
         schedule.require_free_days(db, actor, schedule.candidate(
             actor.department_id, value.starts_on, value.ends_on, value.base_publication_id, value.replaces_publication_id))
@@ -3603,7 +3605,8 @@ def swap(db, actor, command):
     one, two = db.get(m.Assignment, value.first_assignment_id), db.get(m.Assignment, value.second_assignment_id)
     require(one is not None and two is not None, "NOT_FOUND", "Assignments not found", 404)
     a, b = db.get(m.Shift, one.shift_id), db.get(m.Shift, two.shift_id)
-    require(a.workspace_id == workspace.id and b.workspace_id == workspace.id and a.id != b.id,
+    require(a.workspace_id == workspace.id and b.workspace_id == workspace.id, "NOT_FOUND", "Assignments not found", 404)
+    require(a.id != b.id,
             "INVALID_SWAP", "Select two different sessions in the same draft")
     require(not a.locked and not b.locked, "ASSIGNMENT_LOCKED", "Both sessions must be unlocked", 409)
     require(one.person_id != two.person_id, "INVALID_SWAP", "Select two different people")
@@ -3651,7 +3654,8 @@ def propose_move(db, actor, workspace, *, assignment_id, target_shift_id, superv
     assignment = db.get(m.Assignment, assignment_id)
     require(assignment is not None, 'NOT_FOUND', 'Assignment not found', 404)
     source, target = db.get(m.Shift, assignment.shift_id), db.get(m.Shift, target_shift_id)
-    require(source is not None and target is not None and source.workspace_id == workspace.id
+    require(source is not None and source.workspace_id == workspace.id, 'NOT_FOUND', 'Assignment not found', 404)
+    require(target is not None
             and target.workspace_id == workspace.id and source.id != target.id,
             'INVALID_MOVE', 'Choose two different sessions in the same draft')
     require(not source.locked and not target.locked, 'ASSIGNMENT_LOCKED', 'Both sessions must be unlocked', 409)

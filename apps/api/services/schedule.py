@@ -14,7 +14,8 @@ from sqlalchemy import and_, func, not_, or_, select
 from sqlalchemy.orm import defer
 from apps.api import models as m
 from apps.api.errors import Problem, require
-from packages.domain.time import aware, local_midnight
+from packages.domain.overlap import MAX_DUTY_DURATION
+from packages.domain.time import aware, local_midnight, zone_info
 
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
 
@@ -214,6 +215,27 @@ def stream_counted_publications(db, department_ids, start, end, *options):
 def worked_publications(db, department_ids, start=None, end=None, light=False):
     """Of `counted_publications`, only those of archived rotas."""
     return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=True)]
+
+
+def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None):
+    """The publications a duty of which can run in [start, end): the current ones in force then, and one whose last day
+    is over while a duty that began on it still runs. The one answer for every reader of what runs in a window; a duty
+    stays with the rota it began in (in_force_clause), so it is never found twice. `person_id`: only that person's own
+    duties keep an ended rota in view, for a reader who may see no others."""
+    if start <= date.min + timedelta(days=3):
+        return current_publications(db, [department_id], start, end, light=light)
+    lo = local_midnight(start, zone)
+    reach = (lo - MAX_DUTY_DURATION).astimezone(zone_info(zone)).date()
+    found = current_publications(db, [department_id], reach, end, light=light)
+    over = [p for p in found if until(p) <= start]
+    running = set()
+    if over:
+        query = select(m.Shift.workspace_id).where(or_(*(in_force_clause(p, zone) for p in over)),
+                                                   m.Shift.cancelled.is_(False), m.Shift.end > lo)
+        if person_id is not None:
+            query = query.where(m.Shift.id.in_(select(m.Assignment.shift_id).where(m.Assignment.person_id == person_id)))
+        running = set(db.scalars(query.distinct()))
+    return [p for p in found if until(p) > start or p.workspace_id in running]
 
 
 def is_current(db, publication):

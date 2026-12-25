@@ -15,6 +15,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from scripts.system_command import LEGACY_PREFIX
+from .api_reviewed_roles import OPERATOR
 from .governance_support import identity, route
 
 DATA_KEY_ATTR = f"{LEGACY_PREFIX}_data_key"  # the settings field still has its old name
@@ -393,17 +394,22 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('organisation.settings')
+def _(h, _kind):
+    from .conftest import grant_branding_editor
+    grant_branding_editor(h)
+    organisation = h.get('admin', '/api/me')['organisation']
+    return Change('admin', {'organisation_name': 'Synthetic renamed organisation', 'settings': {'invitation_days': 5},
+                            'reason': REASON}, organisation)
+
+
 @case('branding.update', 'branding.undo')
 def _(h, kind):
-    from datetime import date
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
-                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     names = {'app_name': 'Synthetic rota', 'institution_name': 'Synthetic institution', 'reason': REASON}
-    saved = bare(h.command('admin', 'branding.update', names, revision=1)['branding']['revision'])
+    saved = bare(h.command('operator', 'branding.update', names, revision=1)['branding']['revision'])
     if kind == 'branding.update':  # from a saved name: the first save stores every default
-        return Change('admin', {**names, 'app_name': 'Synthetic second name'}, saved)
-    return Change('admin', {'reason': REASON}, saved)
+        return Change('operator', {**names, 'app_name': 'Synthetic second name'}, saved, allowed=OPERATOR)
+    return Change('operator', {'reason': REASON}, saved, allowed=OPERATOR)
 
 
 @case('notification.policy.update')
@@ -718,6 +724,12 @@ def _(h, kind):
     choice = {'table_key': 'people', 'scope': 'personal', 'clear': False}
     saved = h.command('staff', kind, {**choice, 'view_id': first['id']})['default']
     return Change('staff', {**choice, 'view_id': second['id']}, saved)
+
+
+@case('table_view.set_tabs')
+def _(h, kind):
+    # The order is the sender's own list of names: one that is no view of theirs is shown to nobody and refused to nobody.
+    return Change('staff', {'table_key': 'people', 'tabs': {'order': ['week', 'month'], 'style': 'icon'}})
 
 
 # ---- Rules: proposals, activation, retirement and the catalogue ----
@@ -1716,7 +1728,8 @@ def _(h, kind):
     if kind.endswith('rotations'):
         return Change('programme_lead', {'catalogue': 'rotations', 'value': r.value, 'reason': REASON}, allowed=PROGRAMME_RECORDS)
     value = {'person_id': h.seed['people'][2], 'programme_id': r.programme['id'], 'starts_on': '2026-11-01', 'ends_on': '2027-11-01'}
-    return Change('programme_lead', {'catalogue': 'programme_memberships', 'value': value, 'reason': REASON}, allowed=PROGRAMME_RECORDS)
+    # A lead changes the members they have; a coordinator or admin adds somebody new.
+    return Change('coordinator', {'catalogue': 'programme_memberships', 'value': value, 'reason': REASON}, allowed=DEPARTMENT_RECORDS)
 
 
 @case('job.create:feasibility')

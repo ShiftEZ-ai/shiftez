@@ -11,7 +11,7 @@ from apps.api import models as m
 from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
-from packages.contracts.schemas import ConsecutiveWeekends
+from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
 from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts
 from packages.domain.overlap import overlap_dates
@@ -32,7 +32,6 @@ from .schedule import (acknowledged, counted_with_archived, current_publications
 from apps.api.services.common import neutral_rota_name
 
 
-TIGHT_TURNAROUND_DEFAULT_HOURS = 12.0
 TIGHT_TURNAROUND_MARGIN_HOURS = 2.0
 TURNAROUND_CONTEXT_DAYS = 31
 

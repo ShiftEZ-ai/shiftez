@@ -181,9 +181,9 @@ SNAPSHOT_INPUT_SOURCE_SPECS = (
     # Live stages that are part of the domain input even though they are not
     # copied into the shared catalogue projection above.
     SnapshotInputSpec('organisation', m.Organisation, 'general', 'organisation', None,
-        frozenset({'revision', 'input_revision', 'availability_revision'}),
+        frozenset({'revision', 'input_revision', 'availability_revision', 'paused_at', 'paused_reason'}),
         SnapshotInputBaseline('live', fields=dict.fromkeys((
-            'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
+            'paused_at', 'paused_reason', 'id', 'revision', 'created_at', 'name', 'timezone', 'week_start', 'input_revision', 'availability_revision',
             'share_people_between_departments',
         ), ()))),
     SnapshotInputSpec('publications', m.Publication, 'general', 'department', None, frozenset(),

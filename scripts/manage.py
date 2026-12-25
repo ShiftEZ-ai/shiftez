@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
-from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
+from apps.api.settings import (Settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
@@ -507,6 +507,28 @@ def grant_operator(database_url, username, reason, output):
     return True
 
 
+def reactivate_organisation(database_url, organisation, reason):
+    """The way back when no Developer can sign in to reactivate it at Console › Organisations."""
+    from apps.api.db import bind_organisation
+    from apps.api.schema import require_current_schema
+    from apps.api.services.platform_organisations import change_state
+    from scripts.system_command import maintenance_identity
+
+    engine = make_engine(database_url)
+    try:
+        with transaction(engine, write=True) as db:
+            require_current_schema(db)
+            found = list(db.scalars(select(m.Organisation.id).where(
+                (m.Organisation.id == organisation) | (func.lower(m.Organisation.name) == organisation.lower())).limit(2)))
+            if len(found) != 1:
+                raise RuntimeError("No single organisation has that id or name. Use its id")
+            actor = maintenance_identity(db, m, select)
+            bind_organisation(db, found[0])
+            change_state(db, actor.id, found[0], False, reason, m.uid(), maintenance=True)
+    finally:
+        engine.dispose()
+
+
 def reissue_first_admin(settings, reason, output):
     from apps.api.auth import Actor
     from apps.api.schema import require_current_schema
@@ -564,19 +586,9 @@ def init_institution(settings, args, invite, confirmed):
             with transaction(engine, write=True) as db:
                 if db.scalar(select(func.count()).select_from(m.Organisation)):
                     raise RuntimeError("Refusing to bootstrap a nonempty installation")
-                org = m.Organisation(name=args.organisation, timezone=args.timezone, week_start=args.week_start)
-                db.add(org); db.flush()
-                dept = m.Department(organisation_id=org.id, name=args.department,
-                                    display_settings=new_department_display_settings(), **new_department_session_limits())
-                db.add(dept); db.flush()
-                from apps.api.services.event_defaults import seed_department
-                seed_department(db, dept)
-                from apps.api.services.leave_types import seed as seed_leave_types
-                seed_leave_types(db, dept.id)
-                from apps.api.services.contacts import seed as seed_contacts
-                seed_contacts(db, dept.id)
-                from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
-                seed_scoring_defaults(db, dept.id)
+                from apps.api.services.organisations import provision
+                _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
+                                    department_name=args.department)
                 actor = maintenance_identity(db, m, select)
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],
@@ -596,19 +608,19 @@ def init_institution(settings, args, invite, confirmed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["migrate", "check-migrations", "init-demo", "init-institution",
-                        "reissue-first-admin", "grant-operator", "init-production-seed", "rebuild-fairness",
+                        "reissue-first-admin", "grant-operator", "reactivate-organisation", "init-production-seed", "rebuild-fairness",
                         "check-rule-dates"])
     parser.add_argument("--confirm-destructive", default="", metavar="REV[,REV]",
                         help="Production: allow these exact reviewed destructive revisions to run")
     parser.add_argument("--database-url", default=secret_from_env("DATABASE_URL", "sqlite:///./var/rota.db"))
     parser.add_argument("--empty", action="store_true", help="Demo identities/people only, no operational catalogues")
-    parser.add_argument("--organisation")
+    parser.add_argument("--organisation", help="Name for bootstrap; id or name to reactivate")
     parser.add_argument("--department")
     parser.add_argument("--username", help="Sign-in name for bootstrap or operator grant")
     parser.add_argument("--email", help="First administrator's email")
     parser.add_argument("--display-name", help="First administrator's display name")
     parser.add_argument("--seed-version", type=int, choices=[1])
-    parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery or operator grant")
+    parser.add_argument("--reason", help="Recorded owner reason for bootstrap, recovery, operator grant or reactivation")
     parser.add_argument("--output", type=Path, help="New file in a private directory for the setup link or operator receipt")
     parser.add_argument("--timezone", help="IANA timezone for bootstrap, overriding the install default")
     parser.add_argument("--week-start", type=int, choices=range(7), default=6, help="Institution calendar: Monday=0 through Sunday=6")
@@ -661,6 +673,17 @@ def main():
         return
     if os.getenv("ROTA_ENV") == "production" and not args.database_url.startswith("postgresql+psycopg://"):
         parser.error("Production migration/bootstrap requires an explicit PostgreSQL psycopg URL")
+    if args.action == "reactivate-organisation":
+        if not (args.organisation or "").strip():
+            parser.error("Reactivation requires --organisation and --reason")
+        try:
+            reactivate_organisation(args.database_url, args.organisation.strip(), Decision(reason=args.reason).reason)
+        except ValidationError:
+            parser.error("Enter a valid reason for reactivating the organisation")
+        except (Problem, RuntimeError) as exc:
+            parser.error(str(exc))
+        print("Organisation reactivated.")
+        return
     if args.action == "check-rule-dates":
         check_rule_dates(args.database_url)
         return

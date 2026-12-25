@@ -94,7 +94,7 @@ import {drawnBase} from './settings_base.js';
 import {DEPARTMENT_SECTIONS,NAME_MODES,SETTINGS} from './settings_defs.js';
 import {historyButton} from './settings_history.js';
 import {departmentSection,displaySection,sessionsSection,type SettingsHost} from './settings_pages.js';
-import {areaList,forgetAreas,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
+import {areaList,forgetAreas,markSection,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
@@ -8807,7 +8807,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(before&&!target.contains(before)){
     const beforeSkip=before.previousElementSibling;
     if(beforeSkip?.matches('a.skip-link'))beforeSkip.textContent=`Skip to ${sectionLabel(shown)}`;
-    before.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const on=b.dataset.section===shown;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    markSection(before,shown);
     before.querySelector('.config-here')?.replaceWith(menuRow(shown,sectionLabel(shown)));before.querySelector('.config-side')?.classList.remove('menu-open');
     revealConfigNav(before);
     const old=before.querySelector<HTMLElement>('.config-pane');
@@ -8815,7 +8815,8 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   }
   if(kinds.includes('setup'))await ensureRotaTotal();
   // The current section's button opens it afresh (its data read again), never a dead click.
-  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>navigate(page+'/'+addressOf(kind)),'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
+  // Like the sidebar's: the pane waits (a skeleton), the menu never does. A spinner beside a long name would push it out of its box.
+  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>{void navigate(page+'/'+addressOf(kind));},'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
     if(kind==='setup'){
       const steps=requiredSteps(),done=steps.filter(stepDone).length;
       if(!health){b.append(el('span',{class:'nav-count-muted','aria-hidden':'true'},`${done}/${steps.length}`));return b;}

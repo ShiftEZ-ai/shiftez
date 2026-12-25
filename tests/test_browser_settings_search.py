@@ -4,7 +4,7 @@ is on screen and usable before the section has been read. Desktop only (DESIGN.m
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, config_section, live_server, navigate, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, config_section, fonts_ready, live_server, navigate, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
 DESKTOP = {'width': 1440, 'height': 900}
@@ -151,6 +151,56 @@ def test_a_slow_first_load_shows_the_menu_and_a_skeleton_never_a_blank(browser, 
         expect(finder(page)).to_be_focused()
         # What replaces the skeleton is never faded in from nothing (a busy machine showed an empty page).
         expect(page.locator('#main .fade-in:has(.config-layout), #main .config-layout.fade-in')).to_have_count(0)
+    finally:
+        context.close()
+
+
+# Every frame of a slow section's first second: what a menu button measures, where it stands, and what else it holds.
+MENU_FRAMES = """async () => {
+  const buttons = () => [...document.querySelectorAll('.config-area-items:not([hidden]) > .button')];
+  const place = () => buttons().map(b => { const r = b.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].join(); }).join(';');
+  const before = place(), wrong = new Set(), end = performance.now() + 1000;
+  while (performance.now() < end) {
+    await new Promise(r => requestAnimationFrame(r));
+    for (const b of buttons()) {
+      if (b.scrollWidth > b.clientWidth) wrong.add(`${b.textContent}: ${b.scrollWidth} in ${b.clientWidth}`);
+      if (b.disabled || b.getAttribute('aria-busy') || b.querySelector('.spinner')) wrong.add(b.textContent + ' is busy');
+    }
+    if (place() !== before) wrong.add('the menu moved');
+  }
+  return [...wrong];
+}"""
+
+
+@pytest.mark.parametrize('first', [False, True], ids=['another section', 'first load'])
+def test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one(browser, live_server, h, first):
+    """The pane waits, not the menu: at 1024 px a spinner beside the longest name pushed it out of its button."""
+    context, page = sign_in(browser, live_server, 'admin', {'width': 1024, 'height': 900})
+    waiting = page.locator('#main .loading').first
+    try:
+        fonts_ready(page)
+        if not first:
+            navigate(page, 'configuration/auto_schedule')
+        # Every read but the event stream waits in the page until `answer` is called.
+        page.evaluate("""() => { const real = window.fetch, wait = new Promise(r => { window.answer = r; });
+            window.fetch = async (...a) => { if (!String(a[0]?.url || a[0]).includes('/api/events')) await wait; return real(...a); }; }""")
+        if first:
+            page.evaluate("location.hash = 'configuration/auto_schedule'")
+            expect(waiting).to_be_visible()
+        long, other = config_section(page, 'changes'), config_section(page, 'scheduling_groups')
+        long.click()
+        expect(long).to_have_attribute('aria-current', 'page', timeout=1000)
+        expect(waiting).to_be_visible()
+        assert page.evaluate(MENU_FRAMES) == []
+        expect(long).to_be_focused()
+        # Meanwhile another section can be chosen; it is the one that opens.
+        other.click()
+        expect(other).to_have_attribute('aria-current', 'page', timeout=1000)
+        expect(long).not_to_have_attribute('aria-current', 'page')
+        page.evaluate('answer()')
+        expect(page.locator('.config-pane[data-kind=scheduling_groups]')).to_be_visible()
+        expect(page.locator('#main .loading')).to_have_count(0)
+        expect(other).to_have_attribute('aria-current', 'page')
     finally:
         context.close()
 

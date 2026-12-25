@@ -502,6 +502,7 @@ and a desktop window narrowed below it gets the same rule at once.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
+  The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.
 - Sign-in (`sign_in_config.ts`) is the
   server-wide method: password only, institutional only or both; the provider fields show once institutional sign-in is
   on; the client secret is write-only ("Set"); the redirect URI is read-only with Copy; Remember me for (days), 1–90; each linked account shows its issuer and is confirmed for a new issuer

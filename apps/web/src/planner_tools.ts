@@ -331,7 +331,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
     const status=(s:Row)=>[found(s),old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):''].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted beside it.
-    const state=(s:Row)=>{const [first,...waits]=status(s).split(WAITS),n=week.checks===false?0:facts.of(s).troubles.length-1;return [first,...(n>0?[`${n} more`]:[]),...waits].filter(Boolean).join(WAITS);};
+    const state=(s:Row)=>{const [first,...waits]=status(s).split(WAITS),n=week.checks===false?0:facts.of(s).troubles.length-first.split(' | ').length;return [first,...(n>0?[`${n} more`]:[]),...waits].filter(Boolean).join(WAITS);};
     const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));

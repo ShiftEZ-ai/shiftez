@@ -1,7 +1,7 @@
 import {byValue,dutyTime,personTags,priorityTag,type Dim,DIMENSIONS} from './schedule_dimensions.js';
 import type {LiveHost} from './autoschedule_live.js';
 import type {BenchHost} from './wb_bench.js';
-import {onlyRotaCoordinator} from './terms.js';
+import {onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
@@ -47,6 +47,12 @@ import {plannerPutBack,plannerScrollWrites,scrollPlannerTo} from './dom.js';
 const nameOf=(c:Row)=>String(c.display_name||'');
 
 /** What the week grid needs from the planner page. */
+/** The one line of a rota no check has read, above whichever layout shows it. */
+export function notChecked(hooks:Pick<WeekHooks,'checking'|'checkRota'>,words='Not checked yet'):HTMLElement{
+  const line=el('div',{class:'wk-status info',role:'status'},...(hooks.checking?[el('span',{class:'spinner','aria-hidden':'true'}),'Checking…']:[icon('clock'),words]));
+  const run=hooks.checking||weekView.forPrint?undefined:hooks.checkRota;
+  if(run){const b=button(TERMS.checkRota,()=>run(b),'secondary small',{'data-check-request':''});line.append(b);}
+  return line;}
 export interface WeekHooks {
   /** The leave layer on this draw settles after marking its cells. True if the range is incomplete. */
   leaveReady?:Promise<boolean>;
@@ -73,6 +79,8 @@ export interface WeekHooks {
   rota?:Row[];
   /** A rota check is running now: "Checking…" instead of "Not checked yet" (a check that failed or never ran is not). */
   checking?:boolean;
+  /** Set while a filter asks what no check has said yet, for who may check the rota: the line that says so offers it. */
+  checkRota?:(button:HTMLButtonElement)=>void;
   /** The check behind the latest edit ended without a result (failed, not started, cancelled) or nobody runs it: a
    *  panel never says it is checking then. Read when a panel draws (one redrawn from its own save's reply draws first). */
   checkEnded?:()=>boolean;
@@ -1299,8 +1307,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const published=w.status==='published';
   // A draft checks itself after every change (app.ts): while that runs say so, with no instruction.
   // Only while a check runs; a draft never checked (read by an auditor) or whose check failed says so, not a spinner.
-  if(!checked&&!published)grid.append(el('div',{class:'wk-status info',role:'status'},...(hooks.checking?[el('span',{class:'spinner','aria-hidden':'true'}),'Checking…']
-    :[icon('clock'),'Not checked yet. Run a rota check to see open places and issues on the grid.'])));
+  if(!checked&&!published)grid.append(notChecked(hooks,'Not checked yet. Run a rota check to see open places and issues on the grid.'));
   // Hidden by filters: say so. Nothing there at all: name the toolbar's way forward (Add session, or New draft); a draft's
   // period outside its dates, or a read-only viewer, is told to move on.
   const hidden=(hooks.unfiltered||data.shifts).some(s=>days.includes(dayOf(s)));

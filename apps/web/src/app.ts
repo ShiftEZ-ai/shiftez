@@ -34,7 +34,7 @@ import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
 import {scheduleEmpty,SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
-import {calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
+import {neverChecked,calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
 let schedSearch:SearchOptions|undefined;
@@ -61,7 +61,7 @@ let scheduleLetter:((key:string)=>unknown)|null=null;
 let scheduleLinked:''|'link'|'kept'='';
 import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booking.js';
 import {personPill} from './person_pill.js';
-import {highlightFocus,dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
+import {notChecked,highlightFocus,dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
 import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
 import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,notifyAdded,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
 /** SW3-D-11: the last read outcome of ranks sharing a short code (Data health and its nav count). */
@@ -5970,6 +5970,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   weekView.matchPeople=schedView==='people'?[]:about.length?about:byText?rows('people').filter(p=>byText(fullNameOf(p))).map(p=>String(p.id)):[];
   // An empty view tells the filters hiding everything (Show all) from a period with nothing in it (S-01).
   weekHooks.unfiltered=unfiltered;weekHooks.rota=rota;weekHooks.personOnly=about.length===1;weekHooks.windowOnly=partial(draftData);weekHooks.checking=checkingDraft(w)&&draft&&!fresh&&!checkStalled();
+  const asksCheck=schedView!=='year'&&!scope.hidePlanningBadges&&neverChecked(shown.workspace)&&(weekView.onlyOpen||weekView.onlyIssues||!!board?.dims.asksCheck);
+  weekHooks.checkRota=asksCheck&&draft?b=>runManualCheck(w!,b):undefined;
   // The check behind the latest edit has ended without a result (failed, not started, cancelled) or nobody runs it.
   // Only this very revision's check: another revision's stop, failed start, Cancel or stall says nothing here.
   setCheckEnded(id=>id===w?.id&&weekHooks.checkEnded?.()===true);
@@ -6095,6 +6097,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
   }
+  // A filter on what a check says, over a rota no check has read: every session stays, and one line says why.
+  if(asksCheck&&!viewPanel.querySelector('.wk-status')){const line=notChecked(weekHooks);if(nav.parentElement===viewPanel)nav.after(line);else viewPanel.prepend(line);}
   if(liveUnavailable&&layer&&schedView!=='year'&&!(failed&&!draftData)&&(publishedChecks||!scope.hidePlanningBadges)){
     const banner=liveCoverageBanner(layer,liveUnavailable,publishedChecks);
     if(nav.parentElement===viewPanel)nav.after(banner);else viewPanel.prepend(banner);

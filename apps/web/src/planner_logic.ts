@@ -181,7 +181,7 @@ const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPER
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
   ||(Array.isArray(f.detail?.affected_shift_ids)&&f.detail.affected_shift_ids.map(String).includes(String(shiftId)));
-type Checked={id?:unknown;validation?:unknown}|null|undefined;
+type Checked={id?:unknown;status?:unknown;validation?:unknown}|null|undefined;
 let endedCheck:(rota:string)=>boolean=()=>false;
 /** The page says here whether the new check of a rota ended without a result (it failed, was cancelled or never began). */
 export const setCheckEnded=(ended:(rota:string)=>boolean)=>{endedCheck=ended;};
@@ -208,8 +208,10 @@ function heldCheck(w:Checked):Held{
  *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
  *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
 export const outOfDate=(w:Checked)=>heldCheck(w).old;
+/** A rota no check has read: nothing is known of its sessions. */
+export const neverChecked=(w:Checked)=>!!w&&!w.validation&&w.status!=='published';
 /** Whether a filter on what a check says keeps this session unread: it waits for its check, so it may be any of them. */
-export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&heldCheck(w).old.has(String(s.id));
+export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&(neverChecked(w)&&!s.context||heldCheck(w).old.has(String(s.id)));
 /** What the last check found that may be shown now (heldCheck). */
 export const findingsNow=(w:Checked)=>heldCheck(w).findings;
 /** The coverage rows that may be shown now (heldCheck). */

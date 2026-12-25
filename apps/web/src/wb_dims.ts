@@ -68,7 +68,8 @@ export function dimensions(src:DimSource,view:ScheduleView){
       :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.old.has(String(s.id))&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
   /** Whether a quick filter keeps a session. One that waits for its check may be any of what a check says, so it stays,
    *  with its clock: dropped, it would look as if nothing were wrong. */
-  const keepsStatus=(s:Row,k:WbStatus)=>isStatus(s,k)||k!=='locked'&&k!=='overtime'&&waitsForCheck(data?.workspace,s);
+  const fromCheck=(k:WbStatus)=>k!=='locked'&&k!=='overtime';
+  const keepsStatus=(s:Row,k:WbStatus)=>isStatus(s,k)||fromCheck(k)&&waitsForCheck(data?.workspace,s);
   const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':checked().old.has(String(s.id))?NONE:isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
   const openOf=(s:Row)=>openPlaces(checked().cover.get(s.id));
   const gapOf=(s:Row)=>data?roleGap(data,s.id,checked().cover.get(s.id)):'';
@@ -195,7 +196,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
     const code=(id:string)=>String(kinds.person().get(id)?.row.short_code||'');
     const by:Partial<Record<SortField,(a:string,b:string)=>number>>={name:byName,code:(a,b)=>collator.compare(code(a),code(b)),rank:(a,b)=>rankAt(a)-rankAt(b),duties:(a,b)=>load(a).duties-load(b).duties,hours:(a,b)=>load(a).hours-load(b).hours};
     return (a:string,b:string)=>{for(const {key,dir} of view.sort){const n=(by[key]?.(a,b)||0)*(dir==='desc'?-1:1);if(n)return n;}return byName(a,b);};};
-  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,keepsStatus,openOf,gapOf,dayOf,/** The local time a session starts. */clock:(s:Row)=>local(s).slice(11,16),cover:(s:Row)=>checked().cover.get(s.id)};
+  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,keepsStatus,/** A quick filter asks what only a check says. */asksCheck:view.status.some(fromCheck),openOf,gapOf,dayOf,/** The local time a session starts. */clock:(s:Row)=>local(s).slice(11,16),cover:(s:Row)=>checked().cover.get(s.id)};
 }
 export type Dims=ReturnType<typeof dimensions>;
 /** The dimensions a view may still choose for `slot`: rows, columns, the group and Then by are never the same one. */

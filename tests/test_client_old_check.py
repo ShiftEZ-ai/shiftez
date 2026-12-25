@@ -265,7 +265,7 @@ WHOLE = {'panel', 'year', 'yearFill', 'compare'}
 @pytest.fixture(scope='module')
 def filtered(client_modules):
     return {(only, name): drawn(client_modules, only=only, **given) for only in ('onlyOpen', 'onlyIssues')
-            for name, given in {'checked': {}, 'checking': {'changed': True}, 'ended': {'changed': True, 'ended': True}}.items()}
+            for name, given in {'checked': {}, 'checking': {'changed': True}, 'ended': {'changed': True, 'ended': True}, 'never': {'never': True}}.items()}
 
 
 @pytest.mark.parametrize('layout', [x for x in LAYOUTS if x not in WHOLE])
@@ -274,7 +274,12 @@ def test_a_filter_on_what_a_check_says_keeps_a_session_that_waits_for_it(filtere
     for (only, name), state in filtered.items():
         assert 'error' not in state[layout], state[layout]
         if name != 'checked':
-            assert state[layout]['kept'] == ['broke', 'fine'], (only, name, state[layout]['said'][:400])
+            if name == 'never' and layout == 'monthDiff':  # lines only for what differs: the days still count every session
+                assert '2 sessions' in state[layout]['said'] and '1 session' in state[layout]['said']
+                continue
+            # No check has read a rota that was never checked: every session waits (today's Day draws the first day alone).
+            every = name == 'never' and layout != 'day'
+            assert state[layout]['kept'] == ['broke', 'fine', *(['same'] if every else [])], (only, name, state[layout]['said'][:400])
     assert filtered['onlyOpen', 'checked'][layout]['kept'] == []
     assert filtered['onlyIssues', 'checked'][layout]['kept'] == (['broke', 'fine'] if layout == 'day' else ['broke'])  # today's Day has no such filter
 
@@ -289,8 +294,8 @@ const shifts=[shift('wrong',10),shift('fine',13),shift('same',16),shift('closed'
 const rota=stale=>({{workspace:{{id:'w',status:'draft',validation:{{findings:[{{code:'REST_SHORT',severity:'error',message:'x',person_id:'p',shift_id:'wrong'}}],coverage:shifts.slice(0,3).map(s=>({{shift_id:s.id,status:'covered',required:1,places_needed:1,places_filled:1,places_open:0,scheduled:1,available_eligible:1}})),
   ...(stale?{{scope:'command_changes',stale_shift_ids:['wrong','fine','closed']}}:{{}})}}}},shifts}});
 const asked=[...wd.STATUS_FILTERS.map(f=>[f.key,{{status:[f.key]}}]),...wv.scheduleBuiltIns(true).filter(b=>b.view.status.length).map(b=>['view '+b.id,b.view]),['all of them',{{status:['breaks','open'],statusMatch:'all'}}]];
-const out={{}};for(const [name,part] of asked)for(const [state,stale,over] of [['checked',false,false],['checking',true,false],['ended',true,true]]){{ended=over;
-  const view=Object.assign(wv.scheduleDefaults(),part),dims=wd.dimensions({{catalogues:{{people:[],assignment_types:[],services:[],locations:[]}},data:rota(stale),times:[],zone:'UTC',name:pl.displayName,test:()=>true}},view),ids=l=>l.map(s=>s.id).sort();
+const out={{}};for(const [name,part] of asked)for(const [state,stale,over] of [['checked',false,false],['checking',true,false],['ended',true,true],['never',false,false]]){{ended=over;
+  const view=Object.assign(wv.scheduleDefaults(),part),dims=wd.dimensions({{catalogues:{{people:[],assignment_types:[],services:[],locations:[]}},data:state==='never'?{{workspace:{{id:'w',status:'draft',validation:null}},shifts}}:rota(stale),times:[],zone:'UTC',name:pl.displayName,test:()=>true}},view),ids=l=>l.map(s=>s.id).sort();
   (out[name]??={{}})[state]=[ids(shifts.filter(dims.matches)),ids(wb.keptSessions({{view,dims}},shifts))];
   view.open='trouble';view.flipped=[];out[name][state].push(dims.isOpen({{key:'g',name:'G',sessions:[shifts[1]]}}));}}
 console.log(JSON.stringify(out));process.exit(0);"""
@@ -300,7 +305,7 @@ console.log(JSON.stringify(out));process.exit(0);"""
     assert {'breaks', 'open', 'view cover', 'all of them'} <= set(got)
     assert got['breaks']['checked'][:2] == [['wrong'], ['wrong']] and got['open']['checked'][:2] == [[], []]
     for name, states in got.items():
-        for state in ('checking', 'ended'):
+        for state in ('checking', 'ended', 'never'):
             matches, kept, opened = states[state]
             assert matches == kept, (name, state)
             # A lock and overtime are the session's own facts: no check says them.
@@ -325,3 +330,20 @@ def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_mod
     assert 'Mandatory qualification gap · 1 more' in said['list']['said'] and 'Covered · ' not in said['list']['said']
     assert '1 open' in said['agenda']['said'] and said['agenda']['marks'] > drawn(client_modules, ['agenda'], cover='open')['agenda']['marks']
     assert '1 open place, choose who' in said['matrix']['said'] and 'Supervisor to choose' in said['matrix']['said']
+
+
+def test_a_rota_never_checked_says_so_and_offers_the_check_to_who_may_run_it(client_modules):
+    script = f"""{PRINT_DOM}
+const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())}),asked=[];
+const says=(hooks,paper)=>{{pw.weekView.forPrint=!!paper;const n=pw.notChecked(hooks),b=n.querySelector('button');b?.click();return [n.textContent,b?.textContent??''];}};
+const checkRota=b=>asked.push(b.tagName);
+console.log(JSON.stringify([says({{checkRota}}),says({{}}),says({{checkRota,checking:true}}),says({{checkRota}},true),asked.length]));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout) == [['Not checked yetCheck rota', 'Check rota'], ['Not checked yet', ''], ['Checking…', ''], ['Not checked yet', ''], 1]
+
+
+def test_the_list_counts_only_what_its_words_leave_out():
+    """Its status can name two gaps by itself: neither is counted again."""
+    tools = (SRC / 'planner_tools.ts').read_text(encoding='utf-8')
+    assert "facts.of(s).troubles.length-first.split(' | ').length" in tools and "projection.labels.join(' | ')" in (SRC / 'planner_logic.ts').read_text(encoding='utf-8')

@@ -1,0 +1,113 @@
+"""The details panel (details.ts, details_records.ts): what a session belongs to opens beside the Schedule with what
+belongs to it in named tabs; things inside it open in place with a way back, ↑ ↓ step through a list, a link opens the
+same panel, and nothing in it is cut off at either width."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, sign_in, navigate, open_rota, reconnect  # noqa: F401
+
+pytestmark = pytest.mark.browser
+DAY = '2026-10-05'
+
+
+def rota(h):
+    w = h.workspace('Details panel check')
+    w = h.shift(w, start=f'{DAY}T08:00:00+02:00', end=f'{DAY}T12:00:00+02:00', people=h.seed['people'][:1])['workspace']
+    return h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=h.seed['people'][1:2])['workspace']
+
+
+def panel_of(page):
+    panel = page.locator('.dock-panel.details-panel')
+    expect(panel).to_be_visible()
+    return panel
+
+
+def open_details(page, ref):
+    """The address of one panel, as Copy link gives it."""
+    page.evaluate("""ref => { const [route,query='']=location.hash.split('?'),q=new URLSearchParams(query);
+        q.set('details',ref);location.hash=route.slice(1)+'?'+q; }""", ref)
+    return panel_of(page)
+
+
+def nothing_cut(panel):
+    """No name is clipped: every text box in the panel, drawn with its own stylesheet, shows all of its content."""
+    panel.page.wait_for_function("() => getComputedStyle(document.querySelector('.det-foot')).position === 'sticky'")
+    cut = panel.evaluate("""root => [...root.querySelectorAll('.dock-body *')].filter(n => !n.closest('.sr-only') && n.clientWidth
+        && n.scrollWidth > n.clientWidth + 1).map(n => n.className + ': ' + n.textContent.slice(0, 60))""")
+    assert cut == []
+
+
+def test_a_session_s_clinic_opens_beside_the_schedule_and_back_returns(browser, live_server, h):
+    w = rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        clinic = next(s for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
+        open_rota(page, w['id'])
+        expect(page.locator('.health-pill.checking')).to_have_count(0, timeout=20000)
+        page.evaluate("([id, day]) => location.hash = `schedule/week/${day}?edit=${id}`", [w['id'], DAY])
+        panel = open_details(page, 'clinic:' + clinic['id'])
+        expect(panel.get_by_role('heading', level=2)).to_have_text(clinic['name'])
+        # The address opens it once and is clean again.
+        expect(page).not_to_have_url(re.compile('details='))
+        # Tabs carry their names, not marks alone, and say how many.
+        names = [' '.join(t.split()) for t in panel.get_by_role('tab').all_inner_texts()]
+        assert names[0] == 'Overview' and names[1] == 'Sessions 2' and names[2].startswith('People')
+        nothing_cut(panel)
+        panel.get_by_role('tab', name=re.compile('^Sessions')).click()
+        expect(panel.locator('.det-session')).to_have_count(2)
+        nothing_cut(panel)
+        # A day inside opens in place, with a way back to the clinic on the tab it was left on.
+        panel.locator('.det-day').first.click()
+        panel = panel_of(page)
+        expect(panel.get_by_role('tab', name='Clinics')).to_be_visible()
+        panel.get_by_role('button', name=re.compile('^Back to ')).click()
+        expect(panel_of(page).get_by_role('heading', level=2)).to_have_text(clinic['name'])
+        expect(panel_of(page).get_by_role('tab', selected=True)).to_have_text(re.compile('^Sessions'))
+        # A person inside opens their own panel, and Back returns here too.
+        panel_of(page).get_by_role('tab', name=re.compile('^People')).click()
+        panel_of(page).locator('.det-person button').first.click()
+        expect(page.locator('.dock-panel.person-panel')).to_be_visible()
+        page.locator('.dock-panel').get_by_role('button', name=re.compile('^Back to ')).click()
+        expect(panel_of(page).get_by_role('heading', level=2)).to_have_text(clinic['name'])
+    finally:
+        context.close()
+
+
+def test_the_next_clinic_keeps_the_tab_and_a_wide_panel_cuts_nothing(browser, live_server, h):
+    rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1600, 'height': 900})
+    try:
+        navigate(page, 'schedule')
+        panel = open_details(page, f"clinic:{h.seed['services'][0]}:people")
+        expect(panel.get_by_role('tab', selected=True)).to_have_text(re.compile('^People'))
+        move = panel.get_by_role('button', name=re.compile('^(Next|Previous) clinic$'))
+        first = panel.get_by_role('heading', level=2).inner_text()
+        move.and_(page.locator(':enabled')).first.click()
+        expect(panel_of(page).get_by_role('heading', level=2)).not_to_have_text(first)
+        expect(panel_of(page).get_by_role('tab', selected=True)).to_have_text(re.compile('^People'))
+        grip = panel_of(page).get_by_role('separator', name='Resize panel')
+        grip.focus()
+        page.keyboard.press('End')
+        for tab in panel_of(page).get_by_role('tab').all():
+            tab.click()
+            nothing_cut(panel_of(page))
+    finally:
+        context.close()
+
+
+def test_a_phone_shows_the_panel_as_a_sheet_and_staff_see_no_rules(browser, live_server, h):
+    w = rota(h)
+    h.publish(h.detail(w)['workspace'])
+    context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844})
+    try:
+        navigate(page, 'schedule')
+        panel = open_details(page, 'day:' + DAY)
+        box = panel.bounding_box()
+        assert box['x'] <= 1 and box['width'] >= 389
+        expect(panel.get_by_role('tab', name='Clinics')).to_be_visible()
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_have_count(0)
+        nothing_cut(panel)
+    finally:
+        context.close()

@@ -34,6 +34,7 @@ import {wishWords} from './wishes.js';
 import {menu as openMenu,menuSource,alive,whenPageMounts} from './dom.js';  // the shared menu (UX › controls S2b)
 import {guard,panelSearch} from './dom.js';
 import {failedNote} from './dom.js';  // a failed check: the one note (DL-045)
+import {canOpenDetails,detailsChip,type DetailsRef} from './details.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {overflowMore,type MoreWords} from './dom.js';  // the one "+N" (DESIGN D8)
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
@@ -285,6 +286,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   const box=el('div',{class:'wk-session'}),zone=ctx.me.organisation.timezone;
   const marks=[isClosed(shift)?statusChip('Closed'):'',shift.locked?statusChip('Locked'):''].filter(Boolean);
   if(marks.length)box.append(el('div',{class:'tag-row'},...marks));
+  const links=sessionLinks(ctx,shift);if(links)box.append(links);
   for(const f of shift.type_snapshot.definition.fields||[])if(shift.attributes?.[f.key]!==undefined&&shift.attributes[f.key]!=='')
     box.append(el('p',{class:'wk-fact'},el('span',{class:'muted'},f.label+' '),Array.isArray(shift.attributes[f.key])?shift.attributes[f.key].join(', '):String(shift.attributes[f.key])));
   if(shift.cancelled){
@@ -361,6 +363,16 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;nam
   return box;
 }
 const statusChip=(text:string)=>el('span',{class:'tag'},text);
+/** What a session belongs to, each opening its details (details.ts): its day, duty type, clinics and location. */
+function sessionLinks(ctx:Context,s:Row):HTMLElement|null{
+  const day=toLocal(s.start,ctx.me.organisation.timezone).slice(0,10),named=(list:string,id:string)=>((ctx.catalogues[list]||[]) as Row[]).find(r=>r.id===id);
+  const place=named('locations',String(s.location_id)),type=String(s.assignment_type_id);
+  const links:[DetailsRef,string,string?][]=[[{kind:'day',id:day},formatDay(day,'UTC')],[{kind:'duty',id:type},String(s.type_snapshot?.name||'Session'),dutyColour(s)],
+    ...((s.service_ids||[]) as string[]).flatMap(id=>{const r=named('services',id);return r?[[{kind:'clinic',id},labelOf(r),colourOf(r,id)] as [DetailsRef,string,string]]:[];}),
+    ...(place?[[{kind:'place',id:place.id},labelOf(place)] as [DetailsRef,string]]:[])];
+  const chips=links.filter(([ref])=>canOpenDetails(ref)).map(([ref,label,hue])=>detailsChip(ref,label,{hue}));
+  return chips.length?el('div',{class:'det-chips'},...chips):null;
+}
 /** A session's people in team order (planner_teams.ts): each team in one box (team_view.ts), the rest one row each. */
 function teamList(ctx:Context,shift:Row,people:Row[],name:(id:string)=>string,errors:(pid:string)=>Row[],key:Legend,item:(p:Row,boxed:boolean)=>(Node|string)[]):HTMLElement{
   const day=toLocal(shift.start,ctx.me.organisation.timezone).slice(0,10);

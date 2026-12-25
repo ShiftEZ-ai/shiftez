@@ -1037,16 +1037,16 @@ export function noticeText(text:string):Child[]{
   }
   parts.push(text.slice(at));return parts.filter(p=>p!=='');
 }
-/** The notices someone opened with "Read": they stay open when the card is drawn again. */
+/** The notices someone opened with "More": they stay open when the card is drawn again. */
 const openNotices=new Set<string>();
 onSessionReset(()=>openNotices.clear());
-/** A notice's text with its line breaks: the first lines, and "Read" when there is more. Its links are reached by keyboard
+/** A notice's text with its line breaks: the first lines, and "More" when there is more. Its links are reached by keyboard
  *  too, so one that is still hidden opens the text. */
 function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
   const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
-  const more=button('Read',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
+  const more=button('More',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
   const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
-    more.textContent=open?'Show less':'Read';more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',`${more.textContent}: ${item.name}`);};
+    more.textContent=open?'Show less':'More';more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',`${more.textContent}: ${item.name}`);};
   show(openNotices.has(id));
   text.addEventListener('focusin',()=>{if(!openNotices.has(id)&&!more.hidden)show(true);});
   observeSize(text,()=>{if(!openNotices.has(id))more.hidden=text.scrollHeight<=text.clientHeight+1;else if(more.hidden)more.hidden=false;});

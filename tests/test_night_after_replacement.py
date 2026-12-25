@@ -160,3 +160,84 @@ def test_day_summaries_say_the_same_of_the_night_before_and_after_the_replacemen
     assert morning == {} and both == evening
     replace(h, a, '2026-10-08', 'Rota B', ('2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', own))
     assert days() == ordinary
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'staff'])
+def test_a_kept_page_is_refreshed_when_the_running_night_or_its_rota_changes(h, at, role):
+    """The version mark follows what is shown. It stays while only the hour passes, also past the night's end: the day still
+    shows the night that ran that morning. It changes when the rota is replaced, the night is closed, or a rota is replaced again."""
+    own, colleague, _ = h.seed['people']
+    a = h.publish(h.shift(h.workspace('Rota A'), *NIGHT, people=[own])['workspace'])['publication_id']
+    path = '/api/schedule/sessions?start=2026-10-08&end=2026-10-10'
+    marks = []
+
+    def read(changed):
+        response = h.client(role).get(path, headers={'if-none-match': marks[-1]} if marks else {})
+        assert response.status_code == (200 if changed else 304), response.text
+        if changed:
+            assert response.headers['etag'] not in marks
+            marks.append(response.headers['etag'])
+            return [(row['start'][:13], row['publication_id'], row['cancelled']) for row in response.json()['shifts']]
+
+    night = ('2026-10-07T18', a, False)
+    assert read(True) == [night]
+    b = replace(h, a, '2026-10-08', 'Rota B', ('2026-10-08T20:00:00+02:00', '2026-10-09T08:00:00+02:00', own),
+                ('2026-10-12T08:00:00+02:00', '2026-10-12T12:00:00+02:00', own))
+    second = ('2026-10-08T18', b, False)
+    assert read(True) == [night, second]
+    at('2026-10-08T05:59:00+00:00')
+    h.client(role).get(path)  # the day has turned: its own mark
+    marks.append(h.client(role).get(path).headers['etag'])
+    read(False)
+    at('2026-10-08T06:01:00+00:00')
+    read(False)
+    replace(h, b, '2026-10-09', 'Rota C', ('2026-10-09T13:00:00+02:00', '2026-10-09T17:00:00+02:00', own))
+    assert read(True) == [night, second, ('2026-10-09T11', read_publication(h), False)]
+    # The first night is closed afterwards, in a change to rota A: the page kept until then is refused as old.
+    change = h.workspace('Change A', base=a)
+    [row] = h.detail(change)['shifts']
+    change = h.shift(change, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[colleague])['workspace']
+    change = h.command('coordinator', 'shift.action', {'workspace_id': change['id'], 'shift_ids': [row['id']], 'action': 'cancel',
+                                                       'reason': 'Synthetic closed night'}, revision=change['revision'])['workspace']
+    h.publish(change)
+    assert night not in read(True)
+
+
+def read_publication(h):
+    return max(h.get('coordinator', '/api/publications')['publications'], key=lambda row: row['sequence'])['id']
+
+
+def test_everyone_sees_of_that_night_what_they_see_of_any_published_duty(h, at):
+    """Rota B holds the same night a day later, for the same people. Whatever a reader gets of one, they get of the other."""
+    from packages.contracts.schemas import ROLE_NAMES
+    from .governance_support import identity
+    own, colleague, _ = h.seed['people']
+    readers = [role for role in ROLE_NAMES if role in h.seed['identities']]
+    for name, roles in (('unlinked_staff', ['staff']), ('unlinked_auditor', ['auditor'])):
+        identity(h, name, roles)
+        readers.append(name)
+    a = h.publish(h.shift(h.workspace('Rota A'), *NIGHT, people=[own, colleague])['workspace'])['publication_id']
+    b = h.command('coordinator', 'workspace.create', {'name': 'Rota B', 'starts_on': '2026-10-08', 'ends_on': '2026-10-15',
+                                                      'replaces_publication_id': a})['workspace']
+    b = h.publish(h.shift(b, '2026-10-08T20:00:00+02:00', '2026-10-09T08:00:00+02:00', people=[own, colleague])['workspace'])['publication_id']
+
+    def shape(value):
+        """The answer without what must differ between two nights: ids and times."""
+        if isinstance(value, dict):
+            return {key: shape(item) for key, item in value.items() if key not in {
+                'id', 'shift_id', 'publication_id', 'workspace_id', 'lineage_id', 'start', 'end', 'created_at', 'source_at', 'source_id'}}
+        return [shape(item) for item in value] if isinstance(value, list) else value
+
+    seen = {}
+    for name in readers:
+        for extra in ('', '&include_colleagues=true'):
+            response = h.client(name).get('/api/schedule/sessions?start=2026-10-08&end=2026-10-10' + extra)
+            if response.status_code != 200:
+                seen[name, extra] = response.status_code
+                continue
+            rows = {row['publication_id']: shape(row) for row in response.json()['shifts']}
+            assert rows.keys() in ({a, b}, set()), (name, extra)
+            assert not rows or rows[a] == rows[b], (name, extra)
+            seen[name, extra] = len(rows)
+    assert seen['coordinator', ''] == seen['staff', ''] == seen['unlinked_auditor', ''] == 2
+    assert seen['unlinked_staff', ''] == seen['unlinked_staff', '&include_colleagues=true'] == 0

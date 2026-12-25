@@ -7,7 +7,7 @@ import {dayHead,dayNumber,dayNumbers,factsOf,weekdayName,type LayoutBoard} from 
 import {sessionPeople} from './schedule_people.js';
 import {iconTile} from './wb_grid.js';
 import {wbIcon} from './wb_icons.js';
-import {wbDim,type DimGroup,type Dims} from './wb_dims.js';
+import {OPEN_NAMED,wbDim,type DimGroup,type Dims} from './wb_dims.js';
 import type {ScheduleView,WbDim} from './wb_view.js';
 import type {Row} from './types.js';
 
@@ -53,12 +53,18 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     return b.legend.mark(el('div',{class:'mx-item'+(facts.of(s).state==='closed'?' closed':''),'data-session':String(s.id)},rows==='duty'||rows==='time'?null:open,...names,!names.length&&(rows==='duty'||rows==='time')?open:null),
       'c:'+type.key,el('span',{class:'wl-ico duty-'+type.hue,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
   }
+  /** How many of a cell or a heading: places filled of those needed, or, for people's own values, their duties. An open
+   *  place belongs to nobody yet, so only the row of nobody counts it. */
+  function count(list:readonly Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
+    const personal=at.length>0||byColumn,nobody=at.some(([dim,key])=>key===''&&OPEN_NAMED.has(dim)),own=personal?list.reduce((sum,s)=>sum+about(s,at,c.key).length,0):0,open=nobody?list.reduce((sum,s)=>sum+dims.openOf(s),0):0;
+    const words=!personal?`${tally(list)} places filled`:[own||!open?plural(own,'duty','duties'):'',open?plural(open,'open place','open places'):''].filter(Boolean).join(', ');
+    return el('span',{class:'wg-sum '+((personal?open:short(list))?'short':'ok'),role:'img','aria-label':`${name}, ${c.label}: ${words}`},personal?String(own+open):tally(list));
+  }
   const limit=o.limit??12;
   function cell(list:Row[],at:Scope,c:MatrixColumn,name:string):HTMLElement{
     const personal=at.length>0||byColumn,nobody=at.some(([,key])=>key===''),here=inColumn(list,c).filter(s=>!personal||nobody||about(s,at,c.key).length),n=shade(el('div',{class:'wk-cell mx-cell',role:'gridcell'}),c);
     if(!here.length){n.setAttribute('aria-label',`${name}, ${c.label}: none`);return n;}
-    if(v.cells==='counts'){const own=personal?here.reduce((sum,s)=>sum+about(s,at,c.key).length,0):0,words=personal?plural(own,'duty','duties'):`${tally(here)} places filled`;
-      n.classList.add('wk-sum');n.append(el('span',{class:'wg-sum '+(!personal&&short(here)?'short':'ok'),role:'img','aria-label':`${name}, ${c.label}: ${words}`},personal?String(own):tally(here)));return n;}
+    if(v.cells==='counts'){n.classList.add('wk-sum');n.append(count(here,at,c,name));return n;}
     n.append(...here.slice(0,limit).map(s=>item(s,at,c.key)));
     if(here.length>limit){const more=el('button',{type:'button',class:'pchip more'},`+${here.length-limit}`);more.setAttribute('aria-label',`${plural(here.length-limit,'more session')} in ${name}, ${c.label}`);
       more.addEventListener('click',()=>{const from=n.children.length-1;more.remove();n.append(...here.slice(limit).map(s=>item(s,at,c.key)));n.children[from]?.querySelector('button')?.focus();});n.append(more);}
@@ -70,16 +76,18 @@ export function matrixLayout(host:HTMLElement,b:LayoutBoard,o:MatrixOptions):voi
     const [first,...rest]=rows==='duty'?r.name.split(' · '):[r.name];
     grid.append(el('div',{class:'wk-row',role:'row'},el('div',{class:'wk-rowhead',role:'rowheader'},el('div',{class:'wk-rowhead-in'},v.rowHead.icon&&icon?iconTile(icon,r.hue):null,el('span',{class:'clamp-2'},first),
       rest.length||load?el('small',{class:'truncate'},rest.length?rest.join(' · '):plural(load,'duty','duties')):null)),...o.columns.map(c=>cell(r.sessions,within(at,rows,r.key),c,r.name))));}};
-  const head=(g:DimGroup,sub:boolean,open:boolean,toggle:()=>void)=>{
-    const t=groupToggle(el('strong',{class:'clamp-2'},g.name),g.sessions.length,open,toggle,{cls:'wk-toggle',attrs:{'data-ctip':g.name}});
-    t.prepend(wbIcon(open?'chevron-down':'chevron-right',14),...(g.icon?[iconTile(g.icon,g.hue)]:[]));
-    grid.append(el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},el('div',{class:'wk-group-head',role:'rowheader'},t),
-      ...o.columns.map(c=>{const list=inColumn(g.sessions,c);return shade(el('div',{class:'wk-cell wk-sum',role:'gridcell'},list.length?el('span',{class:'wg-sum '+(short(list)?'short':'ok')},tally(list)):null),c);})));
+  const head=(g:DimGroup,at:Scope,open:boolean,toggle?:()=>void)=>{
+    // A Then by heading only names its rows: nothing there opens or closes.
+    const t=!toggle?el('span',{class:'wk-toggle fixed','data-ctip':g.name},el('strong',{class:'clamp-2'},g.name),' ',el('span',{class:'gt-count'},String(g.sessions.length))):groupToggle(el('strong',{class:'clamp-2'},g.name),g.sessions.length,open,toggle,{cls:'wk-toggle',attrs:{'data-ctip':g.name}});
+    t.prepend(...(toggle?[wbIcon(open?'chevron-down':'chevron-right',14)]:[]),...(g.icon?[iconTile(g.icon,g.hue)]:[]));
+    grid.append(el('div',{class:'wk-row wk-group'+(toggle?'':' wk-subgroup'),role:'row'},el('div',{class:'wk-group-head',role:'rowheader'},t),
+      ...o.columns.map(c=>{const list=inColumn(g.sessions,c);return shade(el('div',{class:'wk-cell wk-sum',role:'gridcell'},list.length?count(list,at,c,g.name):null),c);})));
   };
   for(const g of dims.groups(b.sessions)){
-    if(v.group!=='none'){const open=dims.isOpen(g);head(g,false,open,()=>o.toggle(g.key));if(!open)continue;}
-    const at=v.group==='none'?[]:within([],v.group,g.key);if(!then){lines(g.sessions,at);continue;}
-    for(const t of dims.groups(g.sessions,then)){head(t,true,true,()=>{});lines(t.sessions,within(at,then,t.key));}
+    const at=v.group==='none'?[]:within([],v.group,g.key);
+    if(v.group!=='none'){const open=dims.isOpen(g);head(g,at,open,()=>o.toggle(g.key));if(!open)continue;}
+    if(!then){lines(g.sessions,at);continue;}
+    for(const t of dims.groups(g.sessions,then)){const inner=within(at,then,t.key);head(t,inner,true);lines(t.sessions,inner);}
   }
   const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Schedule grid · scrollable'},grid);
   roving(grid,scroller);host.replaceChildren(scroller);

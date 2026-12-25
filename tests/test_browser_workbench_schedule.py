@@ -276,6 +276,14 @@ def test_any_rows_by_any_columns_name_the_people(browser, live_server, h):
         grid = view.get_by_role('grid', name=re.compile('^Ranks by day'))
         expect(grid).to_be_visible()
         expect(grid.locator('.mx-item .pchip').first).to_be_visible()
+        # Counted, the open places are said as such, never as nobody's duties.
+        page.evaluate(CHANGE, {'columns': 'part', 'cells': 'counts'})
+        expect(view.locator('.mx-grid').get_by_role('img', name=re.compile(r'open places?$')).first).to_be_visible()
+        # A Then by heading names its rows and is no button.
+        page.evaluate(CHANGE, {'rows': 'type', 'columns': 'day', 'group': 'service', 'then': 'part', 'cells': 'names'})
+        expect(view.locator('.mx-grid .wk-subgroup').first).to_be_visible()
+        expect(view.locator('.mx-grid .wk-subgroup button')).to_have_count(0)
+        page.evaluate(CHANGE, {'then': 'none'})
         # Closing a group keeps its counts.
         page.evaluate(CHANGE, {'rows': 'duty', 'columns': 'part', 'group': 'service'})
         expect(view.get_by_role('grid', name=re.compile('^Duties by'))).to_be_visible()

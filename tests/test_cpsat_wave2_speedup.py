@@ -525,8 +525,9 @@ def test_policy_name_amount_type_distinguishes_int_and_float():
         assert amount_types == {int, float, Fraction}
 
 
-def test_current_compiler_and_cp_sat_69_refuse_each_others_checkpoints_and_proofs(small_dept, monkeypatch):
-    """This compiler refuses cp-sat-69 checkpoints and feasibility proofs, and a cp-sat-69 worker refuses this one's."""
+@pytest.mark.parametrize('old', ['cp-sat-69', 'cp-sat-90'])
+def test_current_and_earlier_compilers_refuse_each_others_checkpoints_and_proofs(small_dept, monkeypatch, old):
+    """This compiler refuses an earlier one's checkpoints and feasibility proofs, and an earlier worker refuses this one's."""
     from types import SimpleNamespace
     from apps.api.services import jobs as job_services, rule_effects
     from apps.api.settings import quota_policy_limit
@@ -534,7 +535,7 @@ def test_current_compiler_and_cp_sat_69_refuse_each_others_checkpoints_and_proof
     from packages.domain import feasibility, generation, input_manifest, solver_rules
 
     current = solver_rules.COMPILER_VERSION
-    assert current != 'cp-sat-69'
+    assert current != old
 
     data, _ = copy.deepcopy(small_dept)
     options = GenerationOptions.model_validate(data.get('generation_options', {}))
@@ -560,8 +561,8 @@ def test_current_compiler_and_cp_sat_69_refuse_each_others_checkpoints_and_proof
             return key, state, feas_key, feas_state
 
     key_now, state_now, feas_key_now, feas_state_now = build_for(current)
-    key_69, state_69, feas_key_69, feas_state_69 = build_for('cp-sat-69')
-    assert key_69 != key_now and feas_key_69 != feas_key_now
+    key_old, state_old, feas_key_old, feas_state_old = build_for(old)
+    assert key_old != key_now and feas_key_old != feas_key_now
 
     def check_direction(running_version, foreign_version, own_key, foreign_state, own_feas_key, foreign_feas_state):
         foreign_snap = snap_with_toolchain(foreign_version)
@@ -595,6 +596,6 @@ def test_current_compiler_and_cp_sat_69_refuse_each_others_checkpoints_and_proof
             assert rule_effects.receipt_current(job, own_receipt, 'fp-1', {'p1': 'sh-1'}, {'p1': 'ch-1'}) is True
 
     # old -> current (new worker refusing old checkpoint & feasibility proof)
-    check_direction(current, 'cp-sat-69', key_now, state_69, feas_key_now, feas_state_69)
+    check_direction(current, old, key_now, state_old, feas_key_now, feas_state_old)
     # current -> old (old worker refusing new checkpoint & feasibility proof)
-    check_direction('cp-sat-69', current, key_69, state_now, feas_key_69, feas_state_now)
+    check_direction(old, current, key_old, state_now, feas_key_old, feas_state_now)

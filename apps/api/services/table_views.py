@@ -124,6 +124,9 @@ def list_defaults(db, actor, table_key):
     for name, row, view_id, built_in in choices:
         result[name + "_set"] = default_is_set(row, built_in, views.get(view_id), actor)
         result[name + "_view_id"] = view_id if result[name + "_set"] else None
+    for row in rows:
+        if row.owner_id is not None and row.tabs:
+            result["tabs"] = row.tabs
     return result
 
 
@@ -157,6 +160,10 @@ def set_default(db, actor, command):
     choice = "phone" if value.screen == "phone" else value.scope
     previous = {"table_key": value.table_key, "scope": value.scope, "screen": value.screen,
                 "view_id": defaults[choice + "_view_id"], "clear": not defaults[choice + "_set"]}
+    tabs = (row.tabs if row is not None and owner_id is not None else None) or {}
+    first = "phone_first" if value.screen == "phone" else "first"
+    if tabs.get(first):
+        previous["built_in_view"] = tabs[first]
     if value.view_id is not None:
         view = referenced_view(db, actor, value.view_id, value.table_key)
         require(value.scope != "department" or view.scope == "department", "VIEW_SCOPE_MISMATCH",
@@ -169,15 +176,35 @@ def set_default(db, actor, command):
     if owner_id is not None and not row.phone_split:
         # The first choice for one size keeps the other size's: the phone holds what the one choice gave it.
         row.phone_view_id, row.phone_built_in, row.phone_split = row.view_id, bool(row.built_in), True
+        if tabs.get("first"):
+            tabs = {**tabs, "phone_first": tabs["first"]}
     built_in = not value.clear and value.view_id is None
     if value.screen == "phone":
         row.phone_view_id, row.phone_built_in = value.view_id, built_in
     else:
         row.view_id, row.built_in = value.view_id, built_in
+    if owner_id is not None and (value.built_in_view or tabs.get(first)):
+        row.tabs = {**s.ViewTabs().model_dump(mode="json"), **tabs, first: value.built_in_view}
     row.updated_at = m.now()
     db.flush()
     return {"default": {**record(row), "scope": value.scope, "screen": value.screen, "set": not value.clear},
             "previous_default": previous, "defaults": list_defaults(db, actor, value.table_key)}
+
+
+def set_tabs(db, actor, command):
+    """This person's own arrangement of one list's view tabs. Which view opens first stays as chosen."""
+    value = s.ViewTabsInput.model_validate(command.payload)
+    lock_department_views(db, actor)
+    row = db.scalar(select(m.TableViewDefault).where(m.TableViewDefault.department_id == actor.department_id,
+        m.TableViewDefault.owner_id == actor.identity_id, m.TableViewDefault.table_key == value.table_key))
+    if row is None:
+        row = m.TableViewDefault(department_id=actor.department_id, owner_id=actor.identity_id, table_key=value.table_key)
+        db.add(row)
+    # The revision guards the choice of default alone: arranging tabs never makes that choice's Undo stale.
+    sent = value.tabs.model_dump(mode="json", include=value.tabs.model_fields_set - {"first", "phone_first"})
+    row.tabs, row.updated_at = {**s.ViewTabs().model_dump(mode="json"), **(row.tabs or {}), **sent}, m.now()
+    db.flush()
+    return {"default": {"id": row.id, "scope": "personal"}, "defaults": list_defaults(db, actor, value.table_key)}
 
 
 def view_command(db, actor, command):
@@ -198,9 +225,9 @@ def view_command(db, actor, command):
     value = s.TableViewInput.model_validate(payload)
     if value.definition.label is not None:
         s.PersonLabel.model_validate(value.definition.label.model_dump(), context={'label_write': True})
-    if value.definition.conditions:
+    for conditions in value.condition_trees():
         from .condition_context import validate_tree
-        validate_tree(db, actor, value.definition.conditions, as_of=value.definition.as_of,
+        validate_tree(db, actor, conditions, as_of=value.definition.as_of,
                       workspace_id=value.workspace_id, table_key=value.table_key,
                       collection=value.table_key if value.table_key in s.BULK_COLLECTIONS else None)
     scope = value.scope

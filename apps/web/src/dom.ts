@@ -1859,7 +1859,8 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   if((e.key!=='ArrowDown'&&e.key!=='ArrowUp')||e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
   const t=e.target instanceof HTMLElement&&e.target.matches('[aria-haspopup=menu]:not([aria-expanded=true])')?e.target:null;
   if(!t)return;e.preventDefault();openAtEnd=e.key==='ArrowUp';t.click();openAtEnd=false;});
-export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string};
+export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string;
+  /** Shown for keyboard focus only: a wide control about a person, whose name shows the card under the pointer. */focusOnly?:boolean};
 const hoverCards=new WeakMap<HTMLElement,HoverContent>();
 let hoverTimer=0,hoverLeaveTimer=0,hoverSequence=0,hoverNode:HTMLElement|null=null,hoverTarget:HTMLElement|null=null;
 let hoverRedraw:(()=>void)|null=null,hoverWatch:MutationObserver|null=null,dismissedHover:HTMLElement|null=null;
@@ -1907,8 +1908,8 @@ export function keepHover(){
     if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
-export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,cls=''){
-  hoverCards.set(target,{build,delay,cls});
+export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,o:Pick<HoverContent,'cls'|'focusOnly'>={}){
+  hoverCards.set(target,{build,delay,...o});
 }
 /** One resolver for every card inside `root` (a planner grid): asked for each element the pointer or focus is on, it
  *  builds the card from what that element names (ids), read when shown, so no element holds a card of its own. */
@@ -2019,7 +2020,7 @@ export function enhanceTooltips(){
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
-    const content=hoverContent(e.target);if(content)showHover(content);
+    const content=hoverContent(e.target);if(content&&!content.focusOnly)showHover(content);
   });
   document.addEventListener('pointerout',e=>{
     if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;

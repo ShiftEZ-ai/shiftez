@@ -1,4 +1,4 @@
-import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openFiltered} from './table_view.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify,helpButton} from './dom.js';import {openOnce} from './table_view.js';
 import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
@@ -36,8 +36,8 @@ function canCap(ctx:Context,open:SetupOpeners,capability:Capability,kind?:string
   return typeof ctx.permits==='function'?ctx.permits(capability):false;
 }
 
-/** Ordered department setup, in the order each step needs the one before (C-04): location types, places and services,
- *  their hours, duty types, ranks, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
+/** Ordered department setup: what a form chooses from comes before that form (C-04). Opening hours, location types,
+ *  places and services, ranks, duty types, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
 export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={}):SetupStep[]{
   const n=(kind:string)=>counts[kind]??(ctx.catalogues[kind]||[]).filter(r=>r.active!==false).length;
   const cat=(kind:string,permission:Permission='catalogue.create')=>({kind,why:purposeOf(kind),go:canCap(ctx,open,permission,kind)?()=>open.catalogue(kind):undefined});
@@ -47,17 +47,17 @@ export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,
   // With calendars in place, what is left is giving those services one: Services, filtered to them.
   const hoursNeedService=!!(noHours&&n('operating_calendars'));
   const hoursGo=hoursNeedService
-    ?(canCap(ctx,open,'catalogue.update','services')?()=>{openFiltered('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
+    ?(canCap(ctx,open,'catalogue.update','services')?()=>{openOnce('catalogue-services',{c1:['Not set']});open.catalogue('services');}:undefined)
     :cat('operating_calendars').go;
   const deptOwner={ownerNote:'An admin or coordinator sets this up.',doneOwnerNote:'An admin or coordinator manages this'};
   return [
+    {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
+      ...(noHours?{missing:`${noHours} ${noHours===1?'service':'services'} without opening hours`}:{})},
     {id:'location_types',title:'Location types',icon:'grid',count:n('location_types'),unit:'location types',...cat('location_types'),goLabel:'Add location types'},
     {id:'locations',title:'Locations',icon:'grid',count:n('locations'),unit:'locations',...cat('locations'),goLabel:'Add locations'},
     {id:'services',title:'Services',icon:'layers',count:n('services'),unit:'services',...cat('services'),goLabel:'Add services'},
-    {id:'hours',title:'Opening hours',icon:'clock',count:n('operating_calendars'),unit:'calendars',kind:'operating_calendars',why:purposeOf('operating_calendars'),go:hoursGo,goLabel:'Set opening hours',
-      ...(noHours?{missing:`${noHours} ${noHours===1?'service':'services'} without opening hours`}:{})},
-    {id:'types',title:'Duty types',icon:'calendar',count:n('assignment_types'),unit:'duty types',...cat('assignment_types'),goLabel:'Add a duty type'},
     {id:'roles',title:'Ranks & skills',icon:'shield',count:n('categories'),unit:'ranks',...cat('categories'),goLabel:'Add ranks'},
+    {id:'types',title:'Duty types',icon:'calendar',count:n('assignment_types'),unit:'duty types',...cat('assignment_types'),goLabel:'Add a duty type'},
     {id:'people',kind:'people',title:'People & eligibility',why:'Add each person, give them a current rank (department membership), and authorise their clinics before scheduling them.',icon:'people',count:n('people'),unit:'people',go:page('people','catalogue.department','people'),goLabel:'Manage people',...deptOwner},
     {id:'rules',kind:'policies',title:'Rules',why:'Rest periods, maximum hours and fair share that every rota must respect.',icon:'rules',count:n('policies'),unit:'rules',go:page('rules','rule.propose','policies'),goLabel:'Add rules',...deptOwner},
     {id:'rota',title:'Create your first rota',why:'Plan a period, then let auto-schedule fill it using your rules.',icon:'sparkle',count:workspaces??0,unit:'rotas',optional:workspaces===null,go:page('planner','planning.draft'),goLabel:'Open the schedule',ownerNote:'A coordinator sets this up.',doneOwnerNote:'A coordinator manages this'},
@@ -190,10 +190,10 @@ export function dataHealth(ctx:Context,open:SetupOpeners,clashes:RankCodeClash[]
   const canRules=canCap(ctx,open,CAPABILITY.RULES_PAGE);
   return [
     {title:'People without a current rank',count:has('categories')?noRank.length:0,
-      fix:canPeople?()=>{openFiltered('people',{rank:['No current rank'],status:['Active']});open.page('people');}:undefined,
+      fix:canPeople?()=>{openOnce('people',{rank:['No current rank'],status:['Active']});open.page('people');}:undefined,
       fixLabel:'Show them',ownerNote:'An admin or coordinator fixes this'},
     {title:'People not eligible for any clinic',count:has('services')?noClinic.length:0,
-      fix:canPeople?()=>{openFiltered('people',{services:['No current eligibility'],status:['Active']});open.page('people');}:undefined,
+      fix:canPeople?()=>{openOnce('people',{services:['No current eligibility'],status:['Active']});open.page('people');}:undefined,
       fixLabel:'Show them',ownerNote:'A credentialer fixes this'},
     {title:'Ranks sharing a short code',detail:clashList.map(c=>`${c.short_code}: ${c.ranks.map(r=>r.name).join(', ')}`).join(' · '),
       count:clashList.length,fix:canRanks?()=>open.catalogue('categories'):undefined,

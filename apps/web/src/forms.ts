@@ -12,7 +12,7 @@ import {readOutcome,command,get,plainWords,request,rotaMeta,sessionChanged} from
 import {fillOptions} from './candidates.js';
 import {type OverlapValue,type Overlaps} from './schedule.js';
 import {overlapChoice} from './schedule_data.js';
-import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
+import {everOpen,operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
@@ -511,7 +511,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const hoursDesc=el('small',{class:'sr-only',id:defaultEnd.input.id+'-help'},hoursTip);
         attachHelp(defaultEnd.wrap.querySelector('label'),helpButton('About Session ends',hoursTip,'field-help'));
         defaultEnd.wrap.append(hoursDesc);defaultEnd.input.setAttribute('aria-describedby',hoursDesc.id);
-        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank');
+        const allowedCategories=multi('Permitted ranks',rankOptions(ctx),d.allowed_category_ids||[],'Any eligible rank'),noRanks=missingSetup(ctx,'categories');if(noRanks)allowedCategories.wrap.append(noRanks);
         const allowedLocations=multi('Permitted location types',options(all(ctx,'location_types')),d.allowed_location_type_ids||[],'Any location type');
         const shared=check('Support several services as one reviewed common duty',d.allow_shared_services||false);
         const sharedReason=area('Common-duty explanation',d.shared_duty_reason||'',2);
@@ -667,6 +667,9 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
       :configurationImpact(form,one,{previous:row,series:clashes??undefined,finalize:c=>clashes?{...c,payload:{...c.payload,...clashes.ack()}}:c});
     return async()=>{
       if(people&&!people.values().length)throw new Error('Choose at least one person.');
+      // Hours that never open would close every clinic that uses them, without a word.
+      const hours=kind==='operating_calendars'?value():null;
+      if(hours&&hours.active!==false&&!everOpen(hours.definition as Parameters<typeof everOpen>[0]))throw new Error('Add opening hours on at least one day.');
       await clashes?.ready();
       const {count:n,staffingMessage}=await save();
       if(staffingMessage){notify(staffingMessage);await ctx.refresh();return;}

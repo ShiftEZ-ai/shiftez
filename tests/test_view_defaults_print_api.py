@@ -314,9 +314,10 @@ def test_defaults_migration_is_additive_and_preserves_existing_views(h):
         with Operations.context(MigrationContext.configure(db)):
             importlib.import_module('migrations.versions.0120_table_view_defaults').upgrade()
             importlib.import_module('migrations.versions.0161_phone_view_default').upgrade()
+            importlib.import_module('migrations.versions.0179_view_tabs').upgrade()
     assert listing(h, 'planner', 'coordinator')['views'] == [original]
     assert listing(h, 'planner')['defaults'] == s.TableViewDefaults().model_dump()
-    for name in ('0120_table_view_defaults', '0161_phone_view_default'):
+    for name in ('0120_table_view_defaults', '0161_phone_view_default', '0179_view_tabs'):
         path = safety.VERSIONS / (name + '.py')
         assert safety.classification(path) == 'additive'
         assert safety.declaration_errors(path) == [] and not safety.needs_confirmation(path)

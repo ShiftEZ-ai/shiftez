@@ -738,10 +738,10 @@ def test_a_trainee_without_a_supervisor_says_so_on_every_sheet(client_modules):
 
 
 def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
-    """The check lets some people on a session fill no place, and the screen marks them. A sheet that counts places says "not
-    counted" at the name, for that duty alone; "absent" instead where they are absent. Nothing is said to a reader without the
-    finding or without marks on the screen, nor of a session changed since its check; from a check that is out of date the
-    marks stay beside its counts, as on the screen, and the key says so."""
+    """The check lets some people on a session fill no place, and the screen marks them. A draft that counts places says so at
+    the name, for that duty alone: "NC" on paper, in full in the data; "absent" instead where they are absent. Published
+    paper, which may hang on a wall, says how many beside the count and marks nobody. Nothing is said to a reader without the
+    finding or without marks on the screen, and from a check that is out of date nothing is counted or marked at all."""
     def duty(i, start, who, **extra):
         at = {'start': f'2026-10-05T{start:02}:00:00Z', 'end': f'2026-10-05T{start + 4:02}:00:00Z'}
         return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': 'Clinic', 'definition': {}},
@@ -753,9 +753,10 @@ def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
                           {**finding('NOT_ELIGIBLE', 's1', 'b'), 'severity': 'warning'}],
              'coverage': [{'shift_id': i, 'status': 'gap', 'required': 2, 'scheduled': n, 'available_eligible': f, 'places_needed': 2, 'places_filled': f, 'places_open': 2 - f} for i, n, f in (('s1', 2, 1), ('s2', 2, 1), ('s3', 1, 0))]}
     told = {'validation': check, 'validation_current': True}
-    cases = {'told': [told, {}], 'moved on': [{**told, 'validation': {**check, 'stale_shift_ids': ['s1']}, 'validation_current': False}, {}], 'old check': [{**told, 'validation_current': False}, {}],
+    moved = {**told, 'validation': {**check, 'stale_shift_ids': ['s1']}, 'validation_current': False}
+    cases = {'told': [told, {}], 'moved on': [moved, {}], 'old check': [{**told, 'validation_current': False}, {'fresh': False}],
              'no check': [{'validation': None}, {}], 'no finding': [{**told, 'validation': {**check, 'findings': []}}, {}], 'no marks on screen': [told, {'marks': False}], 'no checks to read': [told, {'checks': False, 'tallies': False}],
-             'published': [{**told, 'status': 'published', 'validation': {**check, 'findings': []}}, {}]}
+             'published': [{**told, 'status': 'published'}, {}], 'published, no finding': [{**told, 'status': 'published', 'validation': {**check, 'findings': []}}, {}], 'published, old check': [{**moved, 'status': 'published'}, {}]}
     got = run(client_modules, """
         const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [['a', 'Alpha'], ['b', 'Beta'], ['c', 'Gamma'], ['d', 'Delta']].map(([id, n]) => ({id, display_name: n + ' Sample'})),
             services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
@@ -768,24 +769,29 @@ def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
                 quiet: all(r.renderLayout(x.buildLayout(data, layout('services', {coverage: false, properties: ['people', 'open', 'places'].map(key => ({key, on: key === 'people'}))}))))}]; }));""",
               {'rota': rota, 'cases': cases, 'keys': ['services', 'people', 'bars', 'list']}, buildPrintData='schedule_print', renderSchedulePrint='schedule_print')
     assert 'SECRET' not in json.dumps(got)
+    label, number, counting = 'Not counted: does not fill a place', 'On duty without filling a place', {'told', 'no finding', 'no marks on screen', 'published', 'published, no finding'}
     for case, seen in got.items():
-        said, old = {'told': 2, 'old check': 2, 'moved on': 1}.get(case, 0), case in ('old check', 'moved on')
         for key, sheet, rows in seen['sheets']:
-            assert rows.count('not counted') == said, (case, key, rows)
-            assert ('not counted' in sheet) == (said > 0), (case, key, sheet)
-            assert ('Does not fill a place: see the rota check' in sheet) == (said > 0 and not old) and ('last rota check, which is out of date' in sheet) == (said > 0 and old), (case, key, sheet)
-        assert ('not counted' in seen['week']) == (said > 0) == ('fill a place' in seen['week']), (case, seen['week'])
-        assert 'not counted' not in seen['quiet'], case  # no count on the sheet, nothing to explain
-    # A bar is hollow, whatever words it has room for: one of Alpha's two, and Gamma's; Beta's are full.
-    assert got['told']['hollow'] == ['s1', 's2'] and got['no finding']['hollow'] == got['no marks on screen']['hollow'] == []
+            assert rows.count('not counted') == {'told': 2, 'published': 2 if key in ('services', 'list') else 1}.get(case, 0), (case, key, rows)
+            assert (label in sheet) == (case == 'told') and (number in sheet) == (case == 'published'), (case, key, sheet)
+            assert ('Places filled' in rows) == (case in counting) or key == 'list', (case, key, rows)
+            if case.startswith('published'):
+                assert not re.search(r'NC|Sample[^|\n;]{0,30}not counted', re.sub(r'(; | · )1 not counted', '', rows)) and 'NC' not in sheet, (case, key, sheet, rows)
+        week = seen['week']
+        assert (label in week) == (case == 'told') and (number in week) == (week.count('1 not counted') == 2) == (case == 'published'), (case, week)
+        assert ('Places filled / needed' in week) == (case in counting), (case, week)
+        assert label not in seen['quiet'] and number not in seen['quiet'] and 'not counted' not in seen['quiet'], case  # no count, nothing to explain
+    # A bar is hollow, whatever it has room for: one of Alpha's two, and Gamma's; Beta's are full. On published paper all are full.
+    assert got['told']['hollow'] == ['s1', 's2'] and not any(seen['hollow'] for case, seen in got.items() if case != 'told')
     rows = {key: rows for key, _, rows in got['told']['sheets']}
     listed = rows['list'].split('\n')
-    assert ['not counted' in line for line in listed[1:4]] == [True, True, False]
     # In one duty Alpha counts, in the other not; Beta's is advice only; Gamma lacks a supervisor too; Delta is absent, and that alone is said.
     assert 'Alpha Sample (not counted)' in listed[1] and 'Beta Sample' in listed[1] and 'Beta Sample (' not in listed[1]
     assert re.search(r'Alpha Sample(?! \()', listed[2]) and 'Gamma Sample (Trainee, not counted, Needs supervisor)' in listed[2]
     assert 'Delta Sample (absent)' in listed[3]
-    assert 'Alpha Sample (not counted)' not in got['moved on']['sheets'][3][2] and 'not counted' in got['moved on']['sheets'][3][2]
+    issued = {key: rows for key, _, rows in got['published']['sheets']}['list'].split('\n')
+    assert issued[1].count('; 1 not counted') == issued[2].count('; 1 not counted') == 1 and 'not counted' not in issued[3]
+    assert 'NC' in got['told']['week'] and re.search('Alpha Sample\u00a0NC', got['told']['sheets'][0][1])
 
 
 def test_a_part_of_the_dates_lists_who_works_in_it_and_counts_the_rest(client_modules):
@@ -939,6 +945,29 @@ def test_each_part_of_the_web_page_has_what_and_when_and_draft_at_its_head(clien
     assert [[w for w in h.split('|') if w] for h in heads] == [['Week 1', 'Draft, not published'], ['People &lt;by&gt; day', ' · ', 'Week 2', 'Draft, not published']]
 
 
+def test_a_draft_says_which_it_is_and_what_its_check_is_worth(client_modules):
+    """On the first page and every later one: the draft's name, that it is not published, and a missing or old check in words.
+    Neither prints places filled as if they held; what is known to be open still shows."""
+    who, period = people(20), days('2026-12-07', 7)
+    got = run(client_modules, """
+        const said = n => n && n.textContent, of = check => ({name: 'Plan <B>', check}), head = check => ({title: 'Own', department: '', period: '', status: r.DRAFT, draft: true, of: of(check), filters: []});
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: [{id: 'a', display_name: 'Alpha Sample'}], services: [], locations: [], assignment_types: [], categories: [], memberships: [], tags: [], tag_members: []}};
+        const at = {start: '2026-12-07T08:00:00Z', end: '2026-12-07T16:00:00Z'}, shift = {id: 's', ...at, assignment_type_id: 't', service_ids: [], location_id: '', type_snapshot: {name: 'Clinic', definition: {}}, participants: [{id: 'x', person_id: 'a', ...at}]};
+        const sheet = (validation, fresh) => { const data = buildPrintData(ctx, {workspace: {id: 'w', status: 'draft', validation}, shifts: [shift]}, {mode: 'week', days: ['2026-12-07'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true, fresh});
+            const m = x.buildLayout(data, layout('services')); return [!!m.filled, !!(m.cover || m.groups.some(g => g.cover)), x.layoutRows(m, r.markWords).flat().join(' ').includes('1 open place'), renderSchedulePrint({...data, staffing: true}).root.textContent.includes('1/2')]; };
+        return {words: [[false, false], [false, true], [true, false], [true, true]].map(([a, b]) => r.checkWorth(a, b)),
+            heads: ['Not checked', ''].flatMap(c => [said(r.masthead(head(c), true)), said(r.runningHead(['Own'], true, false, of(c)))]), plain: said(r.runningHead(['Own'], true)), published: said(r.runningHead(['Own'], false)),
+            web: r.markup(r.webPage(head('Check out of date'), [{period: 'One', root: r.renderLayout(x.buildLayout(input.data, layout('people'))).root, legend: null, draft: true}, {period: 'Two', root: r.renderLayout(x.buildLayout(input.data, layout('people'))).root, legend: null, draft: true}], {grey: false, text: 'normal', sign: false})),
+            sheets: [sheet(input.check, true), sheet(input.check, false), sheet(null, false)]};""",
+        {'data': schedule([session(0, period[0], ['p018'])], who, period), 'check': {'findings': [], 'coverage': [{'shift_id': 's', 'status': 'gap', 'required': 2, 'scheduled': 1, 'available_eligible': 1, 'places_needed': 2, 'places_filled': 1, 'places_open': 1}]}},
+        buildPrintData='schedule_print', renderSchedulePrint='schedule_print')
+    assert got['words'] == ['Not checked', 'Not checked', 'Check out of date', '']
+    assert got['heads'] == ['OwnPlan <B>Draft, not publishedNot checked'] * 2 + ['OwnPlan <B>Draft, not published'] * 2
+    assert got['plain'] == 'OwnDraft, not published' and got['published'] == 'Own'
+    assert got['web'].count('Check out of date') == got['web'].count('Plan &lt;B&gt;') == 3  # the page and both its parts
+    assert got['sheets'] == [[True, True, True, True], [False, False, True, False], [False, False, False, False]]
+
+
 def test_the_bars_as_data_have_their_times_until_switched_off(client_modules):
     """Time is on for the bars' CSV alone, as its field list says; another field's choice carries it to no other format."""
     who, period = people(2), days('2026-12-07', 7)
@@ -991,7 +1020,8 @@ def test_with_open_places_off_the_places_filled_count_none_that_is_open(client_m
     out = run(client_modules, """return ["bars", "people", "services"].map(k => [true, false].map(on => { const l = layout(k), m = x.buildLayout(input, {...l, properties: x.fieldsOf(l).map(f => f.key === "open" ? {...f, on} : f)}), d = r.renderLayout(m);
         return {band: d.root.querySelectorAll(".xl-cover").slice(-3).map(n => n.textContent), said: r.markup(d.root) + d.legend.textContent, facts: x.sheetFacts(m)}; }));""", data)
     for on, off in out:
-        assert '2 open' in on['said'] and '3 open' in on['facts'] and '3 of 5 places filled' in off['facts']
+        # On the third day somebody is there and the place still open (a lead is missing, say): not filled, and nobody too many.
+        assert '2 open' in on['said'] and on['facts'].endswith('2 of 5 places filled · 3 open') and '3 of 5 places filled' in off['facts']
         assert not re.search(r'\bopen\b|Open place|Places open', off['said'] + off['facts']), off['said']
         assert off['band'][1:] == ['1/3', '1/1'] and 'Places filled / needed' in off['said'] and 'All places filled' in off['said']
 

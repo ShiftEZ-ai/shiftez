@@ -133,3 +133,64 @@ def test_proposed_rule_can_be_declined_not_active_one(h):
     done = h.command('coordinator', 'policy.decline', {'reason': 'Duplicate import'}, rule['id'], rule['revision'])['record']
     assert done['status'] == 'retired' and not done['active']
     h.command('coordinator', 'policy.decline', {'reason': 'Again'}, done['id'], done['revision'], status=409)
+
+
+def look_definition(**look):
+    return {'planner': {'mode': 'week'}, 'look': {'icon': 'star', 'locked': True, **look}}
+
+
+def test_a_schedule_view_keeps_the_options_and_tab_of_the_new_page(h):
+    rule = {'hue': 'violet', 'when': {'match': 'all', 'conditions': [{'field': 'service_ids', 'values': [h.seed['services'][0]]}]}}
+    look = {'schedule': {'layout': 'board', 'columns': 'status', 'status': ['open'], 'colourRules': [rule], 'monthShow': 'rows', 'teamRows': 0}}
+    created = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Synthetic board', 'scope': 'department',
+        'definition': look_definition(**look)})['view']
+    seen = next(v for v in h.get('staff', '/api/table-views?table=planner')['views'] if v['id'] == created['id'])['definition']['look']
+    assert seen['icon'] == 'star' and seen['locked'] is True
+    assert {k: v for k, v in seen['schedule'].items() if v is not None and k != 'colourRules'} == {k: v for k, v in look['schedule'].items() if k != 'colourRules'}
+    assert seen['schedule']['colourRules'][0]['hue'] == 'violet'
+
+
+def test_the_options_of_a_view_are_bounded_and_belong_to_their_list(h):
+    person = {'hue': 'pink', 'when': {'match': 'all', 'conditions': [{'field': 'person_ids', 'values': [h.seed['people'][0]]}]}}
+    refused = [('planner', 'personal', {'schedule': {'layout': 'poster'}}), ('planner', 'personal', {'rules': {'layout': 'table'}}),
+               ('rule-tree', 'personal', {'schedule': {'layout': 'grid'}}), ('planner', 'personal', {'icon': 'Not an icon'}),
+               ('planner', 'personal', {'schedule': {'hiddenGroups': ['x'] * 501}}),
+               ('planner', 'department', {'schedule': {'colourRules': [person]}}),
+               ('planner', 'department', {'schedule': {'group': 'person', 'hiddenGroups': [h.seed['people'][0]]}}),
+               ('planner', 'department', {'schedule': {'then': 'team', 'hiddenGroups': [h.seed['people'][0]]}})]
+    for table, scope, look in refused:
+        h.command('coordinator', 'table_view.create', {'table_key': table, 'name': 'Synthetic', 'scope': scope, 'definition': look_definition(**look)}, status=422)
+    assert h.get('coordinator', '/api/table-views?table=planner')['views'] == []
+
+
+def test_each_person_arranges_their_own_tabs_and_keeps_their_default(h):
+    tabs = {'order': ['month', 'week'], 'hidden': ['list'], 'style': 'icon'}
+    mine = h.command('staff', 'table_view.create', {'table_key': 'planner', 'name': 'Mine', 'definition': {'planner': {'mode': 'week'}}})['view']
+    h.command('staff', 'table_view.set_default', {'table_key': 'planner', 'scope': 'personal', 'view_id': mine['id']})
+    kept = {**tabs, 'first': '', 'phone_first': ''}
+    assert h.command('staff', 'table_view.set_tabs', {'table_key': 'planner', 'tabs': tabs})['defaults']['tabs'] == kept
+    defaults = h.get('staff', '/api/table-views?table=planner')['defaults']
+    assert defaults['tabs'] == kept and defaults['personal_view_id'] == mine['id']
+    assert h.get('coordinator', '/api/table-views?table=planner')['defaults'].get('tabs') is None
+    # Arranged first, before any default was chosen: that is no default.
+    h.command('coordinator', 'table_view.set_tabs', {'table_key': 'rule-tree', 'tabs': {'order': ['week']}})
+    assert h.get('coordinator', '/api/table-views?table=rule-tree')['defaults']['personal_set'] is False
+    h.command('staff', 'table_view.set_tabs', {'table_key': 'planner', 'tabs': {**tabs, 'order': ['Not an id!']}}, status=422)
+
+
+def test_arranging_tabs_leaves_the_undo_of_a_default_standing(h):
+    def choose(view, **more):
+        return h.command('staff', 'table_view.set_default', {'table_key': 'planner', 'scope': 'personal', 'view_id': None, 'built_in_view': view, **more})
+    choose('month')
+    changed = choose('people')
+    assert changed['defaults']['tabs']['first'] == 'people'
+    arrange = lambda **part: h.command('staff', 'table_view.set_tabs', {'table_key': 'planner', 'tabs': part})
+    arrange(order=['year'])
+    undone = h.command('staff', 'table_view.set_default', changed['previous_default'], changed['default']['id'], changed['default']['revision'])
+    kept = {'order': ['year'], 'hidden': [], 'style': 'both', 'first': 'month', 'phone_first': ''}
+    assert undone['defaults']['tabs'] == kept
+    # Only what is sent changes, so two windows never take each other's arrangement back.
+    assert arrange(hidden=['board'])['defaults']['tabs'] == {**kept, 'hidden': ['board']}
+    assert arrange(style='icon')['defaults']['tabs'] == {**kept, 'hidden': ['board'], 'style': 'icon'}
+    # The phone's choice is its own.
+    assert choose('people', screen='phone')['defaults']['tabs'] == {**kept, 'hidden': ['board'], 'style': 'icon', 'phone_first': 'people'}

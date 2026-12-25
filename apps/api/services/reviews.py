@@ -42,10 +42,10 @@ def _edit_authors(db, workspace, known):
     for change_id, actor_id in db.execute(select(change.id, change.actor_id).where(change.workspace_id == workspace.id)):
         if actor_id not in known:
             edits.setdefault(actor_id, []).append(change_id)
-    ordinary = select(change.id).where(change.workspace_id == workspace.id,
-                                       change.before_snapshot['_review_action'].as_string().is_(None))
+    # The mark is selected, never a condition: PostgreSQL may test a condition before the id, and so open every copy.
+    mark = select(change.before_snapshot['_review_action'].as_string()).where(change.workspace_id == workspace.id)
     return {actor_id for actor_id, change_ids in edits.items()
-            if any(db.scalar(ordinary.where(change.id == change_id)) is not None for change_id in change_ids)}
+            if any(db.scalar(mark.where(change.id == change_id)) is None for change_id in change_ids)}
 
 
 def contributors(db, workspace):

@@ -1415,13 +1415,16 @@ and a desktop window narrowed below it gets the same rule at once.
   no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
   *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
   screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
-  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). What a switch leaves out
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
+  a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
+  filled; the draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
   (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
   sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
   again. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
-  why, and only from a finding this reader's screen marks too. A part of the dates lists who works in it and counts the rest, and a
+  why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
+  beside the count on published paper, which may hang on a wall, and nobody's name. A part of the dates lists who works in it and counts the rest, and a
   picture of one page of several says so at its top. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It

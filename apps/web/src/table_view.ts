@@ -451,8 +451,8 @@ export const keepShown=<D>(next:SavedView<D>[],last:SavedView<D>[],shown:string)
 /** The view is put on screen as it is now. */
 export const takeView=<D>(saved:SavedView<D>[],id:string):SavedView<D>[]=>
   saved.map(({latest,...x})=>x.id===id&&latest?{...x,revision:latest}:latest?{...x,latest}:x);
-/** fetchViews' one read (cached per session, cleared by any saved-view change) with the defaults it brought. */
-export const fetchViewList=<D>(key:string):Promise<SavedViewList<D>>=>readViewList(key).list as Promise<SavedViewList<D>>;
+/** fetchViews' one read (cached per session, cleared by any saved-view change; `fresh` asks again) with the defaults it brought. */
+export const fetchViewList=<D>(key:string,fresh=false):Promise<SavedViewList<D>>=>{if(fresh)viewCache.delete(key);return readViewList(key).list as Promise<SavedViewList<D>>;};
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
 export const readViews=<D>(key:string,last?:SavedView<D>[]):Promise<ReadOutcome<SavedView<D>[]>>=>
   readOutcome(()=>fetchViews<D>(key),r=>r.length===0,last);
@@ -543,6 +543,8 @@ const watchEdge=(s:Element)=>{unwatchEdge.get(s)?.();unwatchEdge.set(s,observeSi
 function scrollEdge(s:HTMLElement){s.addEventListener('scroll',()=>edgeMark(s),{passive:true});return s;}
 
 const leads=()=>bulkContext().permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN);
+/** The options of the new Schedule and Rules a view holds, which today's lists do not show: an update here keeps them. */
+const keptLook=(view:SavedView<any>)=>view.definition?.look?{look:view.definition.look}:{};
 export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
   const t=o.thing||'view',T=t[0].toUpperCase()+t.slice(1);
   const found=o.saved.find(x=>x.id===o.activeId),active=found?.can_edit===false?undefined:found;  // a read-only shared view: Save as new only
@@ -577,7 +579,7 @@ export function viewActions<D>(o:Omit<SavedViewMenu<D>,'close'|'apply'>){
     // A copy of what is on screen now (unsaved changes included), opened at once.
     duplicate:found?()=>named(`Duplicate ${t}`,`A new ${t} with the same settings; the original stays as it was.`,`${found.name} copy`,'Duplicate',async name=>{await create(name);notify(`${T} duplicated.`);}):null,
     rename:active?unlessChanged((name?:string)=>name!==undefined?renameTo(active,name):named(`Rename ${t}`,'Only the name changes; the settings stay as saved.',active.name,'Rename',name=>renameTo(active,name))):null,
-    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:o.current()},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
+    update:active?unlessChanged(async()=>{const r=await command<{view:SavedView<D>}>('table_view.update',{table_key:o.key,name:active.name,definition:{...o.current(),...keptLook(active)}},active.id,active.revision);o.done(o.saved.map(x=>x.id===active.id?r.view:x),active.id);notify(`${T} updated.`);}):null,
     remove:active?unlessChanged(async()=>{await command('table_view.delete',{},active.id,active.revision);o.done(o.saved.filter(x=>x!==active),'');notify(`${T} deleted.`);}):null};
   async function renameTo(view:SavedView<D>,name:string){
     if(!name.trim()||name.trim()===view.name)return;

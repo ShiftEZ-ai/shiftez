@@ -1,7 +1,6 @@
 /** What the interactive schedule page holds: a plain object made here, field by field, from the sessions the Schedule
  *  already read. A field that is switched off, or that this reader may not see, is never put in; nothing is hidden
  *  later, because the file leaves the app for good. Rows point at each other by place in their list, never by a record's id. */
-import {UNCOUNTED,uncountedKey} from './planner_logic.js';
 import type {PrintData,PrintParticipant,PrintSession} from './schedule_print.js';
 import {plural,toLocal} from './dom.js';
 import {fullNameOf} from './person_label.js';
@@ -17,7 +16,7 @@ export const TEAM:ReadonlySet<PagePart>=new Set(['rank','programme','tags','away
 const OF_PEOPLE:ReadonlySet<PagePart>=new Set(['rank','programme','tags','lead','overtime','supervisor','away','rotations','targets']);
 
 export interface PageSource{
-  schedule:PrintData;title:string;department:string;period:string;draft:boolean;status:string;by:string;filters:readonly string[];
+  schedule:PrintData;title:string;department:string;period:string;draft:boolean;status:string;/** With a draft: its name, and its check where that is missing or old. */plan?:string;check?:string;by:string;filters:readonly string[];
   /** When it was made, in the department's words, and the revision it was made from. */
   made:string;revision:number|null;
   /** People's names as chosen for the sheet, told apart where two would read the same. */
@@ -30,12 +29,12 @@ export interface PageSource{
 }
 export interface PagePerson{n:string;r?:string;g?:string;t?:[string,string][]}
 export interface PageKind{n?:string;c?:string;h:string;night?:1}
-/** One person on a session: their place in `people`, their marks, their supervisor's place, and what is said of them (Needs supervisor, not counted). */
+/** One person on a session: their place in `people`, their marks, their supervisor's place, and what is said of it (Needs supervisor). */
 export interface PageSeat{p:number;m?:string;s?:number;n?:string}
-export interface PageSession{d:number;k?:number;s?:number;l?:number;a?:string;b?:string;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;q?:[number,number];x?:'closed'|'published'|'none'}
+export interface PageSession{d:number;k?:number;s?:number;l?:number;a?:string;b?:string;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;/** On published paper: how many fill no place, for no name says it. */u?:number;q?:[number,number];x?:'closed'|'published'|'none'}
 /** `zone`: whose clock says which day is today. `store`: a one-way mark of the department, so a view saved in one department's page never shows in another's. */
 export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;filters?:string[];note?:string;
-  /** What "not counted" means, where someone is. */unc?:string;
+  /** The draft's own name, and what its check is worth where that is not current. */plan?:string;check?:string;
   zone:string;days:string[];weekend:number[];week:number;kinds:PageKind[];services:{n:string;h:string}[];places:string[];people:PagePerson[];sessions:PageSession[];
   away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string][]}
 
@@ -54,7 +53,7 @@ const isNight=(s:PrintSession,zone:string)=>{const end=toLocal(s.end,zone);retur
 export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):{page:PageData;leftOut:{closed:number}}{
   const on=pageParts(chosen,team),has=(k:PagePart)=>on.has(k),data=src.schedule,zone=data.timezone;
   const dayAt=new Map(data.days.map((d,i)=>[d,i])),kinds=numbered<PageKind>(),services=numbered<{n:string;h:string}>(),places=numbered<string>(),people=numbered<PagePerson>();
-  const timed=has('time'),named=has('duty')||has('code'),counted=!!data.checked&&!!data.tallies&&(has('open')||has('places'));let closed=0,unfilled=false;
+  const timed=has('time'),named=has('duty')||has('code'),counted=!!data.checked&&!!data.tallies&&(has('open')||has('places'));let closed=0;
   const person=(p:PrintParticipant)=>people.of(p.person_id,()=>{const tags=has('tags')?data.people[p.person_id]?.tags||[]:[];
     return {n:src.name(p.person_id),...(has('rank')&&p.dims?.rank?.length?{r:p.dims.rank.join(' + ')}:{}),...(has('programme')&&p.dims?.programme?.length?{g:p.dims.programme.join(' + ')}:{}),
       ...(tags.length?{t:tags.map((t):[string,string]=>[t.name,t.colour])}:{})};});
@@ -78,7 +77,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
       const list=s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...(m?{m}:{})};});
       if(has('supervisor')&&!context)list.forEach((p,i)=>{const n=p.supervisor_person_id&&list.some(x=>x.person_id===p.supervisor_person_id)?people.at.get(p.supervisor_person_id):undefined;if(n!==undefined)seats[i].s=n;if(p.team_problem)seats[i].n=p.team_problem.words;});
       // Beside a count of places, who fills none says so: the reason stays in the app.
-      if(counted&&!context)list.forEach((p,i)=>{if(p.uncounted){unfilled=true;seats[i].n=[UNCOUNTED,seats[i].n].filter(Boolean).join(', ');}});
+      if(counted&&!context){list.forEach((p,i)=>{if(p.uncounted)seats[i].m=(seats[i].m||'')+'N';});if(s.uncounted_people)out.u=s.uncounted_people;}
       if(seats.length)out.w=seats;
       if(s.hidden_count)out.more=s.hidden_count;
       else if(!seats.length){if(data.people_partial)out.kept=1;else out.x='none';}}
@@ -94,10 +93,10 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   if(has('away'))for(const [id,n] of people.at)for(const [a,b] of runs(src.away?.get(id)||new Set()))away.push([n,a,b]);
   if(has('rotations'))for(const r of src.rotations||[]){const n=people.at.get(r.person_id),days=data.days.flatMap((d,i)=>d>=r.first&&d<=r.last?[i]:[]);if(n!==undefined&&days.length)rot.push([n,days[0],days.at(-1)!,r.name,r.hue]);}
   if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push([n,t.have,t.amount,t.period]);}
-  const page:PageData={v:1,draft:src.draft,made:src.made,...(src.revision===null?{}:{rev:src.revision}),
+  const page:PageData={v:1,draft:src.draft,...(src.draft&&src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
     ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...(has('filters')&&src.filters.length?{filters:[...src.filters]}:{}),...(src.note?{note:src.note}:{}),
     zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
-    ...(unfilled?{unc:uncountedKey(data.check_old)}:{}),...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
+    ...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
   return {page,leftOut:{closed}};
 }
 /** A person's full name, told apart where two would read the same; without a record, the screen's words for one, never an
@@ -114,8 +113,8 @@ export function pageHolds(p:PageData):{counts:string[];holds:string[];says:strin
   const words:[unknown,string][]=[[p.people.length,'names'],[any(s=>s.a),'times'],[any(s=>s.h),'hours'],[p.kinds.some(k=>k.n),'duties'],[p.kinds.some(k=>k.c),'short codes'],[p.services.length,'services'],[p.places.length,'locations'],
     [p.people.some(x=>x.r),'ranks'],[p.people.some(x=>x.g),'programmes'],[p.people.some(x=>x.t),'tags'],[marked('L'),'team leads'],[marked('O'),'overtime'],[marked('S','T'),'supervision'],[marked('E'),'who is external'],
     [any(s=>s.o),'open places'],[any(s=>s.q),'places filled'],[any(s=>s.x==='closed'),'closed sessions'],[any(s=>s.x==='published'),'what is published'],[p.away,'leave days'],[p.rot,'rotations'],[p.goal,'hours targets'],
-    [p.title,'title'],[p.dept,'department'],[p.period,'dates'],[p.status,'status'],[p.by,'your name'],[true,'when it was made'],[p.rev!==undefined,'revision']];
+    [p.title,'title'],[p.dept,'department'],[p.period,'dates'],[p.status,'status'],[p.plan,'name of the draft'],[p.by,'your name'],[true,'when it was made'],[p.rev!==undefined,'revision']];
   return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1]),
-    says:[marked('A')?'Marks who is absent on a duty, never why':'',p.unc?'Marks who fills no place, never why':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
+    says:[marked('A')?'Marks who is absent on a duty, never why':'',marked('N')?'Marks who fills no place, never why':'',any(s=>s.u)?'Counts who fills no place, never who':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
 /** The object as text inside a script element of the file: no character of it can end that element or a line of script. */
 export const embedded=(page:PageData):string=>JSON.stringify(page).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));

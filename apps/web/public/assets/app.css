@@ -6244,7 +6244,7 @@ button.tl-ag-item{cursor:pointer}
 /* A later page's head stands in the top margin, 5mm from the paper's edge at the least: a wide or normal margin loses no row. */
 .export-run{display:flex;align-items:baseline;gap:var(--space-3);margin:max(5mm - var(--pm),-7mm) 0 var(--space-1-5);font-size:var(--text-xs);line-height:1.45}
 .export-run>:is(strong,h2){flex:1 1 auto;min-width:0;font-weight:600;color:var(--ink)}
-.export-run>.export-status{flex:none;margin-left:auto}
+.export-run>:is(.export-status,.export-draft){flex:none;margin-left:auto}.export-draft{display:inline-flex;flex-wrap:wrap;justify-content:flex-end;gap:0 var(--space-2);max-width:60%}.export-draft-name{color:var(--ink);font-weight:600}.export-check{color:var(--ink);border:1px solid currentColor;border-radius:var(--r-xs);padding:0 var(--space-1);font-weight:700}
 .export-sign{display:grid;grid-template-columns:2fr 2fr 1fr;gap:var(--space-6);margin-top:var(--space-4);font-size:var(--text-2xs);color:var(--muted)}
 .export-sign>span{margin-top:var(--space-7);padding-top:var(--space-1);border-top:1px solid var(--ink)}
 /* Compact footer-baseline key: shares the bottom baseline with footer metadata and Page N of M (key wraps upward on the left). */
@@ -6371,7 +6371,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-people{list-style:none;margin:0;padding:0;font-size:inherit}
 .xl-person{color:var(--ink);font-weight:500}.xl-people>.xl-person{display:block}
 .xl-under{padding-inline-start:var(--space-2);font-weight:400}.xl-branch{color:var(--control-line)}
-.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}.xl-table:not(.xl-persons) .xl-whole{white-space:nowrap}
+.xl-muted,.xl-state,.xl-note{color:var(--muted)}.xl-state{font-style:italic}.xl-whole{white-space:nowrap}.xl-table .xl-cover .xl-state{color:var(--muted)}
 .xl-absent>bdi,.xl-leaving>bdi,.xl-off .xl-facts>:not(.xl-closed){text-decoration:line-through}
 .xl-open{display:inline-block;padding:0 var(--space-1);border:1px dashed var(--err);border-radius:var(--r-xs);background:var(--surface);color:var(--err-text);font-weight:700}
 .xl-off,.xl-context{background:var(--sub);color:var(--muted)}

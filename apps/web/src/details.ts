@@ -33,6 +33,7 @@ export type DetailsOptions={
 export type DetailsSource={ctx:Context;shifts:readonly Row[];/** First and last day covered. */from:string;to:string;
   /** The whole draft (kept by the page, or read when asked): a record's own counts and calendar are about all of it, a day's about that day. */
   whole?:(()=>Promise<Pick<DetailsSource,'shifts'|'from'|'to'|'checks'>>)|null;
+  /** The rota being planned, for what was asked for and edited on its days. */draft?:{id:string;wishes:readonly Row[]}|null;
   /** The rota's last check, where this reader may see it. */checks?:Row|{coverage?:readonly object[];findings?:readonly object[]}|null;
   /** The lists behind the availability read (scheduleLeave). */revisions?:{current_input_revision:number;current_availability_revision:number}};
 let source:DetailsSource|null=null;

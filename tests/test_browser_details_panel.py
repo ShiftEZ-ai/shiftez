@@ -223,3 +223,26 @@ def test_a_rule_and_its_line_open_in_place_with_a_way_back(browser, live_server,
         expect(page).to_have_url(re.compile('#rules/' + rule['id']))
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'staff'])
+def test_a_published_session_lists_its_other_days(browser, live_server, h, role):
+    w = h.workspace('Details panel check')
+    for day in (5, 6):
+        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=h.seed['people'][:1])['workspace']
+    h.publish(w)
+    context, page = sign_in(browser, live_server, role, {'width': 1500, 'height': 900})
+    try:
+        navigate(page, f'schedule/week/{DAY}?edit=none')
+        page.locator('#main button.pchip').first.click()
+        panel = page.locator('.dock-panel')
+        panel.get_by_text('Other days · 1', exact=True).click()
+        day = panel.locator('.st-day')
+        expect(day).to_have_count(1)
+        other = day.locator('b').inner_text()
+        day.click()
+        expect(panel.locator('.side-head')).to_contain_text(other.split()[1])
+        panel.get_by_text('Other days · 1', exact=True).click()
+        expect(panel.locator('.st-day b')).not_to_have_text(other)
+    finally:
+        context.close()

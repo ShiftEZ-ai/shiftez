@@ -42,14 +42,14 @@ const kindOf=(s:PageSession)=>s.k===undefined?undefined:D.kinds[s.k];
 const duty=(s:PageSession)=>kindOf(s)?.n||kindOf(s)?.c||'Session',code=(s:PageSession)=>kindOf(s)?.c||duty(s).slice(0,2),service=(s:PageSession)=>s.s===undefined?'':D.services[s.s].n,place=(s:PageSession)=>s.l===undefined?'':D.places[s.l];
 const hue=(s:PageSession)=>U.colour==='service'&&s.s!==undefined?D.services[s.s].h:kindOf(s)?.h||'slate';
 const time=(s:PageSession)=>s.a?`${s.a}–${s.b}`:'';
-const MARKS:Record<string,[string,string]>={L:['TL','Team lead'],S:['Sup','Supervisor'],T:['Tr','Trainee'],O:['OT','Overtime'],E:['E','External'],A:['absent','Absent on this duty']};
+const MARKS:Record<string,[string,string]>={L:['TL','Team lead'],S:['Sup','Supervisor'],T:['Tr','Trainee'],O:['OT','Overtime'],E:['E','External'],A:['absent','Absent on this duty'],N:['NC','Not counted: does not fill a place']};
 const folds=new Map<string,string>(),fold=(s:string)=>{let f=folds.get(s);if(f===undefined)folds.set(s,f=s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase());return f;};
 /** Assigned and not there: marked wherever they stand, and not counted as working. */
 const gone=(w:PageSeat)=>!!w.m?.includes('A'),goneFrom=(s:PageSession,p:number)=>!!s.w?.some(w=>w.p===p&&gone(w)),working=(s:PageSession)=>(s.w||[]).filter(w=>!gone(w)).length;
 /** What is wrong with who supervises them there, in the app's words. */
 const needOf=(s:PageSession,p:number)=>s.w?.find(w=>w.p===p&&w.n)?.n||'';
 /** Who is on a session, in words: as a tip, for a screen reader and in the CSV. */
-const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
+const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} not counted`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
 const NOT_SHOWN='People not shown';
 const byPerson:PageSession[][]=D.people.map(()=>[]);for(const s of D.sessions)for(const w of s.w||[])byPerson[w.p].push(s);
 const awayOf=new Map<number,[number,number][]>(),rotOf=new Map<number,NonNullable<PageData['rot']>>(),goalOf=new Map((D.goal||[]).map(g=>[g[0],g]));
@@ -101,7 +101,7 @@ function names(s:PageSession,max:number):Kid[]{const q=fold(U.q.trim()),own=!!q&
   const list=own?[...all].sort((a,b)=>Number(hit(b.p,q))-Number(hit(a.p,q))):all;
   return [...list.slice(0,max).map(w=>el('span',{class:own&&!hit(w.p,q)?'dim':gone(w)?'gone':undefined},name(w.p),marks(w))),
     all.length+(s.more||0)>Math.min(max,all.length)?el('span',{class:'more'},'+'+(all.length+(s.more||0)-Math.min(max,all.length))):null,
-    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):null];}
+    s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):null,s.u?el('span',{class:'more','data-tip':'On duty without filling a place'},`${s.u} not counted`):null];}
 const tone=(s:PageSession)=>s.x==='closed'?'slate off':hue(s);
 /** Without anyone to name, a block says its duty. */
 const says=(s:PageSession,max:number):Kid[]=>{const n=names(s,max);return n.flat(9).some(Boolean)?n:[el('span',{},duty(s))];};
@@ -118,7 +118,7 @@ const groupKey=(s:PageSession):[string,string]=>U.group==='service'?[service(s)|
 let rows=new Map<string,HTMLElement[]>(),rowsOf='';const numberOf=new Map(D.sessions.map((s,i)=>[s,i]));
 const row=(id:string,make:()=>HTMLElement[]):HTMLElement[]=>{let r=rows.get(id);if(!r){if(rows.size>3000)rows.clear();rows.set(id,r=make());}return r;};
 /** A month's square: how many work on it, or its code where nothing is said of people. */
-const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[gone(w)?' (absent)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:'';
+const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[gone(w)?' (absent)':'',w.m?.includes('N')?' (not counted)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:'';
   return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${s.o?' lacks':''}${off?' part':''}`,'data-of':d,'data-tip':[duty(s),has.who?who:'',open].filter(Boolean).join(' · '),
     'aria-label':`${duty(s)}, ${fmt(d,{day:'numeric',month:'long'})}`+(has.who?`: ${who}`:'')+(open?`, ${open}`:''),on:{click:()=>sessionWindow(s)}},!has.who?code(s):s.kept||s.more?(n||'')+'+':n||(s.o||off?'0':'–'));};
 function grid():HTMLElement{
@@ -156,7 +156,7 @@ function staff():HTMLElement{
         if(z&&!xs.length){let e=d;while(e<Math.min(z[1],end)&&!byPerson[p].some(s=>s.d===e+1))e++;for(let i=d;i<=e;i++)skip.add(i);
           out.push(el('div',{class:'c',role:'cell',vars:{'grid-column':'span '+(e-d+1)}},el('div',{class:'rib','data-tip':'Away',role:'img','aria-label':`Away, ${fmt(d,{day:'numeric',month:'long'})} to ${fmt(e,{day:'numeric',month:'long'})}`},e-d>(mo?1:-1)?'Away':'')));continue;}
         out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(ro?` ro${d===Math.max(first,ro[1])?' from':''}${d===Math.min(end,ro[2])?' to':''}`:''),role:'cell'},ro?el('i',{class:'line '+ro[4],'data-tip':ro[3]}):null,
-          xs.map(s=>{const off=goneFrom(s,p),said=[off?MARKS.A[1]:'',needOf(s,p)];return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${off?' gone':''}${needOf(s,p)?' need':''}${narrowed&&!passes(s)?' dim':''}`,'data-of':d,'data-tip':[duty(s),service(s),time(s),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s),fmt(d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},el('bdi',{},mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,needOf(s,p)&&!mo?el('em',{},needOf(s,p)):null);})));}
+          xs.map(s=>{const off=goneFrom(s,p),said=[off?MARKS.A[1]:'',s.w?.some(w=>w.p===p&&w.m?.includes('N'))?MARKS.N[1]:'',needOf(s,p)];return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${off?' gone':''}${needOf(s,p)?' need':''}${narrowed&&!passes(s)?' dim':''}`,'data-of':d,'data-tip':[duty(s),service(s),time(s),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s),fmt(d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},el('bdi',{},mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,needOf(s,p)&&!mo?el('em',{},needOf(s,p)):null);})));}
       out.push(el('div',{class:'load',role:'cell'},mix(l),el('b',{class:over(l)?'over':undefined,'data-tip':l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h · ${l.goal[3]}`:undefined},over(l)?icon('warn'):null,round(l.goal?l.goal[1]:has.hours?l.h:l.n))));return out;};
     for(const p of ps)g.append(...(narrowed?make(p):row(String(p),()=>make(p))));}
   return g;}
@@ -187,8 +187,7 @@ function key():void{const codes=new Map<string,{c:string;n:string;night?:1}>();i
     U.view!=='cover'&&U.view==='staff'&&U.colour==='service'?D.services.map(s=>el('span',{class:s.h},el('i'),el('bdi',{},s.n))):[],
     U.view==='grid'&&(U.span==='week'||phone.matches)?[...seen].filter(m=>MARKS[m]).map(m=>el('span',{},el('b',{class:'code'},MARKS[m][0]),MARKS[m][1])):seen.has('A')&&!phone.matches&&U.view!=='cover'?el('span',{},el('b',{class:'code '+(U.view==='staff'?'gone':'part')},el('bdi',{},U.view==='staff'?'D':'2')),U.view==='staff'?MARKS.A[1]:'Someone on it is absent'):[],
     U.view==='grid'&&U.span==='month'&&!phone.matches?el('span',{},el('b',{class:'code'},'3'),'People on it'):null,has.open&&U.view!=='staff'?el('span',{},el('b',{class:'openkey'+(U.span==='month'&&!phone.matches?U.view==='cover'?' soft':' firm':'')},U.span==='month'&&!phone.matches?'1':'1 open'),'Open places'):null,
-    U.view==='staff'&&U.span==='month'&&D.sessions.some(s=>s.w?.some(w=>w.n))?el('span',{},el('b',{class:'code need'},'D'),D.unc?'Fills no place, or without a supervisor':'Supervisor missing or over their limit'):null,
-    D.unc&&U.view!=='cover'?el('span',{},el('b',{class:'code'},'not counted'),D.unc):null,
+    U.view==='staff'&&U.span==='month'&&D.sessions.some(s=>s.w?.some(w=>w.n))?el('span',{},el('b',{class:'code need'},'D'),'Supervisor missing or over their limit'):null,
     U.view==='staff'&&D.away?el('span',{},el('i',{class:'hatch'}),'Away'):null,U.view==='staff'&&D.rot?el('span',{},el('i',{class:'rule'}),'Rotation'):null,U.view==='staff'&&D.goal?el('span',{},el('i',{class:'aim'}),'Target'):null].flat().filter((x):x is HTMLElement=>!!x));}
 function draw():void{
   label=shortened();const ds=shownDays();if(!ds.includes(picked))picked=ds.includes(today)?today:ds[0];
@@ -265,7 +264,7 @@ const input=el('input',{type:'search',placeholder:'Search','aria-label':'Search'
 input.addEventListener('input',()=>{clearTimeout(typing);typing=window.setTimeout(()=>set({q:input.value}),90);});
 const seg=(k:'view'|'span',o:[string,string][],c='')=>el('div',{class:'seg '+c,role:'radiogroup','aria-label':k==='view'?'View':'Days'},o.map(([v,t])=>el('button',{type:'button',role:'radio',['data-'+k]:v,on:{click:()=>set({[k]:v} as Partial<State>)}},t)));
 const move=(by:number)=>{const n=steps()[step()+by];if(n){at=n[0];picked=at;draw();}};
-const state=()=>D.draft?el('span',{class:'draft'},'Draft, not published'):D.status?el('span',{},D.status):null,whose=()=>el('bdi',{},[D.title,D.dept].filter(Boolean).join(' · ')||'Schedule');
+const state=()=>D.draft?el('span',{class:'draft'},[D.plan,'Draft, not published',D.check].filter(Boolean).join(' · ')):D.status?el('span',{},D.status):null,whose=()=>el('bdi',{},[D.title,D.dept].filter(Boolean).join(' · ')||'Schedule');
 const foot=el('footer',{class:'foot'},el('b',{},[`Made ${D.made}`,D.by].filter(Boolean).join(' by ')),D.rev!==undefined?el('b',{},`Revision ${D.rev}`):null,D.note?el('b',{class:'lack'},D.note):null,D.filters?el('b',{},'Filtered: ',el('bdi',{},D.filters.join(' · '))):null,keyRow);
 document.body.replaceChildren(el('div',{class:'bar'},el('div',{class:'who'},el('b',{},whose()),state()||(D.period?el('span',{},D.period):null)),
     views.length>1?seg('view',views.map(v=>[v,{grid:'Grid',staff:'Staff',cover:'Coverage'}[v]] as [string,string])):null,D.days.length>7?seg('span',[['week','Week'],['month','Month']],'period'):null,

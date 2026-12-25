@@ -278,6 +278,12 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
 
+**What's new** (`#releases`, `releases.ts`; from the account menu and Ctrl K) holds everything about versions on one page:
+the published notes for everyone, an administrator's **Optional features** with one switch each, and, for the Developer role
+on a desktop, **Write notes** and **Feature rollouts** (nobody, some organisations by share and by name, every organisation).
+Notes written ahead of an update appear to everyone else once that version runs. A new feature reads
+`is_feature_enabled` on the server and `me.features` in the client; safety rules can never be behind one.
+
 ### Phone scope
 
 On a phone the product is for employees. "Phone" is the one breakpoint, `@media (max-width:720px)`

@@ -142,6 +142,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         ), MISSING_ID),
         "catalogue_id": "people_per_session",
         "flag_key": "pilot_planner",
+        "version": "0.0.1",
         "kind": "services",
         "object_id": h.seed["services"][0],
         "operation_key": MISSING_ID,

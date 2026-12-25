@@ -75,6 +75,8 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
+    # A Developer's route that names organisations by id. Every other marker of another organisation still fails here.
+    cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
     # The code of a 403, for the roles that get another one than FORBIDDEN.
@@ -201,6 +203,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/releases": GetSpec(ALL, installation_scoped=True),
     "/api/organisation/feature-flags": GetSpec(ADMIN | {"installation_admin"}),
     "/api/people-picker": GetSpec(ADMIN),
     "/api/people/summary": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
@@ -457,6 +461,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
         for template in slice_gets:
             spec = GET_EXPECTATIONS[template]
             path = _resolve_path(template, world, spec)
+            named = {world.org2_ids["organisation_id"], h.seed["organisation_id"]} if spec.cross_organisation_ids else set()
             params = {**spec.params, **_dynamic_params(world, template)}
 
             # 1. Every role in ROLE_NAMES must match its exact pinned status.
@@ -470,7 +475,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                     failures.append(f"ROLE {role} GET {template}: refused with {resp.json()['error']['code']}")
 
                 for marker in (*org2_markers, *sibling_markers):
-                    if marker in body:
+                    if marker in body and not (role in spec.allowed and marker in named):
                         failures.append(f"TENANT_LEAK {role} GET {template}: leaked {marker}")
 
                 for marker, readers in MARKER_READERS.items():
@@ -498,7 +503,7 @@ def test_every_get_route_enforces_roles_privacy_and_tenant_boundaries(tenants, g
                 elif resp.status_code != 200 and spec.exercised:
                     failures.append(f"{scope} GET {template} as {role}: got {resp.status_code} {body[:120]}")
                 for marker in (*local_private_markers, *local_object_markers, *foreign):
-                    if marker in body:
+                    if marker in body and not (role in spec.allowed and marker in named):
                         failures.append(f"{scope} LEAK GET {template}: leaked {marker}")
 
     assert not failures, "\n".join(failures)

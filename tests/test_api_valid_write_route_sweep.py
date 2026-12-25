@@ -26,6 +26,7 @@ EXPECTED = {
                      ('POST', '/api/conditions/resolve-operand'), ('POST', '/api/conditions/resolve-operands'),
                      ('POST', '/api/time/resolve'), ('POST', '/api/score-imports'), ('PUT', '/api/system/monitor-integration')), ELSEWHERE),
     **dict.fromkeys((('PUT', '/api/admin/auth-config'), ('DELETE', '/api/admin/auth-config'), ('POST', '/api/admin/auth-config/undo'),
+                     ('PUT', '/api/releases/{version}'), ('PUT', '/api/feature-rollouts/{flag_key}'),
                      ('POST', '/api/admin/auth-config/test-connection')), INSTALLATION),
     ('POST', '/api/admin/branding/images'): {**INSTALLATION, 'role_refusal': (403, 'APPLICATION_ADMIN_REQUIRED')},
     # Only these roles have a list of people to select from.

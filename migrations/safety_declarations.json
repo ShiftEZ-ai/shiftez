@@ -809,5 +809,10 @@
     "class": "destructive",
     "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
     "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
+  },
+  "0179_releases_and_rollouts": {
+    "class": "additive",
+    "sha256": "ce6619332cfa26733c9de6d007f05bc222821554436a71c9f76610dfebb59ea0",
+    "review": "Creates the empty platform-owned release_notes and feature_rollouts relations. No existing table, column or row changes."
   }
 }

@@ -19,6 +19,8 @@ export interface Me {
   staff_swap_access: boolean;
   organisation: Row & {name: string; timezone: string; week_start: number};
   can_edit_organisation_settings: boolean;
+  /** The optional features that are on for this organisation (feature_flags.py): their rollout and its own choice. */
+  features: string[];
   department: Row & {name: string; offline_duties_ttl_hours?: number}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;

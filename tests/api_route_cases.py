@@ -102,6 +102,18 @@ def _(h, method, path):
     return Send('admin', {'enabled': True, 'note': 'Synthetic pilot'}, path={'flag_key': 'pilot_planner'})
 
 
+@route('PUT /api/releases/{version}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'title': 'Synthetic release', 'summary': 'Synthetic notes', 'items': [],
+                             'published': True}, path={'version': '0.0.1'})
+
+
+@route('PUT /api/feature-rollouts/{flag_key}')
+def _(h, method, path):
+    return Send('operator', {'expected_revision': None, 'name': 'Synthetic feature', 'stage': 'gradual', 'percent': 10},
+                path={'flag_key': 'synthetic_feature'})
+
+
 @route('PUT /api/system/monitor-integration')
 def _(h, method, path):
     object.__setattr__(h.settings, DATA_KEY_ATTR, '17' * 32)

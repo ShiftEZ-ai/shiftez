@@ -119,6 +119,22 @@ def test_a_planners_open_card_on_the_schedule_keeps_the_place_while_it_follows(b
         context.close()
 
 
+def test_on_people_the_keyboard_keeps_its_place_in_the_open_card(browser, live_server, h):
+    trainee = fixture(h)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f'people?open={trainee}')
+    try:
+        card = page.get_by_role('region', name=TRAINEE, exact=True).locator('.pc')
+        held = card.get_by_role('button', name='Open in Schedule', exact=True)
+        held.focus()
+        new_rank(h, trainee)
+        reconnect(page)
+        expect(card.locator('.pc-who')).to_contain_text('Synthetic new rank')
+        expect(page.locator('#main .dt-body [data-row]', has_text=TRAINEE)).to_contain_text('Synthetic new rank')  # the list is redrawn too
+        expect(held).to_be_focused()
+    finally:
+        context.close()
+
+
 def test_another_account_that_signs_in_over_the_page_never_finds_the_open_card(browser, live_server, h):
     fixture(h)
     context, page = sign_in(browser, live_server, 'staff')

@@ -9465,9 +9465,11 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
         const card=root.querySelector<HTMLElement>('.pc'),lists=(n:Element)=>[...n.querySelectorAll('.ph-section')].map(x=>x.textContent).join('|');
         if(view!=='people'&&(shown!=='overview'||!card||!holdsLists(catalogues)))return;
         const place=el('div');held=card&&shown==='overview'?place:null;const next=body(p) as HTMLElement;held=null;
-        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;keepFocus(root,()=>{place.replaceWith(card!);root.replaceChildren(next);});root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
+        // The card is moved, not drawn again: the browser takes the focus from a control that moves, so it is given back.
+        const on=document.activeElement as HTMLElement|null,back=on&&card?.contains(on)?()=>focusQuietly(on):()=>{};
+        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;keepFocus(root,()=>{place.replaceWith(card!);root.replaceChildren(next);});back();root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
         if(card)place.replaceWith(card);
-        const inside=root.contains(document.activeElement);root.replaceChildren(next);setHead(fullNameOf(p),sub(p));
+        const inside=root.contains(document.activeElement);root.replaceChildren(next);back();setHead(fullNameOf(p),sub(p));
         // The control that opened a form may be gone: focus lost with it goes to the open tab rather than the page.
         requestAnimationFrame(()=>{const lost=!document.activeElement||document.activeElement===document.body;if(aside.isConnected&&(inside||lost)&&!root.contains(document.activeElement))(root.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||root.querySelector<HTMLElement>('a,button'))?.focus();});
       }};

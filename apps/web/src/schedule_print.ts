@@ -193,6 +193,7 @@ function markBadge(item:LegendItem,mode:Exclude<MarkMode,'off'>):HTMLElement{
 /** Lets a run of letters longer than any day column wants break (export_render.ts breakable), so one name neither prints
  *  over the next day nor shrinks the whole sheet to make room. Nothing is added to the text. */
 function breakLong(n:Element){
+  if(breakable(n.textContent||'').length<2)return;  // nearly every name: left as it is
   n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:breakable(c.textContent!) as (Node|string)[]));
 }
 export function renderSchedulePrint(data:PrintData):PrintRenderResult{

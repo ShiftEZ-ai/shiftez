@@ -64,7 +64,9 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
         expect(bars).to_contain_text('Staff 01(test)'); expect(bars).to_contain_text('Staff 02(test)')
         expect(bars.locator('.xl-pseudo')).to_contain_text('Open places')
         expect(bars.locator('.xl-group')).to_have_count(0)
-        expect(bars.locator('.xl-cover-row .xl-lack')).to_have_count(1)
+        # A number where a place is open; the day with more people than it needs says how many, not "all filled".
+        expect(bars.locator('.xl-cover-row .xl-lack:not(.xl-much)')).to_have_count(1)
+        expect(bars.locator('.xl-cover-row .xl-much')).to_have_text(re.compile(r'^\+\d+$'))
         # What a bar says is whole and inside it.
         assert bars.locator('.xl-bar').evaluate_all('''ns => ns.every(n => { const b = n.getBoundingClientRect(); return [...n.children].slice(1).every(c => {
             const r = c.getBoundingClientRect(); return r.top >= b.bottom - 2 || r.left >= b.left - 1 && r.right <= b.right + 1 && r.bottom <= b.bottom + 2; }); })''')
@@ -279,10 +281,14 @@ def test_every_page_says_at_its_head_what_it_is_when_and_that_it_is_a_draft(brow
         assert len({m['look'] for p in pages for m in p['marks']}) == draft, sheet  # as large and as red as on the first page
         if not sheet['named'] and draft:
             assert not any(p['own'] for p in pages), sheet
-        said = ('Own title · Own period' if sheet['named'] else '') + ('Draft, not published' if draft else '')
+        # A sheet in parts of its columns says the dates or names of its part, and which part it is.
+        name, mark = r'Own title · (Own period|.+ · Part \d+ of \d+)' if sheet['named'] else '', 'Draft, not published' if draft else ''
         assert pages[0]['head'] and any(not p['head'] for p in pages[1:]) == sheet['large'], sheet
         for p in pages:  # a page that begins a part of the dates has the whole head, as the first has
-            assert (p['run'] is None) if p['head'] or not said else p['run'] and p['run']['said'] == said and p['run']['tall'] < 20 and p['run']['clear'], sheet
+            if p['head'] or not name and not mark:
+                assert p['run'] is None, (sheet['key'], p)
+            else:
+                assert p['run'] and re.fullmatch(name + mark, p['run']['said']) and p['run']['tall'] < 20 and p['run']['clear'], (sheet['key'], p)
 
 
 def test_what_include_leaves_out_is_in_no_file_and_no_name(browser, live_server, h, tmp_path):

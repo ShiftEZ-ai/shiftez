@@ -374,7 +374,6 @@ const snapshot=JSON.stringify(shifts);
 // The rota as the server has it once it moved on (`version`): the session of the form as it was, or changed by somebody.
 // A new session has none of its own: there the rota has left the draft stage.
 let version=5;
-const until=async met=>{for(let i=0;i<400&&!met();i++)await settle();};
 const changedWords=adding?/no longer a draft/:!moving?/This session changed\. Nothing of yours is saved yet\..*Location.*Continue/:/changed: the location\. Nothing of yours is saved yet\. Reopen/;
 const rotaNow=path=>{
   const now=structuredClone(shifts);if(changed)now[0].location_id='elsewhere';
@@ -444,7 +443,7 @@ if(mode==='queued'){
 }else if(mode==='preview-stale'){calculate(form);await settle();}
 else{submit(form);await issued.promise;await settle();}
 if(mode==='unchanged'){
-  assert.equal(form.isConnected,false);
+  await until(()=>!form.isConnected);
   assert.deepEqual(writes.map(w=>[w.kind,w.expected_revision]),[[kind,4]]);
   assert.equal(writes[0].expected_fingerprint,undefined);
   if(moving)assert.equal(writes[0].payload.supervisor_person_id,undefined);
@@ -468,6 +467,7 @@ if(mode==='unchanged'){
     assert.equal(previews.length,mode==='preview-stale'?1:0);
     assert.equal(JSON.stringify(shifts),snapshot);
   };
+  await until(()=>changedWords.test(form.textContent));
   check();submit(form);await settle();calculate(form);await settle();await tick(50);await tick(900);check();
 }
 """)
@@ -570,7 +570,7 @@ if(late){
   await previewWith(first,'s1',4);assert.deepEqual(writes,[proposed]);
 }else if(!changed){
   // The sessions are as they were, but the chosen supervisor is no longer eligible: said, and nothing is saved past it.
-  for(let i=0;i<400&&!/Choose an eligible named supervisor/.test(form.textContent);i++)await settle();
+  await until(()=>/Choose an eligible named supervisor/.test(form.textContent));
   assert.deepEqual(writes,[proposed]);assert.equal(options.at(-1).expected_revision,6);assert.ok(options.length>reads);
   assert.match(form.textContent,/Choose an eligible named supervisor/);assert.doesNotMatch(form.textContent,/reopen/i);
   assert.equal(field.value,moving?'Keep this reason':'staff');

@@ -13,7 +13,7 @@ import {skeleton,settle} from './loading.js';
 import {HUES,timelineView,timelineAgenda,timelineSettings,timelineWindow,timelineMini,lengthWords,dayNumber,dayOf,plusMonths,type Bar,type BarLabel,type Layer,type TimelineGroup,type TimelineRow,type Zone,type Zoom} from './timeline.js';
 import type {Row} from './types.js';
 import {TABLE_CONDITION_DEFINITIONS,REFERENCE_ROTATION_FILE_LIMIT,type ReferenceRotationImport,type ReferenceRotationReview,type RotationBoardChoices,type TableViewDefinition,type TimelineViewSettings,type TimelinePreview,type TimelineRotationInput,type TimelineRotationResult} from './generated.js';
-import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,opensForm} from './dom.js';  // the shared menu (UX › controls S2b)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
 
 /**
@@ -300,7 +300,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const why=!board.people.length?'Add programme members first':'';
     // aria-disabled (not disabled): it keeps focus and its tooltip, and pressing it says why.
     const plan=button('Plan rotations',()=>why?notify(why+'.','info'):planDialog(),why?'secondary':'primary',why?{'aria-disabled':'true','data-tip':why}:{});
-    return [plan,more];
+    return [why?plan:opensForm(plan),more];
   }
   /** The department's programmes this board can plan for (none yet: the board's first step is to create one). */
   function programmes(){return (ctx.catalogues.programmes||[]).filter(p=>p.active!==false);}

@@ -23,6 +23,8 @@ PATHS = [*WORKER.glob('*.py'), *SERVICES, ROOT / 'apps/api/services/swaps.py']
 READERS = {
     'main.process_one': 'main loop',
     'main.dispatch_pending': 'main loop',
+    'main.dispatch_due': 'main loop',
+    'main.catch_up_dropped_alerts': 'main loop',
     'main.oldest_queued_job': 'main loop',
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
@@ -64,6 +66,8 @@ WITHIN = {
     'main.dispatch_batch': 'main loop',
     'cover_alerts.due_checks': 'main loop',
     'cover_alerts.prepare': 'main loop',
+    'cover_alerts.has_dropped': 'main loop',
+    'cover_alerts.catch_up': 'dropped alerts',
     'push_delivery.claim_batch': 'main loop',
     'email_delivery.dispatch': 'main loop',
     'main.claim_job': 'validation',

@@ -3192,7 +3192,8 @@ def validate_field_value(field: CustomField, value: Any) -> None:
     elif field.kind == "date":
         if not isinstance(value, str) or len(value) != 10:
             raise ValueError(f"{field.label}: ISO date required")
-        date.fromisoformat(value)
+        if date.fromisoformat(value).isoformat() != value:  # An ISO week date also has ten characters.
+            raise ValueError(f"{field.label}: date must use YYYY-MM-DD")
     elif field.kind == "choice":
         if value not in field.options:
             raise ValueError(f"{field.label}: select a declared option")
@@ -11543,7 +11544,7 @@ class ReviewDelegationInput(Schema):
     @field_validator("starts_at", "expires_at")
     @classmethod
     def timezone_required(cls, value):
-        if value.tzinfo is None:
+        if value.utcoffset() is None:  # Also a tzinfo that knows no offset.
             raise ValueError("Delegation instants require an explicit UTC offset")
         return _utc_instant(value)
 

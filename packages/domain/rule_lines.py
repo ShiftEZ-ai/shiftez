@@ -2066,7 +2066,7 @@ def outranking_by_number(policy):
                 continue
             if tiers[n] > tiers[w]:
                 n, w = w, n
-            if entry['id'] == 'allocation_order' and k == 'session_priority' or takes_over(k, n, w):
+            if takes_over(k, n, w):
                 out.setdefault((n, k), []).append(w)
     return {key: sorted(winners) for key, winners in sorted(out.items())}
 
@@ -2100,10 +2100,9 @@ def winning_today(policy, would, by_number=None, *, always=False):
         return fallback(n, k)
     out = {}
     for (n, k), winners in beaten.items():
-        decided = entry['id'] == 'allocation_order' and k == 'session_priority'
         for w in winners:
             shared = would.get(lines[n]['id'], set()) & would.get(lines[w]['id'], set())
-            if not decided and None in (strength_of(lines[n]['numbers'][k]), strength_of(lines[w]['numbers'][k])):
+            if None in (strength_of(lines[n]['numbers'][k]), strength_of(lines[w]['numbers'][k])):
                 shared = {person for person in shared if must(w, k, person) or not must(n, k, person, loser=True)}
             out.setdefault((n, k), {})[w] = shared
     return out
@@ -2477,8 +2476,7 @@ def _expand(policy, outrank=True, stored_goal=True):
     blank = any(v.get('level', 'mandatory') is None for line in lines for v in (line.get('numbers') or {}).values())
     broader = _broader_levels(lines, _by_number(rule)) if blank else {}
     # A must gives way only to a line whose strength, its own or the one it takes at that moment, is a must too.
-    # Allocation order still lets advice replace a place.
-    keeps_must = {k for _, k in beaten if blank and not (entry['id'] == 'allocation_order' and k == 'session_priority')}
+    keeps_must = {k for _, k in beaten if blank}
     winner_levels = {(w, k): dict(_levels(lines, w, k, broader, entry,
         _slot(entry, k, rule, lines[w], list(lines[w]['numbers'])), sources, source_keys, level_groups))
         for w, k in sorted({(w, k) for (_, k), winners in beaten.items() if k in keeps_must for w in winners

@@ -64,7 +64,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
     return {cover,error,warning,old:outOfDate(data?.workspace),known:!!data?.workspace.validation};});
   const isStatus=(s:Row,k:WbStatus):boolean=>{const c=checked();
     return k==='breaks'?c.error.has(s.id):k==='open'?!isClosed(s)&&!!c.cover.get(s.id)?.gap:k==='improve'?c.warning.has(s.id)
-      :k==='away'?absentFrom(s,data?.workspace.status||'',(data?.workspace.validation?.findings||[])).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
+      :k==='away'?absentFrom(s,data?.workspace.status||'',findingsNow(data?.workspace)).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
       :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.old.has(String(s.id))&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
   const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':checked().old.has(String(s.id))?NONE:isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
   const openOf=(s:Row)=>openPlaces(checked().cover.get(s.id));

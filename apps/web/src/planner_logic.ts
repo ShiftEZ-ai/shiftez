@@ -185,24 +185,33 @@ type Checked={id?:unknown;validation?:unknown}|null|undefined;
 let endedCheck:(rota:string)=>boolean=()=>false;
 /** The page says here whether the new check of a rota ended without a result (it failed, was cancelled or never began). */
 export const setCheckEnded=(ended:(rota:string)=>boolean)=>{endedCheck=ended;};
-type Held={ended:boolean;old:ReadonlySet<string>;findings:Row[];away:ReadonlyMap<string,Row[]>};
-const heldChecks=new WeakMap<object,Held>();
+/** Whether the new check of a rota ended without a result. */
+export const checkOver=(rota:unknown)=>endedCheck(String(rota));
+type Held={ended:boolean;old:ReadonlySet<string>;findings:Row[];coverage:Row[]};
+const heldChecks=new WeakMap<object,Held>(),NO_CHECK:Held={ended:false,old:new Set(),findings:[],coverage:[]};
+const placesOpen=(r:Row)=>r.places_open??Math.max(0,(r.required??Number(r.status==='gap'))-(r.available_eligible??0));
+/** The one rule for a session changed since the rota's last check. While the new check runs, nothing of the old result:
+ *  no finding, and of its places only those still open after the change, where the server counted them anew
+ *  (`counted_shift_ids`). When the check ended without an answer, what was wrong shows again, never what was fine. */
 function heldCheck(w:Checked):Held{
-  const v=w?.validation as Row|null|undefined;if(!v)return {ended:false,old:new Set(),findings:[],away:new Map()};
-  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&endedCheck(String(w!.id)),kept=heldChecks.get(v);if(kept?.ended===ended)return kept;
-  const old=new Set(ids.map(String)),all=(v.findings||[]) as Row[],away=new Map<string,Row[]>(),is:Held={ended,old,away,findings:old.size&&!ended?all.filter(f=>!f.shift_id||!old.has(String(f.shift_id))):all};
-  if(is.findings!==all)for(const f of all)if(f.shift_id&&old.has(String(f.shift_id))&&ABSENCE_CODES.includes(String(f.code))){const l=away.get(String(f.shift_id));if(l)l.push(f);else away.set(String(f.shift_id),[f]);}
+  const v=w?.validation as Row|null|undefined;if(!v)return NO_CHECK;
+  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&checkOver(w!.id),kept=heldChecks.get(v);if(kept?.ended===ended)return kept;
+  const old=new Set(ids.map(String)),counted=new Set(((v.counted_shift_ids||[]) as unknown[]).map(String)),waits=(id:unknown)=>old.has(String(id));
+  const without=(f:Row):Row[]=>{const shared=f.detail?.affected_shift_ids;if(f.shift_id&&waits(f.shift_id))return [];
+    if(!Array.isArray(shared)||!shared.some(waits))return [f];
+    const left=shared.filter(id=>!waits(id));return left.length||f.shift_id?[{...f,detail:{...f.detail,affected_shift_ids:left}}]:[];};
+  const all=(v.findings||[]) as Row[],rows=(v.coverage||[]) as Row[];
+  const is:Held={ended,old,findings:old.size&&!ended?all.flatMap(without):all,
+    coverage:old.size?rows.filter(r=>!waits(r.shift_id)||(ended?r.status==='gap'||placesOpen(r)>0:counted.has(String(r.shift_id))&&placesOpen(r)>0)):rows};
   heldChecks.set(v,is);return is;}
 /** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
- *  layout, count, panel and file reads a check through this and `findingsNow` (and planner_week.ts coverOf), and marks
- *  these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
+ *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
+ *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
 export const outOfDate=(w:Checked)=>heldCheck(w).old;
-/** What the last check found, without the sessions changed since. When the new check ended without a result nothing newer
- *  will come: what must be fixed shows again, beside the mark that says it was not checked. */
+/** What the last check found that may be shown now (heldCheck). */
 export const findingsNow=(w:Checked)=>heldCheck(w).findings;
-/** Absences the last check found on a session changed since: nobody comes back from leave because a duty changed, so
- *  whoever is still on the session stays marked away (absentFrom leaves out those who are not). */
-export const knownAbsences=(w:Checked,shift:unknown):Row[]=>heldCheck(w).away.get(String(shift))||[];
+/** The coverage rows that may be shown now (heldCheck). */
+export const coverageNow=(w:Checked)=>heldCheck(w).coverage;
 export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
 export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);
 /** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is
@@ -275,16 +284,16 @@ export function coverageCell(t:Pick<StaffingTally,'open'|'over'>,labels:readonly
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';
 
-export type StaffingSlot={required:number;available:number;open?:number;/** Its check is out of date (outOfDate). */old?:boolean};
-export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number;/** Sessions whose check is out of date. */old:number};
+export type StaffingSlot={required:number;available:number;open?:number;/** Its check is out of date (outOfDate), and its new check ended without an answer. */old?:boolean;ended?:boolean};
+export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number;/** Sessions whose check is out of date, and whether their new check ended without an answer. */old:number;ended:boolean};
 /** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
  *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
  *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */
 export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions=items.length):StaffingTally{
-  let have=0,need=0,filled=0,open=0,old=0;
+  let have=0,need=0,filled=0,open=0,old=0,ended=false;
   for(const c of items){
     if(!c)continue;
-    if(c.old)old++;
+    if(c.old){old++;ended||=!!c.ended;}
     const req=Math.max(0,Number.isFinite(c.required)?c.required:0);
     const avail=Math.max(0,Number.isFinite(c.available)?c.available:0);
     const itemOpen=c.open!=null?Math.max(0,c.open,req-avail):Math.max(0,req-avail);
@@ -292,10 +301,11 @@ export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions
     filled+=Math.max(0,Math.min(req,avail,req-itemOpen));
   }
   const short=open>0||filled<need,over=need>0&&have>need;
-  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions?100:0;
-  return {have,need,filled,open,short,over,pct,old};
+  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions&&!old?100:0;
+  return {have,need,filled,open,short,over,pct,old,ended};
 }
 /** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
-export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>&{old?:number},sep=' · ')=>
-  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old):''}`;
-export const waitingWords=(n:number)=>`${n} waiting for a check`;
+export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>&{old?:number;ended?:boolean},sep=' · ')=>
+  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old,t.ended):''}`;
+/** What a total leaves out, said after it: "12 open · 2 being checked". */
+export const waitingWords=(n:number,ended=false)=>`${n} ${ended?'not checked':'being checked'}`;

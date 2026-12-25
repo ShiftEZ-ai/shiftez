@@ -7,7 +7,7 @@ import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
 import {personPill} from './person_pill.js';
-import {absentFrom,addDays,isClosed,staffingTally,findingsNow,knownAbsences,outOfDate} from './planner_logic.js';
+import {absentFrom,addDays,isClosed,staffingTally,findingsNow,outOfDate} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
 import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
@@ -674,7 +674,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const c=cover.get(s.id),base=sessionColour(s);
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
-    const absent=absentFrom(s,data.workspace.status,[...byShift.get(s.id)||[],...knownAbsences(w,s.id)]);
+    const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
     const teams=showPairs?teamGroups(s.participants as Row[]):[];
     const boxShortfall=teams.some(t=>statesShortfall(teamProblem(t,s.participants as Row[],pid=>errsByPerson.get(s.id+'|'+pid)||[])));
     const errs=errsByShift.get(s.id)||[];

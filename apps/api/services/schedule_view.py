@@ -321,8 +321,9 @@ def summary(db, kind, row, zone, former=None):
         .where(*clauses).order_by(S.start, S.id)))
     model = m.Publication if kind == 'published' else m.Workspace
     from packages.domain.rota_summary import normalized_check, rota_summary
-    check = normalized_check(former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
-                             else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    stored = (former_staff.publication_checks(db, [row.id], gone={row.id: former} if former else {})[row.id] if kind == 'published'
+              else db.scalar(select(model.validation).where(model.id == row.id))) or {}
+    check = normalized_check(stored) or {}
     if any(r.project for r in found):
         if kind == 'published':
             closed = {r['shift_id'] for r in check.get('coverage', []) if r['status'] == 'closed'}
@@ -333,6 +334,14 @@ def summary(db, kind, row, zone, former=None):
     ids = {r.id for r in found}
     # Changed since the check, whose new check has not answered: what was found on them before says nothing now.
     waiting = ids & set(check.get('stale_shift_ids') or ())
+    if waiting:
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, open_while_waiting, replace_session_coverage
+        inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision)
+                            .join(m.Department, m.Department.organisation_id == m.Organisation.id)
+                            .join(m.Workspace, m.Workspace.department_id == m.Department.id).where(m.Workspace.id == row.id)).one()
+        rows = replace_session_coverage(check.get('coverage', []), stored.get(PENDING_ASSIGNMENT_COVERAGE) or [])
+        check = {**check, 'findings': [f for f in check.get('findings', []) if f.get('shift_id') not in waiting],
+                 'coverage': open_while_waiting(rows, waiting, counted_sessions(stored, *inputs))}
     people = {}
     for person_id, shift_id in db.execute(select(A.person_id, A.shift_id).join(S).where(*clauses)):
         if shift_id in ids:
@@ -342,8 +351,8 @@ def summary(db, kind, row, zone, former=None):
             # A gap several sessions share is one finding on one of them: `shared` names the others.
             'waiting': waiting,
             'findings': [{**{key: finding.get(key) for key in ('shift_id', 'start', 'severity', 'message')},
-                          'shared': (finding.get('detail') or {}).get('affected_shift_ids') or []}
-                         for finding in check.get('findings', []) if finding.get('shift_id') not in waiting]}
+                          'shared': [x for x in (finding.get('detail') or {}).get('affected_shift_ids') or [] if x not in waiting]}
+                         for finding in check.get('findings', [])]}
 
 
 def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False):

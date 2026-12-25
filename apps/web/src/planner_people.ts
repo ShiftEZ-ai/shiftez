@@ -193,7 +193,7 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
 /** Each person's breaches of their own rules (a quota, no one session), by their causes. */
 export function personBreaches(w:WorkspaceData['workspace']):Map<string,string[]>{
   const out=new Map<string,string[]>();
-  for(const f of (w.validation?.findings||[]) as unknown as Row[])if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);out.set(f.person_id,[...new Set([...(out.get(f.person_id)||[]),t])]);}
+  for(const f of findingsNow(w))if(f.person_id&&!f.shift_id&&f.cause){const t=causeText(f);out.set(f.person_id,[...new Set([...(out.get(f.person_id)||[]),t])]);}
   return out;}
 export const breachTag=(key:Legend,list:string[])=>key.mark(el('span',{class:'pg-breach',role:'img','aria-label':'Rule breach: '+list.join('; '),'data-tip':list.join(' · ')},icon('alert'),'Breach'),
   'breach',el('span',{class:'pg-breach lg-mark','aria-hidden':'true'},icon('alert'),'Breach'),'Breach of their own rule (hover for the cause)');

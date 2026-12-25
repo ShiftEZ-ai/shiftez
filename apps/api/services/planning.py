@@ -746,7 +746,7 @@ def count_findings(result):
 
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
-    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
+    from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, counted_sessions
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
     deferred_limits = result.pop('_assignment_settle_scope', None) is not None
@@ -764,7 +764,8 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
     # The complete result belongs to its old fingerprint; never represent a partial check as fresh evidence.
     held = {key: value for key, value in previous.items()
             if key not in INTERNAL_CHECK_KEYS | {
-                'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids', PENDING_ASSIGNMENT_COVERAGE}}
+                'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids',
+                PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS}}
     held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''),
                 findings=previous.get('findings', []), coverage=previous.get('coverage', []))
     scoped_quota = result.get('quota_report')
@@ -804,12 +805,18 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
+        # Counted from the rota after this change. A session the next edit, Undo or Redo touches leaves the list unless it is
+        # counted again; changed inputs empty it.
+        organisation = data.get('organisation') or {}
+        inputs = [organisation.get('input_revision'), organisation.get('availability_revision')]
+        counted = sorted((set(counted_sessions(previous, *inputs)) - invalidated | refreshed) & affected)
         stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage,
+                  COUNTED_SESSIONS: {'inputs': inputs, 'shift_ids': counted},
                   **({'quota_report': merged_quota} if merged_quota is not None else {})}
         if deferred_limits:
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
-        result.update(pending)
+        result.update(pending, counted_shift_ids=counted)
         count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],

@@ -105,8 +105,12 @@ def compact(db, actor, workspace, *, current=None, review_progress=None):
     historical = db.scalar(select(m.AuditEvent.id).where(
         m.AuditEvent.department_id == actor.department_id, m.AuditEvent.target_id == workspace.id,
         m.AuditEvent.action.in_({'workspace.submit', 'workspace.publish'})).limit(1)) is not None
+    validation = check['validation']
+    if validation.get('stale_shift_ids'):
+        from packages.domain.coverage import counted_sessions
+        validation = {**validation, 'counted_shift_ids': counted_sessions(check, org.input_revision, org.availability_revision)}
     metadata.update(name=visible_rota_name(db, actor, workspace.id, workspace.name),
-        publication_id=publication_id, validation=check['validation'],
+        publication_id=publication_id, validation=validation,
         allowed_actions=allowed_actions(db, actor, workspace, historical=historical,
                                         published=publication_id is not None))
     undo, can_redo = edit_availability(db, actor, workspace)

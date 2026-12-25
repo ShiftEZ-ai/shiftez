@@ -31,6 +31,11 @@ SETUP = """
   const data={workspace:{id:'w',name:'Draft',revision:2,status:'draft',starts_on:days[0],ends_on:'2026-10-07',validation:{findings:[{code:'REST_SHORT',severity:'error',message:input.old,person_id:'a',shift_id:'broke'}],
     coverage:shifts.map(s=>full(s.id)),...(input.changed?{scope:'command_changes',stale_since:at(days[0],1),stale_shift_ids:['broke','fine']}:{})}},shifts,wishes:[],leave:[]};
   if(input.never)data.workspace.validation=null;
+  // The two changed sessions with cover of their own: numbers no other session here has.
+  if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
+    for(const s of shifts.slice(0,2)){s.participants=staff.slice(0,on).map(p=>({id:s.id+p.id,person_id:p.id,start:s.start,end:s.end,participation:'staff'}));
+      Object.assign(v.coverage.find(r=>r.shift_id===s.id),{status:on<need?'gap':'covered',required:need,places_needed:need,places_filled:Math.min(need,on),places_open:Math.max(0,need-on),scheduled:on,available_eligible:on});}
+    if(input.counted)v.counted_shift_ids=['broke','fine'];}
   pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
   const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
   const period={unit:'week',days,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
@@ -92,11 +97,49 @@ def test_the_test_knows_every_layout_of_the_schedule():
     view = (SRC / 'wb_view.ts').read_text(encoding='utf-8')
     kinds = set(re.findall(r"'(\w+)'", re.search(r"^  layout:((?:'\w+'\|?)+);", view, re.M).group(1)))
     assert kinds <= set(LAYOUTS), kinds - set(LAYOUTS)
-    # And nobody reads the stored findings past the shared rule: these few say why.
-    allowed = {'planner_logic.ts', 'planner_week.ts', 'app.ts', 'draft_impact.ts', 'edit_delta.ts', 'issues.ts', 'planner_people.ts', 'planner_rules.ts',
-               'rule_review.ts', 'wb_cover.ts', 'wb_dims.ts'}
-    raw = {p.name for p in SRC.glob('*.ts') if re.search(r'workspace\.validation\?*!*\.findings|\bw\.validation\?*!*\.findings', p.read_text(encoding='utf-8'))}
-    assert raw <= allowed, raw - allowed
+
+
+# Every line that reads a check's findings or coverage itself, not through planner_logic's findingsNow and coverageNow.
+READS_ITSELF = {
+    'planner_logic.ts': {'const all=(v.findings||[])': 'the shared rule itself'},
+    'edit_delta.ts': {'d.validation.findings': "a finished check's own answer", 'd.validation.coverage': "a finished check's own answer",
+                      'replaceScoped(old.findings': 'keeps the stored check, shows nothing', 'replaceScoped(old.coverage': 'keeps the stored check, shows nothing',
+                      ':patchCommittedCoverage(held,old.coverage': 'keeps the stored check, shows nothing'},
+    'draft_impact.ts': {'result.validation?.findings': 'a trial of a change, not the stored check', 'Array.isArray(v.findings)': 'a trial of a change, not the stored check',
+                        'check.findings||[],changes': 'a trial of a change, not the stored check', 'preview.validation.findings': 'a trial of a change, not the stored check'},
+    'rule_review.ts': {'c.validation?.findings': 'a trial of a rule, not the stored check', 'result?.checks?.proposed?.validation?.findings': 'a trial of a rule, not the stored check'},
+    'findings.ts': {'of (check.findings||[])': 'only a complete, current check', 'of (check.coverage||[])': 'only a complete, current check'},
+    'issues.ts': {'of (w.validation?.findings||[])': 'the Fix list page: until the check is current it says "needs checking" and offers no action'},
+    'planner_week.ts': {'sortedFindingSignatures(fresh.findings)': "one candidate's findings, just asked for", 'return workspace.validation.findings as Row[]': 'read from the server for the save, never drawn', 'latestW.validation.findings as Row[]': 'read from the server for the save, never drawn'},
+    'app.ts': {"v?.scope!=='command_changes'": 'only a complete, current check', 'const short:Partial<SessionSummary>[]': "the footer's counts, which say they are from the last check",
+               'errorRows=(v.findings as Row[])': "the footer's counts, which say they are from the last check", 'const advisory=(v.findings as Row[])': "the footer's counts, which say they are from the last check",
+               'r.validation?.findings||[]': 'an auto-schedule proposal', 'r.validation?.coverage||[]': 'an auto-schedule proposal', 'result.validation?.findings||[]': 'an auto-schedule proposal',
+               'changeGroups(r,(data?.workspace.validation?.findings': 'a proposal compared with the check it was made on', 'draftFindings=(rota?.workspace.validation?.findings': 'a proposal compared with the check it was made on'},
+}
+
+
+def reads_itself():
+    """Lines reading `.findings` or `.coverage` of a check: named validation, or a name given one in that file."""
+    for path in sorted(SRC.glob('*.ts')):
+        if path.name == 'generated.ts':
+            continue
+        text = path.read_text(encoding='utf-8')
+        names = {'validation', 'v', 'check', *re.findall(r"\b(\w+)(?::[\w.|<>\[\]]+)?=[^=;,]*\bvalidation\b(?!\)?[?!]*\.)", text)}
+        found = re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\)?[?!]*\.(?:findings|coverage)\b(?![?!]*\.(?:rows|columns|length))")
+        for number, line in enumerate(text.splitlines(), 1):
+            if found.search(line):
+                yield path.name, number, line
+
+
+def test_every_reader_of_a_check_goes_through_the_shared_rule():
+    used, past = set(), []
+    for name, number, line in reads_itself():
+        whys = [part for part in READS_ITSELF.get(name, {}) if part in line]
+        used |= {(name, part) for part in whys}
+        if not whys:
+            past.append(f'{name}:{number} {line.strip()[:140]}')
+    assert not past, past
+    assert used == {(name, part) for name, parts in READS_ITSELF.items() for part in parts}  # an exception no longer needed goes
 
 
 @pytest.mark.parametrize('layout', LAYOUTS)
@@ -105,17 +148,72 @@ def test_a_session_changed_since_its_check_never_looks_fine(states, layout):
     for state in (checked, checking, ended):
         assert 'error' not in state, state
     assert checked['clocks'] == 0 and 'Checking' not in checked['said'], checked['said'][:600]
-    waits = r'checking|waiting for a check|not checked'
+    waits = r'checking|being checked|not checked'
     assert re.search(waits, checking['said'], re.I), checking['said'][:600]
     # The old result is gone while the new one is on its way: neither its words nor its mark.
     assert OLD not in checking['said'] and checking['marks'] == 0 and checking['fine'] == 0, checking
     if layout == 'panel':
         assert 'Covered' in checked['said'] and 'Covered' not in checking['said'] + ended['said'], (checking, ended)
     # No answer came: the clock stays and says so.
-    assert re.search(r'not checked since the last change|waiting for a check|not checked', ended['said'], re.I) and 'Checking' not in ended['said'], ended['said'][:600]
+    assert re.search(r'not checked', ended['said'], re.I) and not re.search('checking|being checked', ended['said'], re.I), ended['said'][:600]
     assert ended['clocks'] == checking['clocks'], (checking, ended)
     if OLD in checked['said'] or checked['marks']:
         assert OLD in ended['said'] or ended['marks'], ended['said'][:600]  # what had to be fixed shows again
+
+
+# The numbers of the changed sessions alone, and any total they are in.
+OLD_PLACES = r'\b\d+/[2-7]\b|\b\d+ of [2-7] places|\+ ?[24]\b|\b[24] open|overfilled'
+
+
+@pytest.fixture(scope='module')
+def covered(client_modules):
+    kept = {}
+
+    def state(cover, name):
+        given = {'checked': {}, 'checking': {'changed': True}, 'counted': {'changed': True, 'counted': True}, 'ended': {'changed': True, 'ended': True},
+                 'counted, then ended': {'changed': True, 'counted': True, 'ended': True}}[name]
+        if (cover, name) not in kept:
+            kept[cover, name] = drawn(client_modules, [x for x in LAYOUTS if not x.startswith('year')], cover=cover, **given)
+        return kept[cover, name]
+    return state
+
+
+@pytest.mark.parametrize('layout', [x for x in LAYOUTS if not x.startswith('year')])
+def test_places_of_a_changed_session_are_only_what_is_known_after_the_change(covered, layout):
+    """Open places counted after the change stand beside the clock; old ones come back only when the check ended without an
+    answer; full or overfilled is never said of a session that waits."""
+    def places(cover, name):
+        state = covered(cover, name)[layout]
+        assert 'error' not in state, state
+        assert name == 'checked' or state['clocks'] or layout == 'panel' or re.search('checking|not checked', state['said'], re.I), state['said'][:600]
+        return re.findall(OLD_PLACES, state['said'])
+    for cover in ('open', 'filled', 'over'):
+        assert places(cover, 'checking') == [], cover
+    for cover in ('filled', 'over'):
+        for name in ('counted', 'ended', 'counted, then ended'):
+            assert places(cover, name) == [], (cover, name)
+    if places('open', 'checked'):
+        for name in ('counted', 'ended', 'counted, then ended'):
+            assert places('open', name), name
+
+
+def test_an_action_waits_for_the_new_check(client_modules):
+    """The team lead's role comes from the check's own finding: never from one made before the session changed."""
+    script = f"""{PRINT_DOM}
+const pw=await import({json.dumps((client_modules / 'planner_week.js').as_uri())}),pr=await import({json.dumps((client_modules / 'planner_logic.js').as_uri())}),bc=await import({json.dumps((client_modules / 'wb_cover.js').as_uri())});
+let ended=false;pr.setCheckEnded(()=>ended);
+const s={{id:'s',start:'2026-10-05T08:00:00Z',end:'2026-10-05T11:00:00Z',participants:[{{id:'a',person_id:'p'}}],type_snapshot:{{definition:{{}}}}}};
+const rota=stale=>({{workspace:{{id:'w',status:'draft',validation:{{findings:[{{code:'LEAD_GAP',severity:'error',shift_id:'s',detail:{{required:1,available:0}}}},{{code:'UNAVAILABLE',severity:'error',shift_id:'s',person_id:'p'}}],
+  coverage:[{{shift_id:'s',status:'gap',required:1,available_eligible:1,places_needed:1,places_filled:1,places_open:0}}],...(stale?{{stale_shift_ids:['s'],counted_shift_ids:['s']}}:{{}})}}}},shifts:[s]}});
+const says=stale=>{{const d=rota(stale);return [pw.roleGap(d,'s',pw.coverOf(d).get('s')),pw.joinsAsLead(d.workspace,'s',{{can_lead:true}}),pw.resolveQueue(d).length,bc.awayKeys(d,'p').length];}};
+const out=[says(false),says(true)];ended=true;out.push(says(true));console.log(JSON.stringify(out));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    checked, checking, ended = json.loads(run.stdout)
+    assert checked == ['lead', True, 2, 1]
+    assert checking == ['', False, 0, 0]
+    # What was missing is said again; choosing a lead asks the server first, and nobody joins as one unasked.
+    assert ended == ['lead', False, 2, 1]
 
 
 @pytest.mark.parametrize('layout', ['grid', 'matrix', 'month', 'coverage', 'coveragePaper', 'board', 'hours'])

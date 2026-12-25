@@ -3,7 +3,7 @@
 import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
 import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
-import {coverageCell,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
+import {coverageCell,coverageNow,coverageProjection,isWeekend,usualAbsenceWords,waitSays} from './planner_logic.js';
 import {markToday,markWeekend} from './planner_week.js';
 import {dayCard,dayEntries,dressSessions,markPublished,outsideDraft,sessionsCard,withMenu} from './schedule_dress.js';
 import {dateMarks} from './date_sets.js';
@@ -19,10 +19,11 @@ export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/**
 export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row[]):CoverSum{
   const facts=factsOf(b),live=sessions.filter(s=>facts.of(s).state!=='closed'),all=live.map(s=>facts.of(s)),t=facts.tally(live);
   const open=all.reduce((n,f)=>n+f.open,0),must=all.filter(f=>f.state==='fix'),known=all.some(f=>f.known);
-  const ids=new Set(live.map(s=>s.id)),rows=((b.data.workspace.validation?.coverage||[]) as Row[]).filter(r=>ids.has(r.shift_id));
+  const ids=new Set(live.map(s=>s.id)),rows=coverageNow(b.data.workspace).filter(r=>ids.has(r.shift_id));
   const said=live.flatMap((s,i)=>coverageProjection(rows.filter(r=>r.shift_id===s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels),kind=coverageCell(t,said,0,known).kind;
   const role=kind==='role'||must.some(f=>f.trouble?.kind==='lead'||f.trouble?.kind==='supervisor'),clash=must.some(f=>f.clashes);
-  const base={have:all.reduce((n,f)=>n+f.have,0),need:t.need,open,old:t.old};
+  // People on a session whose places are not known now would fill another's: they count only when nothing is known.
+  const base={have:all.reduce((n,f)=>n+(f.known||!known?f.have:0),0),need:t.need,open,old:t.old};
   if(!live.length)return {...base,tone:'closed',word:'Closed'};
   // Every place filled and still something to fix: the numbers look right, so the cell says what is not.
   if(must.length)return {...base,tone:'bad',word:open?'':role?'Role gap':clash?'Double-booked':'To fix'};

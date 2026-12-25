@@ -284,6 +284,7 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
 def check_projection(workspace, check, *, retained=None, summary_cache=None):
     from .acknowledged_gaps import review_items
     from apps.api.serialization import CHECK_SUMMARY
+    from packages.domain.coverage import COUNTED_SESSIONS
     from .rota_summary import amendment_evidence, whole_amendment_evidence
     manifest = (check or {}).get('input_manifest') or {}
     context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
@@ -300,6 +301,7 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
                         'uncapped_score': None, 'capped': False}
     return {'checked': bool(check),
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
+        **({COUNTED_SESSIONS: check[COUNTED_SESSIONS]} if COUNTED_SESSIONS in (check or {}) else {}),
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
         **({'amendment': amendment_evidence(check)} if (check or {}).get('scope') == 'published_changes' else {}),
@@ -314,7 +316,7 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
 def _validation_stamp_summary(val):
     """Compact semantic stamp for a structured rota check without sorting multi-MB JSON."""
     from apps.api.serialization import CHECK_SUMMARY
-    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
+    from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE
     manifest = val.get('input_manifest')
     manifest_part = ({key: manifest[key] for key in ('format', 'token', 'dirty_hint', 'components', 'review_token')
                       if key in manifest} if isinstance(manifest, dict) else manifest)
@@ -367,6 +369,7 @@ def _validation_stamp_summary(val):
         manifest_part,
         score_part,
         pending_part,
+        *([val[COUNTED_SESSIONS]] if COUNTED_SESSIONS in val else []),
         len(findings), f_hash.hexdigest(),
         len(coverage), c_hash.hexdigest(),
     ]

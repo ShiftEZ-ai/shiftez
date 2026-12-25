@@ -7,7 +7,7 @@ import {couldWords,mustWords} from './fix_list.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {fixCount,dayNumber,weekdayOf,dayKeys,type LayoutBoard} from './schedule_layout.js';
-import {waitingWords} from './planner_logic.js';
+import {checkOver,waitingWords} from './planner_logic.js';
 import type {DateSetMarker} from './types.js';
 
 export type YearShow='fix'|'fill'|'away';
@@ -28,7 +28,7 @@ export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unche
   if(show==='away')return {tone:away?'count':'none',level:Math.min(4,Math.ceil(away/2)),count:away,words:away?`${away} away`:'nobody away'};
   if(!list.length)return {tone:'none',level:0,count:0,words:'not planned'};
   const sum=(f:(e:DayEntry)=>number)=>list.reduce((n,e)=>n+f(e),0),open=sum(openPlacesOf),waits=sum(e=>e.sessions_waiting??0),
-    unknown=waits?waitingWords(waits):'not checked yet',also=waits?', '+unknown:'';
+    unknown=waits?waitingWords(waits,list.some(e=>!!e.sessions_waiting&&checkOver(e.source))):'not checked yet',also=waits?', '+unknown:'';
   if(show==='fix'){
     // Sessions, as every other layout counts them; an older server says only how many findings there are.
     const n=sum(e=>e.sessions_to_fix??Math.min(e.sessions,Math.max(e.errors,e.places_open_mandatory??0)));

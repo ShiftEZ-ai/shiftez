@@ -4,7 +4,7 @@
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
-import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,outOfDate,checkWords,waitingWords} from './planner_logic.js';
+import {addDays,touchesDay,isWeekend,rangeWords,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitingWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
 import {AVAILABILITY_RANGE_MAX_DAYS,type AvailabilityList,type PublishedScheduleSource,type ScheduleWindow} from './generated.js';
@@ -413,7 +413,7 @@ export function describeDayEntry(e:DayEntry,s:Pick<Source,'name'|'kind'|'checked
     open?plural(open,'open place'):'',
     e.errors?mustWords(e.errors):'',
     e.warnings?couldWords(e.warnings):'',
-    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):'',
+    s.kind==='draft'&&!s.checked&&!open&&!e.errors&&!e.warnings?'not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting,checkOver(e.source)):'',
   ].filter(Boolean).join(', ');
 }
 type Days={sources:Source[];days:Record<string,DayEntry[]>;date_set_markers?:Record<string,DateSetMarker[]>};
@@ -672,10 +672,10 @@ function markNow(grid:HTMLElement,key:Legend,day:string,zone:string,from:number,
 }
 const coverCache=new WeakMap<object,Map<string,number>>();
 function gapOf(data:WorkspaceData,s:Row){
-  const v=data.workspace.validation;if(!v)return 0;
+  if(!data.workspace.validation)return 0;const v=coverageNow(data.workspace);
   // Open places as the rota summary counts them (TL-02): a gap with every place filled (a missing team lead, skill or
   // supervisor) is -1 here, short but with no open place to fill.
-  let m=coverCache.get(v);if(!m){m=new Map();for(const r of v.coverage||[])if(r.status==='gap'){const n=Math.max(0,(r.required??1)-(r.available_eligible??0));m.set(r.shift_id,Math.max(m.get(r.shift_id)??-1,n||-1));}coverCache.set(v,m);}
+  let m=coverCache.get(v);if(!m){m=new Map();for(const r of v)if(r.status==='gap'){const n=Math.max(0,(r.required??1)-(r.available_eligible??0));m.set(r.shift_id,Math.max(m.get(r.shift_id)??-1,n||-1));}coverCache.set(v,m);}
   return m.get(s.id)||0;
 }
 

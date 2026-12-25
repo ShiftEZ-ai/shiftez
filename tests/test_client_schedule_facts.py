@@ -50,16 +50,24 @@ def test_nothing_is_called_staffed_before_a_check(client_modules):
     assert facts(client_modules, data, '[f.of(s[0]).state,f.of(s[0]).known]') == ['unchecked', False]
 
 
-def test_a_session_changed_since_its_check_waits_but_who_is_away_stays_away(client_modules):
-    """Nobody comes back from leave because a duty changed: only what the change can alter is unknown."""
+def test_a_session_changed_since_its_check_waits_with_nothing_of_the_old_result(client_modules):
+    """No finding and no place of the old check. Open places come back only where the server counted them after the change."""
     away = [{'code': 'UNAVAILABLE', 'message': 'On leave', 'severity': 'error', 'shift_id': x, 'person_id': 'p1'} for x in ('still', 'replaced')]
     data = workspace([session('still', ['p1']), session('replaced', ['p2']), session('open', []), session('advice', ['p3'])],
                      [*away, {'code': 'REST', 'message': 'Short rest', 'severity': 'warning', 'shift_id': 'advice'}],
                      [gap('still', 1, 1), gap('replaced', 1, 1), gap('open', 1, 0), gap('advice', 1, 1)])
     data['workspace']['validation'] |= {'scope': 'command_changes', 'stale_shift_ids': [s['id'] for s in data['shifts']]}
     said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).trouble&&f.of(x).trouble.kind,f.of(x).old])')
-    assert said == [['fix', 'away', True], ['unchecked', None, True], ['open', 'open', True], ['unchecked', None, True]]
-    assert facts(client_modules, data, 'f.tally(s).old') == 4
+    assert said == [['unchecked', None, True]] * 4
+    assert facts(client_modules, data, '[f.tally(s).old,f.tally(s).need,f.tally(s).open]') == [4, 0, 0]
+    data['workspace']['validation']['counted_shift_ids'] = [s['id'] for s in data['shifts']]
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).open])')
+    assert said == [['unchecked', 0], ['unchecked', 0], ['open', 1], ['unchecked', 0]]
+    # Reported since, or double-booked as the save itself found: known now, whatever the old check said.
+    data['shifts'][0]['absence_reports'] = [{'person_id': 'p1'}]
+    data['shifts'][1]['double_booking_conflicts'] = [{'code': 'TIME_OVERLAP', 'person_id': 'p2'}]
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).trouble&&f.of(x).trouble.kind])')
+    assert said[:2] == [['fix', 'away'], ['fix', 'clash']]
 
 
 def test_people_on_duty_through_the_day(client_modules):

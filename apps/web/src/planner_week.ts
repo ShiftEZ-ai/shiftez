@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,outOfDate,knownAbsences,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -172,7 +172,7 @@ type Period={days:string[];page:number;has_previous:boolean;has_next:boolean;uni
  *  greatest headcount deficit over its intervals). A gap with no open place is a missing named role (TL-02). */
 /** `open`: the check's open places (places_open: headcount, skills, lead, supervision); `basic`: those of the headcount
  *  alone (required − available_eligible), what is left to say beside a team box that states its own shortfall. */
-type Cover={required:number;scheduled:number;available:number;gap:boolean;open:number;basic:number;/** Its check is out of date (planner_logic outOfDate). */old?:boolean};
+type Cover={required:number;scheduled:number;available:number;gap:boolean;open:number;basic:number;/** Its check is out of date (planner_logic outOfDate), and its new check ended without an answer. */old?:boolean;ended?:boolean};
 // `q`: the candidate search, kept when a live refresh redraws the open panel.
 /** The issue a fill panel was opened for (Resolve issues › Find someone): it stays in view while choosing. */
 /** The issue a fill panel was opened for: its canonical key (issues.issue_key), words and the matched line's severity. */
@@ -333,8 +333,7 @@ export function sessionSummary(ctx:Context,shift:Row,o:{validation?:Row|null;/**
     box.append(note('Closed · '+[shift.cancellation_reason||'Reason not recorded on this older session.',prov].filter(Boolean).join(' · ')));
   }else if(shift.closed)box.append(note(closureText(shift,o.name)));
   const absence=usualAbsenceWords(shift);if(absence)box.append(note(absence,'info'));
-  const covRows=o.checks!==false&&o.validation?((o.validation.coverage||[]) as Row[]).filter(r=>r.shift_id===shift.id):[];
-  const held={id:o.rota,validation:o.validation},sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
+  const held={id:o.rota,validation:o.validation},covRows=o.checks!==false&&o.validation?coverageNow(held).filter(r=>r.shift_id===shift.id):[],sessionFindings=o.checks!==false&&o.validation?findingsNow(held).filter(f=>findingAppliesTo(f,shift.id)):[];
   if(o.checks!==false&&o.validation){
     // A cover state nobody knows is said in words; after a change to the rota, Checks below says it is out of date.
     const cover=coverageProjection(covRows,sessionFindings,o.fresh!==false&&!outOfDate(held).has(String(shift.id)));
@@ -480,7 +479,7 @@ export function startResolve(workspace:string,only?:Iterable<string>){Object.ass
 
 export function coverOf(data:WorkspaceData){
   const out=new Map<string,Cover>();
-  for(const r of data.workspace.validation?.coverage||[]){
+  for(const r of coverageNow(data.workspace)){
     if(r.status==='cancelled')continue;
     const c=out.get(r.shift_id)||{required:0,scheduled:Infinity,available:Infinity,gap:false,open:0,basic:0};
     // An older check may keep only a gap status: it still stands for one required place (as rota_summary reads it).
@@ -501,7 +500,7 @@ export function coverOf(data:WorkspaceData){
   // In the same single pass, index blocking per-person errors when capacity needs to check manual override exclusions.
   const blockingByShift=new Map<string,Set<string>>();
   const trackBlocking=!data.participantsFiltered;
-  for(const f of (data.workspace.validation?.findings||[]) as unknown as Row[]){
+  for(const f of findingsNow(data.workspace)){
     if(f.severity!=='error')continue;
     if(f.code==='SCOPED_COVERAGE_GAP'&&Array.isArray(f.detail?.affected_shift_ids)){
       const d=f.detail as Row,required=Math.max(0,Number(d.required)||0),available=Math.max(0,Number(d.available)||0),open=Math.max(0,required-available);
@@ -516,7 +515,8 @@ export function coverOf(data:WorkspaceData){
     }
   }
   for(const c of out.values()){if(c.scheduled===Infinity)c.scheduled=0;if(c.available===Infinity)c.available=0;}
-  for(const id of outOfDate(data.workspace)){const c=out.get(id);if(c)c.old=true;else out.set(id,{required:0,scheduled:0,available:0,gap:false,open:0,basic:0,old:true});}
+  const waits=outOfDate(data.workspace),mark={old:true,ended:!!waits.size&&checkOver(data.workspace.id)};
+  for(const id of waits)out.set(id,{...out.get(id)||{required:0,scheduled:0,available:0,gap:false,open:0,basic:0},...mark});
   // A staff view has the real checked coverage but only the viewer's own and paired participants.
   if(data.participantsFiltered)return out;
   // Someone absent now (leave or a rotation found after the check, a reported Can't make it) is struck through on the
@@ -566,8 +566,8 @@ const leadCodes=new Set(['LEAD_GAP','LEAD_NOT_QUALIFIED']),gapCodes=new WeakMap<
  *  say a team lead is missing or not qualified, 'role' for a missing skill or supervisor, '' otherwise. */
 export function roleGap(data:WorkspaceData,shiftId:string,c:Cover|undefined):''|'lead'|'role'{
   if(!c?.gap||c.open>0)return '';
-  const v=data.workspace.validation;if(!v)return 'role';
-  let m=gapCodes.get(v);if(!m){m=new Map();for(const f of (v.findings||[]) as unknown as Row[])if(f.shift_id){const k=m.get(f.shift_id)||new Set<string>();k.add(f.code);m.set(f.shift_id,k);}gapCodes.set(v,m);}
+  if(!data.workspace.validation)return 'role';
+  const v=findingsNow(data.workspace);let m=gapCodes.get(v);if(!m){m=new Map();for(const f of v)if(f.shift_id){const k=m.get(f.shift_id)||new Set<string>();k.add(f.code);m.set(f.shift_id,k);}gapCodes.set(v,m);}
   return [...(m.get(shiftId)||[])].some(k=>leadCodes.has(k))?'lead':'role';
 }
 export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or supervisor'} as const;
@@ -1035,7 +1035,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   const findings:Row[]=findingsNow(w);
   // Findings and coverage rows by session, indexed once per draw (maintenance: not one scan of every finding per chip or cell).
   let byKey=findingIndex(findings);
-  let coverageByShift=coverageIndex((w.validation?.coverage||[]) as unknown as Row[]);
+  let coverageByShift=coverageIndex(coverageNow(w));
   const errorsFor=(shiftId:string,personId?:string)=>byKey.get('e|'+shiftId+(personId===undefined?'':'|'+personId))||[];
   const warningsFor=(shiftId:string,personId:string)=>byKey.get('w|'+shiftId+'|'+personId)||[];
   // Day and group numbers count the sessions shown: with a filter on they say so (SI-34).
@@ -1126,7 +1126,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  true now, not at the draw. */
   function asNow<T>(f:()=>T):T{
     const d=hooks.live?.();if(!d||d===data)return f();
-    let held=heldIndexes.get(d);if(!held){held={cover:coverOf(d),byKey:findingIndex(findingsNow(d.workspace)),coverageByShift:coverageIndex((d.workspace.validation?.coverage||[]) as unknown as Row[])};heldIndexes.set(d,held);}
+    let held=heldIndexes.get(d);if(!held){held={cover:coverOf(d),byKey:findingIndex(findingsNow(d.workspace)),coverageByShift:coverageIndex(coverageNow(d.workspace))};heldIndexes.set(d,held);}
     const was={cover,byKey,coverageByShift,rota,facts,cur};cover=held.cover;byKey=held.byKey;coverageByShift=held.coverageByShift;rota=d.shifts;facts=new Map();cur=d;
     try{return f();}finally{({cover,byKey,coverageByShift,rota,facts,cur}=was);}
   }
@@ -1399,7 +1399,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function monthRest(list:readonly Row[],cell:HTMLElement):MarkIssue[]{
     const drawn=new Set([...cell.querySelectorAll<HTMLElement>('.pchip[data-person]')].map(c=>c.dataset.shift+':'+c.dataset.person));
     return list.flatMap(s=>{const people_=s.participants as Row[],hidden=people_.filter(p=>!drawn.has(s.id+':'+p.person_id)),at=`${s.type_snapshot.name} ${time(s)}`;
-      const away=absentFrom(s,w.status,[...byKey.get(s.id)||[],...knownAbsences(w,s.id)]);
+      const away=absentFrom(s,w.status,byKey.get(s.id)||[]);
       return [...hidden.flatMap(p=>{const said=personIssues(s,p,false),who=fullNameOf(people.get(p.person_id)),has=(...codes:string[])=>said.some(i=>codes.includes(i.code||'')),clash=has('TIME_OVERLAP')?undefined:clashesOf(s,p.person_id)[0];
           return [...said.map(i=>({...i,where:`${at} · ${who}`})),...(clash?[{severity:'error' as const,code:'TIME_OVERLAP',words:clashText(clash),where:at,shift:String(s.id)}]:[]),
             ...(away.has(p.person_id)&&!has(...ABSENCE_CODES)?[{severity:'error' as const,words:`${who} absent`,where:at,shift:String(s.id)}]:[])];}),
@@ -1590,7 +1590,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         :[grey('No one',`${sessionWords(s)}, published, nobody assigned`)];
     }
     const removed=new Set((hooks.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
-    const absent=absentFrom(s,cur.workspace.status,[...byKey.get(s.id)||[],...knownAbsences(cur.workspace,s.id)]);
+    const absent=absentFrom(s,cur.workspace.status,byKey.get(s.id)||[]);
     const notice=ownDutyNotice(s,ctx.me.person_id,cur.workspace.status==='published');
     const usual=usualAbsenceWords(s),coverageState=checks&&cur.workspace.validation?coverageProjection(
       coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false):null;
@@ -1888,8 +1888,9 @@ function leadPicker(data:WorkspaceData,shift:Row,hooks:WeekHooks,people:Map<stri
 }
 /** maintenance: someone added or swapped in leads only when the server's rota check says this session is short of a team
  *  lead (a LEAD_GAP shortfall, required above available, as the server's own trial reads it) and they may lead. Otherwise
- *  they join without the role, as fill options checked them; Make team lead names one. No lead rule is guessed here. */
-export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&((w.validation?.findings||[]) as Row[])
+ *  they join without the role, as fill options checked them; Make team lead names one. No lead rule is guessed here, and
+ *  a session changed since its check waits for the new one. */
+export const joinsAsLead=(w:Row,shiftId:string,candidate:Row)=>!!candidate.can_lead&&!outOfDate(w).has(shiftId)&&findingsNow(w)
   .some(f=>f.code==='LEAD_GAP'&&f.shift_id===shiftId&&(f.detail?.required??0)>(f.detail?.available??0));
 export class ReconcileRefusal extends Error {
   readonly reconciled=true;
@@ -2297,13 +2298,13 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
   // Opened for an issue (companion cover, a missing skill or supervisor…): what it is stays above the people, and the
   // rota's own re-check after each change says when it is gone (never guessed here: a stale check says nothing).
   const issue=state.replace?undefined:state.issue;
-  if(issue){const checked=fresh&&!!data.workspace.validation,findings=((data.workspace.validation?.findings||[]) as unknown as Row[]);
+  if(issue){const checked=fresh&&!!data.workspace.validation,findings=findingsNow(data.workspace);
     // A save can move the issue's key (its start or numbers change), so "met" needs the fresh full check to have no
     // finding of this rule and kind on this session at all; one that moved is said as still open, with its current words.
     const [code,rule]=issue.key.split('|'),same=findings.filter(f=>f.shift_id===shift.id&&f.code===code&&(f.rule_id||'')===rule);
     const exact=same.some(f=>issueKey(f)===issue.key),moved=checked&&!exact?same:[];
     body.append(!checked||same.length?el('div',{class:`notice ${(moved[0]||issue).severity==='error'?'error':'warning'} wk-issue`,role:'note'},el('strong',{},issue.title),
-        ...(moved.length?[el('p',{},'Rota checked again: still open.'),...moved.slice(0,3).map(f=>el('p',{},[f.message,findingNumbers(f)].filter(Boolean).join(' · ')))]:issue.detail?[el('p',{},issue.detail)]:[]),
+        ...(moved.length?[el('p',{},'Rota checked again: still open.'),...moved.slice(0,3).map(f=>el('p',{},[f.message,findingNumbers(f)].filter(Boolean).join(' · ')))]:outOfDate(data.workspace).has(String(shift.id))?[el('p',{class:'muted wk-waits'},waitMark(data.workspace),' '+checkWords(data.workspace))]:issue.detail?[el('p',{},issue.detail)]:[]),
         el('p',{},'Pick someone this rule counts. The rota is checked again after each change.'),
         // A finding names its rule by policy id: Rules opens it through its source (the rule, its catalogue rule or the
         // person's scheduling fact), never as a catalogue address it is not (that read "This rule is not available").

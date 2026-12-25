@@ -228,6 +228,72 @@ def test_pending_assignment_undo_invalidates_affected_coverage(h, monkeypatch, f
     assert settled['validation_current'] is True
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_waiting_session_is_counted_only_when_its_places_are_from_after_the_change(h, monkeypatch):
+    """The page shows open places beside the clock from these sessions alone; on every other waiting session the
+    coverage is the old check's. Whatever is counted equals what the finished check then finds."""
+    freeze_clock(monkeypatch)
+    h.policy({'kind': 'minimum_cover', 'minimum': 2, 'aggregation': 'service_group'},
+             {'service_ids': [h.seed['services'][1]]}, severity='advisory')
+    w = h.workspace()
+    # Two on days of their own, and two at the same time that share the cover of their service.
+    for day, service in (('05', 0), ('06', 0), ('07', 1), ('07', 1)):
+        w = h.shift(w, f'2026-10-{day}T08:00:00Z', f'2026-10-{day}T12:00:00Z', people=[], service=service)['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    path = f'/api/workspaces/{w["id"]}'
+    first, second, shares, peer = h.get('coordinator', f'{path}?view=schedule')['shifts']
+    person = h.seed['people'][0]
+    worker_up(h)
+
+    def open_places(rows):
+        return {row['shift_id']: row['places_open'] for row in rows}
+
+    def state(reply=None):
+        """Counted sessions, the same in every answer, each with the open places a complete check finds now."""
+        schedule = h.get('coordinator', f'{path}?view=schedule')['workspace']['validation']
+        compact = h.get('coordinator', f'{path}?view=compact')['workspace']['validation']
+        counted = schedule['counted_shift_ids']
+        assert compact['counted_shift_ids'] == counted and set(counted) <= set(schedule['stale_shift_ids'])
+        if reply:
+            assert reply['validation']['counted_shift_ids'] == counted
+        with transaction(h.app.state.engine) as db:
+            now = open_places(planning.revalidate(db, db.get(m.Workspace, w['id']), store=False)['coverage'])
+        shown = open_places(schedule['coverage'])
+        assert {sid: shown[sid] for sid in counted} == {sid: now[sid] for sid in counted}
+        return set(counted), set(schedule['stale_shift_ids']), shown
+
+    def assign(shift, *people):
+        nonlocal w
+        saved = edit(h, w, shift, [{'person_id': p, 'start': shift['start'], 'end': shift['end']} for p in people])
+        w = saved['workspace']
+        return state(saved)
+
+    def step(kind):
+        nonlocal w
+        saved = h.command('coordinator', f'workspace.{kind}', {'reason': 'Try it again'}, w['id'], w['revision'])
+        w = saved['workspace']
+        return state(saved)
+
+    counted, waiting, shown = assign(first, person)
+    assert counted == waiting == {first['id']} and shown[first['id']] == 0
+    counted, waiting, shown = assign(second, person)  # a second edit before the check answered
+    assert counted == waiting == {first['id'], second['id']} and shown[second['id']] == 0
+    counted, waiting, shown = assign(first)  # taken off again
+    assert counted == waiting == {first['id'], second['id']} and shown[first['id']] == 1
+    for kind in ('undo', 'redo'):
+        counted, waiting, _ = step(kind)
+        assert first['id'] not in counted and second['id'] in counted and waiting == {first['id'], second['id']}, kind
+    counted, waiting, _ = assign(shares, person)
+    assert {shares['id'], peer['id']} <= waiting and shares['id'] in counted and peer['id'] not in counted
+    # A rule or a catalogue changed after the edits: nothing counted before it holds.
+    h.configure('assignment_types', {'name': 'Added later', 'starts_on': '2020-01-01', 'definition': {'requirements': []}})
+    counted, waiting, _ = state()
+    assert not counted and waiting
+    assert process_one(h.app.state.engine)
+    settled = h.get('coordinator', f'{path}?view=schedule')['workspace']['validation']
+    assert 'counted_shift_ids' not in settled and '_counted_sessions' not in settled
+
+
 def test_new_edit_supersedes_obsolete_check_and_old_claim_cannot_store(h):
     w = h.workspace()
     typ = optional_type(h)

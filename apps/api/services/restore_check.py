@@ -61,7 +61,7 @@ def split(data, findings):
 def sessions_of(finding):
     detail = finding.get('detail') or {}
     overlap = detail.get('overlap') or {}
-    more = [part.get('detail', {}).get('overlap') or {} for part in detail.get('derived_findings') or []]
+    more = [(part.get('detail') or {}).get('overlap') or {} for part in detail.get('derived_findings') or []]
     return {sid for sid in (finding.get('shift_id'), detail.get('previous_shift_id'), detail.get('next_shift_id'),
                             detail.get('from_shift_id'), detail.get('to_shift_id'),
                             *(row.get(key) for row in (overlap, *more) for key in ('shift_id', 'other_shift_id'))) if sid}

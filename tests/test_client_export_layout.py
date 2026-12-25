@@ -778,6 +778,51 @@ def test_a_name_the_count_leaves_out_says_so_and_never_why(client_modules):
     assert 'NC' in got['told']['week'] and re.search('Alpha Sample\u00a0NC', got['told']['sheets'][0][1])
 
 
+def test_the_number_on_published_paper_never_points_at_anybody(client_modules):
+    """ "1 not counted" under one name is a mark at that name. The number stands at a session only where more people are named on
+    it than it counts, somebody absent is not one of them, and no sum gives away what a session leaves out."""
+    def duty(i, n, none, absent=0):
+        at = {'start': f'2026-10-05T{8 + i:02}:00:00Z', 'end': f'2026-10-05T{9 + i:02}:00:00Z'}
+        who = [f'{i}{k}' for k in range(n)]
+        return ({'id': f's{i}', **at, 'assignment_type_id': 't', 'service_ids': ['v'], 'location_id': 'l', 'type_snapshot': {'name': f'Clinic {i}', 'definition': {}},
+                 'participants': [{'id': 'a' + p, 'person_id': p, **at} for p in who],
+                 'absence_reports': [{'person_id': p, 'assignment_id': 'a' + p, 'request_id': 'r', 'status': 'submitted'} for p in who[none:none + absent]]},
+                [{'code': 'NOT_ELIGIBLE', 'severity': 'error', 'shift_id': f's{i}', 'person_id': p, 'message': 'x'} for p in who[:none]],
+                {'shift_id': f's{i}', 'status': 'gap', 'required': n, 'scheduled': n, 'available_eligible': n - none, 'places_needed': n, 'places_filled': n - none, 'places_open': none})
+    # (people, not counted, absent) and the number that may stand there.
+    cases = {(1, 1, 0): 0, (2, 2, 0): 0, (2, 1, 0): 1, (5, 3, 0): 3, (2, 1, 1): 0, (3, 1, 1): 1}
+    body = """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: input.people.map(id => ({id, display_name: 'Person ' + id})),
+            services: [{id: 'v', name: 'Ward'}], locations: [{id: 'l', name: 'Room'}], assignment_types: [{id: 't', name: 'Clinic'}], categories: [], memberships: [], tags: [], tag_members: []}};
+        return input.rotas.map(rota => { const data = buildPrintData(ctx, {workspace: {id: 'w', status: 'published', validation: {findings: rota.flatMap(x => x[1]), coverage: rota.map(x => x[2])}, validation_current: true}, shifts: rota.map(x => x[0])},
+                {mode: 'week', days: ['2026-10-05'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
+            const week = renderSchedulePrint({...data, staffing: true}).root.textContent;
+            // Every sheet as it is offered, then with its cards, its places or its people left out, and in two parts.
+            const ways = input.keys.flatMap(k => [[k, {}], [k, {coverage: false}], [k, {properties: [{key: 'people', on: false}]}], [k, {group_by: 'service'}], [k, {group_by: 'rank'}]]);
+            const shown = d => [...d.root.querySelectorAll('.xl-state')].filter(n => /^\\(?\\d/.test(n.textContent)).map(n => Number(n.textContent.match(/\\d+/)[0])).reduce((a, b) => a + b, 0);
+            return {people: data.sessions.map(s => s.uncounted_people), week, sums: ways.map(([k, next]) => { const m = x.buildLayout(data, layout(k, next)); return [k, JSON.stringify(next), x.sheetFacts(m), shown(r.renderLayout(m))]; }),
+                sheets: input.keys.map(k => { const m = x.buildLayout(data, layout(k)), d = r.renderLayout(m);
+                return [k, x.sheetFacts(m), d.root.textContent + d.legend.textContent, x.layoutRows(x.buildLayout(data, x.csvForm(layout(k))), r.markWords).map(z => z.join(' | ')).join('\\n')]; })}; });"""
+    duties = [duty(i, *case) for i, case in enumerate(cases)]
+    alone, together = [[d] for d in duties], duties
+    got = run(client_modules, body, {'rotas': [*alone, together], 'keys': LAYOUTS, 'people': [p['person_id'] for d in duties for p in d[0]['participants']]}, buildPrintData='schedule_print', renderSchedulePrint='schedule_print')
+    for (case, number), seen in zip(cases.items(), got):
+        assert seen['people'] == [number], case
+        for key, facts, sheet, rows in seen['sheets']:
+            said = facts + sheet + rows
+            there = number and key != 'totals'  # it counts people's duties, no places of a day or session
+            assert (f'{number} not counted' in said) if there else 'not counted' not in said and 'without filling' not in said, (case, key, said)
+            assert 'NC' not in sheet, (case, key)
+        assert (f'{number} not counted' in seen['week']) if number else 'not counted' not in seen['week'], (case, seen['week'])
+    # Together: the head says the sum of the figures its own sheet shows, or nothing. That four more are not counted is nowhere to
+    # be worked out.
+    assert got[-1]['people'] == [*cases.values()] == [0, 0, 1, 3, 0, 1] and sum(none for _, none, _ in cases) == 9
+    sums = {(key, way): (int(re.search(r'(\d+) not counted', facts)[1]) if 'not counted' in facts else 0, shown) for key, way, facts, shown in got[-1]['sums']}
+    for (key, way), (head, shown) in sums.items():
+        assert head in (0, shown) and shown in (0, 5), (key, way, head, shown)
+    assert all(sums[key, '{}'] == (5, 5) for key in ('services', 'days', 'calendar', 'people', 'bars')), sums
+
+
 def test_a_part_of_the_dates_lists_who_works_in_it_and_counts_the_rest(client_modules):
     """Nobody is lost: each person is in the part they work in, the others are counted under it, and hours stay the whole range's."""
     period = days('2026-12-07', 14)

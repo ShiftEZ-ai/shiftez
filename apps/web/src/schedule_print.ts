@@ -101,7 +101,8 @@ export interface PrintSession{
   open_known?:number;
   /** Those of `open_known` that are a missing supervisor's, for a card that says so in words (team_problem). */
   open_said?:number;
-  /** On published paper: how many here fill no place, so that nobody's name says it. */
+  /** On published paper: how many here fill no place, so that nobody's name says it. 0 where that number would point at
+   *  them all the same, because nobody else on it is named here; every sum adds these alone, so none can be worked out. */
   uncounted_people?:number;
   /** Its colour and short code by each thing an export may colour by, and the time of day it starts in. */
   hues?:Record<PrintColourBy,string>;
@@ -652,6 +653,10 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   // Nobody is marked from a check that is out of date, as nothing is counted from it.
   const fillsNone=(s:Row,p:Row)=>(errsByPerson.get(s.id+'|'+p.person_id)||[]).some(f=>NO_PLACE_CODES.has(String(f.code)));
   const marks=checked&&checks&&o.marks!==false,published=w.status==='published';
+  const uncountedOf=(s:Row,named:readonly Row[],absent:ReadonlySet<string>):number=>{if(!marks||!published||s.context)return 0;
+    const here=(list:readonly Row[])=>new Map(list.filter(p=>!absent.has(String(p.person_id))).map(p=>[String(p.person_id),p]));
+    const none=[...here(s.participants as Row[]).values()].filter(p=>fillsNone(s,p)).length;
+    return here(named).size>none?none:0;};
   const dayOf=(s:Row)=>toLocal(s.start,zone).slice(0,10);
   const daySet=new Set(o.days);
   const inPeriod=(data.shifts as Row[]).filter(s=>daySet.has(dayOf(s))&&(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||(errsByShift.get(s.id)?.length||0)>0));
@@ -786,7 +791,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       available:c&&Number.isFinite(c.available)?c.available:0,
       cover:c?{required:c.required,available:c.available,open:c.open}:null,
       open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
-      uncounted_people:marks&&published&&!s.context?new Set((s.participants as Row[]).filter(p=>!absent.has(String(p.person_id))&&fillsNone(s,p)).map(p=>p.person_id)).size:0,
+      uncounted_people:uncountedOf(s,drawn.shown,absent),
       open_said:[...problems.values()].some(p=>p.open)?openBeside(c,false)-openBeside(c,true):0,
       hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},
       codes:{type:sessionCode(ctx,s),service:sIds.map(id=>placeCode(services.get(id))).join('+'),location:placeCode(locations.get(s.location_id)),time_of_day:time.code},

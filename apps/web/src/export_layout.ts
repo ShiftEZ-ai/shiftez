@@ -263,7 +263,7 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     const alike=JSON.stringify([typeId(s),s.service_ids,s.location_id,timeWords(start,end,zone),hours,facts.filter(f=>f.key!=='date'),openOf(s),!!p?.team_lead,!!p?.overtime,!!p?.external,p?.participation,p?.supervisor_person_id,!!p?.supervisor_absent,p?.team_problem?.words,!!p?.uncounted,s.uncounted_people||0]);
     const on=!personItems&&l.kind!=='bars'&&u.state!=='closed'&&has('people')?people(s,only):null;
     return {id:s.id,same:alike,state:u.state,context:!!s.context&&status,hue:s.closed?'slate':hueOf.get(colourId(s))||s.hues?.[by]||s.colour,...colourOf(s),letter:!long&&colourCode(s)||letterOf.get(colourId(s))||'',short:letterOf.get(colourId(s))||'',code:codeOf(s),typeName:s.type_name,start,end,hours,date:s.day,facts,fields,
-      people:on,said:on?.some(x=>x.problem?.open)?s.open_said||0:0,out:on&&!only&&counted?s.uncounted_people||0:0,others:!p&&has('people')?s.hidden_count||0:0,
+      people:on,said:on?.some(x=>x.problem?.open)?s.open_said||0:0,out:on&&!byPerson&&counted?s.uncounted_people||0:0,others:!p&&has('people')?s.hidden_count||0:0,
       self:p?person(s,p,0,p.absent?'absent':p.proposed_remove?'leaving':p.id?'':'proposed'):null,lead,open:showOpen&&u.state!=='closed'&&(u.state==='open'||!byPerson)?openOf(s):0};};
 
   // A session, or one person's duty on it when any axis is a person's; its open places and a session no one is on stay in
@@ -325,9 +325,9 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     const seen=new Map<string,Unit[]>();for(const u of list)seen.set(u.s.id+u.state,[...(seen.get(u.s.id+u.state)||[]),u]);
     return [...seen.values()].map(us=>({...item({...us[0],p:null},us[0].state==='duty'?us.map(u=>u.p!):null),self:null}));};
   const canCover=l.coverage&&!!data.tallies&&!!data.checked&&l.cells!=='counts'&&l.kind!=='list'&&!(grid&&isPersonDim(l.columns))&&!(grid&&isTimeAxis(l.rows));
-  const cover=(list:Unit[],all=false):Cover|null=>{const own=[...new Map(list.map(u=>[u.s.id,u.s])).values()].filter(s=>!s.closed&&!s.context);if(!own.length)return null;
+  const cover=(list:Unit[]):Cover|null=>{const own=[...new Map(list.map(u=>[u.s.id,u.s])).values()].filter(s=>!s.closed&&!s.context);if(!own.length)return null;
     const known=own.filter(s=>s.cover),t=staffingTally(known.map(s=>s.cover!));const each=(f:(need:number,have:number)=>number)=>known.reduce((a,s)=>a+f(s.cover!.required,s.cover!.available),0);
-    return {have:t.have,need:t.need,filled:showOpen?t.filled:each(Math.min),over:each((n,h)=>Math.max(0,h-n)),out:all||byPerson||l.cells==='counts'?own.reduce((a,s)=>a+(s.uncounted_people||0),0):0,open:showOpen?t.open:0,full:!t.open&&t.have>=t.need,sessions:own.length,known:known.length};};
+    return {have:t.have,need:t.need,filled:showOpen?t.filled:each(Math.min),over:each((n,h)=>Math.max(0,h-n)),out:known.length&&(byPerson||l.cells==='counts')?own.reduce((a,s)=>a+(s.uncounted_people||0),0):0,open:showOpen?t.open:0,full:!t.open&&t.have>=t.need,sessions:own.length,known:known.length};};
   const coverBy=(list:Unit[])=>{const by=new Map<string,Unit[]>();for(const u of list)for(const c of isTimeAxis(colAxis)?[{key:buckets(colAxis).of(u.s.day)}]:values(colAxis,u))by.set(c.key,[...(by.get(c.key)||[]),u]);
     return columns.map(c=>cover(by.get(c.key)||[]));};
   const countCover=l.cells==='counts'&&l.coverage&&!byPerson&&!!data.tallies&&!!data.checked;
@@ -341,11 +341,17 @@ export function buildLayout(data:PrintData,layout:Layout,status=true):LayoutMode
     made.sort((a,b)=>place(a.v)-place(b.v)||byHours*(a.hours-b.hours)||order(a.v,b.v,l.sort==='name_desc'&&!isTimeAxis(l.rows)?-1:1));
     const all=[...lines.values()].flatMap(x=>x.all),own=canCover&&l.group_by!=='none'&&!isPersonDim(l.group_by);
     return {key:v.key,name:v.name,hue:l.group_by===by||l.group_by==='type'?v.hue||'':'',code:v.code||'',lines:made.map(({v:_,...x})=>x),cover:own?coverBy(all):null,sessions:new Set(all.map(u=>u.s.id)).size};});
-  const total=sessions.length,live=sessions.filter(s=>!s.closed),whole=l.coverage&&data.tallies&&data.checked?cover(live.map(s=>({s,p:null,state:'duty'})),true):null;
+  const total=sessions.length,live=sessions.filter(s=>!s.closed),whole=l.coverage&&data.tallies&&data.checked?cover(live.map(s=>({s,p:null,state:'duty'}))):null;
   if(drawnIds.size+hidden.closed!==total)throw new Error(`Export completeness mismatch: ${drawnIds.size} drawn and ${hidden.closed} not shown of ${total} sessions.`);
+  // The head adds up who is not counted from the figures this sheet shows, each session once: more would point, by
+  // subtraction, at the sessions that show none.
+  const range=canCover&&(l.group_by==='none'||isPersonDim(l.group_by))?coverBy(units):null;
+  if(whole){const at=new Map(live.map(s=>[s.id,s.uncounted_people||0])),cards=new Set(out.flatMap(g=>g.lines.flatMap(x=>[...x.cells.values()].flat().filter(i=>i.out).map(i=>i.id))));
+    const bands=(byPerson||l.cells==='counts')&&(countCover||!!range||out.some(g=>g.cover));
+    whole.out=[...bands?at.keys():cards].reduce((a,id)=>a+(at.get(id)||0),0);}
   if(countCover)for(const g of out)for(const line of g.lines)(line as Line&{covers?:Map<string,Cover|null>}).covers=new Map([...groups.get(g.key)!.lines.get(line.key)!.units].map(([k,us])=>[k,cover(us)]));
   return {layout:l,title:layoutTitle(l),rowHead:l.kind==='list'?'':l.rows==='none'?'Duty':axisName(l.rows,false),groupHead:l.group_by==='none'?'':axisName(l.group_by,false),columns,groups:out,fields,
-    cover:canCover&&(l.group_by==='none'||isPersonDim(l.group_by))?coverBy(units):null,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status};
+    cover:range,people:byPerson||has('people')?new Set(live.flatMap(s=>s.participants.filter(p=>!p.absent).map(p=>p.person_id))).size:0,filled:whole&&whole.known===whole.sessions&&whole.need>0?whole:null,total,drawn:drawnIds.size,hidden,earlier:l.kind==='bars'?data.earlier||0:0,zone,days:inRange,personRows:l.rows==='person',weekStart:data.week_start,none:data.people_partial?'People not shown':PSEUDO.none[1],dayBars:l.kind==='bars'&&(l.bars==='day'||data.days.length>HOUR_BAR_DAYS),status};
 }
 /** A count cell's places filled of needed, where the reader's coverage is what the count says. */
 export const coverOfCell=(line:Line,key:string):Cover|null=>(line as Line&{covers?:Map<string,Cover|null>}).covers?.get(key)||null;

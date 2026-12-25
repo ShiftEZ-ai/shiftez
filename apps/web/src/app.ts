@@ -486,7 +486,9 @@ const heldDraft=(d:WorkspaceData)=>{const now=scheduleCache.drafts.get(String(d.
  *  published sessions of the days in view, and at boot the rota list too. Started at boot beside the lists (`background`: the first page change must
  *  not abort them) and on opening the Schedule beside the rota list; schedulePage takes what matches, once. */
 type RotaList={workspaces:Row[];total:number;has_more:boolean};
-let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>;range:string;window:Promise<ScheduleWindow>|null}|null=null;
+type PartsAhead={range:string}&Record<'shifts'|'validation',Promise<WorkspacePartPage>>;
+const partPath=(id:string,part:'shifts'|'validation',range:string,offset=0)=>`/api/workspaces/${encodeURIComponent(id)}/parts?part=${part}&${range}&offset=${offset}`;
+let ahead:{id:string;epoch:number;list:Promise<RotaList>|null;meta:Promise<Awaited<ReturnType<typeof rotaMeta>>>|null;range:string;window:Promise<ScheduleWindow>|null;parts?:PartsAhead|null;draw?:number}|null=null;
 function readAhead(boot=false){
   // At boot an app read (the first page change must not abort it); on opening the Schedule a page read, so a kept reply
   // (keptReads) answers it at once.
@@ -498,6 +500,21 @@ function readAhead(boot=false){
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};  // each is awaited (and its failure handled) where it is used
   ahead={id,epoch:scheduleEpoch,range,list:boot&&!workspaceListOffset?quiet(reader<RotaList>('/api/workspaces?limit=50&offset=0')):null,meta:quiet(rotaMeta(id,reader)),
     window:range?quiet(reader<ScheduleWindow>('/api/schedule/sessions?'+range)):null};
+}
+/** #4609: a draft picked on the Schedule (`r`, its row in the list) starts its reads together at the click: that row already
+ *  says its days and whether it is an amendment (read whole, on its change's week). For the next draw only (`draw`).
+ *  `windowFirst`: its compact detail and the parts in view; otherwise the draw reads it whole itself, beside these.
+ *  Days other than the draw's are not used, and parts of another revision than the detail's are refused (readWindow). */
+function readPicked(r:Row,draw:number,windowFirst:boolean){
+  ahead=null;
+  if(schedView==='year'||layerMode==='side'||r.base_publication_id)return;
+  const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>{});return p;};
+  const id=String(r.id),anchor=planDay||departmentToday(),day=anchor>=r.starts_on&&anchor<r.ends_on?anchor:String(r.starts_on);
+  const days=periodNow(day,me!.organisation.week_start).days,start=days[0],end=addDays(days.at(-1)!,1),range=`start=${start}&end=${end}`;
+  const published=!(canBrowsePublishedDuties()&&staffAllDuties)&&sessionPieces(start,end,SCHEDULE_SESSIONS_MAX_DAYS).length===1;
+  const part=(name:'shifts'|'validation')=>quiet(get<WorkspacePartPage>(partPath(id,name,range)));
+  ahead={id,epoch:scheduleEpoch,draw,range,list:null,meta:windowFirst?quiet(rotaMeta(id)):null,parts:windowFirst?{range,shifts:part('shifts'),validation:part('validation')}:null,
+    window:published?quiet(get<ScheduleWindow>('/api/schedule/sessions?'+range)):null};
 }
 /** The reads started ahead for this rota, taken once by the render that uses them. */
 function takeAhead(id:string){const a=ahead;if(!a||a.id!==id||a.epoch!==scheduleEpoch)return null;ahead=null;return a;}
@@ -585,12 +602,12 @@ const rulesListFirst=()=>view==='rules'&&!routeParts.length&&!routeQuery.has('so
 /** A rota's days in view: compact detail, then every page of its sessions and findings there. A rota that changes while
  *  the pages are read is read whole instead, as is a window longer than the server's read limit (server configuration
  *  the client never sees, WORKSPACE_READ_WINDOW). */
-async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[]):Promise<WorkspaceData|null>{
+async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[],started?:PartsAhead|null):Promise<WorkspaceData|null>{
   const id=meta.workspace.id,range=`start=${days[0]}&end=${addDays(days.at(-1)!,1)}`;
   // Findings (items) and coverage are paged side by side: read on while either has more, by the page size (a page can
   // hold coverage and no findings).
   const pages=async(part:'shifts'|'validation')=>{const items:Row[]=[],coverage:Row[]=[];let wishes:WorkspaceData['wishes']=[];
-    for(let offset=0;;){const p=await get<WorkspacePartPage>(`/api/workspaces/${encodeURIComponent(id)}/parts?part=${part}&${range}&offset=${offset}`);
+    for(let offset=0;;){const p=await (!offset&&started?.range===range?started[part]:get<WorkspacePartPage>(partPath(id,part,range,offset)));
       if(p.revision!==meta.workspace.revision)return null;items.push(...p.items as Row[]);coverage.push(...(p.coverage||[]) as Row[]);
       if(part==='shifts'&&!offset)wishes=(p.wishes||[]) as WorkspaceData['wishes'];
       if(!p.has_more&&!p.coverage_has_more||!p.limit)return {items,coverage,wishes};offset+=p.limit;}};
@@ -4928,7 +4945,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // selection, no panel requested, not on a phone): the window first. A linked review or rule panel needs the
   // whole rota, so their explicit open reads it with the page.
   // Never for an export draw (weekView.forPrint): its days can pass the server's window limit, and it reads every day anyway.
-  const windowFirst=(id:string)=>!!id&&!weekView.forPrint&&['week','day','month'].includes(schedView)&&!wholeSeen.has(id)&&!routeShift&&!routeQuery.get('shift')&&
+  // An amendment is read whole as well.
+  const windowFirst=(id:string)=>!!id&&!rotaRows.find(r=>r.id===id)?.base_publication_id&&!weekView.forPrint&&['week','day','month'].includes(schedView)&&!wholeSeen.has(id)&&!routeShift&&!routeQuery.get('shift')&&
     routeQuery.get('panel')!=='session'&&layerMode==='edit'&&!proposal&&!selected.size&&!schedulingSettings.open&&fixPanelRota!==id&&!hasPendingRulePanel(id)&&!phoneQuery.matches&&!phoneReview&&!phoneRota&&!sourcePublication;
   // A held copy behind the newest revision known is never drawn: it is read again (wholeRota).
   const heldNow=(id:string)=>{const d=scheduleCache.drafts.get(id);return d&&!behindKnown(d)?d:undefined;};
@@ -4938,7 +4956,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // The draft is asked for once: its failure is kept and handled below, not asked again.
   let earlyError:unknown=null;
   const early=(id:string)=>!id?Promise.resolve(undefined):warm(id)?Promise.resolve(scheduleCache.drafts.get(id)):needDraft&&!windowFirst(id)?readDraft(id).catch(e=>{earlyError=e;return undefined;}):Promise.resolve(undefined);
-  if(!memo&&!ahead)readAhead();
+  // What a pick started is for the draw it asked, not for a later visit. After a pick the address still names the rota left.
+  if(ahead?.draw&&ahead.draw!==mySerial)ahead=null;
+  if(!memo&&!ahead&&(routeQuery.get('edit')||workspaceId)===workspaceId)readAhead();
   const earlyId=workspaceId,earlyData=early(earlyId);
   // The open rota's auto-schedule jobs are asked for with its sessions, not after the page is drawn (one round trip
   // less before the Auto-schedule panel can show its setup or a run in progress); the panel takes this read once.
@@ -5022,7 +5042,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   const cached=workspaceId?heldNow(workspaceId):undefined;
   let draftData:WorkspaceData|null=!workspaceId?null:selectedData||(earlyId===workspaceId?await earlyData:undefined)||(warm(workspaceId)||!needDraft)&&cached||null;
   // An amendment opens on its change's week (change_diff, in the whole detail only): it is read whole.
-  const pre=workspaceId?takeAhead(workspaceId):null;
+  const pre=workspaceId&&mySerial===renderSerial?takeAhead(workspaceId):null;  // a newer pick's reads are not this draw's
   // A draft's window read this visit (compact detail and parts, per range) is reused by a redraw; a save or refresh forgets it.
   const windowKey=(id:string)=>{const days=periodNow(planDay||today,ws).days;return `rota-window:${id}:${days[0]}:${days.at(-1)}`;};
   const keptWindow=memo&&workspaceId?scheduleCache.windows.get(windowKey(workspaceId)) as Promise<{meta:Awaited<ReturnType<typeof rotaMeta>>;data:WorkspaceData}>|undefined:undefined;
@@ -5155,7 +5175,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Start the People-view academic calendar read in parallel with draft/window reads once planDay is settled.
   const academicRead=schedView==='people'&&peopleView.leave&&!(layerMode==='side'&&!!w)&&!useGrid()?academicBand(periodNow(planDay,ws).days):null;
   if(meta){const key=windowKey(meta.workspace.id),reuse=keptWindow&&keptAt===key?await keptWindow.then(k=>k.data):null,epoch=scheduleEpoch,cuts=windowCuts;
-    draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days).catch(e=>{throw rotaFailed(e);});
+    draftData=reuse||await readWindow(meta,periodNow(planDay,ws).days,pre?.parts).catch(e=>{throw rotaFailed(e);});
     if(mySerial!==renderSerial)return;  // left or signed out meanwhile: no whole read for a page no longer shown
     draftData||=await readDraft(meta.workspace.id);
     // A window behind the newest revision this page knows is never kept (knownDraft).
@@ -5279,10 +5299,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
 
   // ---- Top bar: the editable draft (or the page title), its status and its actions ----
   const switcher=el('button',{type:'button',class:'rota-switcher',...popup('dialog'),'aria-label':w?'Switch draft · '+w.name:'Choose a draft · Schedule'},el('h1',{},w?w.name:'Schedule'),icon('chevronDown'));
-  const chooseDraft=(id:string,name=String(drafts.find(r=>r.id===id)?.name||'Schedule'))=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';
+  const chooseDraft=(id:string,r=drafts.find(r=>r.id===id))=>{draftWhy='';workspaceId=id;sourcePublication='';draftNone=!id;draftsShown=!!id;selected.clear();jumpToDraft=true;if(compareId===id)compareId='';if(!id)layerMode='edit';
     if(String(plannerRota?.id||'')===id&&document.getElementById('schedule-view')){void renderPage();return;}
     // The serial moves on at once: an older draw still reading never puts the draft left back. The newest choice is drawn.
-    const held=showOpening(name);plannerRota=null;const mine=++renderSerial;afterPaint(()=>{if(mine===renderSerial)void renderPage();held();});};
+    const held=showOpening(String(r?.name||'Schedule'));plannerRota=null;const mine=++renderSerial;if(r)readPicked(r,mine+1,windowFirst(id));afterPaint(()=>{if(mine===renderSerial)void renderPage();held();});};
   // The shared picker (picker.ts): search, keyboard and placement as every dropdown; the drafts' actions sit under the list.
   const NO_DRAFT='published-only';
   const openDrafts=()=>{
@@ -5293,7 +5313,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const act=(label:string,glyph:IconName,run:()=>void)=>menuItem(label,glyph,()=>{close();run();},{role:'button'});
     const foot=el('div',{class:'popover-foot','data-drafts':''},
       // maintenance: a private copy of the rota shown, opened at once (no dialog).
-      w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),String(x.name)),reportError);},{role:'button'},'Copy of '+w.name):null,
+      w&&w.id===workspaceId&&!w.archived_at&&permits(CAPABILITY.COORDINATOR)?menuItem('New private draft','fork',()=>{close();void newPrivateDraft(w,drafts.filter(x=>x.purpose==='sandbox'&&x.owner_identity_id===me!.identity_id)).then(x=>chooseDraft(String(x.id),x),reportError);},{role:'button'},'Copy of '+w.name):null,
       permits(CAPABILITY.COORDINATOR)?act('New rota','plus',()=>workspaceForm(ctx(),undefined,w?undefined:inView())):null,
       permits(CAPABILITY.COORDINATOR)?act('Archived rotas','history',()=>void archivedRotas(me!.identity_id,restoredRota).catch(reportError)):null,
       permits(CAPABILITY.COORDINATOR)&&scoreCheckOn()?act(scoreCheckTitle(),'upload',openScoreCheck):null,
@@ -5306,7 +5326,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     const list=draftsListed(sorted,why);
     close=openPlannerDrafts(switcher,{multiple:false,recentKey:'drafts',selected:new Set([workspaceId||NO_DRAFT]),extra:foot,
       choices:[...list.choices,{value:NO_DRAFT,label:'Published only',group:'Published',hint:'No draft on the schedule'}],
-      meta:list.meta,lookup:list.lookup,onPick:id=>{if(id===NO_DRAFT)chooseDraft('');else chooseDraft(id,list.name(id));}});
+      meta:list.meta,lookup:list.lookup,onPick:id=>{if(id===NO_DRAFT)chooseDraft('');else chooseDraft(id,list.row(id));}});
   };
   switcher.addEventListener('click',()=>{if(switcher.getAttribute('aria-expanded')!=='true')openDrafts();});
   const workflow=el('div',{class:'actions rota-decisions'});
@@ -7758,7 +7778,7 @@ const rotasFound=(q:string)=>get<{workspaces:Row[];has_more:boolean}>(`/api/work
 /** What a Drafts list shows of these rotas, and of those its search finds. */
 function draftsListed(rows:Row[],why:(r:Row)=>string[]=()=>[]){
   const byId=new Map<string,Row>(),choice=(r:Row)=>{byId.set(String(r.id),r);return rotaChoice(r,why(r));};
-  return {choices:rows.map(choice),name:(id:string)=>String(byId.get(id)?.name||''),meta:(c:Choice)=>{const r=byId.get(c.value);return r?draftMarks(r):null;},
+  return {choices:rows.map(choice),row:(id:string)=>byId.get(id),meta:(c:Choice)=>{const r=byId.get(c.value);return r?draftMarks(r):null;},
     lookup:(q:string)=>rotasFound(q).then(({rows,more})=>({more,choices:rows.map(choice)}))};
 }
 /** A rota's stage, with the whole way to staff in its tip. */
@@ -9289,9 +9309,9 @@ function whichRuleLookup(personId='',pickPerson=true,entries?:readonly RuleEntry
     // One session's own check, on request: the rules below say what holds; only the check knows the rest of the rota.
     check.replaceChildren(sessionCheck(ctx(),{person,name:called,day:on,entries,open}));
     try{
-      const result=await get<{rules:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}`);
+      const result=await get<{rules:Row[];incomplete?:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&partial=true`);
       if(current!==request||!out.isConnected)return;
-      out.replaceChildren(personRules(ctx(),{name:called,rules:result.rules,entries,open}),
+      out.replaceChildren(personRules(ctx(),{name:called,rules:result.rules,unsettled:(result.incomplete||[]).map(r=>String(r.name)),entries,open}),
         el('p',{},button('See on the Schedule',()=>{leave();navigate(`schedule/week/${on}?person=${encodeURIComponent(person)}`);},'',{class:'link-button'})));
     }catch(error){if(current===request&&out.isConnected&&!sessionChanged(error)){out.replaceChildren(readFailed('the rules',error,run));}}
   };
@@ -11074,7 +11094,8 @@ function subscriptionPanel(visit:FeedVisit){
   }
   visit.draw=draw;visit.paint=paint;return box;
 }
-/** The same subscription panel in a window, for Schedule tools and search: read first, so focus lands on its first control. */
+/** The same subscription panel in a window, for Schedule tools and search: open at once, saying that it loads; the focus
+ *  goes to its first control once that is there, unless the person moved it meanwhile. */
 function subscriptionDialog(){
   if(!me?.person_id||feedReaderStale)return;
   feedDialog?.stop();
@@ -11092,13 +11113,13 @@ function subscriptionDialog(){
   const handle={current:visit.current,stop};
   feedDialog=handle;page.addEventListener('abort',stop,{once:true});
   const panel=visit.panel=subscriptionPanel(visit);
-  void visit.draw?.().then(()=>{
-    if(!visit.current())return;
-    closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
-      _body.append(panel);
-      onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
-    }).close;
-  }).catch(error=>{stop();reportError(error);});
+  closeDialog=showDialog('Calendar subscription','',(_body,_close,_tryClose,onClose)=>{
+    _body.append(panel);
+    onClose(()=>{stop();if(feedVisit?.current())void feedVisit.draw?.();});
+  }).close;
+  const at=document.activeElement;
+  void visit.draw?.().then(()=>{if(visit.current()&&document.activeElement===at)panel.querySelector<HTMLElement>('button,input,a')?.focus({preventScroll:true});})
+    .catch(error=>{stop();reportError(error);});
 }
 
 /** A source file's yes/no column as words ("true", "1" or "yes" is Yes; empty or anything else is No). */
@@ -13085,7 +13106,7 @@ function noteItem(n:Row,after:()=>void,tag:'li'|'div'='li'){
   const item=el(tag,{class:'note-item'+(read?' read':'')+(owed?' owed':'')},el('span',{class:`note-icon duty-${tone}`,'aria-hidden':'true'},icon(glyph)),
     el('button',{type:'button',class:'note-main'},el('span',{class:'note-top'},el('strong',{},title),el('small',{class:'muted'},`${label} · ${ago(n.created_at)}`)),words),
     owed?button('I acknowledge',async()=>{await acknowledge(n);after();},'secondary small',{'aria-label':'I acknowledge: '+title,class:'button secondary small note-acknowledge'})
-      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack'}));
+      :read?el('span',{class:'note-read muted',role:'img','aria-label':n.acknowledged_at&&n.acknowledgement_required?'Acknowledged':'Read'},icon('check')):iconButton('Mark as read: '+title,'check',async()=>{await ackNote(n);after();},{class:'bare note-ack',once:true}));
   item.querySelector('.note-main')!.addEventListener('click',()=>{void openNote(n);});
   item.append(more);
   observeSize(words,()=>{if(!item.classList.contains('open'))more.hidden=words.scrollHeight<=words.clientHeight+1;});
@@ -13176,7 +13197,7 @@ async function inboxPage(target:HTMLElement){
   inboxSnapshot=inboxSig(page.notifications);
   // Announcements are written here too: to everyone, or to roles, ranks, clinics, programmes, tags, skills or named people.
   target.append(sectionHead('Inbox','',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?withIcon(formButton('New announcement',()=>catalogueForm(ctx(),'department_content'),'primary'),'plus'):null,
-    unread?(phoneQuery.matches?iconButton:(label:string,_:IconName,run:()=>void)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
+    unread?(phoneQuery.matches?(label:string,name:IconName,run:()=>unknown)=>iconButton(label,name,run,{once:true}):(label:string,_:IconName,run:()=>unknown)=>button(label,run,'secondary'))('Mark all as read','check',async()=>{await ackAll();await refresh();notify('All notifications marked as read.');}):null));
   const today=departmentToday(),yesterday=toLocal(new Date(Date.now()-864e5).toISOString(),zone()).slice(0,10);
   const day=(n:Row)=>{const d=toLocal(n.created_at,zone()).slice(0,10);return d===today?'Today':d===yesterday?'Yesterday':formatDate(d,zone());};
   // maintenance/maintenance: the list says how many of the server's total it shows, and reads the next page on request.
@@ -14416,6 +14437,12 @@ window.setInterval(()=>{
   if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
+// Back from the background: a phone may have ended the stream without a word, so one that said nothing for longer than
+// its own beat is opened again, and the state is asked for at once (never waiting for the next check above).
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden||!me||resuming()||Date.now()-streamSeen<45_000||Date.now()-lastPoll<5_000)return;
+  streamLost=true;listen();lastPoll=Date.now();void onPulse();
+});
 // The live stream carries the unread count: the bell follows it, and a new arrival shows a message in the app, or a
 // desktop alert when the tab is in the background and alerts are on (Account menu).
 let inboxAlerts=freshInboxAlerts(),seenUnread:number|null=null,tabPushEnabled=false;

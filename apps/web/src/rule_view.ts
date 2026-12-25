@@ -30,6 +30,11 @@ export function withUnitParts(parts:NumberPart[],unit:string):NumberPart[]{
   return [{...parts[0],text:parts[0].text.replace(ZERO_MAX_LABEL,'No')}];
 }
 
+/** The rules that one person's day could not settle, all by name: none is missing without a word. '' when there are none. */
+export const openRulesWords=(names:string[])=>names.length?`${plural(names.length,'rule')} could not be worked out for this day: ${names.join(', ')}`:'';
+/** The person card's short form: "5 apply · 1 could not be worked out". */
+export const appliesWords=(n:number,left:number)=>`${n} appl${n===1?'ies':'y'}${left?` · ${left} could not be worked out`:''}`;
+
 /** A rule's minimum, maximum and target (null: not set) and their unit; null for rules without a number. */
 export function ruleLimits(rule:Row):Limits|null{
   if(rule.kind==='block_quota'){

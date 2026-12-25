@@ -7,7 +7,7 @@ import {get,request,sessionChanged} from './api.js';
 import {askMatcher} from './ask_words.js';
 import {elapsed} from './loading.js';
 import {stoppedBy} from './planner_why.js';
-import {levelBadge,ruleSentence} from './rule_view.js';
+import {levelBadge,ruleSentence,openRulesWords} from './rule_view.js';
 import {TERMS} from './terms.js';
 import {lineStatement,statementNodes,factsNode,linesOf,settingsOf,lockedLine,namer,OF_SESSION,type Entry} from './rule_catalogue.js';
 import type {Context} from './forms.js';
@@ -28,9 +28,10 @@ const PARTS:[PersonPart,(n:number,name:string)=>string,string][]=[['must',(n,nam
   ['order',()=>'Order and fair share','How auto-schedule chooses between people. These stop no one.'],
   ['replaced',()=>'Replaced for them','Another rule holds instead.']];
 /** The rules that apply to a person on a day, as sentences by rule. A line held by several numbers reads once, with only
- *  the numbers that hold for this person. `entries`: the catalogue rules already read (never read for this). */
-export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:readonly Entry[];open?:(catalogueId:string,lineId:string)=>void}):HTMLElement{
-  const names=namer(ctx),byPolicy=new Map((o.entries||[]).filter(e=>e.rule).map(e=>[String(e.rule!.id),e]));
+ *  the numbers that hold for this person. `entries`: the catalogue rules already read (never read for this). `unsettled`:
+ *  the rules the server could not work out for that day; they are named first, and nothing then says that none applies. */
+export function personRules(ctx:Context,o:{name:string;rules:Row[];unsettled?:readonly string[];entries?:readonly Entry[];open?:(catalogueId:string,lineId:string)=>void}):HTMLElement{
+  const names=namer(ctx),left=openRulesWords([...o.unsettled||[]]),byPolicy=new Map((o.entries||[]).filter(e=>e.rule).map(e=>[String(e.rule!.id),e]));
   const parts=new Map<PersonPart,Map<string,Told>>(PARTS.map(([k])=>[k,new Map()]));
   const seen=new Map<string,Applied[]>();
   for(const r of o.rules as Applied[]){const k=JSON.stringify([r.policy_id,r.own_line?.id||'',r.own_line?.id?'':[r.rule,r.why],r.applies,r.severity]);const g=seen.get(k);if(g)g.push(r);else seen.set(k,[r]);}
@@ -58,14 +59,14 @@ export function personRules(ctx:Context,o:{name:string;rules:Row[];entries?:read
   const applying=new Set(o.rules.filter(r=>r.applies).map(r=>r.policy_id)).size,sections:HTMLElement[]=[];
   for(const [part,title,about] of PARTS){
     const told=[...parts.get(part)!.values()];
-    if(part==='must'&&!told.length){sections.push(el('section',{class:'ra-part'},el('h3',{},title(0,o.name)),emptyLine('No department rule sets a limit on this person. Leave, eligibility and overlapping duties still count.')));continue;}
+    if(part==='must'&&!told.length){sections.push(el('section',{class:'ra-part'},el('h3',{},title(0,o.name)),emptyLine((left?'None of the rules worked out sets':'No department rule sets')+' a limit on this person. Leave, eligibility and overlapping duties still count.')));continue;}
     if(!told.length)continue;
     // Safety first, then as the server lists them.
     if(part==='must'){sections.push(el('section',{class:'ra-part'},el('h3',{},title(told.length,o.name)),list([...told].sort((a,b)=>Number(b.safety)-Number(a.safety)),part)));continue;}
     sections.push(el('details',{class:'ra-part'},el('summary',{},el('span',{class:'ra-part-name'},title(told.length,o.name)),' ',el('span',{class:'muted'},plural(told.length,'line'))),el('p',{class:'muted'},about),list(told,part)));
   }
-  return el('div',{class:'which-rule-rows'},...(o.rules.length?[el('p',{class:'muted ra-count'},`${plural(applying,'rule applies','rules apply')}.`),...sections]
-    :[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]));
+  return el('div',{class:'which-rule-rows'},left?el('p',{class:'notice warning',role:'note'},left):'',...(o.rules.length?[el('p',{class:'muted ra-count'},`${plural(applying,'rule applies','rules apply')}.`),...sections]
+    :left?[]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]));
 }
 
 // ---- One person on the day's sessions ----

@@ -77,6 +77,19 @@ console.log(JSON.stringify([show([e]),show(undefined)]));""", {'line': line, 'ru
     assert 'Line 1 of this rule: its max' in unread[0]
 
 
+def test_rules_the_server_could_not_work_out_are_named_and_nothing_says_that_none_applies(client_modules):
+    wish = {'policy_id': 'p2', 'name': 'Preferred people', 'kind': 'allocation_preference', 'severity': 'advisory', 'applies': True, 'overridden_by': [],
+            'overrides': [], 'rule': {'kind': 'allocation_preference', 'priority': 3}, 'why': 'its priority'}
+    got = answers(client_modules, """console.log(JSON.stringify([[[],[]],[[],['Clinic quota']],[payload.rules,[]],[payload.rules,['Clinic quota']]]
+  .map(([rules,unsettled])=>ask.personRules(ctx,{name:'Ana Sá',rules,unsettled}).textContent)));""", {'rules': [wish]})
+    nothing, nothing_known, some, some_known = got
+    named, none, no_limit = '1 rule could not be worked out for this day: Clinic quota', 'No rules apply', 'No department rule sets a limit'
+    assert none in nothing and named not in nothing
+    assert named in nothing_known and none not in nothing_known
+    assert no_limit in some and named not in some
+    assert named in some_known and no_limit not in some_known and 'None of the rules worked out sets a limit' in some_known
+
+
 def test_a_safety_rules_lock_says_which_lines_it_covers(client_modules):
     hard, wish = {'id': 'a', 'numbers': {'min': n(2)}}, {'id': 'b', 'numbers': {'target': n(3, 'medium')}, 'who': tree(any_of('category_ids', 'c-res'))}
     got = answers(client_modules, r"""

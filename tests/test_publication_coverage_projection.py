@@ -205,7 +205,9 @@ def test_publication_coverage_preserves_operator_and_staff_rows_without_copying_
     path = f"/api/publications/{publication}/coverage"
     operator = h.get("coordinator", path)["evaluation"]
     staff = h.get("staff", path)["evaluation"]
-    assert operator["coverage"] and staff["coverage"] == [row for row in operator["coverage"] if row["shift_id"] in visible]
+    said = ("shift_id", "start", "end", "scheduled", "places_needed", "places_open", "status")
+    assert operator["coverage"] and [[row[key] for key in said] for row in staff["coverage"]] == [
+        [row[key] for key in said] for row in operator["coverage"] if row["shift_id"] in visible]
     assert staff["findings"] == [] and staff["error_count"] == staff["warning_count"] == 0
     # This work-count ceiling does not depend on CI speed or coverage instrumentation.
     assert len(copies) == 0

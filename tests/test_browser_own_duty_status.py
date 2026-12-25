@@ -12,8 +12,8 @@ COVERAGE = re.compile(r'/api/publications/[^/]+/coverage\b')
 
 
 def test_staff_see_their_duties_covered_or_open_and_unknown_only_until_it_is_read(browser, live_server, h):
-    two = h.configure('assignment_types', {'name': 'Two-person clinic', 'starts_on': '2020-01-01',
-                      'definition': {'requirements': [{'minimum': 2}]}})['record']['id']
+    two = h.configure('assignment_types', {'name': 'Three-person clinic', 'starts_on': '2020-01-01',
+                      'definition': {'extra_cover': True, 'requirements': [{'minimum': 3}]}})['record']['id']
     w = h.shift(h.workspace('Own duties'), *at(4), people=h.seed['people'][:1])['workspace']
     w = h.shift(w, *at(6), people=h.seed['people'][:2], typ=two)['workspace']
     published = h.publish(h.lifecycle(w, 'validate')['workspace'])

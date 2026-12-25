@@ -5485,7 +5485,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .rt-acked .link-button{justify-self:start}
 /* A rule's lines as a picture: week grids and lanes of number blocks (rule_picture.ts). In a grid the tint says nothing;
    in lanes darker is tighter. Red is only for what cannot be met. */
-.pic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3)}
+.pic{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-3);margin-bottom:var(--space-3)}
 .pic-card{min-width:0;padding:var(--space-3) var(--space-4) var(--space-4);border:1px solid var(--line);border-radius:var(--radius-lg);background:var(--surface)}
 .pic-card.is-miss{border-color:var(--err);box-shadow:0 0 0 1px var(--err)}
 .pic-card:has(.pic-grid,.is-week),.pic-card:only-child{grid-column:1/-1}
@@ -5503,6 +5503,10 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .is-week .pic-track>.pic-block{grid-column:var(--at) / span var(--len);max-width:none}
 .pic-block{border:0;font:inherit;font-size:var(--text-xs);text-align:left;cursor:pointer;max-width:100%}
 .pic-block .icon{flex:none;width:12px;height:12px}
+/* A narrow day makes the block taller: whom, where and which hours are never cut. */
+.pic-lanes .pic-block{flex-wrap:wrap;height:auto;min-height:30px;padding-block:var(--space-1)}
+.pic-lanes .pic-block .rg-name{overflow:visible;overflow-wrap:anywhere;white-space:normal}
+.pic-lanes .pic-block b{flex:0 1 auto;white-space:normal}
 .pic-block:hover{filter:brightness(.96)}
 .pic-block.is-pointed{outline:2px solid var(--accent);outline-offset:1px}
 .pic-block.is-idle{background:var(--sub);color:var(--muted)}
@@ -5510,7 +5514,7 @@ tr.rc-changed>td,.rt-ln.rc-changed{background:var(--info-soft)}
 .pic-block.is-miss{border:1px solid var(--err);background:repeating-linear-gradient(135deg,var(--err-soft) 0 6px,var(--err-line) 6px 12px);color:var(--err-text)}
 .pic-block.is-miss>b{padding:0 var(--space-1);border-radius:var(--radius-sm);background:var(--surface)}
 .pic-grid{width:100%;border-collapse:separate;border-spacing:var(--space-1) 3px;table-layout:fixed;font-size:var(--text-sm)}
-.pic-grid :is(th,td){padding:0;font-weight:500;text-align:center}
+.pic-grid :is(th,td){position:static;padding:0;font-weight:500;text-align:center}
 .pic-grid thead th{padding-bottom:var(--space-0-5);font-size:var(--text-xs);color:var(--muted)}
 .pic-grid th[scope=row]{padding-right:var(--space-2);overflow-wrap:anywhere;white-space:normal;text-align:left;font-weight:600;color:var(--ink)}
 /* The duty's name gets more room than a day, and wraps before it would run into one. */

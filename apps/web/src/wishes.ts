@@ -2,7 +2,8 @@
  * wishesPanel (a month calendar with a points meter and the list with outcomes) is where programme leads and auditors,
  * who have no Requests page, read everyone's (Insights › Fairness).
  * The server enforces the budget, sums each budget period and locks the days of a submitted rota (apps/api/services/wishes.py). */
-import {keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
+import {WISH_KIND_WORDS} from './settings_defs.js';
+import {helpHeading,keptListFailed,withIcon,el,field,select,table,button,badge,note,notify,formDialog,icon,iconButton,labelOf,formatDate,weekdayNames,type Tone,CAPABILITY,departmentToday} from './dom.js';
 import {readFailed,unavailableNote} from './dom.js';  // a failed read (DL-045)
 import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8); the day's name says every wish
 import {fullNameOf} from './person_label.js';
@@ -23,10 +24,7 @@ export type WishList={wishes:Row[];budget_points:number;period:'week'|'month'|'q
 type WishKind=typeof WISH_KINDS[number];
 /** Words per kind: its name, a short chip and the planner's words ({limit} filled in, as score.py's WISH_WORDS).
  *  Keyed by the contract's WISH_KINDS, so a new kind fails the build here instead of showing "undefined". */
-export const WISH_KIND_WORDS:Record<WishKind,[string,string,string]>={prefer_off:['Day off','Off','day off'],prefer_on:['Day on duty','On','on duty'],
-  prefer_shift_type:['A particular duty','Duty','wants'],avoid_shift_type:['Not a particular duty','Not','not'],
-  max_days_in_row:['Most days in a row','Run','at most {limit} days in a row'],min_days_off_together:['Fewest days off together','Off run','at least {limit} days off together'],
-  max_weekends_in_row:['Most weekends in a row','Weekends','at most {limit} weekends in a row'],whole_weekends:['Whole weekends','Weekends','whole weekends']};
+export {WISH_KIND_WORDS};
 const isPattern=(kind:string)=>(PATTERN_WISH_KINDS as readonly string[]).includes(kind);
 /** The kinds the one-off editor adds (dated; pattern kinds have no form yet). */
 const DATED_KINDS=WISH_KINDS.filter(k=>!isPattern(k));
@@ -119,7 +117,7 @@ export async function wishesPanel(ctx:Context,changed?:()=>Promise<void>,personI
       rowButtons:r=>changeable(r)?[button('Change',()=>open(r.first_day,r),'ghost small')]:[],
       rowActions:r=>editable(r)?[{label:'Withdraw wish',icon:'close',run:()=>withdraw(r)}]:[]});
     section.replaceChildren(
-      personId?'':el('div',{class:'section-head'},el('div',{},el('h2',{},'Wishes'),el('p',{class:'muted'},canAdd?'Days off, on duty or a particular duty. Not guaranteed; change them until the rota for those days is submitted.':'Days off, on duty or particular duties staff asked for.')),
+      personId?'':el('div',{class:'section-head'},el('div',{},helpHeading(el('h2',{},'Wishes'),'Days off, days on duty or a particular duty.'),canAdd?el('p',{class:'muted'},'Not guaranteed. Change them until the rota for those days is submitted.'):''),
         // Secondary: the page's one primary action is in the top bar (Submit a request / Record leave).
         el('div',{class:'actions'},canAdd?withIcon(button('Add a wish',()=>open(focus),'secondary'),'plus'):'')),
       el('div',{class:'wish-bar'},nav(-1,'Previous month'),el('strong',{class:'wish-month'},new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(new Date(month+'T12:00:00Z'))),nav(1,'Next month'),

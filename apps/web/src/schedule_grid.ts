@@ -161,7 +161,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
       const t=fill(own),isShort=t.short,isOver=!isShort&&t.over;
       if(isShort)node.classList.add('short');else if(isOver)node.classList.add('over');
       tally(node,own);
-      node.setAttribute('aria-label',`${label}: ${staffingWords(t,', ')}`);node.textContent=`${t.have}/${t.need}`;return node;
+      node.textContent=`${t.have}/${t.need}`;node.setAttribute('aria-label',`${label}: ${node.textContent}, ${staffingWords(t,', ')}`);return node;
     }
     const sorted=[...list].sort((a,b)=>String(a.s.start).localeCompare(String(b.s.start)));
     // Stacked chips, one per thing they say with its count ("2×M"); a repeated one opens the list. Past two, "+N".
@@ -187,7 +187,7 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
     const by=new Map<string,Row[]>();for(const s of sessionsOf(list))if(!s.context){const k=time!.of(dayOf(s));by.set(k,[...(by.get(k)||[]),s]);}
     return el('div',{class:'pg-row tl-cover',role:'row'},el('div',{class:'pg-name',role:'rowheader'},el('small',{},checked?'Staffed / needed':'Sessions')),
       ...columns.map(b=>{const own=by.get(b.key)||[],t=fill(own),isShort=checked&&t.short,isOver=checked&&!t.short&&t.over;
-        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?staffingWords(t,', '):plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
+        const n=tally(shade(el('div',{class:'pg-cell sg-count'+(isShort?' short':isOver?' over':'')+ctxCls(b),role:'gridcell','aria-label':`${b.label}: ${!own.length?'no sessions':checked?`${t.have}/${t.need}, ${staffingWords(t,', ')}`:plural(own.length,'session')}`},!own.length?'':checked?`${t.have}/${t.need}`:String(own.length)),b),checked?own:[]);
         return isShort?key.mark(n,'short',el('b',{class:'tl-short lg-mark','aria-hidden':'true'},'2/3'),'Short of staff',2)
           :isOver?key.mark(n,'over',el('b',{class:'tl-over lg-mark','aria-hidden':'true'},'4/2'),'Overfilled',2):n;}),
       el('div',{class:'pg-hours',role:'gridcell'}));};

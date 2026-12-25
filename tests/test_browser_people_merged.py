@@ -48,12 +48,12 @@ def expect_tabs(tabs, names):
 # Side panel tabs per role.
 TABS = {
     'staff': [],
-    'admin': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'Access'],
-    'coordinator': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'admin': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'Access'],
+    'coordinator': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
     'credentialer': ['Overview', 'Schedule'],
-    'approver': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
-    'auditor': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
-    'programme_lead': ['Overview', 'Schedule', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'approver': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
+    'auditor': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers', 'History'],
+    'programme_lead': ['Overview', 'Schedule', 'Team', 'Workload & fairness', 'Leave & requests', 'Rules', 'Quotas & offers'],
 }
 
 
@@ -268,7 +268,7 @@ def test_staff_people_lists_only_department_colleagues_and_opens_every_card(brow
         expect(records.filter(has_text=outside['display_name'])).to_have_count(0)
         for person_id in sorted(expected):
             colleague = page.locator(f'#main .dt-body [data-row="{person_id}"]')
-            with page.expect_response(lambda reply: reply.url.endswith(f'/api/people/{person_id}/card')) as loaded:
+            with page.expect_response(lambda reply: f'/api/people/{person_id}/card?' in reply.url) as loaded:
                 colleague.locator('strong').first.click()
             assert loaded.value.ok
             person = loaded.value.json()['person']

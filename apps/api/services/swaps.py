@@ -1176,7 +1176,9 @@ def system_actor(db, department_id):
 def automatic_lifecycle(db, actor, row, action):
     from . import planning
     workspace = db.get(m.Workspace, row.workspace_id)
-    reason = f"Automatic {action} of the consented swap amendment on behalf of the department"
+    # Shown to the approver and in the history: what happened, in words that nobody could take for a person's own.
+    reason = {"submit": "Both colleagues agreed. Sent for approval automatically.",
+              "publish": "Approved. Published automatically."}.get(action, f"Swap agreed by both colleagues: automatic {action}.")
     result = planning.lifecycle(db, actor, s.Command(kind="workspace." + action, target_id=workspace.id,
                                 expected_revision=workspace.revision, payload={"reason": reason}))
     if action == "submit" and workspace.review_snapshot["route_id"]:

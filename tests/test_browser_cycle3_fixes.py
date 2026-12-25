@@ -218,8 +218,8 @@ def test_home_leave_clash_replace_opens_the_replacement_list_for_the_person_on_l
 
 
 def test_a_redraw_that_renames_the_focused_duty_chip_keeps_focus_on_it(browser, live_server, h):
-    """Issue 2072: a rota check landing after a link focused a duty chip renames it (it now breaks a rule) and draws the
-    grid again; focus stays on that duty's chip, found by its assignment, instead of dropping to the page."""
+    """Issue 2072: a redraw that renames the duty chip a link focused (a check says it breaks a rule, or, here, the person
+    was renamed) draws it anew; focus stays on that duty's chip, found by its assignment, instead of dropping to the page."""
     a, b, _ = h.seed['people']
     w = h.workspace('Renamed chip rota', '2026-10-04', '2026-10-11')
     h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[a, b])
@@ -229,14 +229,14 @@ def test_a_redraw_that_renames_the_focused_duty_chip_keeps_focus_on_it(browser, 
         chip = page.locator(f'#schedule-view {draft_chip(b)}').first
         chip.focus()
         expect(chip).to_be_focused()
-        # The name it had before the redraw, which the redraw changes (as a check's result does); the old chip is kept
-        # so the wait below sees the grid drawn again.
-        drawn = chip.evaluate("""n => {window.focusedBeforeRedraw = n; const was = n.getAttribute('aria-label');
-            n.setAttribute('aria-label', 'Not checked yet'); return was;}""")
+        chip.evaluate('n => {window.focusedBeforeRedraw = n;}')
+        person = next(p for p in h.get('admin', '/api/catalogues')['people'] if p['id'] == b)
+        h.command('admin', 'catalogue.update', {'catalogue': 'people', 'value': {'display_name': 'Quite Another Name', 'active': True},
+                                                'reason': 'Fictional rename'}, b, person['revision'])
         reconnect(page)  # a live refresh: the whole Schedule is drawn again
         page.wait_for_function('() => !window.focusedBeforeRedraw.isConnected')
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
-        expect(chip).to_have_attribute('aria-label', drawn)
+        expect(chip).to_have_attribute('aria-label', re.compile('^Quite Another Name'))
         expect(chip).to_be_focused()
     finally:
         context.close()

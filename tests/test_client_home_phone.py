@@ -267,6 +267,9 @@ def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(clie
         "  homeOpen:req.requestStageWord(homeOpen,asViewer('p1','i1')),"
         "  fullCoordinator:req.requestStageWord(fullOffer,asViewer('p9','i9')),"
         "  fullRecipient:req.requestStageWord(fullOffer,asViewer('p2','i2')),"
+        "  nextProposer:gov.swapNext(fullOffer,asViewer('p1','i1')),"
+        "  nextRecipient:gov.swapNext(fullOffer,asViewer('p2','i2')),"
+        "  nextGiver:gov.swapNext({...fullOffer,kind:'give'},asViewer('p1','i1')),"
         "  colleagueDeclinedBy:gov.swapDeclinedBy(closed,histColleague),"
         "  colleagueStage:req.requestStage(closed,histColleague),"
         "  colleagueWord:req.requestStageWord(closed,asViewer('p1','i1'),histColleague),"
@@ -290,6 +293,10 @@ def test_swap_stage_words_address_viewer_on_home_and_show_colleague_decline(clie
         'homeOpen': 'Waiting for a colleague',
         'fullCoordinator': 'Waiting for Staff 02(test)',
         'fullRecipient': 'Waiting for your reply',
+        # The one who asked reads the colleague's step, never their own button's words.
+        'nextProposer': 'They choose a duty to give you',
+        'nextRecipient': 'Offer a duty in return',
+        'nextGiver': 'They accept or decline it',
         'colleagueDeclinedBy': 'Staff 02(test)',
         'colleagueStage': 'declined',
         'colleagueWord': 'Declined',

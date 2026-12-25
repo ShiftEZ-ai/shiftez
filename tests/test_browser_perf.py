@@ -486,6 +486,10 @@ def test_colour_by_rank_reads_each_persons_rank_once_per_draw(browser, live_serv
 ADD_ONE = """([selector, name]) => {const at = document.querySelector(selector), s = document.createElement('span');
   getComputedStyle(at).color; console.timeStamp(name + ':before'); at.append(s); getComputedStyle(at).color;
   console.timeStamp(name + ':after'); s.remove();}"""
+# A side panel closes: the shell loses its width.
+PANEL_WIDTH = """name => {const shell = document.querySelector('.shell'), chip = document.querySelector('#schedule-view .pchip');
+  shell.style.setProperty('--panel-w', '444px'); getComputedStyle(chip).color; console.timeStamp(name + ':before');
+  shell.style.removeProperty('--panel-w'); getComputedStyle(chip).color; getComputedStyle(shell).gridTemplateColumns; console.timeStamp(name + ':after');}"""
 # As many plain elements as a large rota has, without its server work.
 MANY = """n => {const box = document.createElement('div');
   for (let i = 0; i < n; i += 2) {const d = document.createElement('div'); d.append(document.createElement('span')); box.append(d);}
@@ -509,12 +513,13 @@ def test_one_added_element_never_restyles_the_whole_page(browser, live_server, h
         browser.start_tracing(page=page, path=str(trace), categories=['devtools.timeline'])
         for name, selector in places.items():
             page.evaluate(ADD_ONE, [selector, name])
+        page.evaluate(PANEL_WIDTH, 'panel width')
         browser.stop_tracing()
         events = json.loads(trace.read_text(encoding='utf-8'))['traceEvents']
         at = {e['args']['data']['message']: e['ts'] for e in events if e['name'] == 'TimeStamp'}
         styled = {name: sum(e['args'].get('elementCount', 0) for e in events if e['name'] == 'UpdateLayoutTree'
-                            and at[name + ':before'] <= e['ts'] <= at[name + ':after']) for name in places}
+                            and at[name + ':before'] <= e['ts'] <= at[name + ':after']) for name in [*places, 'panel width']}
         print('RESTYLED', styled, 'on a page with', many, 'more elements')
-        assert all(0 < n < many / 4 for n in styled.values()), styled
+        assert all(0 < styled[name] < many / 4 for name in places) and styled['panel width'] < 50, styled
     finally:
         context.close()

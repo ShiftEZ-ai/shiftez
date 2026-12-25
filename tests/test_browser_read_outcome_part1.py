@@ -163,7 +163,7 @@ def test_data_health_duplicate_code_read_failure_never_claims_healthy(browser, l
         note = health.locator('.read-unavailable')
         expect(note).to_be_visible()
         expect(note).to_contain_text('Couldn’t load the duplicate rank code check.')
-        expect(health).not_to_contain_text('Nothing missing today')
+        expect(health).not_to_contain_text(re.compile('Nothing missing|No rule is waiting'))
 
         page.unroute('**/api/catalogues/categories/duplicate-codes')
         with page.expect_response(lambda r: '/duplicate-codes' in r.url and r.status == 200):

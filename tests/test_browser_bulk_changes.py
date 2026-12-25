@@ -2057,7 +2057,7 @@ def test_show_their_rule_lines_open_on_the_collections_own_statuses(browser, liv
         # A line of a rule in force (the seeded Fair share rule) is there too: Active is one of the first statuses.
         expect(main.locator('tbody tr', has_text='Active').first).to_be_visible()
         # Its two first statuses are the list's own filter: counted as the view's, without the accent (X-01, F-C2).
-        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter (2 from the view)', exact=True)
+        own = main.locator('.dt-toolbar').get_by_role('button', name='Filter, 2 from the view', exact=True)
         expect(own).to_be_visible()
         expect(own).not_to_have_class(re.compile(r'\bon\b'))
         assert 'Current' not in main.locator('tbody').inner_text()
@@ -2216,8 +2216,8 @@ def test_a_late_saved_view_never_overwrites_a_newer_as_of_day(browser, live_serv
 
 def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser, live_server, h):
     """Pre-review #8, as issue 2414 changed it: People on a saved view of 1 Jan 2030, reloaded, with the saved views slow
-    to arrive, waits for them (no Filter meanwhile, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026 chosen after
-    that stays."""
+    to arrive, waits for them (its toolbar shown but disabled, DESIGN.md Loading) and opens on 1 Jan 2030; 15 Nov 2026
+    chosen after that stays."""
     context, page = sign_in(browser, live_server, 'coordinator', viewport=DESKTOP)
     held = []
     try:
@@ -2235,7 +2235,12 @@ def test_people_waits_for_slow_saved_views_then_keeps_a_day_chosen_after(browser
         page.reload()
         wait_held(page, held)
         main = page.locator('#main')
-        expect(main.get_by_role('button', name=re.compile('^Filter'))).to_have_count(0)
+        waiting = main.get_by_role('button', name=re.compile('^Filter'))
+        expect(waiting).to_be_visible()
+        expect(waiting).to_be_disabled()
+        reads_settled(page, held)  # everything but the saved views is there
+        expect(waiting).to_be_disabled()
+        expect(main.locator('tbody tr[data-row]')).to_have_count(0)
         for route in held:
             route.continue_()
         page.unroute('**/api/table-views*')

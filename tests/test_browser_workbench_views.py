@@ -115,6 +115,15 @@ def test_every_settings_page_opens_and_keeps_the_keyboard(browser, live_server, 
         page.evaluate("views.open('size')")
         page.get_by_role('radio', name='Large').click()
         expect(page.get_by_role('radio', name='Large')).to_be_focused()
+        if kind == 'rules':  # what there is to settle is grouped by its issue or not at all, in one order
+            page.evaluate("views.store.change(v => {v.mode = 'attention';}); views.open('group')")
+            groups = page.get_by_role('radiogroup', name='Group by').get_by_role('radio')
+            expect(groups).to_have_text(['Issue', 'None'])
+            expect(groups.first).to_have_attribute('aria-checked', 'true')
+            expect(page.locator('.wb-tool[data-page=group]')).to_have_accessible_name('Group: Issue')
+            expect(page.locator('.wb-tool[data-page=sort]')).to_be_hidden()
+            groups.last.click()
+            assert page.evaluate('views.store.view.group') == 'none'
         if kind == 'schedule':  # Month: rows for everybody, and what its days hold as names, codes or counts
             page.evaluate("views.store.change(v => {v.layout = 'month'; v.monthShow = 'names';}); views.open('main')")
             days, cells = page.get_by_role('radiogroup', name='Each day shows'), page.get_by_role('radiogroup', name='Cells show')
@@ -394,5 +403,21 @@ def test_the_open_tab_fits_a_narrow_window_and_forced_colours_show_the_choice(br
             look = 'n => {const s = getComputedStyle(n); return [s.outlineStyle, s.outlineWidth, s.backgroundColor, s.borderColor].join();}'
             others = picked.evaluate("n => {const o = [...n.parentElement.children].find(x => x !== n && x.matches('button') && x.getAttribute('aria-checked') !== 'true' && x.getAttribute('aria-pressed') !== 'true'); return o ? (%s)(o) : '';}" % look)
             assert picked.evaluate(look) != others
+    finally:
+        context.close()
+
+
+def test_a_list_view_of_todays_page_keeps_its_other_layouts_order(browser, live_server):
+    """Today's List never uses the sort saved with it; the view's other layouts do, so a save here leaves it."""
+    context, page = mounted(browser, live_server)
+    try:
+        saved = page.evaluate("""async () => {
+          const load = f => import(new URL(f, document.querySelector('script[src*="app.js"]').src).href), {command} = await load('api.js');
+          const {view} = await command('table_view.create', {table_key: 'planner', name: 'Old list', definition: {planner: {mode: 'list', group_by: 'type', sort_by: 'type', group_sort: [['type', 'desc']]}}});
+          await views.store.refresh(true); views.store.open(view.id); views.store.change(v => {v.size.density = 'compact';}); await views.store.save();
+          const {views: list} = await (await fetch('/api/table-views?table=planner')).json(), p = list.find(v => v.id === view.id).definition.planner;
+          return [views.store.dirty, p.density, p.group_by, p.sort_by, p.group_sort];}""")
+        assert saved == [False, 'compact', 'type', 'type', [['type', 'desc']]]
+        assert page.errors == []
     finally:
         context.close()

@@ -3244,6 +3244,14 @@ def create_app(settings: Settings | None = None, engine=None):
             from packages.domain.quotas import project_report, quota_csv
             from .services.planning import command_evaluate
             from .snapshots import domain_snapshot
+            counted = (workspace.validation or {}).get("quota_report") is not None
+            if not counted:
+                # A rota without commitments is told so from its rules, before its duties and history are read. When the
+                # saved check already holds a report, the full snapshot below is needed anyway.
+                rules = domain_snapshot(db, workspace, own_shifts=[], include_fairness=False, include_objectives=False,
+                                        include_manifest=False, include_external=False)
+                counted = "quota_context" in rules
+            require(counted, "QUOTA_REPORT_NOT_AVAILABLE", "This workspace has no applicable block-quota report", 404)
             snapshot = domain_snapshot(db, workspace)
             checked = command_evaluate(db, snapshot, quota_only=True)
             report = checked.get("quota_report")

@@ -79,7 +79,9 @@ def literals(text):
                             while j < n and text[j] != q:
                                 j += 2 if text[j] == '\\' else 1
                         j += 1
-                    out.extend((line + ln - 1, v) for ln, v in literals(text[expr:j - 1]))  # its own literals count too
+                    inside = text[expr:j - 1]
+                    out.extend((line + ln - 1, v) for ln, v in literals(inside))  # its own literals count too
+                    line += inside.count('\n')
                     buf.append(' ')
                     continue
                 if text[j] == '\n':

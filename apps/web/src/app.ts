@@ -134,8 +134,9 @@ import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatche
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
-import {personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
+import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard} from './person_card.js';
+import {showPersonHover} from './person_summary.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
@@ -1414,6 +1415,7 @@ useLabel(labelNow);
 let personIndex:{rows:Row[];by:Map<string,Row>}|null=null;
 const personById=(id:string)=>{const list=rows('people');if(personIndex?.rows!==list)personIndex={rows:list,by:new Map(list.map(p=>[p.id,p]))};return personIndex.by.get(id);};
 useNames({rows,person:personById,label:defaultLabel});
+showPersonHover(ctx);
 /** Sidebar and command-menu label: the page title up to ' & ' (Workload & reports → Workload), so both always start with the same word. */
 /** Sidebar and command-menu label: the page title up to ' & ' (Programmes & rotations → Programmes), so both always start with the same word. */
 const navLabel=(id:string)=>id==='access'?paths[id].title:paths[id].title.split(' & ')[0];
@@ -9269,7 +9271,8 @@ async function peoplePage(target:HTMLElement){
     // The row opens the person's side panel; one visible button per row.
     onOpen:(p,position)=>personDetails(p,position),
     // One person editor: the side panel reviewed; its sections open the forms.
-    rowButtons:p=>manager?[button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name})]:[],
+    // The keyboard's way to the row's person: focus shows their card, as the name does under the pointer.
+    rowButtons:p=>manager?[describePerson(button('Open',()=>personDetails(p),'secondary small',{'aria-label':'Open '+p.display_name}),p.id,fullNameOf(p),true)]:[],
     // QA-043b: the row (and its Open button) opens the panel, so the ⋯ menu offers where to go in it (the panel's own
     // sections for this reader, personSections) and what this reader may do, by the contract's permissions.
     rowActions:p=>{if(!full)return [];

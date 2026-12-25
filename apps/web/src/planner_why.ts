@@ -6,7 +6,7 @@
 import {working} from './loading.js';
 import {el,button,note,labelOf,formatTime,formatDay,toLocal,select,emptyLine,panelSearch,segmented,plural} from './dom.js';
 import {request,onSessionReset} from './api.js';
-import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates} from './findings.js';
+import {reasonText,findingNumbers,leavePill,leaveLabel,leaveDates,warningLines} from './findings.js';
 import {peopleChoices,type Context} from './forms.js';
 import {COMPONENT_LABELS} from './score.js';
 import type {Row,WorkspaceData} from './types.js';
@@ -74,10 +74,13 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
   if(r.group==='assigned')return ['On this session',r.team_lead?'team lead':'',r.participation&&r.participation!=='staff'?r.participation:'',...score].filter(Boolean).join(' · ');
   if(r.group==='free'){
     const lead=e&&e.points<0?`Not chosen: score ${signed(e.points)}`:e&&e.points>0?`Could be chosen: score ${signed(e.points)}`:'No rule stops them';
-    return [lead,...score,`${r.week_hours} h this week`,r.status==='warn'?r.findings[0]?.message:'',r.fills===false?'does not close the gap alone':''].filter(Boolean).join(' · ');
+    return [lead,...score,`${r.week_hours} h this week`,r.fills===false?'does not close the gap alone':''].filter(Boolean).join(' · ');
   }
   const f=(r.findings as Row[]).find(x=>x.severity==='error')||r.findings[0];
-  if(!f)return reasonText({kind:'RULE'});
+  return f?findingWords(f,policy):reasonText({kind:'RULE'});
+}
+/** One reason that keeps someone off a session. */
+function findingWords(f:Row,policy:WhyRules['policy']|undefined):string{
   // A rule says how far off it is ("8 h rest (needs 12 h)") and is named beside it; leave says as much as the
   // department shows (its message is worded by findings.ts from what the server sent).
   return stoppedBy(f,f.rule_id?policy?.(f.rule_id)?.name:undefined);
@@ -86,6 +89,16 @@ function reason(r:Row,policy:WhyRules['policy']|undefined):string{
 export function stoppedBy(f:Row,rule?:string):string{
   if(f.kind==='LEAVE')return f.leave?[leaveDates(f.leave),f.leave.note].filter(Boolean).join(' · '):f.code==='UNAVAILABLE'?f.message:leaveLabel();
   return findingNumbers(f)||(f.rule_id&&rule===f.message?reasonText({kind:f.kind}):f.message);
+}
+
+/** Everything that stops someone, once each: what one rule says (in several lines or periods) stands together, since one
+ *  exception admits that rule; what no rule says stands by itself. */
+function stops(r:Row,policy:WhyRules['policy']|undefined):{rule:string;words:string[]}[]{
+  const by=new Map<string,{rule:string;words:string[]}>();
+  for(const f of (r.findings as Row[]).filter(x=>x.severity==='error')){
+    const words=findingWords(f,policy),rule=String(f.rule_id||''),key=rule||'='+words,one=by.get(key)||{rule,words:[]};
+    if(!one.words.includes(words))one.words.push(words);by.set(key,one);}
+  return [...by.values()];
 }
 
 export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],state:WhyState,hooks:WhyHooks):HTMLElement{
@@ -158,26 +171,41 @@ export function whyTab(ctx:Context,data:WorkspaceData,shift:Row,range:Row[],stat
   function row(r:Row,s:Row):HTMLElement{
     const f=(r.findings as Row[]).find(x=>x.severity==='error'&&x.rule_id);
     const policy=f?hooks.rules?.policy(f.rule_id):undefined;
-    const link=f&&hooks.rules?(()=>{const a=el('button',{type:'button',class:'link-button small why-rule'},policy?labelOf(policy):'Scheduling fact');a.addEventListener('click',()=>hooks.rules!.open(f.rule_id,r.person_id));return a;})():null;
-    const may=hooks.editable(s);
+    const linkTo=(id:string)=>{const p=hooks.rules!.policy(id),a=el('button',{type:'button',class:'link-button small why-rule'},(p&&labelOf(p))||'Scheduling fact');a.addEventListener('click',()=>hooks.rules!.open(id,r.person_id));return a;};
+    const link=f&&hooks.rules?linkTo(f.rule_id):null;
+    const may=hooks.editable(s),who=String(r.display_name||'')+(mode==='person'?', '+sessionLabel(s):'');
+    // Several things stop them: each in words, and an exception beside the one rule it admits.
+    const all=r.group==='assigned'||r.group==='free'?[]:stops(r,hooks.rules?.policy),many=all.length>1;
     const pairing=r.supervision&&!r.supervision.proposal;
     const act=!may?null:r.group==='assigned'?button('Remove',()=>hooks.remove(s,r),'ghost small')
       :pairing?(r.supervision.choices.length&&hooks.chooseSupervisor?button('Choose supervisor…',()=>hooks.chooseSupervisor!(s),'secondary small'):null)
       // One primary per list: the first free person (the best fit); the others are secondary (G-43).
       :r.group==='free'?button('Assign',()=>hooks.assign(s,r),firstFree.get(s.id)===r?'primary small':'secondary small')
-      :r.group==='rule'&&f?hooks.rules?.allowOnce(f.rule_id,r.person_id,s.start)||null:null;
-    act?.setAttribute('aria-label',`${act.textContent} ${mode==='person'?r.display_name+', '+sessionLabel(s):r.display_name}`);
+      :r.group==='rule'&&f&&!many?hooks.rules?.allowOnce(f.rule_id,r.person_id,s.start)||null:null;
+    act?.setAttribute('aria-label',`${act.textContent} ${who}`);
     // A rule that takes no exception (a safety rule, or one set up without) says so, not an empty cell that reads as
     // still loading (SR-21).
-    const none=may&&!act&&r.group==='rule'&&f?el('span',{class:'muted why-none'},'No exception allowed'):null;
+    const none=may&&!act&&!many&&r.group==='rule'&&f?el('span',{class:'muted why-none'},'No exception allowed'):null;
     // A person's row names the person; in person mode it names the session (and opens it).
     const title=mode==='person'?(()=>{const b=el('button',{type:'button',class:'link-button why-session'},sessionLabel(s));b.addEventListener('click',()=>hooks.open(s));return b;})()
       :el('span',{},el('strong',{},r.display_name),el('span',{class:'muted why-code'},hooks.code(people.get(r.person_id))));
     const leave=(r.findings as Row[]|undefined)?.find(x=>x.leave)?.leave;
     const supervisor=supervisedBy(r,id=>people.get(id)?.display_name||'');
-    return el('li',{class:'why-row'},title,act||none||el('span',{}),el('small',{class:'why-text'},leavePill(leave),leave?' ':'',supervisor?'With '+supervisor+' · ':'',reason(r,hooks.rules?.policy),link?' · ':'',link||'',
+    if(many){
+      const asks=may&&r.group==='rule'&&!pairing,acts=all.map(x=>asks&&x.rule?hooks.rules?.allowOnce(x.rule,r.person_id,s.start)||null:null),fixed=acts.filter(a=>!a).length;
+      acts.forEach((a,i)=>{const p=hooks.rules?.policy(all[i].rule);a?.setAttribute('aria-label',`${a.textContent} ${(p&&labelOf(p))||all[i].words[0]}: ${who}`);});
+      const said=!asks?`${all.length} reasons stop them.`:!fixed?`${all.length} rules stop them. Each exception admits one of them.`
+        :fixed<all.length?`${all.length} reasons stop them, and ${fixed===1?'one takes':fixed+' take'} no exception: an exception for the others is not enough.`:`${all.length} reasons stop them. No exception allowed.`;
+      return el('li',{class:'why-row many'},title,el('small',{class:'why-text'},leavePill(leave),leave?' ':'',supervisor?'With '+supervisor+' · ':'',said),
+        el('ul',{class:'why-stops','aria-label':`What stops ${who}`},...all.map((x,i)=>el('li',{},el('small',{class:'why-text'},x.words.join(' · '),x.rule&&hooks.rules?' · ':'',x.rule&&hooks.rules?linkTo(x.rule):''),
+          acts[i]||(asks&&fixed<all.length?el('span',{class:'muted why-none'},'No exception allowed'):'')))),
+        act||'');
+    }
+    // One reason, or none: said before what can be done about it, also for a screen reader (the action stands beside it).
+    return el('li',{class:'why-row'},title,el('small',{class:'why-text'},leavePill(leave),leave?' ':'',supervisor?'With '+supervisor+' · ':'',all.length?all[0].words.join(' · '):reason(r,hooks.rules?.policy),link?' · ':'',link||'',
       incomplete.has(s.id)?el('span',{class:'why-runner-up'},' · Comparison incomplete because quota checks could not be completed.')
-        :r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):''));
+        :r.group==='assigned'&&runnerUp.has(s.id)?el('span',{class:'why-runner-up'},' · '+runnerUpWords(runnerUp.get(s.id))):'',
+      r.group==='free'&&r.status==='warn'?el('span',{class:'wk-why why-warns'},...warningLines(r,who,x=>el('span',{},'! '+x.text))):''),act||none||el('span',{}));
   }
   return root;
 }

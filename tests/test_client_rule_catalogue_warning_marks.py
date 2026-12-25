@@ -39,12 +39,13 @@ def test_other_marks_keep_their_words_and_tones(client_modules):
 
 
 def test_the_reasons_of_several_refused_lines_stand_beside_their_count(client_modules):
-    most, order = 'Line {}: change the maximum. It must be less than or equal to 500', 'The maximum is below the minimum: no session could meet it.'
+    most, order = 'change the maximum. It must be less than or equal to {}', 'The maximum is below the minimum: no session could meet it.'
+    said = lambda n, limit=500: f'Line {n}: ' + most.format(limit)  # noqa: E731
     out = run(client_modules, 'i.map(m.refusedWhy)', [
-        [], [['Choose a reason'], [], ['Choose a reason']], [[most.format(1)], [], [most.format(3)]], [[order], [most.format(2)]],
-        [[most.format(n)] for n in range(1, 6)]])
-    assert out == ['', 'Choose a reason', f'{most.format(1)}; {most.format(3)}', f'Line 1: {order[:-1]}; {most.format(2)}',
-                   '; '.join(most.format(n) for n in (1, 2, 3)) + '; and 2 more']
+        [], [[], [said(2)]], [['Choose a reason'], [], ['Choose a reason']], [[said(1)], [], [said(3)]], [[order], [said(2)]],
+        [[said(1)], [said(2)], [], [said(4)], [said(5, 100)]], [[said(n, n)] for n in range(1, 6)]])
+    assert out == ['', said(2), 'Lines 1 and 3: Choose a reason', 'Lines 1 and 3: ' + most.format(500), f'Line 1: {order[:-1]}; {said(2)}',
+                   f'Lines 1, 2 and 4: {most.format(500)}; {said(5, 100)}', '; '.join(said(n, n) for n in (1, 2, 3)) + '; and 2 more']
 
 
 def test_a_split_placement_order_is_a_warning_in_the_servers_words(client_modules):

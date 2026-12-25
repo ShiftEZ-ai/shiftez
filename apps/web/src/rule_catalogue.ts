@@ -2160,11 +2160,15 @@ export const otherLineOf=(w:Row,id:string):string=>String((w.line_id===id?w.othe
 const WARNING_TITLES:Record<string,string>={both:'Both apply',weaker:'Narrower but weaker',inherits:'Inherits a conflict',pool_shortfall:'Rule cannot be met',
   split_order:'Placement order split across rules',already_ended:'Already ended',
   companion_no_supervised_duty:'No supervised duty type',companion_no_qualified_supervisor:'No qualified supervisor'};
-/** Why lines are refused, beside their count: one reason once, several each with its line, and past three how many more. */
+/** Why lines are refused, beside their count: each reason once with all its lines, "Lines 1 and 3: change the maximum. …", at
+ *  most three reasons and then how many more. One reason on one line stands as it is: the count beside it says one line. */
 export function refusedWhy(byLine:string[][]):string{
-  if(new Set(byLine.flat()).size<2)return byLine.flat()[0]||'';
-  const all=byLine.flatMap((said,n)=>said.map(x=>/^Line \d+:/.test(x)?x:`Line ${n+1}: ${x}`));
-  return all.slice(0,3).map(x=>x.replace(/\.$/,'')).join('; ')+(all.length>3?`; and ${all.length-3} more`:'');
+  const all=byLine.flatMap((said,n)=>said.map(x=>[n+1,x] as const));
+  if(all.length<2)return all[0]?.[1]||'';
+  const lines=new Map<string,number[]>();
+  for(const [n,x] of all){const why=x.replace(/^Line \d+: /,'').replace(/\.$/,''),at=lines.get(why)||[];if(!at.includes(n))at.push(n);lines.set(why,at);}
+  const told=[...lines].map(([why,at])=>`${at.length>1?'Lines':'Line'} ${andList(at.map(String))}: ${why}`);
+  return told.slice(0,3).join('; ')+(told.length>3?`; and ${told.length-3} more`:'');
 }
 /** The line an issue names ("definition.rule.lines.3…", "Line 4: …"), or -1 for the rule as a whole. */
 const lineOfIssue=(x:Row)=>{const m=/lines\.(\d+)/.exec(String(x.field||''))||/^Line (\d+):/.exec(String(x.message||''));return m?Number(m[1])-(m[0].startsWith('Line')?1:0):-1;};

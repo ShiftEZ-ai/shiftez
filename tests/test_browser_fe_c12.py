@@ -402,7 +402,7 @@ def test_two_refused_lines_each_say_why(browser, live_server, h):
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
         page.get_by_role('switch', name='Duties per week on or off').click()
-        expect(main).to_contain_text(f'2 lines refused: {why.format(1)}; {why.format(3)}')
+        expect(main).to_contain_text('2 lines refused: Lines 1 and 3: change the maximum. It must be less than or equal to 500')
         for n in (1, 3):
             main.locator('tbody tr[data-row]').filter(has_text=f'Synthetic {n}').get_by_role('button', name='⚠ Refused').click()
             expect(page.get_by_role('dialog', name='This line is refused')).to_contain_text(why.format(n))

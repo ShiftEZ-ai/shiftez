@@ -728,7 +728,7 @@ class FindingCauses:
         from .conditions import cover_trigger_ids
         from .validation import (_effective_type_definition_view, _prepared_draft_type, capabilities_for, is_trainee,
                                  staffing_credit, staffing_peers, matching_size, qualified,
-                                 qualified_supervisor, lead_qualified, participation_for, rule_coverage_people,
+                                 qualified_supervisor, participation_for, rule_coverage_people,
                                  available_for_coverage, scope_matches_throughout, trainee_cap)
         data, shift = self.data, self.shifts[sid]
         peers = staffing_peers(data, policy, a, b) if policy and policy['definition']['rule'].get('aggregation') == 'service_group' else [shift]

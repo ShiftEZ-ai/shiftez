@@ -19,7 +19,7 @@ from .conditions import (INHERITED_LEVEL, OUTRANKED, OVERRIDDEN, OWN_LINE, TAG_F
 from .input_manifest import digest
 from .rank_words import rank_parts
 from .rule_map import rule_number
-from .time import local_midnight
+from .time import dated_span, local_midnight
 from .validation import exception_for, index_person_rows, person_active_end, within_dates
 
 logger = logging.getLogger(__name__)
@@ -1090,8 +1090,7 @@ def _person_bindings_for_rule(runtime, original, rendered_entries, dept_people, 
         line_idx = line_index_by_id.get(line_id)
         if line_idx is None:
             continue
-        start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-        end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+        start, end = dated_span(copy, first, last, zone)
         if start >= end:
             continue
         listed = scope_named_people(scope)
@@ -1255,8 +1254,7 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
         if not _where_matches(data, scope, where_tokens):
             continue
         if tokens:
-            start = max(first, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else first
-            end = min(last, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else last
+            start, end = dated_span(copy, first, last, zone)
             matches = {pid for pid in selected if _scope_reaches_person(runtime, scope, pid, start, end)}
             if not matches:
                 continue

@@ -1124,7 +1124,7 @@ def test_the_departments_goal_answers_first_with_its_limit(browser, live_server,
         name = goals.locator('.fx-goal:not(.lead) h3').first.get_by_role('button')
         name.hover()
         expect(page.get_by_role('tooltip')).to_contain_text('Advisory')
-        page.mouse.move(1, 1)
+        said.locator('strong').hover()  # beside it: at the page's edge the mouse would open the sidebar over the name
         expect(page.get_by_role('tooltip')).to_have_count(0)
         name.focus()
         page.keyboard.press('Shift+Tab')

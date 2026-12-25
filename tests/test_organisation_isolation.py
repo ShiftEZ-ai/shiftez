@@ -37,7 +37,6 @@ pytestmark = pytest.mark.invariant(guards=(
 
 # What these checks do not cover yet; each line leaves when a check for it lands.
 KNOWN_GAPS = (
-    "No command creates an organisation: the fixture inserts the second one as an operator tool would.",
     "Isolation rests on query filters alone: published-rota row policies (0170) stay inert until activation, and "
     "other tables have none (test_organisation_row_security.py).",
     "An identity bound in both organisations, live streams beyond one pulse, push, email and imports other than leave are not probed.",
@@ -353,8 +352,12 @@ def test_organisation_settings_require_a_grant_in_the_active_organisation(tenant
                              role=INSTALLATION_ADMIN_ROLE, starts_on=EFFECTIVE['starts_on']))
     me = h.get('admin', '/api/me')
     organisation, department = me['organisation'], me['department']
-    assert INSTALLATION_ADMIN_ROLE in me['roles']
+    # The grant counts in the organisation that gave it, and nowhere else: not here, not to pass it on here.
+    assert INSTALLATION_ADMIN_ROLE not in me['roles']
     assert me['can_edit_organisation_settings'] is False
+    passed_on = h.command('admin', 'role.grant', {'identity_id': h.seed['identities']['coordinator'], 'role': INSTALLATION_ADMIN_ROLE,
+        'starts_on': EFFECTIVE['starts_on'].isoformat(), 'reason': 'A grant of another organisation'}, status=403)
+    assert passed_on['error']['code'] == 'FORBIDDEN'
     payload = {'department_name': department['name'], 'department_revision': department['revision'],
         'organisation_name': 'Renamed test organisation', 'timezone': organisation['timezone'],
         'week_start': organisation['week_start'], 'reason': 'Exercise the scope of organisation settings'}

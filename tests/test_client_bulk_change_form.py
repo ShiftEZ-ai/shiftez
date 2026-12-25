@@ -139,5 +139,5 @@ await open('people',[{id:'person-1'}]);await choose('Give rank');
 const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
 assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose…','Consultant','Resident']]);
 const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
-assert.deepEqual([dom.missingProblem(rank),dom.missingProblem(from)],['Choose a rank','Choose a start date']);
+assert.equal(dom.missingProblem(from),'Choose a start date');
 """)

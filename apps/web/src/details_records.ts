@@ -45,6 +45,9 @@ const KIND_OF_LIST=new Map(RECORD_KINDS.map(k=>[SHAPES[k].list,k]));
 /** The panel's kind for a catalogue list ("services" → "clinic"), for screens that hold a list's name. */
 export const detailsKindOf=(list:string):DetailsKind|undefined=>list==='people'?'person':KIND_OF_LIST.get(list);
 
+/** The panel's kind for a rule filter's field ("service_ids" → "clinic"). */
+export const detailsKindOfField=(field:string):DetailsKind|undefined=>field==='person_ids'?'person':RECORD_KINDS.find(k=>SHAPES[k].fields.includes(field));
+
 const rowsOf=(ctx:Context,list:string)=>(ctx.catalogues[list]||[]) as Row[];
 const hueOf=(kind:RecordKind,r:Row)=>kind==='duty'?typeColour(r.id,r.colour||''):kind==='rank'?rankColour(r.id):kind==='clinic'||kind==='tag'?colourOf(r,r.id):'';
 const nameOf=(kind:RecordKind,r:Row)=>(kind==='tag'?'#':'')+labelOf(r);
@@ -55,8 +58,8 @@ const unique=(ids:readonly string[])=>[...new Set(ids)];
 const daysBetween=(from:string,to:string)=>{const out:string[]=[];for(let d=from;d<=to;d=addDays(d,1))out.push(d);return out;};
 
 // ---- Shared parts -----------------------------------------------------------------------------------------------
-const section=(title:Child,...content:Child[])=>el('section',{class:'det-section'},el('h3',{},title),...content);
-const facts=(rows:[string,Node|null][])=>{const shown=rows.filter((r):r is [string,Node]=>!!r[1]);
+export const section=(title:Child,...content:Child[])=>el('section',{class:'det-section'},el('h3',{},title),...content);
+export const facts=(rows:[string,Node|null][])=>{const shown=rows.filter((r):r is [string,Node]=>!!r[1]);
   return shown.length?el('dl',{class:'det-facts'},...shown.map(([k,v])=>el('div',{},el('dt',{},k),el('dd',{},v)))):null;};
 /** One number with its word; it opens the tab that lists it. */
 const stat=(n:number,label:string,tab?:string,bad=false)=>{
@@ -68,13 +71,14 @@ const stat=(n:number,label:string,tab?:string,bad=false)=>{
   return b;
 };
 /** A list's first `limit` entries, then one button that adds the rest where they belong. */
-function capped(items:readonly HTMLElement[],limit:number,noun:[string,string]):HTMLElement[]{
+export function capped(items:readonly HTMLElement[],limit:number,noun:[string,string]):HTMLElement[]{
   if(items.length<=limit+2)return [...items];
   const rest=items.slice(limit),more:HTMLElement=el('li',{class:'det-more'},button(`Show all ${plural(items.length,...noun)}`,()=>{more.replaceWith(...rest);rest[0].querySelector<HTMLElement>('button')?.focus();},'link-button'));
   return [...items.slice(0,limit),more];
 }
 const personChip=(id:string)=>detailsChip({kind:'person',id},personName(id),{icon:null});
 export function recordChip(ctx:Context,kind:DetailsKind,id:string):HTMLElement|null{
+  if(kind==='person')return personChip(id);
   const shape=SHAPES[kind as RecordKind],r=shape&&rowsOf(ctx,shape.list).find(x=>x.id===id);
   return r?detailsChip({kind,id},nameOf(kind as RecordKind,r),{hue:hueOf(kind as RecordKind,r)}):null;
 }
@@ -135,17 +139,17 @@ function calendar(src:DetailsSource,c:Checks,list:readonly Row[]):HTMLElement|nu
 }
 
 /** People with a bar for how much each has here, most first; everyone opens. */
-function peopleList(list:readonly {id:string;n:number;sub?:string}[],unit:[string,string],none='Nobody'):HTMLElement{
+export function peopleList(list:readonly {id:string;n:number;/** The limit it counts against. */of?:number;sub?:string}[],unit:[string,string],none='Nobody',counted=true):HTMLElement{
   if(!list.length)return emptyLine(none);
-  const most=Math.max(1,...list.map(x=>x.n)),named=list.map(x=>({...x,name:personName(x.id)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name)),ids=named.map(x=>x.id);
+  const most=Math.max(1,...list.map(x=>Math.max(x.n,x.of||0))),named=list.map(x=>({...x,name:personName(x.id)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name)),ids=named.map(x=>x.id);
   return el('ul',{class:'det-list det-people'},...capped(named.map(x=>{
     const bar=el('span',{class:'det-bar','aria-hidden':'true'},el('i',{}));(bar.firstChild as HTMLElement).style.setProperty('width',`${Math.round(x.n/most*100)}%`);
-    return el('li',{class:'det-person'},detailsChip({kind:'person',id:x.id},x.name,{icon:null,siblings:ids,class:'plain'}),x.sub?el('small',{},x.sub):null,bar,
-      el('span',{class:'det-num'},String(x.n),el('span',{class:'sr-only'},' '+(x.n===1?unit[0]:unit[1]))));}),24,['person','people']));
+    return el('li',{class:'det-person'},detailsChip({kind:'person',id:x.id},x.name,{icon:null,siblings:ids,class:'plain'}),x.sub?el('small',{},x.sub):null,...(!counted?[]:[bar,
+      el('span',{class:'det-num'},String(x.n),x.of==null?'':` of ${x.of}`,el('span',{class:'sr-only'},' '+(x.n===1?unit[0]:unit[1])))]));}),24,['person','people']));
 }
 
 /** A tab whose content is read on demand, with its own failure and Retry. */
-function reading<T>(what:string,read:()=>Promise<T>,paint:(value:T)=>Node):HTMLElement{
+export function reading<T>(what:string,read:()=>Promise<T>,paint:(value:T)=>Node):HTMLElement{
   const box=el('div',{});
   const run=()=>{box.replaceChildren(skeleton('lines',`Loading ${what}…`));
     read().then(v=>{if(alive(box))box.replaceChildren(paint(v));},e=>{if(alive(box))box.replaceChildren(readFailed(what,e,run,what));});};
@@ -164,7 +168,7 @@ function ruleList(ctx:Context,found:ReturnType<typeof linesNaming>):Node{
     rule.addEventListener('click',()=>openDetails({kind:'rule',id:entry.id},{siblings:found.map(f=>f.entry.id)}));
     const ids=lines.map(l=>`${entry.id}/${l.id}`);
     return el('section',{class:'det-section'},rule,el('ul',{class:'det-list'},...capped(lines.map((l,i)=>{
-      const b=el('button',{type:'button',class:'det-line','data-details':'line:'+ids[i],'aria-label':`${entry.name}: ${lineWords(entry,l,names)}`},
+      const b=el('button',{type:'button',class:'det-line','data-details':'line:'+ids[i]},
         el('b',{},countWords(l.who,names,'Everyone')),el('span',{},lineWords(entry,l,names)));
       b.addEventListener('click',()=>openDetails({kind:'line',id:ids[i]},{siblings:ids}));return el('li',{},b);}),5,['line','lines'])));}));
 }

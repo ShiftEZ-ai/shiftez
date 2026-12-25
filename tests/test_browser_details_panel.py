@@ -145,3 +145,36 @@ def test_the_session_panel_has_other_days_and_changes_and_a_person_their_team(br
         expect(page.locator('.wk-panel .side-head')).to_contain_text('Tue 6 Oct')
     finally:
         context.close()
+
+
+def test_a_rule_and_its_line_open_in_place_with_a_way_back(browser, live_server, h):
+    from .test_browser_rule_catalogue import flag, weekly
+    flag(h)
+    weekly(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1500, 'height': 900})
+    try:
+        navigate(page, 'schedule')
+        rule = next(p['definition']['rule'] for p in h.get('coordinator', '/api/catalogues')['policies']
+                    if p['status'] == 'active' and p['definition']['rule'].get('id') == 'duties_per_week')
+        panel = open_details(page, 'rule:' + rule['id'])
+        title = panel.get_by_role('heading', level=2).inner_text()
+        panel.get_by_role('tab', name=re.compile('^Lines')).click()
+        expect(panel.locator('.det-line')).to_have_count(len(rule['lines']))
+        nothing_cut(panel)
+        panel.locator('.det-line').first.click()
+        panel = panel_of(page)
+        expect(panel.get_by_role('heading', level=2)).to_have_text(title + ' · line 1')
+        nothing_cut(panel)
+        panel.get_by_role('tab', name=re.compile('^People')).click()
+        expect(panel.locator('.det-person').or_(panel.get_by_text('It covers nobody today')).first).to_be_visible()
+        panel.get_by_role('button', name=re.compile('^Back to ')).click()
+        panel = panel_of(page)
+        expect(panel.get_by_role('tab', selected=True)).to_have_text(re.compile('^Lines'))
+        panel.get_by_role('tab', name='History', exact=True).click()
+        expect(panel.locator('.rc-history')).to_be_visible()
+        nothing_cut(panel)
+        # Changing it stays on Rules.
+        panel.get_by_role('button', name='Change in Rules', exact=True).click()
+        expect(page).to_have_url(re.compile('#rules/' + rule['id']))
+    finally:
+        context.close()

@@ -41,7 +41,7 @@ type Mode=NonNullable<RulesViewSettings['mode']>;
 /** `widths`: columns the person resized (px); a named view keeps the contract's columns (TABLE_CONDITION_DEFINITIONS
  *  `rule-tree`), the others (Reach, the issue columns) stay on this device. */
 export type State={search_options?:SearchOptions;
-  /** Set once a kept state has moved to the Question default (Why panel v2); a grouping chosen after that stays. */question_default?:boolean;mode:Mode;q:string;filters:Record<string,string[]>;conditions:Conditions|null;group:string;sort:SortKey|null;then_sort:SortKey[];open:string[];wrap:string[];hidden:string[];order:string[];widths:Record<string,number>};
+  /** Set once a kept state has moved to the Question default (Why panel v2); a grouping chosen after that stays. */question_default?:boolean;mode:Mode;q:string;filters:Record<string,string[]>;conditions:Conditions|null;group:string;sort:SortKey|null;then_sort:SortKey[];open:string[];wrap:string[];hidden:string[];order:string[];widths:Record<string,number>;/** The new page only: its built-in choices beside the filter, and the groups it hides. */presets?:string[];hiddenGroups?:string[]};
 /** What a rule's row says of the rule as a whole, by the effect of its notice. */
 const RULE_FAULT:Record<string,string>={unreadable:'Cannot be read',damaged:'Damaged',no_number:'Limits nothing, number missing',advice_only:'Only recommends'};
 const DEFAULT:State={mode:'rules',q:'',search_options:undefined,filters:{},conditions:null,group:'question',sort:null,then_sort:[],open:[],wrap:[],hidden:[],order:[],widths:{}};
@@ -185,10 +185,11 @@ export interface RuleList{data:Catalogue;all:Entry[];names:Namer;canEdit:boolean
   on:(e:Entry)=>boolean;safe:(e:Entry)=>boolean;fault:(e:Entry)=>string;unexplained:(e:Entry)=>boolean;sentence:(e:Entry)=>string;changes:(e:Entry)=>number;totalChanges:()=>number;
   issues:()=>Issue[];kindOf:(x:Issue)=>typeof KINDS[string];what:(x:Issue)=>string;choices:(x:Issue)=>IssueChoice[];acknowledge:(list:Issue[])=>void;attention:()=>number;acknowledged:()=>number;waiting:()=>number;
   conflicts:(e:Entry)=>{sentence:string;others:Entry[]}[];turn:(e:Entry,on:boolean)=>boolean;held:(e:Entry)=>string;properties:()=>Record<string,[string,string[],string]>;/** What the search can look in, and what lines may be sorted by. */search:typeof LINE_SEARCH;lineSorts:string[];
-  /** A box that ticks rules for the selection bar; the ticks are one set wherever they are made. */box:(label:string,rules:Entry[])=>HTMLElement;unselect:()=>void;/** Every rule the page lists before its search and filter, older kinds included. */total:()=>number;
+  /** A box that ticks rules for the selection bar; the ticks are one set wherever they are made. */box:(label:string,rules:Entry[],/** A group's box: it picks lines only, never a rule without any. */group?:boolean)=>HTMLElement;unselect:()=>void;/** Every rule the page lists before its search and filter, older kinds included. */total:()=>number;
   /** Today's list and its parts (the Table layout and the issue list), its counts, and the captured-rules choice. */
   body:HTMLElement;key:HTMLElement;bar:HTMLElement;count:HTMLElement;source:()=>HTMLElement|'';redraw:()=>void;/** The header's and footer's counts, after a change to a draft. */paint:()=>void}
-export interface RuleBenchList{/** The open view as the list reads it; the page owns and keeps it. */state:()=>State;/** The built-in choices that hold (safety, advisory, recent). */presets:()=>string[];
+export interface RuleBenchList{/** The open view as the list reads it; the page owns and keeps it. */state:()=>State;/** Its open rules, wrapped columns or widths may have changed. */keep:()=>void;/** The rules whose changes were just discarded. */discarded:(rules:Entry[])=>void;
+  /** The saved views, for Print or export, and one of them (null: the open one). */views:()=>Promise<{id:string;name:string}[]>;view:(id:string|null)=>{name:string;state:State}|undefined;
   /** The list is ready: the page's content. */place:(list:RuleList)=>HTMLElement;/** Opens a rule in place; false: the address is another page's. */go:(view:string)=>boolean;open:(mode:Mode,filters:Record<string,string[]>)=>void;
   /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
 
@@ -258,7 +259,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return Object.fromEntries(Object.entries(all).filter(([k])=>k in RULE_TREE));};
   const tree=(v:State=s)=>joinFilter(v.filters,v.conditions);
   const choice=()=>'multiple_choice' as const;
-  const save=()=>{if(!bench)write(store,{...s,viewId});};
+  const save=()=>{if(bench)bench.keep();else write(store,{...s,viewId});};
   if(!captured)for(const id of [...applied]){const e=all.find(x=>x.rule?.id===id.split(':')[1]);if(!e||!changesOf(e))applied.delete(id);}
   const liveByRule=new Map(all.map(e=>[e.id,new Map(linesOf(e).map(l=>[l.id,l]))]));
   const actionableAll=actionableIssues(data,{includeAcknowledged:true,effective});
@@ -325,7 +326,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // ---- Header: Which rule applies?, Discard and Propose N changes ----
   // The button waits for the work (busy while the check runs) and reports what stops it: never a silent press.
   const proposeBtn=proposeButton(()=>proposeAll());proposeBtn.dataset.busy='Checking…';
-  const discardBtn=armed(button('Discard changes',()=>{for(const e of changedRules(all))discardDraft(e.id);applied.clear();redraw();},'secondary'),'Discard all?');
+  const discardBtn=armed(button('Discard changes',()=>{const gone=changedRules(all);for(const e of gone)discardDraft(e.id);applied.clear();bench?.discarded(gone);redraw();},'secondary'),'Discard all?');
   const context=captured?capturedRulesContext(ctx,data):otherRulesContext(ctx,keptRules(ctx),o,refresh);
   const pendingExceptions=(ctx.catalogues.exceptions||[]).filter(r=>r.status==='proposed').length;
   // How many are shown (E13: one place, the footer, as on every list); the totals follow it.
@@ -337,6 +338,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const setWrapped=(key:string,on:boolean)=>{s.wrap=s.wrap.filter(k=>k!==key);if(on)s.wrap.push(key);changed();};
   const setWrapAll=(on:boolean)=>{const keys=wrapKeys();s.wrap=s.wrap.filter(k=>!keys.includes(k));if(on)s.wrap.push(...keys);changed();};
   const simplify=captured?null:simplifyButton(ctx,refresh,o);
+  const print=(views:{id:string;name:string}[])=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views,scope,sourceLabel}));
   // Add, Discard and Propose stay buttons; the rest is one ⋯ menu that says what waits (RUL-02). Older department rules
   // and their pending proposals keep their own panels there (legacy compatibility until a governed conversion); the
   // proposals are rows of Waiting for approval too, counted from the same list.
@@ -344,7 +346,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   target.append(sectionHead('Rules','',
     moreActions('More rule actions',[...(!captured&&o.whichRule?[compact(formButton('Which rule applies?',o.whichRule,'secondary'),'directory')]:[]),
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
-      compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
+      compact(button('Print or export…',()=>bench?void bench.views().then(print):print(saved.map(v=>({id:v.id,name:v.name}))),'secondary'),'printer'),
       context,
       ...(!captured&&o.staffing?[compact(button('Duty staffing approvals',o.staffing,'secondary'),'clock')]:[]),
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
@@ -380,7 +382,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return true;
   };
   const openPreset=(name:string)=>{clearWaitingQuery();viewId='';preset=name;s.mode='rules';s.filters={};s.conditions=null;s.group=DEFAULT.group;selected.clear();picked.clear();rebuild();};
-  const presetsOf=(v:State):string[]=>v!==s?[]:bench?bench.presets():!viewId&&preset?[preset]:[],presetOf=(v:State)=>presetsOf(v).join(', ');
+  const presetsOf=(v:State):string[]=>bench?v.presets||[]:v===s&&!viewId&&preset?[preset]:[],presetOf=(v:State)=>presetsOf(v).join(', ');
   /** The toolbar for the view shown (Rules or Needs attention have their own filters, groups and sorts). */
   function build(){
     if(bench){holder.replaceChildren(bench.place(list()));return {root:holder,sync:()=>undefined,shown:()=>undefined};}
@@ -443,15 +445,16 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A view's scope for Print or export (null: the view on screen), read without changing the page: its name, the
    *  rules it lists (Needs attention and Acknowledged: the rules of the issues listed) and its filter and search in words. */
   function scope(id:string|null):RuleScope{
-    const view=saved.find(x=>x.id===(id??viewId));
+    const own=bench?.view(id),view=own||saved.find(x=>x.id===(id??viewId));
     if(id!==null&&!view)throw new Error('This saved view is no longer available. Choose another view.');
-    const v=id===null?s:stateOf(view!.definition),attention=v.mode!=='rules',activePreset=presetOf(v);
-    const entries=attention?[...new Set(issuesShown(v).list.map(x=>byId.get(x.catalogue_id)!))]:shown(v).map(x=>x.e);
+    const v=own?own.state:id===null?s:stateOf((view as SavedView<Saved>).definition),attention=v.mode!=='rules',activePreset=presetOf(v);
+    const listed=attention?[]:shown(v),hidden=v.hiddenGroups?.length?everyGroup(listed,v).filter(g=>v.hiddenGroups!.includes(g.id)):[],out=new Set(hidden.flatMap(g=>g.rows));
+    const entries=attention?[...new Set(issuesShown(v).list.map(x=>byId.get(x.catalogue_id)!))]:listed.filter(x=>!out.has(x)).map(x=>x.e);
     const name=view?.name||activePreset||(v.mode==='attention'?'Needs attention':v.mode==='acknowledged'?'Acknowledged':v.filters.state?.join()===WAITING?WAITING:v.filters.state?.length?'Custom view':'All rules');
     const facets=properties(attention),condition=tree(v),words=conditionsText(condition,(_,x)=>x,f=>facets[f]?.[0]||f);
     const {ruleSorts,compareLines}=sorting(v);
-    return {name,entries,filters:[...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[])],
-      all:!attention&&!activePreset&&!condition&&!searching(v),sortRules:!attention&&!!ruleSorts.length,compareLines};
+    return {name,entries,filters:[...(own?presetsOf(v):[]),...(words?[words]:[]),...(v.q.trim()?[`Search: ${v.q.trim()}`]:[]),...(hidden.length?[`Without ${hidden.map(g=>g.name).join(', ')}`]:[])],
+      all:!attention&&!activePreset&&!hidden.length&&!condition&&!searching(v),sortRules:!attention&&!!ruleSorts.length,compareLines};
   }
   function changed(){save();draw();toolbar.sync();}
 
@@ -738,16 +741,17 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const turnedOn=(e:Entry)=>{const d=ruleView(e);return d.on&&(!!e.rule||d.lines.length>0);};
   /** The rules shown, in the view's groups. */
   const groupsOf=(rows:Shown[]):RuleGroup[]=>{const g=everyGroup(rows);return bench?bench.arrange(g):g;};
-  function everyGroup(rows:Shown[]):RuleGroup[]{
+  function everyGroup(rows:Shown[],v:State=s):RuleGroup[]{
+    const by=grouping(v);
     // By question: the server's groups A–F in its order, with its letters and labels as sent; a rule it does not explain
     // (not in force) after them. By family: the catalogue's families.
-    const asked=grouping()==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
-    return grouping()==='question'
+    const asked=by==='question'?[...byQuestion?.groups??[]].sort((a,b)=>a.order-b.order):[];
+    return by==='question'
       ?[...asked.map(g=>({id:g.key,name:g.label,letter:g.letter,rows:rows.filter(x=>summaries.get(x.e.id)?.question_group===g.key)})),
         {id:'not-in-force',name:'Not in force',rows:rows.filter(x=>!asked.some(g=>g.key===summaries.get(x.e.id)?.question_group))}].filter(g=>g.rows.length)
-      :grouping()==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
-      :grouping()==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length?'To settle':'In order')===name)})).filter(g=>g.rows.length)
-      :grouping()==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];
+      :by==='level'?['Mandatory','Advisory'].map(name=>({id:name.toLowerCase(),name,rows:rows.filter(x=>levels(x.e,x.lines.map(l=>l.line)).includes('mandatory')===(name==='Mandatory'))})).filter(g=>g.rows.length)
+      :by==='state'?(['To settle','In order','Off'] as const).map(name=>({id:name.toLowerCase().replace(' ','-'),name,rows:rows.filter(x=>(!turnedOn(x.e)?'Off':issuesOf(x.e).length?'To settle':'In order')===name)})).filter(g=>g.rows.length)
+      :by==='family'?data.families.map(f=>({id:f.id,name:f.name,rows:rows.filter(x=>x.e.family===f.id)})).filter(g=>g.rows.length):[{id:'',name:'',rows}];
   }
   const olderListed=()=>olderShown(older,tree(),searching()?.name);
   const keptListed=()=>{const q=searching();return captured||tree()?[]:keptRules(ctx).filter(p=>!q||q.name(labelOf(p))||q.name(olderEffect(ctx,p)));};
@@ -760,9 +764,11 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       issues,kindOf:x=>kindOf(shownKind(x)),what,choices:issueChoices,acknowledge,attention:attentionTotal,acknowledged:()=>acked.length,waiting:()=>waitingCount(all,older),
       conflicts:e=>(byQuestion?.conflicts||[]).filter(c=>!!e.rule?.id&&c.rule_ids.includes(String(e.rule.id))).map(c=>({sentence:c.sentence,others:all.filter(x=>x!==e&&!!x.rule?.id&&c.rule_ids.includes(String(x.rule.id)))})),
       turn,held:e=>!canEdit?'':!editable(e)?ruleSelectWhy(e):turnedOn(e)?'':cannotStart(e),properties:()=>properties(s.mode!=='rules'),search:LINE_SEARCH,lineSorts:LINE_SORT_LABELS.map(([k])=>k),
-      box:(label,es)=>box(label,es.filter(editable).flatMap(leaves),es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.'),unselect:()=>{selected.clear();picked.clear();bar.show(null);},
+      box:(label,es,group)=>{const keys=es.filter(editable).flatMap(leaves).filter(k=>!group||k.startsWith('l:'));return box(label,keys,group?linesSelectWhy(es.map(e=>({e,lines:[],hit:false})),keys):es.length===1?ruleSelectWhy(es[0]):es.some(editable)?'':'No rule here can change now.');},unselect:()=>{selected.clear();picked.clear();bar.show(null);},
       total:()=>all.filter(current).length+olderShown(older,tree()).length+(captured||tree()?0:keptRules(ctx).length),
-      body,key:keyRoot,bar:bar.root,count,source:()=>sourceControl?.()||'',redraw,paint};
+      body,key:keyRoot,bar:bar.root,count,source:()=>sourceControl?.()||'',redraw,
+      // a line added or removed in the open rule can be ticked, or no longer
+      paint:()=>{if(s.mode==='rules')visible=leavesOf(groupsOf(shown()));paint();selectionShown();}};
   }
   /** Everything an issue offers someone who may change its rule; the server's recommendation first. */
   function issueChoices(x:Issue):IssueChoice[]{

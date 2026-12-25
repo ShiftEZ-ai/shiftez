@@ -1111,6 +1111,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     const turned=draft.on!==isOn(e);
     const intro=el('div',{class:'span-2'},...(turned?[el('p',{},el('b',{},'~ '),draft.on?'Turns the rule on':'Turns the rule off')]:[]),...(settingsChanged?[settingsChange(ctx,names,settingsOf(e),draft.settings)||'']:[]),
       ...(draft.balance!==balanceOf(e)?[el('p',{},el('b',{},'~ '),'Balance between people: '+balanceWords(draft.balance))]:[]),
+      leaversNode(e,now.leavers,{lines:draft.lines,settings:draft.settings,names})||'',
       lineChanges(saved,draft.lines).length||!settingsChanged&&!turned&&draft.balance===balanceOf(e)?changeList(e,saved,draft.lines,names,draft.settings,undefined,settingsOf(e)):'');
     confirmAction(`Propose ${plural(changes(),'change')} to ${e.name}`,'',async reason=>{
       const record=await propose(e,draft,reason).catch(err=>{
@@ -2120,7 +2121,8 @@ export function numberFields(e:RuleCatalogueEntry,w:RuleLine,editable:boolean,re
 export type Check=Checked&{duplicates:Row[];overlaps:Row[];warnings:Row[];issues:Row[];line_replaces?:Record<string,RuleLineReplacement[]>;applied_strengths?:Applied;
   /** Lines whose counting period ends before they stop applying (rule_lines.counting_attention). */counting_attention?:(CountingEnd&{line_id:string})[];inherited?:Record<string,Inherited>;line_specificity?:Record<string,number>;
   /** The dates the app gives lines without: the ones it saves. */dated?:Record<string,[string|null,string|null]>;/** Lines that end when the app ends one nobody gave an end. */block_years?:string[];
-  /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]}};
+  /** Who and where each line reaches today (rule_map.reach_details; rule_line_reach.ts reads it). */reach_details?:{lines:Row[]};
+  /** Whom these lines take out of, or bring under, a mandatory line (rule_leavers.ts). */leavers?:RuleLeavers};
 export const ackKey=(x:Row)=>`${x.line_id}>${(x.winner_ids as string[]).join(',')}`;
 /** The check in words (the server numbers lines in the order they were added, which a sorted table does not show). */
 export function checkWords(e:RuleCatalogueEntry,lines:()=>RuleLine[],names:Namer){
@@ -2918,6 +2920,10 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         if(r&&other)box.append(el('p',{class:'rc-relation'},...(relationParts(e,names,r,c.line,other,()=>{d.close();o2(other.id);}) as (Node|string)[])));
         return box;}));
       drawSays({});
+      // Who leaves a mandatory line, above what the change takes away: read with the effect, and never silent when that read fails.
+      const leaving=el('div',{class:'rc-leaving','aria-live':'polite'},el('p',{class:'muted'},'Checking who leaves a mandatory line…'));
+      const drawLeaving=(found:RuleLeavers|undefined)=>{const open=[...leaving.querySelectorAll('details')].map(x=>x.open),next=leaversNode(e,found,{lines:now,settings:(p.definition.rule.settings||{}) as Settings,names});
+        leaving.replaceChildren(next||'');leaving.querySelectorAll('details').forEach((x,n)=>{x.open=!!open[n];});};
       // What the change takes away, and for whom: each number that becomes none, and each line that goes.
       const settings=(p.definition.rule.settings||{}) as Settings,proposal=p as unknown as Parameters<typeof numbersGone>[3];
       const gone=[...focus,...lineChanges(before,now).filter(c=>c.kind==='removed')].flatMap(c=>{
@@ -2961,7 +2967,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
       // Review answers apply in the order they were asked: an older read (a poll armed before Stop or Check again) never
       // overwrites a newer one, nor ends the polling with its out-of-date state.
       const reviewed=newest(()=>proposalReview(String(p.id)));
-      const reread=async()=>{const r=await reviewed();if(!r||reviewSession!==sessionKey()||!d.body.isConnected)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});paint();};
+      const reread=async()=>{const r=await reviewed();if(!r||reviewSession!==sessionKey()||!d.body.isConnected)return;pollError='';review=r;rows=r.effect||[];drawSays(r.relations||{});drawLeaving(r.leavers);paint();};
       const recheck=button('Check',async()=>{bind.input.checked=false;understood.input.checked=false;const done=busy(recheck);try{await start(rows.filter(x=>!effectRunning(x)&&effectRecheckable(x)));await reread();void load();}
         catch(err){reportError(err);}finally{await done();}},'secondary small');
       const stop=mayStop?button('Stop',async()=>{const done=busy(stop!);
@@ -3034,16 +3040,16 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
           asked++;
           const held=effect.contains(document.activeElement);
           if(outcome.status==='unavailable'){
-            effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:ask,what:'effect check'}));
+            drawLeaving(undefined);effect.replaceChildren(unavailableNote('the effect of this change',outcome.error,{retry:ask,what:'effect check'}));
           }else{
-            review=outcome.data;rows=review.effect||[];drawSays(review.relations||{});
+            review=outcome.data;rows=review.effect||[];drawSays(review.relations||{});drawLeaving(review.leavers);
             effect.replaceChildren(list,failure,el('div',{class:'actions'},recheck,stop||''));load();
           }
           if(held){effect.tabIndex=-1;effect.focus({preventScroll:true});}
         }).catch(err=>{if(sessionChanged(err)){if(d.body.isConnected)d.close();return;}throw err;});
       };
       d.body.classList.add('rc-lp-body');
-      d.body.append(says,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
+      d.body.append(says,leaving,proposalReplaces(e,names),...(gone.length?[section('Taken away',el('ul',{class:'rc-gone-list'},...capped(gone,['number','numbers'])))]:[]),
         ...(bare?[note(String(bare.message),'warning')]:[]),protection,retryProtection,...(p.source?[section('Reason',el('p',{class:'rc-quote'},String(p.source)))]:[]),
         section(el('span',{},'Effect',effectHelp(one?.line||now[0]||{} as RuleLine)),effect),canApprove?acknowledgement:'',
         // Using a self-approval permission is said before deciding, as it is recorded.

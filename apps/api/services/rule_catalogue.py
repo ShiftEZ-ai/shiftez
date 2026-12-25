@@ -1907,6 +1907,12 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False):
                        strength_context=strength_context)
         return {**found, **preview}
     result = _check(db, actor, entry, body, reach_preview=True, strength_context=strength_context)
+    if not result['issues'] and not result['duplicates']:
+        from .rule_leavers import of_proposal
+        current = catalogue_version(db, actor, catalogue_id, 'active')
+        result['leavers'] = of_proposal(db, actor, {**(current.definition if current else {}), 'rule': {
+            'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
+            'settings': body.get('settings') or {}, 'lines': result['lines']}}, [current] if current else [], current and current.ends_on)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')

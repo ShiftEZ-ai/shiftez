@@ -1,0 +1,157 @@
+"""Who leaves, or joins, a mandatory line when a proposed version takes the place of the rule in force."""
+import copy
+from datetime import date
+
+import pytest
+
+from apps.api.services.rule_leavers import leavers
+from packages.domain.rule_lines import _entry, unlimited_copies  # noqa: F401 - the catalogue is loaded with it
+from packages.domain.time import local_midnight
+
+DEPARTMENT, ZONE = 'dept', 'Asia/Dubai'
+SENIOR, JUNIOR = 'senior', 'junior'
+PEOPLE = {'ana': SENIOR, 'ben': SENIOR, 'cem': JUNIOR}
+TODAY, LATER = '2026-12-25', '2027-12-26'
+
+
+def data(**more):
+    return {'organisation': {'timezone': ZONE, 'week_start': 0},
+            'people': {p: {'id': p, 'active': True} for p in PEOPLE},
+            'categories': {c: {'id': c} for c in (SENIOR, JUNIOR)}, 'tags': {}, 'services': {}, 'locations': {}, 'types': {}, 'capabilities': {},
+            'programmes': {}, 'rotation_types': {}, 'cohorts': {}, 'date_sets': [], 'grants': [], 'programme_memberships': [], 'rotations': [],
+            'eligibilities': [], 'memberships': [{'person_id': p, 'department_id': DEPARTMENT, 'category_id': c, 'starts_on': '2026-01-01', 'ends_on': None,
+                                                 'active': True} for p, c in PEOPLE.items()], **more}
+
+
+def people(*names):
+    return {'match': 'all', 'conditions': [{'field': 'person_ids', 'op': 'any', 'values': list(names)}]}
+
+
+def rank(category):
+    return {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [category]}]}
+
+
+def clinics(*names):
+    return {'match': 'all', 'conditions': [{'field': 'service_ids', 'op': 'any', 'values': list(names)}]}
+
+
+def most(value, level='mandatory'):
+    return {'max': {'value': value, 'level': level}}
+
+
+def line(ident, numbers, **fields):
+    return {'id': ident, 'numbers': numbers, **fields}
+
+
+def rule(*lines, entry='workload_limit', on=True, **settings):
+    week = {'max_duties': {'window': 'week'}} if entry == 'workload_limit' else {}
+    return {'id': 'rule', 'name': 'Rule', 'kind': 'catalogue', 'status': 'active', 'active': True, 'revision': 1, 'department_id': DEPARTMENT,
+            'starts_on': '2026-01-01', 'ends_on': None,
+            'definition': {'rule': {'kind': 'catalogue', 'id': entry, 'catalogue_version': 2, 'on': on, 'settings': {**week, **settings},
+                                    'lines': copy.deepcopy(list(lines))}}}
+
+
+def compare(before, after, facts=None):
+    return leavers(facts or data(), [before], after, local_midnight(date.fromisoformat(TODAY), ZONE), local_midnight(date.fromisoformat(LATER), ZONE))
+
+
+def said(rows):
+    return [(row['line_id'], row['after'], row['person_ids'], [(d['starts_on'], d['ends_on']) for d in row['days']]) for row in rows]
+
+
+ALL, SOME = ['ana', 'ben', 'cem'], ['ana', 'ben']
+EVERYONE = line('all', most(5))
+SENIORS = line('seniors', most(4), who=rank(SENIOR))
+LEAVE = [
+    ('nothing changed', [EVERYONE, SENIORS], [SENIORS, EVERYONE], []),
+    ('a note is no change', [SENIORS], [{**SENIORS, 'note': 'Agreed'}], []),
+    ('the whole line goes and nothing takes its place', [EVERYONE], [line('other', most(3), who=people('ana'))], [('all', 'nothing', ['ben', 'cem'], [])]),
+    ('a person is taken out by hand', [SENIORS], [{**SENIORS, 'who': people('ana')}], [('seniors', 'nothing', ['ben'], [])]),
+    ('the line becomes a wish', [SENIORS], [{**SENIORS, 'numbers': most(4, 'high')}], [('seniors', 'wish', SOME, [])]),
+    ('off is no wish', [SENIORS], [{**SENIORS, 'numbers': most(4, 'off')}], [('seniors', 'nothing', SOME, [])]),
+    ('a more specific line says "no limit"', [EVERYONE], [EVERYONE, line('free', most(None), who=people('cem'))], [('all', 'nothing', ['cem'], [])]),
+    ('a wish beside a must takes nobody', [EVERYONE], [EVERYONE, line('wish', most(3, 'high'), who=people('cem'))], []),
+    ('taken out in favour of a wish', [EVERYONE], [{**EVERYONE, 'who': rank(SENIOR)}, line('wish', most(6, 'high'), who=people('cem'))],
+     [('all', 'wish', ['cem'], [])]),
+    ('the broader mandatory line holds now, and asks less', [EVERYONE, SENIORS], [EVERYONE], [('seniors', 'weaker', SOME, [])]),
+    ('the broader mandatory line asks as much', [line('all', most(4)), SENIORS], [line('all', most(4))], []),
+    ('the same line with a higher number keeps everyone', [SENIORS], [{**SENIORS, 'numbers': most(6)}], []),
+    ('it ends earlier', [SENIORS], [{**SENIORS, 'ends_on': '2027-03-01'}], [('seniors', 'nothing', SOME, [('2027-03-01', None)])]),
+    ('it begins later', [SENIORS], [{**SENIORS, 'starts_on': '2027-02-01'}], [('seniors', 'nothing', SOME, [(TODAY, '2027-02-01')])]),
+    ('days already gone count for nobody', [{**SENIORS, 'starts_on': '2026-02-01'}], [{**SENIORS, 'starts_on': '2026-10-01'}], []),
+    ('it had ended', [EVERYONE, {**SENIORS, 'ends_on': '2026-11-01'}], [EVERYONE], []),
+    ('fewer days of the week', [SENIORS], [{**SENIORS, 'weekdays': [0, 1, 2, 3, 4]}], [('seniors', 'partly', SOME, [])]),
+    ('one clinic only', [SENIORS], [{**SENIORS, 'where': clinics('a')}], [('seniors', 'partly', SOME, [])]),
+    ('one of two clinics', [{**SENIORS, 'where': clinics('a', 'b')}], [{**SENIORS, 'where': clinics('b')}], [('seniors', 'partly', SOME, [])]),
+    ('at more clinics', [{**SENIORS, 'where': clinics('a')}], [{**SENIORS, 'where': clinics('a', 'b')}], []),
+    ('five days and two days are not one week', [SENIORS],
+     [{**SENIORS, 'weekdays': [0, 1, 2, 3, 4]}, {**SENIORS, 'id': 'weekend', 'weekdays': [5, 6]}], [('seniors', 'partly', SOME, [])]),
+]
+
+
+@pytest.mark.parametrize('case, before, after, leave', LEAVE, ids=[c[0] for c in LEAVE])
+def test_who_leaves_and_what_holds_then(case, before, after, leave):
+    found = compare(rule(*before), rule(*after))
+    assert found['complete'] and said(found['leave']) == leave
+    assert all(row['people'] == len(row['person_ids']) for row in found['leave'])
+
+
+def test_a_rule_switched_off_leaves_everybody_without():
+    found = compare(rule(EVERYONE, SENIORS), rule(EVERYONE, SENIORS, on=False))
+    assert said(found['leave']) == [('seniors', 'nothing', SOME, []), ('all', 'nothing', ['cem'], [])]
+
+
+def test_who_is_left_with_nothing_stands_first():
+    before = rule(EVERYONE, SENIORS)
+    found = compare(before, rule(line('wish', most(4, 'high'), who=rank(SENIOR))))
+    assert said(found['leave']) == [('all', 'nothing', ['cem'], []), ('seniors', 'wish', SOME, [])]
+    assert found['leave'][1]['now'] == [{'line_id': 'wish', 'number': 'max', 'level': 'high'}]
+
+
+def test_who_joins_is_named_too():
+    found = compare(rule(SENIORS, line('wish', most(5, 'high'), who=people('cem'))), rule(EVERYONE, SENIORS))
+    assert found['leave'] == [] and said(found['join']) == [('all', 'wish', ['cem'], [])]
+    found = compare(rule(SENIORS), rule(EVERYONE))
+    assert said(found['leave']) == [('seniors', 'weaker', SOME, [])] and said(found['join']) == [('all', 'nothing', ['cem'], [])]
+
+
+def test_a_rank_that_changes_later_counts_from_that_day():
+    facts = data()
+    facts['memberships'] = [row for row in facts['memberships'] if row['person_id'] != 'cem'] + [
+        {'person_id': 'cem', 'department_id': DEPARTMENT, 'category_id': JUNIOR, 'starts_on': '2026-01-01', 'ends_on': '2027-02-01', 'active': True},
+        {'person_id': 'cem', 'department_id': DEPARTMENT, 'category_id': SENIOR, 'starts_on': '2027-02-01', 'ends_on': None, 'active': True}]
+    found = compare(rule(EVERYONE), rule({**EVERYONE, 'who': rank(SENIOR)}), facts)
+    assert said(found['leave']) == [('all', 'nothing', ['cem'], [(TODAY, '2027-02-01')])]
+
+
+def test_who_has_left_the_department_leaves_no_line():
+    facts = data()
+    facts['memberships'][1]['ends_on'] = '2026-12-01'
+    assert said(compare(rule(SENIORS), rule(EVERYONE | {'who': rank(JUNIOR)}), facts)['leave']) == [('seniors', 'nothing', ['ana'], [])]
+
+
+def test_lines_judged_at_each_duty_add_up_over_the_week():
+    rest = {'min': {'value': 11, 'level': 'mandatory'}}
+    whole = rule(line('rest', rest), entry='duty_spacing')
+    split = rule(line('rest', rest, weekdays=[0, 1, 2, 3, 4]), line('weekend', rest, weekdays=[5, 6]), entry='duty_spacing')
+    assert compare(whole, split)['leave'] == []
+    gone = compare(whole, rule(line('rest', rest, weekdays=[0, 1, 2, 3, 4]), entry='duty_spacing'))['leave']
+    assert said(gone) == [('rest', 'partly', ALL, [])]
+
+
+def test_a_blank_strength_is_read_for_each_person():
+    """A blank strength is a must for who takes it from a mandatory line and a wish for the others."""
+    blank = line('tag', most(3, None), who=people('ana', 'cem'))
+    before = rule(EVERYONE, blank)
+    after = rule({**EVERYONE, 'who': rank(SENIOR)}, line('juniors', most(6, 'high'), who=rank(JUNIOR)), blank)
+    assert said(compare(before, after)['leave']) == [('tag', 'wish', ['cem'], [])]
+
+
+def test_not_worked_out_is_never_nobody(monkeypatch):
+    from apps.api.services import rule_leavers
+    from packages.domain.conditions import ScopeContextLimit
+
+    def limit(*a, **k):
+        raise ScopeContextLimit('too many')
+    monkeypatch.setattr(rule_leavers, 'scope_segments', limit)
+    assert compare(rule(SENIORS), rule(EVERYONE)) == {'complete': False, 'leave': [], 'join': []}

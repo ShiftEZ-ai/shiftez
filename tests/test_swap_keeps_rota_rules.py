@@ -7,7 +7,9 @@ from sqlalchemy import event, func, select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import rota_adjustments, swaps
+from .clock_support import freeze_clock
 from .governance_support import identity, transition
+from .test_agreed_swap_continuation import agreed_by_an_earlier_release, expiry, watched
 from .test_block_quotas import quota
 from .test_published_changes import change
 from .test_staff_swaps import _w2a_swaps_pg_pool, _w2a_swaps_sqlite_pool, fixed_clock, h, pg  # noqa: F401
@@ -351,3 +353,26 @@ def test_the_stop_reads_nothing_more_and_a_rota_without_adjustments_passes(h, mo
     monkeypatch.setattr(rota_adjustments, "lost_adjustments", lambda workspace, publication: [])
     assert statements() == with_it
     assert h.publish(w)["publication_id"]
+
+
+@pytest.mark.parametrize("complete", [False, True], ids=["without the limits", "with them"])
+def test_an_expired_swap_waits_again_only_if_its_change_holds_what_was_approved(both, monkeypatch, complete):  # noqa: F811
+    """Agreed, prepared and expired before the update (issue 4801). Nobody is asked to approve what can only be declined."""
+    h = both  # noqa: F811
+    publication, _ = published(h, target=True)
+    with monkeypatch.context() as earlier:
+        agreed_by_an_earlier_release(earlier)
+        if not complete:
+            earlier.setattr(rota_adjustments, "inherited_adjustments", lambda publication, field: [])
+            earlier.setattr(rota_adjustments, "lost_adjustments", lambda workspace, publication: [])
+        row = agreed(h, publication, MONDAY, "staff_three", THURSDAY, "give")
+        prepared = transition(h, row, "prepare", "coordinator")
+        until(h, prepared["workspace"], "approve")
+    later = expiry(h, row["id"]) + timedelta(hours=1)
+    freeze_clock(monkeypatch, lambda: later)
+    before = everything(h, row["id"], prepared["workspace"]["id"])
+    assert watched(h) == int(complete)
+    state = h.get("staff", "/api/swaps/" + row["id"])["swap"]["effective_status"]
+    assert state == ("reviewing" if complete else "expired")
+    if not complete:
+        assert everything(h, row["id"], prepared["workspace"]["id"]) == before

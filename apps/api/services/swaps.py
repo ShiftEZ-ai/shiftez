@@ -1103,6 +1103,7 @@ def renewable(db, row, begins, lead):
     Nobody was told that it had ended, so each of these must still hold: both people may take part, both duties stand as
     they were agreed, no other swap touches one of them since, a change in review is still exactly this swap, and there is
     time left to decide."""
+    from .rota_adjustments import lost_adjustments
     if begins <= m.now() + lead:
         return False
     if not (staff_identity(db, row.proposer_id, row.proposer_person_id, row.department_id)
@@ -1126,7 +1127,9 @@ def renewable(db, row, begins, lead):
     workspace = db.get(m.Workspace, row.workspace_id)
     return (workspace.archived_at is None and workspace.status in {"draft", "submitted", "approved"}
             and row.expected_content_hash == expected_content(db, publication, row)
-            == semantic_content(workspace_shifts(db, workspace.id)))
+            == semantic_content(workspace_shifts(db, workspace.id))
+            # Prepared without what was approved for this rota, it could only be declined (validate_publication).
+            and not lost_adjustments(workspace, publication))
 
 
 def watched_step(db, row):

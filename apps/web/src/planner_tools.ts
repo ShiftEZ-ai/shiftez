@@ -10,7 +10,7 @@ import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {Command,PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
-import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
+import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend,uncountedNote} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
@@ -365,7 +365,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
       {key:'place',label:'Place',text:place,facet:place,cell:place},
       {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'',s.uncounted_people?uncountedNote(key,s.uncounted_people):'')},
       {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
       ...(workbenchOn('schedule')?listNumbers(data):[]),
     ];

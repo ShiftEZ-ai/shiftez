@@ -19,7 +19,7 @@ DUTIES = tuple((f'2026-10-{day:02d}T08:00:00+02:00', f'2026-10-{day:02d}T12:00:0
 # The rota is the first half of the period. Closed days in the other half make its share larger, closed days in it smaller.
 OTHER_HALF, THIS_HALF, NEVER = ('2026-10-18', '2026-10-31'), ('2026-10-04', '2026-10-17'), ('2026-12-01', '2026-12-02')
 PERIOD = {'kind': 'block_quota', 'metric': 'duties', 'starts_on': '2026-10-04', 'ends_on': '2026-11-01', 'amount': 4}
-SOURCES = ('date set', 'week plan', 'chosen calendar', 'weekend', 'clinic calendar')
+SOURCES = ('date set', 'week plan', 'calendar dates', 'chosen calendar', 'weekend', 'clinic calendar')
 CODE = {'least': 'QUOTA_BELOW_MINIMUM', 'most': 'QUOTA_ABOVE_MAXIMUM'}
 
 
@@ -58,6 +58,16 @@ def setting(h, source, side, severity='mandatory'):
 
         def change(value):
             calendar(h, 'Synthetic hours', value, ident)
+    elif source == 'calendar dates':
+        # Outside its own dates a calendar is closed: it ends with the rota, or begins after it.
+        ident = calendar(h, 'Synthetic hours', None)
+        department(h, operating_calendar_id=ident)
+        dates = {NEVER: {}, OTHER_HALF: {'ends_on': '2026-10-18'}, THIS_HALF: {'starts_on': '2026-10-18'}}
+
+        def change(value):
+            now = catalogue(h, 'operating_calendars', ident)
+            h.configure('operating_calendars', {'name': now['name'], 'starts_on': '2020-01-01', 'definition': now['definition'], **dates[value]},
+                        ident, now['revision'])
     elif source == 'chosen calendar':
         idents = {value: calendar(h, f'Synthetic hours {n}', value) for n, value in enumerate((fits, breaks))}
         department(h, operating_calendar_id=idents[fits])

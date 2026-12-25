@@ -24,8 +24,8 @@ from .snapshots import SNAPSHOT_INPUT_BASELINE, checked_policy_shapes, snapshot_
 from packages.contracts import schemas as s
 from packages.domain.conditions import SAFETY_SCOPE_DEFINITIONS, active_rules, safety_scope_uses_changes
 from packages.domain.generation_scope import selected_session_ids
-from packages.domain.input_manifest import (bound_policy_ids, catalogue_overlay_input, draft_covered_slots,
-                                            multiple_versions, policy_input)
+from packages.domain.input_manifest import (FIELDS as INPUT_FIELDS, bound_policy_ids, catalogue_overlay_input,
+                                            draft_covered_slots, multiple_versions, policy_input)
 from packages.domain.rule_lines import fact_policy, seeded_policies
 from packages.domain.time import aware
 from packages.domain.validation import TYPE_LABEL_FIELDS, ancestor_ids
@@ -844,6 +844,9 @@ def moved_places(draft, current, department_id):
     return {"rooms": rooms, "pools": pools, "kinds": kinds} if rooms or pools else None
 
 
+CALENDAR_FIELDS = INPUT_FIELDS["operating_calendars"]  # everything a check reads of a calendar
+
+
 def _working_days(data, department_id, clinics):
     """What sizes a quota in a part of its period: the department's calendar or its weekend, and the calendars of the
     clinics where its rotations take place."""
@@ -851,7 +854,7 @@ def _working_days(data, department_id, clinics):
     calendars, services = data.get("operating_calendars") or {}, data.get("services") or {}
 
     def kept(idents):
-        return {ident: {key: calendars[ident].get(key) for key in ("id", "department_id", "active", "definition")}
+        return {ident: {key: calendars[ident].get(key) for key in CALENDAR_FIELDS}
                 for ident in sorted(idents) if ident in calendars}
     own = department.get("operating_calendar_id")
     held = {ident: services[ident].get("calendar_id") for ident in sorted(clinics) if ident in services}

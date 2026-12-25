@@ -1376,7 +1376,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Replacing the team lead, or somebody a trainee is named to, is the same one step on a published rota:
   the person's card says who leads and who supervises each trainee afterwards. The new person does where they may;
   otherwise somebody already on the session, and several who may are a choice before Assign appears. While another team
-  lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Nothing is handed
+  lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Where no rule asks for
+  a lead the duty has none afterwards, and the card offers to name one ("Nobody" stands there first). Nothing is handed
   over without a word; the review step, the change list and the approver's "What changes" repeat it.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and

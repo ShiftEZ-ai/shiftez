@@ -467,3 +467,43 @@ def test_a_lead_on_another_duty_counts_only_for_the_time_it_lasts(h, hours):
     peer.update(end=until.isoformat())
     peer['participants'][0].update(team_lead=True, end=until.isoformat())
     assert not leadership.still_led(data, duty)
+
+
+@pytest.mark.parametrize('state', [{'cancelled': True, 'cancellation_reason': 'Synthetic cancellation'},
+                                   {'closed': True, 'series_state_frozen': True}], ids=['cancelled', 'closed'])
+@pytest.mark.parametrize('hours', [FIRST, NIGHT], ids=['by day', 'over midnight'])
+def test_a_lead_on_a_duty_that_does_not_take_place_is_not_the_second_one(h, hours, state):
+    """RED UNTIL #4837 IS BELOW THIS CHANGE. The rule for simultaneous duties still counts a cancelled or closed one there;
+    `still_led` reads the same count, so that repair makes this green without a second filter here."""
+    data, duty, peer = beside_another_duty(h, hours)
+    assert leadership.still_led(data, duty)
+    peer.update(state)
+    assert not leadership.still_led(data, duty)
+
+
+def test_a_lead_that_no_rule_asks_for_is_not_asked_about_and_can_be_named(rota):  # noqa: F811
+    h = rota
+    leaving, here, new = h.seed['people']
+    publication_id, duty = published(h, None, booked(leaving, team_lead=True), here)
+    rows, workspace = listed(h, publication_id, leaving)
+    before = exactly(h, workspace)
+    offered = rows[new]['handover']['team_lead']
+    assert rows[new]['status'] == 'ok' and {c['person_id'] for c in offered['choices']} == {new, here}
+    assert (offered['person_id'], offered['optional']) == (None, True)
+
+    for named, lead in (({}, None), ({'pairs': {}}, None), ({'lead': here}, here), ({'lead': new}, new)):
+        changed = replace(h, publication_id, duty, leaving, new, workspace, **named)
+        assert roles(h, changed['workspace']) == {person: (person == lead, None) for person in (here, new)}, named
+        assert not changed['change']['must_fix']
+        workspace = undo(h, publication_id, changed, changed)['workspace']
+        assert exactly(h, workspace) == before
+    outsider = colleague(h, 'Synthetic colleague elsewhere')
+    assert replace(h, publication_id, duty, leaving, new, workspace, lead=outsider, status=422)['error']['code'] == 'HANDOVER_INVALID'
+
+    changed = replace(h, publication_id, duty, leaving, new, workspace)
+    sent = send(h, publication_id, changed)
+    [session] = sent['change_diff']['sessions']
+    assert [[p['person_id'] for p in session[side]['participants'] if p['team_lead']] for side in ('before', 'after')] == [[leaving], []]
+    approved = h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    _, after = issued(h, h.lifecycle(approved, 'publish')['publication_id'])
+    assert {p['person_id']: p['team_lead'] for p in after['participants']} == {here: False, new: False}

@@ -269,5 +269,6 @@ assert.doesNotMatch(words([seat('A'),seat('T','A')],[seat('B'),seat('T','A')]),/
 const lead=(id,team_lead)=>({person_id:id,supervisor_person_id:null,team_lead});
 assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',true)]),/Team lead: Staff B, was Staff A/);
 assert.match(words([lead('A',true),lead('B',false)],[lead('A',false),lead('B',true)]),/Team lead changed/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',false)]),/Team lead: nobody, was Staff A/);
 assert.doesNotMatch(words([lead('A',true)],[lead('A',true),lead('B',false)]),/lead/i);
 """)

@@ -26,6 +26,13 @@ def test_nothing_is_open_once_every_role_has_somebody(client_modules):
                {'person_id': 'new'}, {'handover': {'team_lead': {'choices': [], 'person_id': None}}}) == [False, True, True, False, False]
 
 
+def test_a_lead_that_no_rule_asks_for_is_never_waited_for(client_modules):
+    free = {'person_id': 'new', 'handover': {'team_lead': {'choices': [person('new'), person('here')], 'person_id': None, 'optional': True}}}
+    assert run(client_modules, '[m.handoverOpen(v[0]),m.handoverCommand(v[0])]', free) == [
+        False, {'team_lead_person_id': None, 'supervisors': []}]
+    assert run(client_modules, 'm.handoverWords(m.handoverCommand(v[0]),id=>id,true)', free) == ['Team lead: nobody']
+
+
 def test_the_change_names_every_role_and_says_it_in_words(client_modules):
     command = run(client_modules, 'm.handoverCommand(v[0])', candidate(lead='here'))
     assert command == {'team_lead_person_id': 'here', 'supervisors': [{'trainee_person_id': 'trainee', 'supervisor_person_id': 'new'}]}

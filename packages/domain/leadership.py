@@ -674,12 +674,17 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
     return existing_order.get(pid, [])
 
 
+def has_rule(data, shift):
+    """Whether any rule or the duty's type asks for a team lead at some time of this duty."""
+    return bool(requirements(data, shift, aware(shift['start']), aware(shift['end'])))
+
+
 def still_led(data, shift):
     """Whether this duty has a team lead as it stands: somebody marked as one may lead it, and at every time they are as
     many as the rules ask for. Without such a rule whoever is marked leads."""
     leads = [p for p in shift['participants'] if p.get('team_lead')]
     start, end = aware(shift['start']), aware(shift['end'])
-    if not leads or not requirements(data, shift, start, end):
+    if not leads or not has_rule(data, shift):
         return bool(leads)
     def may(seat):
         others = {**shift, 'participants': [p for p in shift['participants'] if p is not seat]}

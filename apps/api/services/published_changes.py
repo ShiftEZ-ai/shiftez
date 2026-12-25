@@ -767,15 +767,16 @@ def change_assignment_blockers(data, before, after):
 def replaced_by(data, duty, leaving, person_id, handover):
     """The people of a duty after somebody takes a seat. The lead and the trainees of whoever leaves go only to the people
     named for them, on this duty; whether those may take them is for the check, as for any assignment. The lead goes to
-    nobody while another team lead still leads the duty."""
+    nobody while another team lead still leads the duty. Where no rule asks for a lead, naming one is up to the coordinator."""
     participants = duty['participants']
     led, trainees = depends_on(participants, leaving)
     seats = [{**p, 'team_lead': False} if p['id'] == leaving['id'] else p for p in
              replaced_participants(participants, {leaving['id']: person_id}, redirect_supervision=False)]
     led = led and not leadership.still_led(data, {**duty, 'participants': seats})
-    require(handover is not None or not led and not trainees, 'HANDOVER_REQUIRED',
+    needed = led and leadership.has_rule(data, duty)
+    require(handover is not None or not needed and not trainees, 'HANDOVER_REQUIRED',
             'Name who leads and who supervises the trainees after this change', 422,
-            {'team_lead': led, 'trainee_person_ids': trainees})
+            {'team_lead': needed, 'trainee_person_ids': trainees})
     if handover is None:
         return seats
     lead, supervisors = handover.team_lead_person_id, {row.trainee_person_id: row.supervisor_person_id for row in handover.supervisors}

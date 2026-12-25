@@ -1633,17 +1633,22 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             return rows, pid if pid in able else rows[0]['person_id'] if len(rows) == 1 else None
         seats, answer = kept, {}
         if led and not leadership.still_led(lead_data, {**shift, 'participants': [*kept, candidate]}):
-            able = set()
-            if any(rules for _, _, rules in leadership.segments(lead_data, shift, start, end)):
-                for seat in (candidate, *(p for p in kept if not p.get('team_lead'))):
+            others = [p for p in kept if not p.get('team_lead')]
+            if not leadership.has_rule(lead_data, shift):
+                # No rule asks for a lead: nobody has to be named and nobody is, unless the coordinator wants one.
+                answer['team_lead'] = {'choices': taker({p['person_id'] for p in (candidate, *others)})[0],
+                                       'person_id': None, 'optional': True}
+            else:
+                able = set()
+                for seat in (candidate, *others):
                     duty = {**shift, 'participants': [p for p in (*kept, candidate) if p is not seat]}
                     if not leadership.nomination_failures(lead_data, duty, seat,
                                                           boundaries=leadership.lead_order_boundaries(lead_data, duty)):
                         able.add(seat['person_id'])
-            choices, chosen = taker(able)
-            answer['team_lead'] = {'choices': choices, 'person_id': chosen}
-            trial = chosen or next((row['person_id'] for row in choices), None)
-            seats, [candidate] = hand_over(seats, trial, {}), hand_over([candidate], trial, {})
+                choices, chosen = taker(able)
+                answer['team_lead'] = {'choices': choices, 'person_id': chosen}
+                trial = chosen or next((row['person_id'] for row in choices), None)
+                seats, [candidate] = hand_over(seats, trial, {}), hand_over([candidate], trial, {})
         for ident in trainees:
             trainee = {**next(p for p in seats if p['person_id'] == ident), 'supervisor_person_id': None}
             others = [p for p in seats if p['person_id'] != ident] + [candidate]

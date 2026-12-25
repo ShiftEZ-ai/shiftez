@@ -258,6 +258,16 @@ def entry_kinds(entry):
     return list(dict.fromkeys(s['kind'] for slots in entry['numbers'].values() for s in slots))
 
 
+def _count_sides(entry):
+    """The sides of a line whose values may each be counted on their own."""
+    kinds = set(entry_kinds(entry))
+    if kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}):
+        return ['where']
+    if kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'}:
+        return ['who', 'where']
+    return []
+
+
 def slot_for_number(entry, key, rule, line, keys):
     """Which old kind a number writes: one the line sets, else one another of its numbers can only write (a quota's
     maximum beside its minimum), else one the rule sets, else the first."""
@@ -376,9 +386,7 @@ for _e in RULE_CATALOGUE:
         _e['setting_labels'] = {'when_conditions': 'Who triggers cover', 'companion_count': 'Count companions'}
         _e['setting_option_labels'] = {'companion_count': {
             'session': 'Once per session', 'supervisor': 'For each selected supervisor'}}
-    _kinds = set(entry_kinds(_e))
-    _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
-                         ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
+    _e['count_sides'] = _count_sides(_e)
 
 
 # Historical policies/snapshots keep the v1 ids. Authoring v2 selects this registry explicitly.
@@ -662,9 +670,7 @@ for _e in RULE_CATALOGUE_V2:
         _e['line_settings']['allocation_preference'] += list(dict.fromkeys(
             slot['field'] for slots in _e['numbers'].values() for slot in slots
             if slot['kind'] == 'allocation_preference' and slot['field'] in {'priority', 'session_priority'}))
-    _kinds = set(entry_kinds(_e))
-    _e['count_sides'] = (['where'] if _kinds & (WORKLOAD_COUNT_KINDS | {'forbidden_transition'}) else
-                         ['who', 'where'] if _kinds & {'minimum_cover', 'maximum_participants', 'supervision_limit', 'spread_evenly', 'together_apart'} else [])
+    _e['count_sides'] = _count_sides(_e)
 for _e in RULE_CATALOGUE:
     _e.update(catalogue_version=1, authorable=_e['id'] == 'team_leads', replacement_id=CATALOGUE_MAPPING[_e['id']])
 

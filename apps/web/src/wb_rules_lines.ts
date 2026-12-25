@@ -4,27 +4,40 @@
  *  server's answers are drawn (rule_catalogue.ts RuleLines). */
 import {el,button,badge,plural,keepFocus,popover,formatDate,type Child} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
+import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
 import {RULE_ENDING_DAYS} from './terms.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,type RulesDesk} from './wb_rules_model.js';
+import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
 
 const LEVELS:readonly [string,WbIcon,string][]=[['Everyone','users','Where everyone starts'],['Group','layers','Replaces everyone’s number for its people'],['Person','user','Replaces the group’s and everyone’s number']];
-const PLACES_SHOWN=8,ORDER_FROM=4;
+const PLACES_SHOWN=8,ORDER_FROM=4,CARDS_SHOWN=50,CLASH_SHOWN=4;
 /** What each rule was left at while this page is used: its place, its layout and the finding looked at. */
-const placeAt=new Map<string,string>(),asTable=new Set<string>(),allPlaces=new Set<string>(),endedShown=new Set<string>(),everyLine=new Set<string>(),findingAt=new Map<string,number>();
+const placeAt=new Map<string,string>(),asTable=new Set<string>(),allPlaces=new Set<string>(),endedShown=new Set<string>(),everyLine=new Set<string>(),findingAt=new Map<string,number>(),cardsAt=new Map<string,number>(),clashOpen=new Set<string>();
 export const isTable=(rule:string)=>asTable.has(rule);
-export const forgetPlaces=()=>{for(const m of [placeAt,asTable,allPlaces,endedShown,everyLine,findingAt])m.clear();};
+export const forgetPlaces=()=>{for(const m of [placeAt,asTable,allPlaces,endedShown,everyLine,findingAt,cardsAt,clashOpen])m.clear();};
 
 export interface OpenLines extends LinesView{rule:RuleLines;setTable:(on:boolean)=>void;/** Turns to the place a line is at. */reveal:(id:string)=>void}
 export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLines{
-  const e=r.entry,root=el('div',{class:'wr-lines'});let own:LinesView|null=null,drawn:string[]=[];
+  const e=r.entry,root=el('div',{class:'wr-lines'});let own:LinesView|null=null,/** The lines in reading order. */drawn:string[]=[],opened='';const held=new Set<string>();  // behind Show more
   const lines=()=>r.draft.lines,lineOf=(id:string)=>lines().find(l=>l.id===id);
   function refresh(filterChanged?:boolean){
     if(asTable.has(e.id)){if(own)own.refresh(filterChanged);else own=table();if(own.root.parentElement!==root)root.replaceChildren(own.root);return;}
     keepFocus(root,()=>root.replaceChildren(el('div',{class:'wr-lines-in'},...draw())));
+    // An open line follows the lines as now drawn: its place, and the line before and after it.
+    markOpen(root,false,mark=>{const id=ids().find(x=>rowMark(x)===mark);return id?position(id):undefined;});
+  }
+  const ids=()=>[...new Set([...drawn,...lines().map(l=>l.id)])];
+  const position=(id:string):PanelPosition|undefined=>{const all=ids(),index=all.indexOf(id);return index<0?undefined:{index,total:all.length,noun:'line',go:i=>{const next=ids()[i];if(next)r.open(next);}};};
+  /** The first cards of a long list, a way to more, and the line that is open or named wherever it stands. */
+  function some<T>(key:string,name:string,items:T[],linesIn:(x:T)=>RuleLine[],draw:(x:T)=>HTMLElement,tag:'p'|'li'='p'):HTMLElement[]{
+    const k=e.id+'|'+key,most=cardsAt.get(k)||CARDS_SHOWN;if(items.length<=most)return items.map(draw);
+    const later=items.slice(most),kept=later.filter(x=>linesIn(x).some(l=>l.id===opened||l.id===r.pointed())),left=later.filter(x=>!kept.includes(x));
+    for(const x of left)for(const l of linesIn(x))held.add(l.id);
+    const n=Math.min(CARDS_SHOWN,left.length),more=()=>{cardsAt.set(k,most+CARDS_SHOWN);refresh();root.querySelector<HTMLElement>(`[data-focus-key="${CSS.escape('wr-line:'+linesIn(left[0])[0].id)}"]`)?.focus();};
+    return [...items.slice(0,most).map(draw),...(n?[el(tag,{class:'wr-hint'},linkButton(`Show ${n} more`,more,{'aria-label':`Show ${n} more of ${left.length} in ${name}`}))]:[]),...kept.map(draw)];
   }
   /** The rows to show: a search or filter's matches, or only lines with a finding, and ended lines once asked for. */
   function rowsShown(){
@@ -39,7 +52,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     if(show.question&&e.description)out.push(el('p',{class:'wr-ask'},e.description));
     if(hidden)out.push(el('p',{class:'wr-hint'},`${plural(rows.length,'line')} of ${r.rows.length} match. `,linkButton('Show all lines',()=>{everyLine.add(e.id);refresh();})));
     if(!rows.length&&!ended)out.push(el('p',{class:'wr-none'},r.editable?'No lines yet. Add who, where and the number.':'No lines.'));
-    drawn=[];
+    drawn=[];held.clear();
     const cells=rows.filter(cellOf),order=e.id==='preferences'?rows.filter(orderCell):[];
     if(order.length>=ORDER_FROM){
       out.push(preferenceTable(r,order));drawn.push(...order.map(l=>l.id));const rest=rows.filter(l=>!order.includes(l));
@@ -70,22 +83,26 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
         b.addEventListener('click',()=>pick(k));return b;}),
         all.length>PLACES_SHOWN&&!open?button(`+${all.length-PLACES_SHOWN}`,()=>{allPlaces.add(e.id);refresh();},'',{class:'wr-place','aria-label':`${all.length-PLACES_SHOWN} more places`}):''));
     }
-    const always=e.mixed_safety?here.filter(l=>setsSafety(e,l)):[],counted=here.filter(l=>!always.includes(l));
+    const {always,counted}=levels(here);
     out.push(el('div',{class:'wr-ladder'},...[1,2,3].map(t=>{const ls=counted.filter(l=>tier(l)===t);return ls.length?step(LEVELS[t-1],ls,t,!all[1]):'';}),
       always.length?step(['Always applies','lock','Every matching one counts; the strictest binds'],always,1,!all[1]):''));
     const others=all.filter(([k])=>k!==at);
     if(others.length)out.push(el('h3',{class:'wr-also-head'},'Also counts'),alsoCounts(others.map(([,ls])=>ls),pick));
+    // Place by place, whichever is open: turning to another place leaves the line before and after a line as they were.
+    drawn=all.flatMap(([,ls])=>{const x=levels(ls);return [...[1,2,3].flatMap(t=>x.counted.filter(l=>tier(l)===t)),...x.always];}).map(l=>l.id);
     return out;
   }
+  const levels=(ls:RuleLine[])=>{const always=e.mixed_safety?ls.filter(l=>setsSafety(e,l)):[];return {always,counted:ls.filter(l=>!always.includes(l))};};
   /** `where`: the one place this rule names has no tab, so its lines say it. */
   function step([name,glyph,about]:readonly [string,WbIcon,string],ls:RuleLine[],t:number,where:boolean):HTMLElement{
     const safe=e.safety&&!e.mixed_safety;
-    return el('section',{class:`wr-step wr-t${t}`,'aria-label':name},el('div',{class:'wr-step-name','data-tip':safe?'Every line that matches counts, and the strictest binds':about},wbIcon(glyph,16),el('span',{},name)),el('div',{class:'wr-cards'},...merged(ls).map(g=>card(g,where))));
+    return el('section',{class:`wr-step wr-t${t}`,'aria-label':name},el('div',{class:'wr-step-name','data-tip':safe?'Every line that matches counts, and the strictest binds':about},wbIcon(glyph,16),el('span',{},name)),el('div',{class:'wr-cards'},...some(`${placeKey(ls[0])}|${name}`,name,merged(ls),g=>g,g=>card(g,where))));
   }
   /** Lines that say the same for several single clinics read as one. */
   function merged(ls:RuleLine[]):RuleLine[][]{
     const m=new Map<string,RuleLine[]>();for(const l of ls){const clinic=only(l,'service_ids'),said=clinic&&!r.changedLine(l)?sayKey(l):l.id,k=m.get(said)?.some(x=>only(x,'service_ids')===clinic)?l.id:said;m.set(k,[...(m.get(k)||[]),l]);}return [...m.values()];}
-  const list=(ls:RuleLine[])=>el('div',{class:'wr-cards wr-flat'},...merged(desk.order(e)?ls:[...ls].sort((a,b)=>tier(a)-tier(b))).map(g=>card(g,true)));
+  const list=(ls:RuleLine[])=>{const groups=merged(desk.order(e)?ls:[...ls].sort((a,b)=>tier(a)-tier(b)));drawn.push(...groups.flat().map(l=>l.id));
+    return el('div',{class:'wr-cards wr-flat'},...some('flat',e.name,groups,g=>g,g=>card(g,true)));};
   const clinicsMark=(n:number)=>el('span',{class:'rp place'},wbIcon('service',12),` ${plural(n,'clinic')}`);
   function openOne(g:RuleLine[],at:HTMLElement){
     if(g.length===1){r.open(g[0].id);return;}
@@ -97,7 +114,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   function card(g:RuleLine[],where=false):HTMLElement{
     const l=g[0],show=desk.view().show,n=lines().indexOf(l),proposed=r.proposed(l.id),big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id));
     const asked=desk.asked(),fares=asked&&g.map(x=>asked.lines.get(x.id)).find(Boolean),safe=e.safety&&!e.mixed_safety,instead=show.replaces?replacedBy(r,l):'';
-    const says=[...new Set(g.flatMap(x=>r.issues(x.id).map(i=>i.title+(i.message?`: ${i.message}`:''))))],bad=g.some(troubled);
+    const bad=g.some(troubled),faulty=g.find(x=>r.issues(x.id).length);
     const reached=g.map(x=>r.reach(x)),reach=reached.some(x=>x==null)?null:g.length===1?reached[0]:Math.max(...reached as number[]);
     const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':validText(l)].filter(Boolean).join(' · '):'';
     const facts=lineFacts(r.ctx,e,l,r.names,r.draft.settings,big.number.classList.contains('is-words')),said=[...facts.slice(0,4),...(facts.length>4?[`+${facts.length-4}`]:[]),...(show.note&&l.note?[l.note]:[])].join(' · ');
@@ -111,38 +128,45 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
         proposed?badge('Proposed','info','',{icon:'clock'}):r.changedLine(l)?badge(e.rule&&(e.rule.definition?.rule?.lines||[]).some((x:RuleLine)=>x.id===l.id)?'Changed':'New','info'):'',
         l.ends_on&&hasRunOut(l)?badge(`Ended ${formatDate(lastIncludedDate(l.ends_on))}`,'warn'):'',
         ending(l),
-        says.length?badge(r.issues(l.id)[0]?.title||'Check','warn','',{tip:says.join(' ')}):'',
+        faulty?r.check(faulty):'',
         fares==='wins'&&asked?el('span',{class:'wr-wins','data-tip':`This number holds for ${asked.name}`},wbIcon('check',12),asked.name):'',
         lineState(l,r.day)||(show.reach?reachMark(reach):''),proposed||g.length>1?'':el('small',{class:'wr-no','data-tip':`Line ${n+1}, as in messages and links`,'aria-hidden':'true'},String(n+1))),
       said?el('small',{class:'wr-said muted',...(facts.length>4?{'data-tip':facts.join(' · ')}:{})},said):'');
     press.addEventListener('click',()=>openOne(g,press));
     // The card opens its line; a tag, a list's +N and a link in it keep their own press.
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]')&&!getSelection()?.toString())openOne(g,press);});
-    drawn.push(...g.map(x=>x.id));return r.marks.stamp(box);
+    return r.marks.stamp(box);
   }
   function alsoCounts(places:RuleLine[][],pick:(k:string)=>void):HTMLElement{
     // Clinics whose shared lines say the same are one row; a person's own number at one of them stays listed.
     const m=new Map<string,RuleLine[][]>();
     for(const ls of places){const k=only(ls[0],'service_ids')?'c'+JSON.stringify(ls.filter(l=>tier(l)<3).map(sayKey).sort()):placeKey(ls[0]);m.set(k,[...(m.get(k)||[]),ls]);}
-    return el('ul',{class:'wr-also'},...[...m.values()].map(ps=>{
+    const named=lineOf(r.pointed()||'');
+    return el('ul',{class:'wr-also'},...some('also','other places',[...m.values()],ps=>ps.flat(),ps=>{
       const shared=ps[0].filter(l=>tier(l)<3||ps.length===1).sort((a,b)=>tier(a)-tier(b)),personal=ps.length>1?ps.flatMap(ls=>ls.filter(l=>tier(l)===3)):[];
       const name=ps.length>1?`Each of ${ps.length} clinics`:placeName(ps[0][0],r.names),bad=ps.some(ls=>ls.some(troubled));
       const go=button(name,()=>pick(placeKey(ps[0][0])),'',{class:'wr-also-place','data-tip':ps.length>1?ps.map(ls=>placeName(ls[0],r.names)).join(', '):name});go.prepend(wbIcon(placeIcon(ps[0][0]),14));
       // The days beside each number; the strength once for the row, or beside each when they differ.
-      const show=desk.view().show,lines12=[...shared,...personal],said=lines12.slice(0,12).map(l=>({l,big:bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d:show.when?whenShort(e,l,r.draft.settings):''}));
+      const show=desk.view().show,lines12=[...shared,...personal],at=named&&ps.flat().includes(named)?lines12.find(l=>l===named||tier(l)<3&&sayKey(l)===sayKey(named)):undefined,said=lines12.filter((l,i)=>i<12||l===at).map(l=>({l,big:bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d:show.when?whenShort(e,l,r.draft.settings):''}));
       const level=(x:typeof said[number])=>x.big.levels.map(b=>b.textContent).join(),one=said.every(x=>level(x)===level(said[0]));
       return el('li',{},go,el('div',{class:'wr-also-says'},...said.map(({l,big,d})=>{
-        const num=el('button',{type:'button',class:'wr-mini','aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
-        drawn.push(l.id);return el('span',{class:'wr-also-one'},whoPills(r,l,1),num,d?el('small',{class:'muted'},d):'',...(show.strength&&!one?big.levels:[]),ending(l));}),lines12.length>12?el('span',{class:'muted'},`+${lines12.length-12}`):''),
-        el('span',{class:'wr-also-end'},...(show.strength&&one?said[0]?.big.levels||[]:[]),bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):''));}));
+        const num=el('button',{type:'button',class:'wr-mini'+(l===at?' is-pointed':''),'aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
+        return el('span',{class:'wr-also-one'},whoPills(r,l,1),num,d?el('small',{class:'muted'},d):'',...(show.strength&&!one?big.levels:[]),ending(l));}),lines12.length>said.length?el('span',{class:'muted'},`+${lines12.length-said.length}`):''),
+        el('span',{class:'wr-also-end'},...(show.strength&&one?said[0]?.big.levels||[]:[]),bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):''));},'li'));
   }
 
   // ---- What has to be settled ----
   /** This rule's findings one at a time; the same clash at several clinics is one. */
   function cards():(Node|string)[]{
-    const list=desk.list(),mine=list.issues().filter(x=>x.catalogue_id===e.id&&stands(x));
-    // A clash inside this rule is one of its findings below; one with another rule names that rule.
-    const out:(Node|string)[]=list.conflicts(e).filter((c,i,all)=>all.findIndex(x=>x.sentence===c.sentence)===i&&(c.others.length||!mine.some(x=>x.kind==='both')&&!list.changes(e))).map(c=>el('section',{class:'wr-settle','aria-label':'Cannot both hold'},el('div',{class:'wr-settle-head'},wbIcon('swords',18),el('strong',{},'Cannot both hold')),el('p',{},c.sentence),el('div',{class:'wr-choices'},...c.others.map(o=>button(`Open ${o.name}`,()=>desk.open(o.id),'secondary small')))));
+    const list=desk.list();
+    // A clash with another rule names that rule; one inside this rule names its lines, unless it is a finding below.
+    const out:(Node|string)[]=list.conflicts(e).filter((c,i,all)=>c.others.length&&all.findIndex(x=>x.sentence===c.sentence)===i).map(c=>el('section',{class:'wr-settle','aria-label':'Cannot both hold'},el('div',{class:'wr-settle-head'},wbIcon('swords',18),el('strong',{},'Cannot both hold')),el('p',{},c.sentence),el('div',{class:'wr-choices'},...c.others.map(o=>button(`Open ${o.name}`,()=>desk.open(o.id),'secondary small')))));
+    for(const c of ownClashes(list,e)){
+      const mine=c.lines.flatMap(({id,n})=>{const l=lineOf(id);return l?[{l,n}]:[];}),shown=clashOpen.has(e.id)?mine:mine.slice(0,CLASH_SHOWN),ns=c.lines.slice(0,12).map(l=>String(l.n)),rest=c.lines.length-ns.length;
+      out.push(el('section',{class:'wr-settle','aria-label':'Lines that apply together'},el('div',{class:'wr-settle-head'},wbIcon('layers',18),el('strong',{},'Lines that apply together')),
+        el('p',{},c.sentence,` Lines ${rest?ns.join(', ')+` and ${rest} more`:ns.slice(0,-1).join(', ')+' and '+ns.at(-1)}.`),
+        el('div',{class:'wr-choices'},...shown.map(({l,n})=>side(l,()=>r.open(l.id),`Open line ${n}`,`Open line ${n}`)),mine.length>shown.length?linkButton(`Show ${mine.length-shown.length} more`,()=>{clashOpen.add(e.id);refresh();}):'')));
+    }
     const groups=desk.findings(e).map(g=>g.filter(stands)).filter(g=>g.length).sort((a,b)=>Number(b[0].kind==='both')-Number(a[0].kind==='both'));if(!groups.length)return out;
     const at=Math.min(findingAt.get(e.id)||0,groups.length-1),g=groups[at],x=g[0],kind=list.kindOf(x),n=groups.length;
     const move=(d:number)=>{findingAt.set(e.id,(at+d+n)%n);const l=groups[(at+d+n)%n][0].line_ids.map(lineOf).find(Boolean);if(l)placeAt.set(e.id,placeKey(l));refresh();};
@@ -181,9 +205,9 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     keep.addEventListener('click',()=>desk.list().acknowledge(g));
     return [one(a,b,true),one(b,a,false),...(desk.list().canEdit?[keep]:[])];
   }
-  function reveal(id:string){const l=lineOf(id);if(!l||placeAt.get(e.id)===placeKey(l))return;placeAt.set(e.id,placeKey(l));refresh();}
+  function reveal(id:string){opened=id;const l=lineOf(id);if(!l||placeAt.get(e.id)===placeKey(l)&&(!held.has(id)||asTable.has(e.id)))return;placeAt.set(e.id,placeKey(l));refresh();}
   const setTable=(on:boolean)=>{on?asTable.add(e.id):asTable.delete(e.id);refresh();};
-  return {rule:r,root,refresh,setTable,ids:()=>asTable.has(e.id)&&own?own.ids():[...new Set([...drawn,...lines().map(l=>l.id)])],position:id=>asTable.has(e.id)&&own?own.position(id):undefined,reveal};
+  return {rule:r,root,refresh,setTable,ids:()=>asTable.has(e.id)&&own?own.ids():ids(),position:id=>asTable.has(e.id)&&own?own.position(id):position(id),reveal};
 }
 /** "≤ 5" of "≤ 5 duties per calendar week": the unit is the card's own. */
 const shortNumber=(said:string)=>/^[≤≥=→]?\s*[\d.,]+(?:\s*[–-]\s*[\d.,]+)?/.exec(said)?.[0].trim()||said.split(' · ')[0];

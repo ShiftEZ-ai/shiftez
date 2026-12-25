@@ -11,7 +11,7 @@ import {loadStyle} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import {ruleExceptions} from './wb_rules_exceptions.js';
-import {ruleIcon,wbButton,linkButton,sameIssues,type RulesDesk} from './wb_rules_model.js';
+import {ruleIcon,wbButton,linkButton,sameIssues,ownClashes,type RulesDesk} from './wb_rules_model.js';
 import {ruleLines,isTable,forgetPlaces,type OpenLines} from './wb_rules_lines.js';
 import {whichRule,askedNow,forgetAsked} from './wb_rules_check.js';
 import {weekMap,forgetWeek} from './wb_rules_week.js';
@@ -150,13 +150,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     const settle=v.mode!=='rules';
     const ticks=list.canEdit&&!settle&&!narrow;nav.classList.toggle('has-ticks',ticks);
     const item=({e}:ShownRule)=>{
-      const issues=desk.findings(e).length,changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
-      const said=[e.name,on?'':'off',e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,plural(count,'line'),issues?`${issues} to settle`:''].filter(Boolean).join(', ');
+      const issues=desk.findings(e).length,clash=ownClashes(list,e).length,settled=[issues?`${issues} to settle`:'',clash?'lines apply together':''].filter(Boolean).join(', '),changes=list.changes(e),fault=list.fault(e)||(list.unexplained(e)?'Cannot be put in words':''),on=list.on(e),count=list.lines(e).length;
+      const said=[e.name,on?'':'off',e.proposed?'waiting for approval':'',changes?`${plural(changes,'change')} not proposed`:'',fault,plural(count,'line'),settled].filter(Boolean).join(', ');
       const b=el('button',{type:'button',class:'wr-item'+(on?'':' is-off'),'data-key':'rule:'+e.id,'data-focus-key':'wr-rule:'+e.id,'data-rule':e.id,'aria-label':said,...(entry?.id===e.id?{'aria-current':'true'}:{}),...(narrow?{'data-tip':said}:{})},
         v.nav.icon||narrow?ruleIcon(e.id):'',narrow?'':el('span',{class:'wr-item-name'},e.name),
         e.proposed?el('span',{class:'wr-mark','data-tip':narrow?undefined:WAITING},wbIcon('hourglass',14)):'',changes&&!narrow?badge(String(changes),'info','',{tip:`${plural(changes,'change')} not yet proposed`}):'',
         fault?el('span',{class:'wr-warn','data-tip':narrow?undefined:fault},wbIcon('circle-alert',14)):'',
-        v.nav.warn&&issues?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:`${issues} to settle`},settle&&!narrow?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
+        v.nav.warn&&settled?el('span',{class:'wr-warn wr-item-count','data-tip':narrow?undefined:settled},settle&&!narrow&&issues?String(issues):'',wbIcon('triangle-alert',12)):'',v.nav.count&&!narrow&&!(settle&&issues)?el('span',{class:'wr-item-count'},on?String(count):'Off'):'');
       b.addEventListener('click',()=>pick(e.id));return ticks?el('div',{class:'wr-tick'},list.box(`Select ${e.name}`,[e]),b):b;};
     const section=(id:string,name:string,items:HTMLElement[],rules:Entry[]=[])=>{
       const fold=store.meta.id+'|'+id,shut=(kept.folds.get(fold)??v.shut.includes(id))&&!v.search,b=name&&!narrow?el('button',{type:'button',class:'wr-group','aria-expanded':String(!shut),'data-key':'group:'+id,'data-focus-key':'wr-group:'+id},wbIcon(shut?'chevron-right':'chevron-down',12),el('span',{},name),shut?el('span',{class:'wr-item-count'},String(items.length)):''):null;

@@ -524,6 +524,17 @@ and a desktop window narrowed below it gets the same rule at once.
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
+- Closures (Places & services, `closures.ts`): the periods a location is shut, one row each, whole days unless Whole days
+  is off. Admins and coordinators add, edit and remove them, each with Undo.
+- Events (Messages & alerts, `events.ts`): one row per date. A repeating event is one definition with many dates, so each
+  action names what it changes ("Edit this date", "Edit the whole event"). Who shows answers and reads (`receipts.ts`,
+  shared with announcements, where it also reminds the rest). The people an event is for see and answer it on Home ›
+  Events, which is hidden while there are none; planners manage every event here, and Home shows only their own.
+- Email (Messages & alerts, `email_settings.ts`): admins set how the department sends; each coordinator connects only their
+  own Microsoft mailbox and sees nothing else there. The server's password, client secret and data key have no field: a
+  line says what whoever runs the server must set, only while the setting that needs it is on. These settings keep no
+  shared history (their values are addresses), so the page has Undo but no History. "Email and draft" on an announcement
+  or event date (`email.ts`) says who it reaches, who has no address, what was sent, and downloads the draft.
 - Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
   setting rows: What matters most, What it may change, How long it may take. Priorities are chosen by name (Recommended,
   the contract's presets, Your own mix), each card drawn as the bar it makes; the chosen mix is one large bar with each
@@ -531,7 +542,9 @@ and a desktop window narrowed below it gets the same rule at once.
   places). A run's time is drawn to scale with what ends it sooner. The five weights show only for Your own mix; choosing it changes nothing until a number does.
   Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
   A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
-  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.
+  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed. A kind that may repeat offers Every week in
+  the wish form (weekdays, dates, a limit per points period); a coordinator changes one repeating wish for one draft rota
+  from its menu.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes

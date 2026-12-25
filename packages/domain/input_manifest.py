@@ -66,16 +66,18 @@ PARTICIPANT_FIELDS = ('id', 'person_id', 'start', 'end', 'participation', 'overt
                       'team_lead', 'segments')
 
 
+_canonical = json.JSONEncoder(sort_keys=True, separators=(',', ':'), default=json_default).encode
+
+
 def digest(value):
-    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'), default=json_default).encode()).hexdigest()
+    return hashlib.sha256(_canonical(value).encode()).hexdigest()
 
 
 def digest_rows(rows):
     """`digest(rows)` of a long list, one row at a time instead of its whole text at once."""
     value = hashlib.sha256(b'[')
     for index, row in enumerate(rows):
-        value.update((',' if index else '').encode() + json.dumps(row, sort_keys=True, separators=(',', ':'),
-                                                                 default=json_default).encode())
+        value.update((',' if index else '').encode() + _canonical(row).encode())
     value.update(b']')
     return value.hexdigest()
 
@@ -437,10 +439,23 @@ def skill_dependencies(inputs, granted):
     return granted if any(uses_any(value) for value in inputs) else named & granted
 
 
+def duty_definitions(data, shifts):
+    """The effective definitions of these duties, read-only, once per distinct definition of a duty type."""
+    from .validation import _effective_type_definition_view
+    seen = {}
+    for shift in shifts:
+        definition = _effective_type_definition_view(data, shift)
+        # A month repeats a few definitions over thousands of duties, each decoded from its own record.
+        distinct = seen.setdefault(shift['assignment_type_id'], [])
+        if definition not in distinct:
+            distinct.append(definition)
+            yield definition
+
+
 def duty_authority_changes(data):
     """Private duty validity that differs from the public definitions already in a checkpoint key."""
     from .conditions import resolved_rule_context
-    from .validation import effective_type_definition, inactive
+    from .validation import inactive
 
     def changes(kind, ids):
         key = '_duty_' + kind
@@ -459,7 +474,7 @@ def duty_authority_changes(data):
         shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
         if all(isinstance((s.get('type_snapshot') or {}).get('definition'), dict) for s in shifts):
             used = skill_dependencies(chain(
-                (effective_type_definition(data, s) for s in shifts),
+                duty_definitions(data, shifts),
                 resolved_rule_context(data)['policies'],
                 (data.get('applied_planning_population'), data.get('generation_options')),
             ), skills.keys())
@@ -487,7 +502,7 @@ def selected_population(data):
 
 
 def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+    from .validation import inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
     focus = set(data['focus_ids'])
@@ -525,7 +540,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
                        for snapshot in issued_snapshots):
         mandatory_skill_ids = skill_dependencies(chain(
-            (effective_type_definition(data, row) for row in active_shifts),
+            duty_definitions(data, active_shifts),
             policy_skill_inputs(mandatory=True),
             (data.get('applied_planning_population'),),
         ), granted)

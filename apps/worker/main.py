@@ -2090,6 +2090,44 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
     return True
 
 
+# The database has another schema than this build's, or none it can read: no job's fault.
+SCHEMA_REFUSALS = frozenset({'DATABASE_NOT_READY', 'MIGRATION_REQUIRED'})
+
+
+def database_answers(engine):
+    """Asked after a failure, as after a failed recovery (recover_lost_jobs): without an answer it was no job's own fault."""
+    try:
+        with transaction(engine) as db:
+            db.scalar(select(1))
+        return True
+    except (SQLAlchemyError, DatabaseWriteTimeout):
+        return False
+
+
+def end_unstored_job(db, claim, error):
+    """The least a failed job needs, for one whose ordinary receipt cannot be stored either.
+
+    A schedule that this run has saved and validated stays."""
+    require_current_schema(db)
+    job = db.get(m.Job, claim['id'], with_for_update=True, populate_existing=True)
+    if not owns_running_attempt(job, claim):
+        return False
+    if job.kind == generation_sequence.KIND:
+        generation_sequence.stop(db, job, 'failed', error, 'The active scheduling step did not finish')
+        return True
+    if job.kind != 'generation':
+        job.result = None
+    elif not validated_saved_proposal(job):
+        job.result = None
+        clear_candidate_evidence(db, job)
+    job.status, job.error_code, job.completed_at = 'failed', error, m.now()
+    job.progress = job_progress_record(job.progress)
+    _record_attempt(job)
+    job.revision += 1
+    live.signal(db, live.job_topic(job.department_id, job.id), scope='jobs', id=job.id)
+    return True
+
+
 def lease_job(db, job_id):
     # Include metadata for before_update; only legacy rows without it need a one-time raw backfill.
     return db.get(m.Job, job_id, with_for_update=True, populate_existing=True, options=[load_only(
@@ -2659,7 +2697,36 @@ def prepare_deferred_generation(engine, claim, settings):
         return True
 
 
-def housekeeping(engine, settings):
+def sent_or_later(message, send, *, failed=None, **fields):
+    """Run one step of sending messages. If it fails, that is logged and the next pass tries again: it stops nothing else.
+
+    A busy or absent database still ends the pass, as everywhere (main). `failed` collects what went wrong."""
+    try:
+        return send()
+    except (DatabaseWriteDeferred, DatabaseWriteTimeout):
+        raise
+    except Exception as exc:
+        if is_transient_database_error(exc) or getattr(getattr(exc, 'orig', None), 'sqlstate', None) == '57014':
+            raise
+        log.warning(message, extra={**fields, 'error_code': failure_code(exc), **job_exception_fields(exc)})
+        if failed is not None:
+            failed.append(message)
+        return set()
+
+
+def departments_with_email(engine):
+    """Each department with emails to send now, and its email settings.
+
+    One whose settings cannot be read is left out: its emails wait until they can be."""
+    with transaction(engine) as db:
+        rows = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
+            select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
+                m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
+    return [(department_id, values) for department_id, values in rows if sent_or_later(
+        'email_settings_unreadable', lambda: s.EmailSettings.model_validate(values), department_id=department_id)]
+
+
+def housekeeping(engine, settings, *, failed=None):
     try:
         prune_security_state(engine, settings=settings)
     except DatabaseWriteDeferred:
@@ -2683,7 +2750,7 @@ def housekeeping(engine, settings):
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("supersession_fill_failed", extra={"error_code": type(exc).__name__})
     # Clear the notification backlog in one pass (bounded), rather than one event every two seconds.
-    departments = dispatch_pending(engine)
+    departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine), failed=failed)
     try:
         from . import push_delivery
         departments |= push_delivery.dispatch_pending(engine, settings)
@@ -2712,9 +2779,9 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     early = not (claim_first or recover_owned) and check_admitted(engine)
     claim = claim_pending(engine, kinds=CHECK_KINDS) if early else None
     check_first = claim is not None
-    departments = set()
+    departments, unsent = set(), []
     if not check_first:
-        departments = set() if claim_first else housekeeping(engine, settings)
+        departments = set() if claim_first else housekeeping(engine, settings, failed=unsent)
         claim_engine = engine.execution_options(rota_defer_busy_writer=False) if claim_first else engine
         claim = claim_pending(claim_engine, recovering_worker=WORKER_ID if recover_owned else None, kinds=kinds)
     if recovered is not None:
@@ -3451,8 +3518,14 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         feasibility_projection = None
         staged_result = False
         finish_exception = None
+        tried_again = barely = False  # one more try after an unknown error; only the least is stored (end_unstored_job)
 
         def store_result(db):
+            if staged_result and error:  # the proof stored ahead goes with the job that could not use it
+                db.execute(delete(m.JobFeasibilityResult).where(m.JobFeasibilityResult.job_id == claim['id'],
+                                                                m.JobFeasibilityResult.attempt == claim['attempt']))
+            if barely:
+                return end_unstored_job(db, claim, error)
             if read_only_lane:
                 # A kind that would store rota or check data is refused; only its failed receipt is written.
                 _refuse_rota_writes(db)
@@ -3483,21 +3556,21 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 # An unconfirmed write was logged with its phase (write_commit_unconfirmed); lease recovery reads
                 # whatever it saved.
                 return True
-            if claim['kind'] == 'feasibility' and result is not None and not error:
-                from apps.api.serialization import job_read_metadata, job_result_projection
-                feasibility_projection = (job_read_metadata(claim['input'], result),
-                                          job_result_projection('feasibility', result))
             delay = .1
             while time.monotonic() < lease_deadline:
                 show_alive()
                 try:
+                    if claim['kind'] == 'feasibility' and feasibility_projection is None and result is not None and not error:
+                        from apps.api.serialization import job_read_metadata, job_result_projection
+                        feasibility_projection = (job_read_metadata(claim['input'], result),
+                                                  job_result_projection('feasibility', result))
                     if feasibility_projection is not None and not staged_result:
                         attempt_write(retry_write, engine, lambda db: stage_feasibility_result(db, claim, result),
                                       deadline=lease_deadline, serialize=False,
                                       context={"job_id": claim["id"], "kind": claim["kind"],
                                                "job_phase": "stage_result"})
                         staged_result = True
-                    if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim:
+                    if claim['kind'] == 'generation' and not interactive and '_generation_finish' not in claim and not barely:
                         if error is None:
                             result = store_evidence(result, finishing=True)
                         persist_checkpoint()
@@ -3530,13 +3603,33 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                         time.sleep(min(delay, remaining))
                         delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
                 except Exception as exc:
-                    if claim['kind'] != 'generation' or result is None or error is not None:
-                        raise
-                    # Settle a failed completion with the solver receipt from this attempt.
+                    # Nothing of this try is stored. Whatever is wrong with this job ends this job, never the worker.
                     claim.pop('_generation_finish', None)
-                    error = failure_code(exc)
-                    log.warning('generation_finish_failed', extra={'job_id': claim['id'], 'error_code': error,
-                                                                  **job_exception_fields(exc)})
+                    refused, code = isinstance(exc, Problem), failure_code(exc)
+                    other_schema = refused and code in SCHEMA_REFUSALS
+                    if (other_schema or not refused) and not database_answers(engine):
+                        # Nobody's fault: the result is kept and stored once the database is back, while the lease lasts.
+                        _touch_alive_file()
+                        time.sleep(max(0, min(delay, lease_deadline - time.monotonic())))
+                        delay = min(delay * 2, JOB_HEARTBEAT_SECONDS)
+                        continue
+                    if other_schema:
+                        raise  # no job's fault either: it ends the pass, as before a recovery (recover_lost_jobs)
+                    log.warning('generation_finish_failed' if claim['kind'] == 'generation' else 'job_finish_failed', extra={
+                        'job_id': claim['id'], 'kind': claim['kind'], 'lane': lane, 'error_code': code, **job_exception_fields(exc)})
+                    if barely:
+                        return True  # not even that can be stored: lease recovery takes it, as after a crash
+                    # A refusal would be refused again. A run whose search is over ends at once if the database failed it.
+                    if not (refused or tried_again or claim['kind'] == 'generation' and code == 'DATABASE_UNAVAILABLE'):
+                        tried_again = True
+                    elif error is not None:
+                        barely = True
+                    else:
+                        error, feasibility_projection = code, None
+                        if claim['kind'] == generation_sequence.KIND:
+                            result = generation_sequence.StepOutcome.refused(exc) if refused else None
+                        elif claim['kind'] != 'generation':  # a run keeps the solver's receipt and its saved schedule
+                            result = None
             else:
                 log.warning("job_result_write_timeout", extra={"job_id": claim["id"], "kind": claim["kind"], "lane": lane})
                 return True  # Leave lease recovery to recover_job; do not overwrite another attempt.
@@ -3569,18 +3662,16 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
         return bool(claim)
     if claim_first or check_first:
         # Maintenance cannot consume the newly claimed job's lease before its heartbeat starts.
-        departments |= housekeeping(pass_engine, settings)
+        departments |= housekeeping(pass_engine, settings, failed=unsent)
     if not claim:
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)
-    heartbeat(engine)
+    if not unsent:  # a pass that could not send its messages gives no healthy sign
+        heartbeat(engine)
     from . import email_delivery
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
-    with transaction(engine) as db:
-        pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(
-            select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
-                m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
+    pending = sent_or_later('email_queue_read_failed', lambda: departments_with_email(engine))
     for department_id, values in pending:
         if dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
             break
@@ -3588,7 +3679,8 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             if time.monotonic() - started >= settings.worker_email_budget_seconds:
                 break
             # External I/O locks only this recipient/sender; another job is considered before the next bounded pass.
-            changed = email_delivery.dispatch_one(engine, settings, department_id)
+            changed = sent_or_later('email_dispatch_failed', lambda: email_delivery.dispatch_one(
+                engine, settings, department_id), department_id=department_id)
             dispatched += 1
             email_departments |= changed
             heartbeat(engine)
@@ -3620,9 +3712,11 @@ def interactive_loop(engine, settings, stopped, wake, kinds=INTERACTIVE_KINDS):
 
 def process_push_one(engine, settings, *, record_worker_heartbeat=True):
     from .push_delivery import dispatch_pending as push_pending
-    departments = dispatch_pending(engine)
-    departments |= push_pending(engine, settings)
-    heartbeat(engine, record_worker=record_worker_heartbeat)
+    unsent = []
+    departments = sent_or_later('outbox_pass_failed', lambda: dispatch_pending(engine), failed=unsent)
+    departments |= sent_or_later('push_dispatch_failed', lambda: push_pending(engine, settings), failed=unsent)
+    if not unsent:
+        heartbeat(engine, record_worker=record_worker_heartbeat)
     return bool(departments)
 
 

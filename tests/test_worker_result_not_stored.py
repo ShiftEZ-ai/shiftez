@@ -1,0 +1,482 @@
+"""A job whose result cannot be stored ends with its reason; the worker and every other job go on (issue 4750)."""
+from contextlib import ExitStack
+from dataclasses import replace
+from datetime import timedelta
+import json
+import logging
+import sys
+import time
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.exc import OperationalError
+
+from apps.api import live, models as m
+from apps.api.db import transaction
+from apps.api.errors import Problem
+from apps.api.logging_setup import JsonFormatter
+from apps.api.main import create_app
+from apps.api.services import generation_sequence
+from apps.worker import email_delivery, main as worker
+from packages.contracts import schemas as s
+from tests.test_catalogue_proof_jobs_rc12 import fixture as catalogue_rota, queue as queue_catalogue_proof
+from tests.test_email_delivery import configuration, evidence, queued, source
+from tests.test_generation_sequence import begin, linked
+from tests.test_open_swaps import payload as open_swap
+from tests.test_perf5_edit_reply import REASON, merge_setup, queued_preview
+from tests.test_ranked_apply_flow import ranked
+from tests.test_staff_swaps import ordered_clock, source_pair
+from tests.test_worker_interactive_lane import both, drain, job, queue_check, queue_fill, queue_preview
+
+LANE, CHECKS = worker.INTERACTIVE_KINDS, worker.CHECK_KINDS
+REFUSAL = 'RANKED_TURNS_READ_ONLY'
+PRIVATE = 'Fictional member 7, night of 4 October'  # what an error text could hold; it never reaches a log or the job
+FAULTS = {'refusal': (REFUSAL, lambda: Problem(409, REFUSAL, PRIVATE)),
+          'unknown': ('RuntimeError', lambda: RuntimeError(PRIVATE))}
+SOLVED = {'status': 'candidate_feasible', 'additions': [], 'removals': []}
+
+
+def solver(snapshot, **_kwargs):
+    return dict(SOLVED)
+
+
+def queue(h, kind, monkeypatch, stack):
+    """Queue one job of this kind and nothing before it. Returns its id."""
+    if kind == 'swap_audience':
+        stack.enter_context(ordered_clock(monkeypatch))
+        publication, first, *_ = source_pair(h, third=True)
+        drain(h)
+        h.command('staff', 'swap.offer', open_swap(publication, first, 'give'))
+        with transaction(h.app.state.engine) as db:
+            return db.scalar(select(m.Job.id).where(m.Job.kind == kind, m.Job.status == 'queued'))
+    if kind == 'catalogue_proof':
+        catalogue_rota(h)
+        drain(h)
+        return queue_catalogue_proof(h)['id']
+    if kind == 'generation_sequence':
+        h.settings = replace(h.settings, generation_engine='cp_sat')
+        h.app = create_app(h.settings, engine=h.app.state.engine)
+        drafts = linked(h)
+        drain(h)
+        sequence = begin(h, drafts)
+        assert worker.process_one(h.app.state.engine, scheduler=solver, settings=h.settings)
+        # Its step reaches the storing only when it stops; one that goes on has written its own next step.
+        monkeypatch.setattr(generation_sequence, 'run_step', lambda *args: generation_sequence.StepOutcome(
+            'inconclusive', 'GENERATION_UNKNOWN', 'The active draft has no proved candidate'))
+        return sequence
+    if kind in {'merge_preview', 'merge_apply'}:
+        target, draft = merge_setup(h)
+        drain(h)
+        preview = queued_preview(h, target, draft)['id']
+        if kind == 'merge_preview':
+            return preview
+        assert worker.process_one(h.app.state.engine)
+        merge = h.get('coordinator', '/api/jobs/' + preview)['job']['result']['merge']
+        target = h.detail(target)['workspace']
+        return h.command('coordinator', 'workspace.merge.apply', {
+            'merge_id': merge['id'], 'reason': REASON, 'background': True}, target['id'], target['revision'])['job']['id']
+    workspace = h.shift(h.workspace('Synthetic rota'), people=[])['workspace']
+    drain(h)
+    if kind == 'validation':
+        return queue_check(h, workspace)['id']
+    shift_id = h.detail(workspace)['shifts'][0]['id']
+    if kind in LANE:
+        return {'fill_options': queue_fill, 'planner_preview': queue_preview}[kind](h, workspace, shift_id)['id']
+    workspace = h.detail(workspace)['workspace']
+    return h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': kind},
+                     revision=workspace['revision'])['job']['id']
+
+
+def rota_data(h):
+    """What a job's result may change besides its own row."""
+    with transaction(h.app.state.engine) as db:
+        return ([(w.id, w.revision, w.content_revision, w.status, json.dumps(w.validation, sort_keys=True))
+                 for w in db.scalars(select(m.Workspace).order_by(m.Workspace.id))],
+                [db.scalar(select(func.count()).select_from(table)) for table in (
+                    m.Assignment, m.SwapOfferAudience, m.AuditEvent, m.JobCandidateEvidence)])
+
+
+class Storing:
+    """Fails the storing of one job's result, after all its writes and before they are committed.
+
+    A filter of the worker's own log line says that the computing has ended, so nothing here touches the computing."""
+    def __init__(self, h, monkeypatch, caplog, job_id, make, *, times=None):
+        """`make` returns the error, or None if this try may go through; `times` limits how many tries fail."""
+        self.computed, self.tries, self.receipts, self.before = 0, 0, 0, None
+        finish, log = worker.finish_job, logging.getLogger('rota.worker')
+        caplog.set_level(logging.INFO)
+
+        def moment(record):
+            if record.getMessage() == 'job_computation_finished' and record.job_id == job_id:
+                self.computed += 1
+                self.before = rota_data(h)
+            return True
+
+        def fail_once_written(db, claim, result, error, **kwargs):
+            stored = finish(db, claim, result, error, **kwargs)
+            if claim['id'] != job_id or not self.computed or not stored:
+                return stored
+            if error is not None:
+                self.receipts += 1
+                return stored
+            self.tries += 1
+            if (times is None or self.tries <= times) and (fault := make()):
+                db.flush()
+                raise fault
+            return stored
+
+        log.addFilter(moment)
+        self.end = lambda: log.removeFilter(moment)
+        monkeypatch.setattr(worker, 'finish_job', fail_once_written)
+
+
+@pytest.fixture
+def stack():
+    with ExitStack() as entered:
+        yield entered
+
+
+def works(h, job_id, kinds=None):
+    """Passes of the worker until this job is over. None of them may end with an error."""
+    for _ in range(4):
+        worker.process_one(h.app.state.engine, scheduler=solver, settings=h.settings, kinds=kinds)
+        if job(h, job_id)['status'] not in {'queued', 'running'}:
+            return
+    pytest.fail(f'the job did not end: {job(h, job_id)}')
+
+
+ALL = ['validation', 'feasibility', 'swap_audience', 'catalogue_proof', 'fill_options', 'planner_preview',
+       'merge_preview', 'merge_apply', 'generation', 'generation_sequence']
+MAIN = [pytest.param(kind, None, id=f'{kind}-main') for kind in ALL]
+SIDE = [pytest.param(kind, kinds, id=f'{kind}-side') for kinds in (LANE, CHECKS) for kind in sorted(kinds)]
+
+
+@both
+@pytest.mark.parametrize('fault', FAULTS)
+@pytest.mark.parametrize('kind, kinds', MAIN + SIDE)
+def test_a_job_whose_result_cannot_be_stored_ends_with_its_reason(h, monkeypatch, caplog, stack, kind, kinds, fault):
+    code, make = FAULTS[fault]
+    job_id = queue(h, kind, monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, make)
+    stack.callback(storing.end)
+    works(h, job_id, kinds)
+
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', code, 1)
+    # Computed once. A refusal is not tried again, an unknown error once.
+    assert (storing.computed, storing.tries, storing.receipts) == (1, 1 if fault == 'refusal' else 2, 1)
+    assert rota_data(h) == storing.before  # nothing of a result that was not stored is left
+    if kind == 'generation_sequence':
+        detail = h.get('coordinator', f'/api/planner/generation-sequences/{job_id}')
+        assert (detail['status'], detail['error_code']) == ('failed', code)
+    elif kind != 'generation':  # a run keeps what its solver said, without a schedule
+        assert ended['result'] == ({'audience_count': 0} if kind == 'swap_audience' else None)
+    if kind in {'validation', 'generation'}:
+        seen = h.get('coordinator', '/api/jobs/' + job_id)['job']
+        assert seen['recovery']['message'] == s.job_stop(kind, code)['message']
+    lines = [record for record in caplog.records if getattr(record, 'job_id', None) == job_id
+             and record.getMessage() in {'job_finish_failed', 'generation_finish_failed'}]
+    assert [line.error_code for line in lines] == [code] * storing.tries
+    assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
+    # The next job of the same worker is done as if nothing had happened.
+    follows = queue_check(h, h.workspace('Synthetic rota that follows'))['id']
+    works(h, follows)
+    assert job(h, follows)['status'] == 'succeeded'
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.JobFeasibilityResult)) == 0
+
+
+@both
+@pytest.mark.parametrize('kind', ['validation', 'merge_apply', 'generation'])
+def test_an_unknown_error_that_does_not_come_back_costs_nothing(h, monkeypatch, caplog, stack, kind):
+    job_id = queue(h, kind, monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=1)
+    stack.callback(storing.end)
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('succeeded', None, 1) and ended['result']
+    assert (storing.computed, storing.tries, storing.receipts) == (1, 2, 0)
+    if kind == 'merge_apply':  # applied once
+        with transaction(h.app.state.engine) as db:
+            assert db.scalar(select(func.count()).select_from(m.AuditEvent).where(
+                m.AuditEvent.detail['job_id'].as_string() == job_id)) == 1
+
+
+@both
+@pytest.mark.parametrize('back', [True, False], ids=['comes back', 'stays away'])
+@pytest.mark.parametrize('kind', ['validation', 'generation'])
+def test_a_database_that_is_away_while_storing_is_nobodys_fault(h, monkeypatch, caplog, stack, kind, back):
+    """The result waits for it. If it stays away, the attempt is left to its lease, with no error in the job."""
+    job_id = queue(h, kind, monkeypatch, stack)
+    away, returned, offset = [False], [False], [0.0]
+
+    def gone():
+        away[0] = True
+        return OperationalError('COMMIT', None, Exception('connection refused'))
+
+    storing = Storing(h, monkeypatch, caplog, job_id, lambda: None if returned[0] else gone())
+    stack.callback(storing.end)
+    connect, waits = worker.transaction, []
+
+    def transact(*args, **kwargs):
+        if away[0]:
+            raise gone()
+        return connect(*args, **kwargs)
+
+    def write(*args, _write=worker.retry_write, **kwargs):
+        if away[0]:
+            raise gone()
+        return _write(*args, **kwargs)
+
+    def sleep(seconds):
+        waits.append(seconds)
+        offset[0] += seconds if back else 200
+        if back and len(waits) == 3:
+            away[0], returned[0] = False, True
+
+    monkeypatch.setattr(worker, 'transaction', transact)
+    monkeypatch.setattr(worker, 'retry_write', write)
+    monkeypatch.setattr(worker, 'time', SimpleNamespace(monotonic=lambda: time.monotonic() + offset[0], sleep=sleep))
+    if back:
+        works(h, job_id)
+        assert waits == [.1, .2, .4]
+    else:
+        assert worker.process_one(h.app.state.engine, scheduler=solver, settings=h.settings)
+        away[0] = False
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('succeeded' if back else 'running', None, 1)
+    assert storing.computed == 1 and not [record for record in caplog.records if 'finish_failed' in record.getMessage()]
+
+
+@both
+def test_a_database_with_another_schema_ends_the_pass_and_not_the_job(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, lambda: Problem(503, 'MIGRATION_REQUIRED', 'Synthetic'))
+    stack.callback(storing.end)
+    with pytest.raises(Problem) as ended_with:
+        worker.process_one(h.app.state.engine)
+    assert ended_with.value.code == 'MIGRATION_REQUIRED'
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], storing.tries) == ('running', None, 1)
+
+
+@both
+@pytest.mark.parametrize('taken', ['cancelled', 'a newer attempt'])
+def test_the_second_try_never_writes_over_what_happened_meanwhile(h, monkeypatch, caplog, stack, taken):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    storing = Storing(h, monkeypatch, caplog, job_id, FAULTS['unknown'][1], times=1)
+    stack.callback(storing.end)
+    answers = worker.database_answers
+
+    def meanwhile(engine):
+        with transaction(engine, write=True) as db:
+            row = db.get(m.Job, job_id)
+            row.status, row.attempts = ('cancelled', 1) if taken == 'cancelled' else ('running', 2)
+        return answers(engine)
+
+    monkeypatch.setattr(worker, 'database_answers', meanwhile)
+    assert worker.process_one(h.app.state.engine)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['attempts']) == (('cancelled', 1) if taken == 'cancelled' else ('running', 2))
+    assert ended['result'] is None and ended['error_code'] is None
+    assert storing.computed == 1 and rota_data(h) == storing.before
+
+
+@both
+@pytest.mark.parametrize('fault', FAULTS)
+@pytest.mark.parametrize('kind', ['validation', 'swap_audience', 'generation', 'generation_sequence'])
+def test_a_job_whose_failure_cannot_be_stored_either_still_ends_with_the_first_reason(
+        h, monkeypatch, caplog, stack, kind, fault):
+    code, make = FAULTS[fault]
+    job_id = queue(h, kind, monkeypatch, stack)
+    finish = worker.finish_job
+
+    def broken(db, claim, result, error, **kwargs):
+        if claim['id'] != job_id:
+            return finish(db, claim, result, error, **kwargs)
+        raise make() if error is None else ValueError(PRIVATE)
+
+    monkeypatch.setattr(worker, 'finish_job', broken)
+    works(h, job_id)
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', code, 1)
+    assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
+
+
+def test_a_job_that_cannot_even_be_ended_is_left_to_its_lease_and_the_others_go_on(h, monkeypatch, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError(PRIVATE)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(worker, 'finish_job', broken)
+        patch.setattr(worker, 'end_unstored_job', broken)
+        assert worker.process_one(h.app.state.engine)
+    assert job(h, job_id) == {'status': 'running', 'error_code': None, 'attempts': 1, 'result': None}
+    follows = queue_check(h, h.workspace('Synthetic rota that follows'))['id']
+    works(h, follows)
+    assert job(h, follows)['status'] == 'succeeded'
+
+
+@both
+def test_the_worker_process_survives_a_stored_rule_that_this_version_only_reads(h, monkeypatch, stack):
+    """No fault is put in here: the refusal is the product's own, and `main` is what the container runs."""
+    with monkeypatch.context() as patch:
+        patch.setattr(s, 'CANDIDATE_TIER_WRITES', True)
+        h.policy(ranked(h, h.seed['people'][:2]))
+        workspace = h.shift(h.workspace('Synthetic rota with the rule'))['workspace']
+        drain(h)
+    job_id = queue_check(h, workspace)['id']
+    monkeypatch.setenv('ROTA_ENV', 'test')
+    monkeypatch.setattr(sys, 'argv', ['worker', '--once'])
+    monkeypatch.setattr(worker, 'configure_logging', lambda: None)
+    monkeypatch.setattr(worker.Settings, 'from_env', lambda: h.settings)
+    monkeypatch.setattr(worker, 'make_engine', lambda *args, **kwargs: h.app.state.engine)
+    worker.main()
+    ended = job(h, job_id)
+    assert (ended['status'], ended['error_code'], ended['attempts']) == ('failed', REFUSAL, 1)
+    seen = h.get('coordinator', '/api/jobs/' + job_id)['job']
+    assert seen['recovery']['message'] == s.job_stop('validation', REFUSAL)['message']
+
+
+# --- Messages sent beside the jobs ------------------------------------------------------------------------------------
+
+def inbox_event(h):
+    """A queued inbox event for one person; returns how many of its notifications exist."""
+    _, parent = source(h, also_email=False)
+
+    def notes():
+        with transaction(h.app.state.engine) as db:
+            return db.scalar(select(func.count()).select_from(m.Notification).where(m.Notification.outbox_id == parent))
+    return notes
+
+
+def sends(monkeypatch):
+    """Counts the emails a provider accepts."""
+    sent = []
+    monkeypatch.setattr(email_delivery, 'send', lambda db, delivery, *args: sent.append(delivery.outbox_id))
+    return sent
+
+
+@both
+def test_an_error_while_queued_messages_are_sent_waits_for_the_next_pass(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+    notes, dispatch = inbox_event(h), worker.dispatch_batch
+    broken = [True]
+
+    def halfway(db, *args, **kwargs):
+        done = dispatch(db, *args, **kwargs)
+        if broken[0]:
+            db.flush()
+            raise RuntimeError(PRIVATE)
+        return done
+
+    monkeypatch.setattr(worker, 'dispatch_batch', halfway)
+    assert worker.process_one(h.app.state.engine)
+    assert worker.process_push_one(h.app.state.engine, h.settings, record_worker_heartbeat=False) is False
+    assert notes() == 0 and job(h, job_id)['status'] == 'succeeded'
+    assert [r.error_code for r in caplog.records if r.getMessage() == 'outbox_pass_failed'] == ['RuntimeError'] * 2
+    assert PRIVATE not in ''.join(JsonFormatter().format(record) for record in caplog.records)
+    broken[0], counts = False, []
+    for _ in range(2):
+        worker.process_one(h.app.state.engine)
+        counts.append(notes())
+    assert counts[0] == counts[1] > 0  # told once
+
+
+@both
+def test_email_settings_that_cannot_be_read_keep_only_their_own_emails_waiting(h, monkeypatch, caplog):
+    values, sent = configuration(h), sends(monkeypatch)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+
+    def settings(stored):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Department, h.seed['department_id']).email_settings = stored
+
+    settings({**values, 'batch_size': 'many'})
+    worker.process_one(h.app.state.engine)
+    assert sent == [] and [state for _, _, state, _ in evidence(h)] == ['queued']
+    [line] = [record for record in caplog.records if record.getMessage() == 'email_settings_unreadable']
+    assert line.department_id == h.seed['department_id']
+    settings(values)
+    for _ in range(2):
+        worker.process_one(h.app.state.engine)
+    assert len(sent) == 1 and [state for _, _, state, _ in evidence(h)] == ['sent']
+
+
+def test_a_failed_read_of_the_waiting_emails_does_not_end_the_pass(h, monkeypatch, caplog, stack):
+    job_id = queue(h, 'validation', monkeypatch, stack)
+
+    def fails(_engine):
+        raise RuntimeError(PRIVATE)
+
+    monkeypatch.setattr(worker, 'departments_with_email', fails)
+    assert worker.process_one(h.app.state.engine) and job(h, job_id)['status'] == 'succeeded'
+    assert 'email_queue_read_failed' in caplog.text and PRIVATE not in caplog.text
+
+
+@both
+@pytest.mark.parametrize('recorded', ['at once', 'on the next try'])
+def test_an_email_a_provider_accepted_is_never_sent_again(h, monkeypatch, recorded):
+    """The error comes after the provider took it: the row's own words are undone with the transaction."""
+    configuration(h)
+    sent = sends(monkeypatch)
+    _, parent = source(h)
+    assert queued(h, parent) == 1
+    signal, broken = live.signal, [True]
+
+    def fails(db, department_id, **kwargs):
+        if broken[0] and sent:
+            raise RuntimeError(PRIVATE)
+        return signal(db, department_id, **kwargs)
+
+    monkeypatch.setattr(live, 'signal', fails)
+    if recorded == 'on the next try':
+        bind = email_delivery.bind_organisation
+
+        def bind_fails(*args):
+            if broken[0] and sent:
+                raise RuntimeError(PRIVATE)
+            return bind(*args)
+        monkeypatch.setattr(email_delivery, 'bind_organisation', bind_fails)
+    worker.process_one(h.app.state.engine)
+    assert len(sent) == 1
+    assert [state for _, _, state, _ in evidence(h)] == ['sent' if recorded == 'at once' else 'queued']
+    broken[0] = False
+    for _ in range(2):
+        worker.process_one(h.app.state.engine)
+    assert len(sent) == 1 and [(state, error, box) for state, error, box, _ in evidence(h)] == [('sent', None, 'sent')]
+    assert email_delivery._ACCEPTED == set()
+
+
+@both
+def test_an_email_that_fails_before_it_is_sent_is_put_off_and_holds_up_no_other(h, monkeypatch):
+    configuration(h)
+    sent = sends(monkeypatch)
+    for _ in range(2):
+        assert queued(h, source(h)[1]) == 1
+    with transaction(h.app.state.engine) as db:
+        first, second = db.scalars(select(m.Outbox.id).where(m.Outbox.kind == 'email').order_by(
+            m.Outbox.created_at, m.Outbox.id))
+    dispatch, broken = email_delivery.dispatch, [True]
+
+    def fails(db, settings, **kwargs):
+        if broken[0] and [child.id for child in kwargs['children']] == [first]:
+            raise RuntimeError(PRIVATE)
+        return dispatch(db, settings, **kwargs)
+
+    monkeypatch.setattr(email_delivery, 'dispatch', fails)
+    for _ in range(2):
+        worker.process_one(h.app.state.engine)
+    assert sent == [second]
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Outbox, first)
+        assert (row.state, row.attempts, row.last_error) == ('retry', 1, 'EMAIL_DELIVERY_ERROR')
+        assert row.next_attempt_at is not None
+        row.next_attempt_at = m.now() - timedelta(seconds=1)
+    broken[0] = False
+    worker.process_one(h.app.state.engine)
+    assert sent == [second, first]

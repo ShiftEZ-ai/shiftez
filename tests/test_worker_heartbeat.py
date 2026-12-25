@@ -100,8 +100,11 @@ def test_failed_loop_does_not_record_a_healthy_heartbeat(h, monkeypatch, monitor
         raise RuntimeError('Database unavailable')
 
     monkeypatch.setattr(worker, stage, fail)
-    with pytest.raises(RuntimeError, match='Database unavailable'):
-        worker.process_one(h.app.state.engine)
+    if stage == 'dispatch_pending':  # logged and tried in the next pass; it ends neither the pass nor the worker (issue 4750)
+        assert not worker.process_one(h.app.state.engine)
+    else:
+        with pytest.raises(RuntimeError, match='Database unavailable'):
+            worker.process_one(h.app.state.engine)
     assert monitor == ([], [])
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(m.WorkerHeartbeat.worker_id)) is None

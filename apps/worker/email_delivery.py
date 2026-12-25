@@ -17,7 +17,7 @@ from sqlalchemy import select, text, update
 
 from apps.api import models as m
 from apps.api.auth import current_roles, roles_of
-from apps.api.db import transaction
+from apps.api.db import DatabaseWriteTimeout, bind_organisation, transaction
 from apps.api.errors import Problem
 from apps.api.services import pwa, announcements, audiences, email_audiences, email_messages, event_delivery, mailboxes, published_cover_alerts
 from apps.api.services.independence import today
@@ -25,8 +25,13 @@ from apps.api.settings import env_alias, int_env_alias, secret_from_env_alias
 from packages.contracts import schemas as s
 from packages.contracts.notification_audiences import TIMED_DUTY_UNCONFIRMED
 from packages.domain.time import aware
+from .failure_logging import failure_code
 
 log = logging.getLogger("rota.worker.email")
+
+# Outbox ids of emails a provider accepted while their row could not say so yet: the next try records that and sends nothing.
+_ACCEPTED: set[str] = set()
+FAULT_ATTEMPTS = 5  # as for an inbox event (worker dispatch_batch); an email's own limit may be what cannot be read
 
 
 class DeliveryError(Exception):
@@ -448,11 +453,55 @@ def _pending_children(department_id):
 
 
 def dispatch_one(engine, settings, department_id):
+    """Send the next due email of this department. A fault that undoes its whole transaction is raised, after the email
+    itself is recorded or put off (_after_fault): so it is not sent twice and does not hold up the ones behind it."""
+    taken = []
+    try:
+        departments = _dispatch_one(engine, settings, department_id, taken)
+    except Exception as exc:
+        for outbox_id in taken:
+            _after_fault(engine, outbox_id, exc)
+        raise
+    _ACCEPTED.difference_update(taken)
+    return departments
+
+
+def _after_fault(engine, outbox_id, exc):
+    """The transaction of this email was undone, and what it said with it. Say it on its own."""
+    accepted = outbox_id in _ACCEPTED
+    if not accepted and (isinstance(exc, DatabaseWriteTimeout) or failure_code(exc) == 'DATABASE_UNAVAILABLE'):
+        return  # nobody's fault, and nothing was sent
+    try:
+        with transaction(engine) as db:
+            child = db.scalar(select(m.Outbox).where(m.Outbox.id == outbox_id, m.Outbox.state.in_(('queued', 'retry')))
+                              .with_for_update(skip_locked=True))
+            if child is not None:
+                bind_organisation(db, db.get(m.Department, child.department_id).organisation_id)
+                delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == outbox_id))
+                child.attempts += 1
+                over = child.attempts >= FAULT_ATTEMPTS
+                child.state = 'sent' if accepted else 'failed' if over else 'retry'
+                child.last_error = None if accepted else 'EMAIL_DELIVERY_ERROR'
+                child.next_attempt_at = m.now() + timedelta(seconds=min(3600, 30 * 2 ** child.attempts))
+                child.revision += 1
+                if delivery is not None:
+                    delivery.state = 'sent' if accepted else 'failed' if over else 'queued'
+                    delivery.error_code = child.last_error
+                    delivery.sent_at = m.now() if accepted else delivery.sent_at
+                    delivery.revision += 1
+    except Exception as failed:  # the caller raises the first fault; an accepted email stays remembered
+        log.warning('email_fault_not_recorded', extra={'outbox_id': outbox_id, 'error_code': type(failed).__name__})
+    else:
+        _ACCEPTED.discard(outbox_id)
+
+
+def _dispatch_one(engine, settings, department_id, taken):
     """Commit the timed alert send fence before SMTP or Graph can accept a message."""
     with transaction(engine) as db:
         child = db.scalar(_pending_children(department_id).limit(1).with_for_update(skip_locked=True))
         if child is None:
             return set()
+        taken.append(child.id)
         if child.payload.get('event_id') not in TIMED_DUTY_UNCONFIRMED:
             return dispatch(db, settings, children=[child])
         delivery = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.outbox_id == child.id))
@@ -490,7 +539,6 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
     contexts = {}
     departments = set()
     counts = {}
-    from apps.api.db import bind_organisation
     bound_org = db.info.get("rota_organisation_id")
     for child in children:
         delivery = deliveries.get(child.id)
@@ -552,7 +600,9 @@ def dispatch(db, settings, limit=200, department_id=None, *, children=None):
                 draft=False, occurrence_id=receipt.event_occurrence_id if receipt else delivery.event_occurrence_id,
                 sender_mode=delivery.sender_mode, sender_id=delivery.sender_identity_id,
                 person_id=identity.person_id if identity.id is None else None)
-            send(db, delivery, message, config, settings)
+            if child.id not in _ACCEPTED:
+                send(db, delivery, message, config, settings)
+                _ACCEPTED.add(child.id)
             child.state, child.last_error = "sent", None
             delivery.state, delivery.error_code, delivery.sent_at = "sent", None, m.now()
         except Exception as exc:

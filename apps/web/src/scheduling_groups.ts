@@ -79,7 +79,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
     ['Private drafts per person',s.active_private_drafts_per_owner?String(s.active_private_drafts_per_owner):'No limit'],
     ['Archive private drafts after',s.archive_after_days?plural(s.archive_after_days,'day'):'Never']]);
   const settingsBox=el('section',{class:'panel planning-settings','aria-label':'Rota Coordinators and private drafts'},
-    sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),withIcon(button('History',()=>settingsHistory(),'ghost small'),'history')]:[])),facts);
+    sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),withIcon(formButton('History',()=>settingsHistory(),'ghost small'),'history')]:[])),facts);
 
   // One empty state everywhere (C-03): the kind's purpose and its one Create, never also in the head.
   const create=()=>admin?withIcon(formButton(createLabel('scheduling_groups'),()=>groupForm(),'primary'),'plus'):null;

@@ -208,6 +208,8 @@ def test_catalogue_titles_obey_wrap_and_scroll_without_covering_adjacent_columns
         ]:
             navigate(page, route)
             grid = page.locator(f'[data-table="catalogue-{kind}"]')
+            # A Configuration list of one line each shortens a long name to fit the page, with the whole name in its tip.
+            short, other = kind != 'mentorships', {'assignment_types': 'c1', 'services': 'used'}.get(kind, 'status')
             if width <= 720:
                 grid.get_by_role('button', name='View settings', exact=True).click()
                 view = page.get_by_role('dialog', name='View settings', exact=True)
@@ -226,7 +228,7 @@ def test_catalogue_titles_obey_wrap_and_scroll_without_covering_adjacent_columns
             one_line(detail)
             if kind != 'mentorships':
                 expect(detail).to_have_attribute('data-ctip', description)
-            assert title.evaluate('(x)=>x.scrollWidth<=x.clientWidth+1')
+            assert title.evaluate('(x)=>x.scrollWidth<=x.clientWidth+1') or short and title.get_attribute('data-ctip') == wording
             expect(cell).to_have_css('position', 'relative')  # A long title never pins over the other columns.
             if kind == 'mentorships':
                 before = cell.bounding_box()['x']
@@ -253,7 +255,7 @@ def test_catalogue_titles_obey_wrap_and_scroll_without_covering_adjacent_columns
             column_menu(page, header, label).get_by_role('menuitemcheckbox', name='Wrap all columns', exact=True).click()
             column_menu(page, header, label).get_by_role('menuitemcheckbox', name='Wrap this column', exact=True).click()
             expect(cell).not_to_have_class(re.compile(r'\bdt-wrap\b'))
-            expect(row.locator('td[data-col=status]')).to_have_class(re.compile(r'\bdt-wrap\b'))
+            expect(row.locator(f'td[data-col={other}]')).to_have_class(re.compile(r'\bdt-wrap\b'))
             one_line(detail)
             if kind != 'mentorships':
                 expect(detail).to_have_attribute('data-ctip', description)
@@ -261,7 +263,7 @@ def test_catalogue_titles_obey_wrap_and_scroll_without_covering_adjacent_columns
             one_line(detail)
             if kind != 'mentorships':
                 expect(detail).to_have_attribute('data-ctip', description)
-            expect(row.locator('td[data-col=status]')).to_have_class(re.compile(r'\bdt-wrap\b'))
+            expect(row.locator(f'td[data-col={other}]')).to_have_class(re.compile(r'\bdt-wrap\b'))
             menu = column_menu(page, header, label)
             expect(menu.get_by_role('menuitemcheckbox', name='Wrap this column', exact=True)).to_have_attribute('aria-checked', 'false')
             expect(menu.get_by_role('menuitemcheckbox', name='Wrap all columns', exact=True)).to_have_attribute('aria-checked', 'false')
@@ -269,7 +271,7 @@ def test_catalogue_titles_obey_wrap_and_scroll_without_covering_adjacent_columns
             column_menu(page, header, label).get_by_role('menuitemcheckbox', name='Wrap all columns', exact=True).click()
             expect(cell).not_to_have_class(re.compile(r'\bdt-wrap\b'))
             expect(title).to_have_css('white-space', 'nowrap')
-            assert title.evaluate('(x)=>x.scrollWidth<=x.clientWidth+1')
+            assert title.evaluate('(x)=>x.scrollWidth<=x.clientWidth+1') or short and title.get_attribute('data-ctip') == wording
             assert page.evaluate('()=>document.documentElement.scrollWidth<=innerWidth+1')
     finally:
         context.close()

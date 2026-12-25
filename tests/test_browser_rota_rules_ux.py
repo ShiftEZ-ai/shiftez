@@ -400,16 +400,11 @@ def test_the_rules_list_moves_a_kept_family_default_to_question_once(browser, li
     other settings; Family chosen after that stays (LEAD-UIUX: no store reset)."""
     from .test_browser_rule_catalogue import flag, catalogue_rule, line
     flag(h)
-    rule = catalogue_rule(h, 'people_per_session', [line({'max': {'value': 3, 'level': 'mandatory'}})])
-    entry = next(e for e in h.get('coordinator', '/api/rules/catalogue')['entries'] if e['rule'] and e['rule']['id'] == rule['id'])
-    projection = {'groups': [{'key': 'staffing', 'letter': 'B', 'label': 'Staffing in each session', 'order': 1}],
-                  'rules': [{'rule_id': rule['id'], 'catalogue_id': entry['id'], 'question_group': 'staffing', 'safety': False,
-                             'level': 'mandatory', 'summary_sentence': 'Each session has at most 3 people.', 'line_ids': []}], 'conflicts': []}
+    catalogue_rule(h, 'people_per_session', [line({'max': {'value': 3, 'level': 'mandatory'}})])
     me = h.get('coordinator', '/api/me')
     key = f"rota.rules.tree.{me['identity_id']}.{me['department']['id']}"
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
         page.evaluate("([k, v]) => localStorage.setItem(k, JSON.stringify(v))", [key, {'group': 'family', 'wrap': ['who']}])
         navigate(page, 'rules')
         main = page.locator('#main')
@@ -707,20 +702,10 @@ def test_rules_list_shows_one_safety_lock_and_none_for_a_preference_in_each_grou
     rest = next(e for e in entries if e['id'] == 'rest_between_duties')
     preference = next(e for e in entries if e['id'] == 'preferences')
     assert rest['rule'] and preference['rule']
-    projection = {'groups': [{'key': 'workload_person', 'letter': 'D', 'label': 'Workload per person', 'order': 1},
-                             {'key': 'preferences', 'letter': 'F', 'label': 'Fairness and preferences', 'order': 2}],
-                  'rules': [{'rule_id': rest['rule']['id'], 'catalogue_id': rest['id'], 'question_group': 'workload_person',
-                             'safety': True, 'level': 'mandatory', 'summary_sentence': 'At least 11 hours between duties.',
-                             'line_ids': []},
-                            {'rule_id': preference['rule']['id'], 'catalogue_id': preference['id'], 'question_group': 'preferences',
-                             'safety': False, 'level': 'medium', 'summary_sentence': 'Some duties could better match preferences.',
-                             'line_ids': []}],
-                  'conflicts': [], 'people_table': None}
     me = h.get('coordinator', '/api/me')
     storage_key = f"rota.rules.tree.{me['identity_id']}.{me['department']['id']}"
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        page.route(re.compile(r'.*/api/rules-explained\?group_by=question.*'), lambda route: route.fulfill(json=projection))
         for index, grouping in enumerate(('family', 'question', '')):
             page.evaluate("([key, value]) => localStorage.setItem(key, JSON.stringify(value))",
                           [storage_key, {'group': grouping, 'question_default': True, 'wrap': ['who']}])

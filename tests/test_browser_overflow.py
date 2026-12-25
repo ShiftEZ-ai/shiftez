@@ -273,7 +273,7 @@ def crawl(page, guard, address):
     guard.check(address)
     open_first_row(page, guard, address)
     tabs = page.locator('#main [role=tablist]').first.get_by_role('tab')
-    sections = page.locator('#main nav.config-nav button')  # Configuration sections, Programmes' lists
+    sections = page.locator('#main nav.config-nav button')  # Configuration areas and sections, Programmes' lists
     for items in (tabs, sections):
         for k in range(1 if items is tabs else 0, items.count()):
             if k >= items.count():  # a tab drew a page with fewer of them

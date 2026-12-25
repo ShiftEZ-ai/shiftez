@@ -4,14 +4,13 @@ import re
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
-OPENER = r'(?:\w*(?:Dialog|Form)|confirmAction|openFeedback|openStep|ruleReview)'
+OPENER = r'(?:\w*(?:Dialog|Form)|\w+History|confirmAction|openFeedback|openStep|ruleReview)'
 LABEL = r"(?:'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|[^,()'`]|\([^()]*\))+(?:,\s*'\w+')?"
 UNSAID = re.compile(rf"(?<![\w.])(?:button|iconButton)\(({LABEL}),\s*(?:async\s*)?\(\)=>(?:\{{\s*(?:close\(\);\s*)*)?(?:void |await )?{OPENER}\(")
 # The Rules pages' own files are rebuilt in #4030.
 REBUILT = {'rule_catalogue.ts', 'rule_review.ts', 'rule_simplify.ts', 'rules_tree.ts'}
-# Lines that open work changes, Configuration (#4026), Rules (#4030) and the person card (#4611): to be said there, then
-# taken out here.
-OPEN_WORK = {'accounts.ts': {"'Edit session settings'"}, 'app.ts': {"'Save defaults'", "'Edit'", "'Group similar rules'"},
+# Lines that open work changes, Rules (#4030) and the person card (#4611): to be said there, then taken out here.
+OPEN_WORK = {'app.ts': {"'Group similar rules'"},
              'person_card.ts': {"'Edit '+label,'edit'", "'Add contact'"}}
 
 

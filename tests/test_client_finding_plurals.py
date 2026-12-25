@@ -205,6 +205,7 @@ const data={
   shifts:[shift],
 };
 
+document.getElementById||=()=>null;  // what announce() asks the page for
 const runs=[];
 for(const baseline of [0,1,2]){
   responsePayload={

@@ -170,7 +170,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
         expect(adv_cell).to_contain_text('Advisory gap')
 
         # Session details panel for covered replacement shows absence fact + Covered cleanly.
-        replaced_cell.click()
+        replaced_cell.locator('.wk-coverage-state').click()  # beside the person's pill, which opens the session at that person
         sel_panel = page.locator('.rk-panel')
         sel_panel.get_by_role('button', name='Open session', exact=True).click()
         panel = page.locator('.side-panel:not([hidden]), .dock-panel').last

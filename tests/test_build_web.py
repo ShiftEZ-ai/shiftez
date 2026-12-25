@@ -15,7 +15,7 @@ def stand_in_build(tmp_path, cycles=()):
     scripts.mkdir()
     shutil.copy2(ROOT / "scripts/build_web.py", scripts)
     (scripts / "check_web_import_cycles.py").write_text(
-        f"def findings(assets):\n    assert assets.name == 'assets'\n    return {list(cycles)!r}\n", encoding="utf-8")
+        f"def findings(assets):\n    assert assets.name == 'modules'\n    return {list(cycles)!r}\n", encoding="utf-8")
     (scripts / "preload_web.py").write_text(
         "def add_preloads(dist):\n    (dist / 'preloaded').write_text('yes')\n", encoding="utf-8")
     (scripts / "generate_contracts.py").write_text(

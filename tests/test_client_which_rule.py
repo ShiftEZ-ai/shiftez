@@ -9,11 +9,12 @@ import subprocess
 from apps.api import models as m
 from apps.api.db import transaction
 from .test_client_toast_save import FAKE_DOM
-from .test_one_reach_answer import number
+from .test_one_reach_answer import among, number, tree
 from .test_rule_catalogue_api import approve, line, propose
 
 FIRST, LAST, DAYS = '2026-10-04', '2026-10-11', 7
 SLOTS = ('min', 'max', 'target')
+BLOCK = {'measure': 'duties', 'period': {'kind': 'block', 'starts_on': FIRST, 'ends_on': LAST}}
 PAGE = "import fs from 'node:fs';" + FAKE_DOM + r"""
 for(const k of ['HTMLButtonElement','HTMLInputElement','HTMLSelectElement','HTMLTextAreaElement','HTMLDialogElement','HTMLDetailsElement','SVGElement'])globalThis[k]=N;
 globalThis.window=globalThis;const t=new EventTarget();
@@ -54,7 +55,7 @@ for(const [mix,{day,answer,days}] of Object.entries(given)){
   const mark=check.askedNow()?.lines.get(line)??null;
   const map=week.weekMap({...ctx,catalogues:{...ctx.catalogues,people:people.slice(0,1)}},desk,shown);body.replaceChildren(map);
   const button=all(map,n=>n.tagName==='BUTTON'&&n.textContent==='A person')[0];button.click();await settle();
-  out[mix]={numbers:Object.fromEntries(numbers(press)),said:press.getAttribute('aria-label'),strengths:all(item,cls('rc-level')).map(n=>n.textContent),
+  out[mix]={rows:all(root,cls('wr-num')).map(n=>numbers(n)),blank:/↰/.test(root.textContent),numbers:Object.fromEntries(numbers(press)),said:press.getAttribute('aria-label'),strengths:all(item,cls('rc-level')).map(n=>n.textContent),
     struckStrengths:all(item,tag('S')).flatMap(n=>all(n,cls('rc-level'))).length,exception:/Approved exception/.test(item.textContent),mark,
     week:all(map,cls('wr-item')).filter(n=>n.textContent.startsWith('Workload limit')).map(n=>all(n,cls('wr-item-count'))[0].textContent)};
 }
@@ -73,29 +74,40 @@ console.log(JSON.stringify(out));process.exit(0);
 
 
 def drawn(client_modules, script, tmp_path, **facts):
-    given = tmp_path/'given.json'
+    given = tmp_path/f'given-{len(list(tmp_path.glob("given-*")))}.json'
     given.write_text(json.dumps({'client': client_modules.as_uri(), **facts}), encoding='utf-8')
     ran = subprocess.run(['node', '--input-type=module', '-'], input=script, capture_output=True, text=True, timeout=30, env={**os.environ, 'WHICH_RULE': str(given)})
     assert not ran.returncode, ran.stderr[-1500:]
     return json.loads(ran.stdout)
 
 
-def one_line(h):
-    """One line, 1 to 4 duties with a target of 2, and an approved exception for all of its days: the server's answers."""
-    person = h.seed['people'][0]
-    row = line(numbers={'min': number(1), 'target': number(2, 'high'), 'max': number(4)}, measure='duties', period={'kind': 'block', 'starts_on': FIRST, 'ends_on': LAST})
-    limit = approve(h, propose(h, 'workload_limit', [row], catalogue_version=2)['record'])
+def limited(h, lines, *people):
+    """One Workload limit with these lines, and for each of these people an approved exception for all of its days."""
+    limit = approve(h, propose(h, 'workload_limit', lines, catalogue_version=2, acknowledged=[row['id'] for row in lines])['record'])
     with transaction(h.app.state.engine, write=True) as db:  # a rule converted from an older one can allow exceptions
         stored = db.get(m.Policy, limit['id'])
         stored.definition = {**stored.definition, 'exception_allowed': True}
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
-    asked = h.command('coordinator', 'exception.create', {'policy_id': limit['id'], 'person_id': person, 'starts_on': FIRST, 'ends_on': LAST, 'reason': 'Synthetic exception'})['record']
-    h.command('approver', 'exception.approve', {'reason': 'Synthetic exception'}, asked['id'], asked['revision'])
+    for person in people:
+        asked = h.command('coordinator', 'exception.create', {'policy_id': limit['id'], 'person_id': person, 'starts_on': FIRST, 'ends_on': LAST, 'reason': 'Synthetic exception'})['record']
+        h.command('approver', 'exception.approve', {'reason': 'Synthetic exception'}, asked['id'], asked['revision'])
+    return limit['id'], {**h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true'), 'day': FIRST}
+
+
+def said_of(h, person, policy_id):
+    """The server's answer of this rule for the person: on the first day, and for each day of the week."""
     path = f'/api/policies/applies?person_id={person}&day={FIRST}'
-    answer, days = h.get('coordinator', path + '&partial=true'), h.get('coordinator', f'{path}&days={DAYS}')['days']
-    rows = [said for said in answer['rules'] if said['policy_id'] == limit['id']]
+    rows = [said for said in h.get('coordinator', path + '&partial=true')['rules'] if said['policy_id'] == policy_id]
+    return rows, h.get('coordinator', f'{path}&days={DAYS}')['days']
+
+
+def one_line(h):
+    """One line, 1 to 4 duties with a target of 2, and an approved exception for all of its days: the server's answers."""
+    person, row = h.seed['people'][0], line(numbers={'min': number(1), 'target': number(2, 'high'), 'max': number(4)}, **BLOCK)
+    policy_id, entries = limited(h, [row], person)
+    rows, days = said_of(h, person, policy_id)
     assert {said['own_line']['id'] for said in rows} == {row['id']}
-    return person, {**h.get('coordinator', '/api/rules/catalogue?version=2&include_hidden=true'), 'day': FIRST}, rows, days
+    return person, entries, rows, days
 
 
 def each_slot(rows):
@@ -138,6 +150,32 @@ def test_each_number_of_a_line_is_struck_out_when_an_exception_lifts_it_and_only
         assert ('(lifted)' in page['said']) == bool(mix), (name, page)
         # The card's mark and the week: the line is theirs while one of its numbers holds.
         assert page['mark'] == ('wins' if holds else None) and page['week'] == (['1'] if holds else []), (name, page)
+
+
+def test_a_number_from_a_broader_line_is_said_by_the_line_that_gives_it(h, client_modules, tmp_path):
+    """A line that sets only a target, or only a maximum, takes the rest from everyone's line. An exception lifts minimum and
+    maximum wherever they come from, and leaves a target: each is said by the line that sets it. Without an exception the same
+    holds for a number that another line of their own replaces."""
+    aims, longer, both = h.seed['people'][:3]
+    lines = [line(numbers={'min': number(1), 'target': number(2, 'high'), 'max': number(4)}, **BLOCK),
+             line(numbers={'target': number(3, 'high')}, who=tree(among('person_ids', aims)), **BLOCK),
+             line(numbers={'max': number(5)}, who=tree(among('person_ids', longer)), **BLOCK),
+             line(numbers={'min': number(2)}, who=tree(among('person_ids', both)), **BLOCK),
+             line(numbers={'max': number(6)}, who=tree(among('person_ids', both)), **BLOCK)]
+    policy_id, entries = limited(h, lines, aims, longer)
+    expected = {aims: [[[1, True], [4, True]], [[3, False]]], longer: [[[1, True], [2, False]], [[5, True]]], both: [[[2, False]], [[2, False]], [[6, False]]]}
+
+    def shown(person, answer):
+        said, days = answer
+        return drawn(client_modules, MIXES, tmp_path, entries=entries, people=[{'id': person, 'display_name': 'Person', 'revision': 1, 'active': True}],
+                     answers={'server': {'day': FIRST, 'answer': {'rules': said, 'incomplete': []}, 'days': days}}, line=lines[0]['id'])['server']
+    for person, rows in expected.items():
+        seen = shown(person, said_of(h, person, policy_id))
+        assert sorted(seen['rows']) == sorted(rows) and not seen['blank'], (person, seen)
+    # With nothing lifted, a line still says the numbers it takes from the broader one.
+    said, days = said_of(h, aims, policy_id)
+    seen = shown(aims, ([{key: value for key, value in row.items() if key != 'exception'} for row in said], days))
+    assert sorted(seen['rows']) == [[[1, False], [4, False]], [[1, False], [4, False], [3, False]]] and seen['blank'], seen
 
 
 def test_an_older_answer_that_comes_late_changes_neither_whom_the_cards_name_nor_their_mark(client_modules, tmp_path):

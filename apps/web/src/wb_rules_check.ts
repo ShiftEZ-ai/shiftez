@@ -59,7 +59,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
       for(const [l,rs] of given){const k=(oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id)+rs.map(r=>r.own_line!.slot+(r.exception?.id||'')).sort().join(),was=wins.get(k);if(was)was.n++;else wins.set(k,{l,n:1,rs});}
       const still=lost.filter(l=>![...wins.values()].some(w=>w.l===l));
       const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)&&!w.rs.some(r=>r.exception)):[],first=others.length?won.filter(w=>!others.includes(w)):won;
-      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity,!r.applies||r.exception?.whole),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
+      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs,rows)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity,!r.applies||r.exception?.whole),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
         first.length>10?el('p',{class:'wr-hint'},`${first.length-10} more`):'',
         others.length?el('p',{class:'wr-hint'},`${plural(others.length,'line')} by place, the same for everyone`):'',
         still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,[])))):'');
@@ -71,11 +71,13 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
   const besides=(l:RuleLine)=>({match:'all' as const,conditions:(l.where?.conditions||[]).filter(c=>!('field' in c&&c.field==='service_ids'))});
   const days=(x:NonNullable<Applies['exception']>)=>shortRange(x.starts_on,lastIncludedDate(x.ends_on));
   const liftedBadge=(x:NonNullable<Applies['exception']>)=>x.whole?badge(`Approved exception ${days(x)}`,'info'):badge('Exception for part','info','',{tip:partExceptionWords(days(x))});
-  /** One line with the numbers it gives them (`rs`); none: another line took its place. */
-  function row(e:Entry,l:RuleLine,n:number,rs:Applies[]):HTMLElement{
+  /** One line with the numbers it gives them (`rs`); none: another line took its place. A number that it
+   *  inherits is said here only while this row lifts nothing and the line that sets it gives it to them (`rows`, the whole rule). */
+  function row(e:Entry,l:RuleLine,n:number,rs:Applies[],rows:Applies[]=[]):HTMLElement{
     const won=new Set(rs.flatMap(r=>r.own_line!.slot.split('+'))),off=rs.filter(r=>r.exception?.whole),lost=off.length===rs.length,exceptions=[...new Map(rs.flatMap(r=>r.exception?[[r.exception.id,r.exception] as const]:[])).values()];
     // Each number on its own where they differ: another line took one of them, or an exception lifts one and not the rest.
-    const part=rs.length>0&&(!lost&&off.length>0||(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k))),why=[...new Set(rs.filter(r=>!off.includes(r)).map(r=>r.why))].join(' ');
+    const taken=Object.entries(e.inherited?.[l.id]||{}),theirs=([k,x]:typeof taken[number])=>rows.some(r=>r.applies&&!r.exception?.whole&&r.own_line?.id===x.from&&r.own_line.slot.split('+').includes(k));
+    const part=rs.length>0&&(!lost&&off.length>0||taken.length>0&&(off.length>0||!taken.every(theirs))||(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k))),why=[...new Set(rs.filter(r=>!off.includes(r)).map(r=>r.why))].join(' ');
     const names=desk.list().names,stored=storedNumber(desk.list(),e,l),drawn=part?rs.map(r=>copyNumbers(r.rule,r.severity,off.includes(r))):[],where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
     const said=part?drawn.map((x,i)=>`${x.textContent}${off.includes(rs[i])?' (lifted)':''}`).join(', '):stored.number.textContent+(off.length?' (lifted)':'');
     const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,stored.unit?el('small',{},stored.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));

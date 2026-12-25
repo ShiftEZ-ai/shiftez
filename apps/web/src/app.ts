@@ -16,7 +16,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,bootEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -64,7 +64,7 @@ let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
 import {staffImportSection} from './staff_import.js';
 import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
-import {brand,applyBranding,parseBranding,documentTitle} from './brand.js';
+import {brand,brandLogo,bundledLogos,applyBranding,parseBranding,documentTitle} from './brand.js';
 import {brandingSection} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
@@ -1470,7 +1470,7 @@ const sessionChannels=typeof BroadcastChannel==='undefined'?[]:SESSION_CHANNELS.
 for(const channel of sessionChannels)channel.addEventListener('message',e=>{if(e.data==='signing-out'&&me)void signOut(false);});
 /** The start-up screen while the app waits; like at start-up (startup.ts), a quick answer never flashes it. */
 function bootScreen(...content:HTMLElement[]){
-  const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},bootEmblem(),...content);
+  const shell=el('main',{id:'main',class:'boot starting',tabindex:-1,'aria-busy':'true'},brandLogo(),...content);
   setTimeout(()=>shell.classList.remove('starting'),SHOW_AFTER);return shell;
 }
 async function signOut(tellTabs=true){
@@ -1487,7 +1487,7 @@ async function signOut(tellTabs=true){
   if(answer.ended){await showLogin();if(answer.endSession)location.assign(answer.endSession);return;}
   const again=button('Try again',()=>void signOut(),'primary');
   shell.removeAttribute('aria-busy');shell.classList.add('boot-failed');documentTitle('Not signed out');
-  shell.replaceChildren(bootEmblem(),el('h1',{},'Couldn’t sign you out'),el('p',{role:'alert'},'You may still be signed in on this device.'),el('div',{class:'actions'},again));
+  shell.replaceChildren(brandLogo(),el('h1',{},'Couldn’t sign you out'),el('p',{role:'alert'},'You may still be signed in on this device.'),el('div',{class:'actions'},again));
   again.focus();
 }
 // A page restored from the browser's back/forward cache missed the channel: signed out there, it starts afresh. Signed
@@ -2651,14 +2651,16 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
 // start draws the page last asked for once, with its lists, instead of a draw it would then replace under the reader.
 let bootAttempt=0,bootRead:AbortController|null=null,booting=false;
 /** The deployment's branding, read once per page load and never waited for: sign-in and start-up draw at once with what
- *  is shown (the generated defaults until it answers; unread or unreadable, they stay). A saved change or its Undo
+ *  is shown (the generated names and the logo's empty place until it answers; unread or unreadable, the bundled ones). A saved change or its Undo
  *  applies its reply at once. */
 const readBranding=()=>{
   // This public read still applies when boot clears the signed-out session.
   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),READ_TIMEOUT);
-  void fetch('/api/branding',{credentials:'omit',cache:'no-store',signal:stop.signal})
-    .then(r=>r.ok?r.json():null).then(v=>{if(v)void applyBranding(parseBranding(v));},()=>{})
+  const early=(globalThis as {rotaBranding?:Promise<unknown>}).rotaBranding;  // startup.ts asked first: one read, not two
+  void Promise.resolve(early).then(v=>v||fetch('/api/branding',{credentials:'omit',cache:'no-store',signal:stop.signal}).then(r=>r.ok?r.json():null))
+    .then(v=>{if(v)void applyBranding(parseBranding(v));else bundledLogos();},()=>bundledLogos())
     .finally(()=>clearTimeout(timer));
+  setTimeout(bundledLogos,Math.max(0,SLOW_AFTER-performance.now()));  // startup.ts LOGO_WAIT
 };
 window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(String(d?.kind).startsWith('branding.')&&d.result?.branding)void applyBranding(parseBranding(d.result.branding));});
 /** The page kept on screen while the newest start draws it for other roles: not to be used meanwhile. It is one start's:
@@ -2741,7 +2743,7 @@ function bootFailure(error:unknown,retry:()=>void,signedIn=false){
     }
   }
   const again=button('Retry',retry,'primary');
-  root.replaceChildren(el('main',{id:'main',class:'boot boot-failed',tabindex:-1},bootEmblem(),el('h1',{},brandShort(),' can’t be reached'),
+  root.replaceChildren(el('main',{id:'main',class:'boot boot-failed',tabindex:-1},brandLogo(),el('h1',{},brandShort(),' can’t be reached'),
     note('This is not an empty rota. No schedule could be retrieved. Use the approved departmental fallback and contact support.','error',error),
     error instanceof ApiError&&(error.status>=500||error.code==='READ_TIMEOUT')?el('p',{class:'hint'},(error as Error).message):'',
     el('div',{class:'actions'},again,signedIn?button('Sign out',()=>void signOut(),'secondary'):'')));

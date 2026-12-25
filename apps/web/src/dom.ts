@@ -11,7 +11,7 @@ import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
-import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
+import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
   // Something deviates from the general rule here (an exception, an override, a rota-only change).
   fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
@@ -1046,17 +1046,14 @@ export function iconButton(label: string, name: IconName, action: (event: MouseE
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
-export const brandEmblem=()=>brandImage('brand-mark brand-emblem',brand().emblem_url,brand().emblem_alt);
+export const brandEmblem=()=>emblemImage('brand-mark');
 /** The product's short name in a heading drawn before the branding may have answered: it follows the branding. */
 export const brandShort=()=>el('span',{'data-brand-short':''},brandKnown()?brand().short_name:'The rota');
-/** The start-up screen's mark (index.html draws the same before the app runs; failures keep it): the emblem, centred. */
-export const bootEmblem=()=>brandImage('boot-emblem brand-emblem',brand().emblem_url,brand().emblem_alt);
-/** The app's name with an optional wordmark on sign-in, account linking and department selection. */
-export const brandRow=()=>{
-  const row=el('div',{class:'brand login-brand'},el('strong',{'data-brand-name':''},brand().app_name));
-  paintWordmark(row);
-  return row;
-};
+/** The mark at the head of the page of a person's kept duties (offline). */
+export const bootEmblem=()=>emblemImage('boot-emblem');
+/** The logo and the app's name on sign-in, account links and department selection: the logo stands exactly where the
+ *  start-up screen (index.html, bootScreen) drew it. */
+export const brandRow=()=>el('div',{class:'brand login-brand'},brandLogo(),el('strong',{'data-brand-name':''},brand().app_name));
 /** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
  *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
  *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */

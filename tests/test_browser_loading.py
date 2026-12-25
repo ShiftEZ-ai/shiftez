@@ -498,12 +498,12 @@ def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(b
         context.close()
 
 
-START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
+START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m.querySelector('h1')).opacity,logo:getComputedStyle(m.querySelector('.brand-logo')).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
 
 
 @pytest.mark.parametrize('lost', [('app.js',), ('app.js', 'startup.js'), ()])
 def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(browser, live_server, lost):
-    """Its first 300 ms show only the background. A timer ends them, never an animation; with no script it shows at once."""
+    """Its first 300 ms show only the logo. A timer ends them, never an animation; with no script it shows at once."""
     context = new_context(browser)
     page = context.new_page()
     hold_frames(page)
@@ -521,7 +521,7 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
         page.goto(live_server, wait_until='commit')
         page.wait_for_function('() => window.__first')
         first = page.evaluate('() => window.__first')
-        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
+        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0 and first['logo'] == '1', first
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
         # Printed during those 300 ms (the wait set again by hand), it is on the paper.
@@ -538,7 +538,7 @@ def test_a_failed_start_never_names_the_default_brand_first(browser, live_server
     context = new_context(browser)
     page = context.new_page()
     page.add_init_script("""window.__seen=[];new MutationObserver(()=>{const m=document.querySelector('#main.boot'),t=m?.querySelector('h1')?.textContent;
-      if(m&&getComputedStyle(m).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
+      if(m&&getComputedStyle(m.querySelector('h1')).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
     page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: route.fulfill(status=502, body=''))
     page.route('**/api/branding', lambda route: route.fulfill(json={'short_name': 'Cedar', 'app_name': 'Cedar clinical rota'}))
     try:

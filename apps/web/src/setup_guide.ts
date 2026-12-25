@@ -226,8 +226,8 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
       el('span',{class:'setup-mark','aria-hidden':'true'},isDone?icon('check'):s.optional?'':String(i+1)),
       el('div',{class:'setup-body'},
         el('div',{class:'setup-title'},el('strong',{},s.title),s.count?el('span',{class:'muted'},`${s.count} ${s.count===1?(s.unit==='people'?'person':s.unit.replace(/ies$/,'y').replace(/s$/,'')):s.unit}`+(s.missing?` · ${s.missing}`:'')):null,
-          // The next step says what it is for; a later one says it behind "?".
-          isCurrent||isDone?null:helpButton(`About ${s.title}`,s.why)),
+          // The next step says what it is for; every other one says it behind "?".
+          isCurrent?null:helpButton(`About ${s.title}`,s.why)),
         isCurrent?el('p',{},s.why):null,
         !s.go?(isDone
           ?el('div',{class:'actions'},el('small',{class:'muted setup-admin-only'},s.doneOwnerNote||s.ownerNote||'An admin manages this'))

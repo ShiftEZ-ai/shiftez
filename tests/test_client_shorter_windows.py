@@ -12,6 +12,8 @@ assert.ok(of('b').textContent.includes('Why b.'));
 assert.ok(!of('c').textContent.includes('Why c.'));
 const help=of('c').querySelector('[data-help]');
 assert.equal(help.getAttribute('aria-label'),'About Step c');assert.equal(help.getAttribute('data-tip'),'Why c.');
+assert.equal(of('a').querySelector('[data-help]').getAttribute('data-tip'),'Why a.');  // a done step keeps it too
+assert.equal(of('b').querySelector('[data-help]'),null);
 """)
 
 

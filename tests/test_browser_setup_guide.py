@@ -148,7 +148,10 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
                 < titles.index('Opening hours') < titles.index('Duty types')
                 < titles.index('Ranks & skills') < titles.index('People & eligibility')), titles
         expect(page.locator('.setup-step.current')).to_contain_text('Location types')
-        expect(page.locator('.setup-step').filter(has=page.get_by_text('People & eligibility', exact=True))).to_contain_text('current rank')
+        # A later step says what it is for behind its "?" (#4685), here with the keyboard.
+        page.get_by_role('button', name='About People & eligibility', exact=True).focus()
+        expect(page.get_by_role('tooltip')).to_contain_text('give them a current rank')
+        page.keyboard.press('Escape')
 
         # 1. Locations before Location types: empty state guides straight to Location types instead of an unsaveable form.
         navigate(page, 'configuration/locations')

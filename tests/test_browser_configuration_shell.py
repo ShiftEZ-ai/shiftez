@@ -84,7 +84,7 @@ def test_setup_guide_steps_use_the_same_purpose_and_no_hero_line(browser, live_s
         kinds = page.evaluate(REGISTRY)
         guide = page.locator('.config-pane[data-kind="setup"]')
         expect(guide.locator('.setup-hero p')).to_have_count(0)  # ring and title only
-        # The next step says what it is for; a later one says the same behind its "?" (#4685).
+        # The next step says what it is for; every other one, a done one too, says it behind its "?" (#4685).
         said = guide.locator('.setup-step').evaluate_all("steps=>steps.map(n=>n.querySelector('p')?.textContent||n.querySelector('[data-help]')?.dataset.tip||'')")
         assert said.count(kinds['locations']['purpose']) == said.count('Shown under Notices on Home.') == 1, said
         expect(guide).not_to_contain_text('on the overview')

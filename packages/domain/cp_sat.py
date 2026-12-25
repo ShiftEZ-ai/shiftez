@@ -1588,15 +1588,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if len(terms) > 1:
                     model.add_max_equality(distinct_terms[pid], terms)
             expression = sum(distinct_terms.values())
+            # The solver and validator share the same reporting duty.
+            subject = leadership.group_anchor(group, selected, focus)
             if req['minimum']:
-                coverage_floor(expression, req['minimum'], min(s['id'] for s, _ in group['duties']),
+                coverage_floor(expression, req['minimum'], subject,
                                max(1, int((group['end'] - group['start']).total_seconds() // 60)),
                                code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
                 cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else expression
-                model.add(cap_count <= req['maximum']).with_name(
-                    'duty:' + min(s['id'] for s, _ in group['duties']))
+                model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
 
     pairings = {}
     pairs_by_trainee = defaultdict(dict)

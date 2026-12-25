@@ -1622,10 +1622,12 @@ def _reach_coverage(data, policy, a, b):
 def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
+    from .generation_scope import selected_session_ids
     from .validation import coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
+    selected = selected_session_ids(data)
     rows = []
     for shift in data.get('shifts', []):
         if shift['id'] not in data['focus_ids'] or inactive(shift):
@@ -1645,7 +1647,7 @@ def _reach_leadership(data, policy, a, b):
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
-                    if not groups or not leadership.is_group_anchor(data, shift, r, lo, hi):
+                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, data['focus_ids']):
                         continue
                     actual_available, actual_scheduled = groups[0]['available'], groups[0]['scheduled']
                     affected = [duty['id'] for duty, _ in groups[0]['duties']]

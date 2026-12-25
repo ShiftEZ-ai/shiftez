@@ -3594,6 +3594,12 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .coverage import coverage_places
     from .supervision_teams import session_supervision_summary
 
+    # A shared lead finding is reported by a session this check reports on, never by one it only reads.
+    lead_focus = set(focus if partial is None else partial.get('coverage_focus', focus))
+    if '_published_session_checks' in data:
+        lead_focus &= set(data['_published_session_checks'])
+    lead_selected = lead_focus.intersection(selected_session_ids(data))
+
     for shift in checked_sessions:
         if (shift["id"] not in focus
                 or "_published_session_checks" in data and shift["id"] not in data["_published_session_checks"]):
@@ -3620,6 +3626,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 if other != sid and overlaps(start, end, lo, hi)}))) for pid in supervisor_candidates)
             # Shared lead counts read the other concurrent duties' attendees: reuse only while they match too.
             concurrent = leadership.concurrent_peer_participants(data, shift)
+            if concurrent:  # Which of them reports the shared count depends on the sessions being checked.
+                concurrent = (concurrent, tuple((other in lead_selected, other in lead_focus)
+                                                for other in (sid, *(peer for peer, _ in concurrent))))
             if same and cached[4][1:] == (dependencies, concurrent):
                 findings.extend(cached[1])
                 coverage.extend(cached[2])
@@ -3973,9 +3982,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         groups = [g for g in lead.get('_groups', ())
                                   if g['key'] == leadership.requirement_key(requirement)
                                   and g['start'] < b and a < g['end']]
-                        if not groups or not leadership.is_group_anchor(data, shift, requirement, a, b):
+                        if not groups:
                             continue
                         group = next((g for g in groups if g['start'] <= a and b <= g['end']), groups[0])
+                        if sid != leadership.group_anchor(group, lead_selected, lead_focus):
+                            continue
                         count, scheduled_count = group['available'], group['scheduled']
                         extra = {'lead_sources': [leadership.source(requirement)],
                                  'affected_shift_ids': [duty['id'] for duty, _ in group['duties']]}

@@ -47,7 +47,8 @@ from .rule_serialization import stored_definition
 # 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
 # 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 92: only an unsupervised duty's own reason waives its missing supervisor (#4719).
-COMPILER_VERSION = 'cp-sat-92'
+# 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
+COMPILER_VERSION = 'cp-sat-93'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

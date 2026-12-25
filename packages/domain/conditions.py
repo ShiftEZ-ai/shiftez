@@ -1621,6 +1621,48 @@ def scope_applies(data, scope, person_id, shift, a, b):
     return any(matched for _, _, matched in scope_segments(data, scope, person_id, shift, a, b))
 
 
+def _duty_facts(tree, required=True):
+    """What a tree reads of a duty that session_matches leaves open: (its clinics, place, type or skills, its day,
+    its usual people, anything else). It answers a session line that must hold (`required`: no any group around it) by itself."""
+    found = (False,) * 4
+    lines = (tree or {}).get('conditions') or ()
+    required = required and ((tree or {}).get('match', 'all') == 'all' or len(lines) == 1)
+    for line in lines:
+        if 'conditions' in line:
+            facts = _duty_facts(line, required)
+        elif required and line['field'] in SESSION_FIELDS:
+            continue
+        else:
+            field = line['field']
+            of_setup, of_day = field in SESSION_SETUP_FIELDS or field == 'capability_ids', field in {'date', 'date_set_ids'}
+            usual = field == 'usual_assignee_ids'
+            facts = of_setup, of_day or _has_relative(line.get('value')), usual, not (
+                of_setup or of_day or usual or field in PURE_PERSON_SCOPE_FIELDS)
+        found = tuple(map(max, found, facts))
+    return found
+
+
+def people_by_duty(data, scope, people, a, b):
+    """A reader of the people among `people` a scope applies to on a duty: `scope_applies` asked of each person, once
+    per set of duty facts the scope reads instead of once per duty. For one immutable read over [a, b)."""
+    from .recurrence import usual_assignee_ids
+    session_matches = _val().session_matches
+    tz = zone_info(data['organisation']['timezone'])
+    setup, day, usual, other = _duty_facts(scope_tree(scope))
+    found = {}
+
+    def read(shift):
+        if not session_matches(data, scope, shift):
+            return frozenset()
+        facts = (setup and (shift['assignment_type_id'], tuple(shift['service_ids']), shift.get('location_id')),
+                 day and aware(shift.get('start') or a).astimezone(tz).date(),
+                 usual and usual_assignee_ids(shift), other and shift['id'])
+        if facts not in found:
+            found[facts] = frozenset(pid for pid in people if scope_applies(data, scope, pid, shift, a, b))
+        return found[facts]
+    return read
+
+
 def _bound_bucket_tree(tree, key, path=''):
     """Bind one bucket to ordinary predicates before a projection removes field paths."""
     if 'conditions' not in tree:

@@ -103,12 +103,11 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         expect(undo).to_be_disabled()
         page.get_by_role('region', name='Everyone', exact=True).locator('.wr-num').click()
         panel.get_by_label('Maximum', exact=True).fill('7')
+        # Held from here on: Propose shares a check that Keep change already asked for.
+        page.route('**/check', lambda route: None)
         panel.get_by_role('button', name='Keep change', exact=True).click()
         page.get_by_role('button', name='Close panel', exact=True).click()
         # A check that takes a while is said on the button, and the page read again never holds the dialog open.
-        # The check Keep change asked for is answered first: Propose shares one still on its way, and nothing would be held.
-        page.wait_for_load_state('networkidle')
-        page.route('**/check', lambda route: None)
         propose = page.locator('.topbar .button.primary', has=page.locator('.label', has_text='Propose'))
         propose.click()
         expect(page.locator('.topbar')).to_contain_text('Checking…')

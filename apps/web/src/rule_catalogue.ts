@@ -2,7 +2,7 @@
  *  one rule per catalogue entry, its lines saying who, where, when and the numbers. The Rules list is one database
  *  (rules_tree.ts: families › rules › lines, and Needs attention); a rule's own page (#rules/<id>) is a lines database
  *  with a line editor docked beside it. Every change goes into one local draft per rule, proposed together. */
-import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,emptyLine,grants,ruleFacts,departmentToday,button,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,panelSearch,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
+import {probeValidity,bidi,departmentTimeZone,notifyWaiting,statusTone,disabledWhy,distinct,el,helpButton,icon,iconButton,menuItem,formatTime,area,badge,emptyLine,grants,ruleFacts,departmentToday,button,formButton,compact,check,confirmAction,multiPick,relabel,note,empty,field,footerStatus,legend,dateUnits,formatDate,formDialog,labelOf,notify,plural,popover,closePopover,sectionHead,select,showDialog,spanLabel,statusBadge,weekOrder,weekdayNames,armed,panelSearch,WEEKDAYS,type Child,type Choice,CAPABILITY,typeColour} from './dom.js';
 import {whenPageMounts,readFailed,refused,failedNote,couldntLoad,unavailableNote,roleLabel} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {fullNameOf} from './person_label.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
@@ -1111,7 +1111,7 @@ function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o:Option
   const locked=lockedRule(e);
   const about=[e.description,whoWins(e),locked?'It is a safety rule, so it is always on.':'',`A line for one person is allowed${e.safety&&!e.mixed_safety?', never weaker,':''} with approval. The rule is checked against rotas being planned.`,balances(e)?'Apply compares the worst deficit on each advisory quota line before and after the proposal. It holds changes when that deficit grows and exceeds the limit.':''].filter(Boolean).join(' ');
   const ruleFactsNow=factsNode(ruleSettingFacts(ctx,e,draft.settings,names));
-  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(button('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
+  target.append(sectionHead(e.name,'',...(balances(e)||Object.keys(e.line_settings).some(k=>settingFields(k,e).length)?[settingsBtn]:[]),moreActions('More actions for this rule',[compact(formButton('History',()=>historyDialog(ctx,e,names),'secondary'),'clock'),reviewAction,retire?compact(retire,'close'):'']),...(editable?[discardBtn,proposeBtn]:[]),add||''),
     el('div',{class:'rc-crumb'},button('← Rules',()=>{o.setLeave?.(null);o.navigate('rules');},'',{class:'link-button'}),el('h2',{},e.name),
 locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effectiveOf(l,data.day)!=='ended'),e.inherited)):'',
       helpButton(`About ${e.name}: ${about}`,about,'rc-info')),
@@ -1137,7 +1137,7 @@ locked||e.safety&&!e.mixed_safety?marks.stamp(safetyMark(e,saved.filter(l=>effec
   if(o.parts[1]){  // An exact source link never substitutes another current line.
     // SW3-B-15: a new line picked from the Rules list (+ New line in <rule>) arrives unsaved (pendingLines), not in the draft.
     if(!has(o.parts[1])){const box=note('','warning');
-      box.append(el('span',{},'This line is not available in the current rule. Choose one from the list.'),' ',button('View history',()=>historyDialog(ctx,e,names),'link-button'));target.append(box);}
+      box.append(el('span',{},'This line is not available in the current rule. Choose one from the list.'),' ',formButton('View history',()=>historyDialog(ctx,e,names),'link-button'));target.append(box);}
   }
   function leadsNote(n:number){const box=note(`${plural(n,'duty type')} still ${n===1?'sets its':'set their'} own team lead. `,'info');
     box.append(button('Convert into this rule…',()=>convertLeads(e,names,refresh),'',{class:'link-button'}));return box;}
@@ -3101,9 +3101,9 @@ function proposalNote(ctx:Context,e:Entry,names:Namer,refresh:()=>Promise<void>,
     :confirmAction(title,text,async why=>{await command(kind,{reason:why},p.id,p.revision);await refresh();},label);
   const actions=[
     ...(ctx.permits(CAPABILITY.APPROVER)&&mayDecide(ctx.me,'rule.activate',mine)?[button('Review and approve',review,'primary small')]:[]),
-    ...(!mine&&canDecide?[button('Decline',()=>decide('policy.decline',`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.','Decline'),'secondary small')]:[]),
+    ...(!mine&&canDecide?[formButton('Decline',()=>decide('policy.decline',`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.','Decline'),'secondary small')]:[]),
     // A withdrawal is governed too: collect its reason before writing the history entry.
-    ...(mine&&canDecide?[button('Withdraw',()=>decide('policy.decline',`Withdraw ${e.name}`,'The proposal stays in History; Undo puts it back waiting.','Withdraw'),'secondary small')]:[])];
+    ...(mine&&canDecide?[formButton('Withdraw',()=>decide('policy.decline',`Withdraw ${e.name}`,'The proposal stays in History; Undo puts it back waiting.','Withdraw'),'secondary small')]:[])];
   // The server's diff when it sends one; else worked out here (a proposal read some other way).
   const d=p.diff as {added?:string[];removed?:string[];changed?:string[];settings?:unknown}|undefined,was=new Map(before.map(l=>[l.id,l])),is=new Map(now.map(l=>[l.id,l]));
   const changes:Change[]=d?.added?[...(d.added||[]).flatMap(id=>is.has(id)?[{kind:'added' as const,line:is.get(id)!}]:[]),
@@ -3305,7 +3305,7 @@ export function proposalPanel(ctx:Context,e:Entry,names:Namer,refresh:()=>Promis
         if(!outcome.data)return;
         pollError=null;review=outcome.data;rows=outcome.data.effect||[];drawSays(outcome.data.relations||{});paint();return load();
       }).catch(err=>{if(sessionChanged(err)||reviewSession!==sessionKey()||!d.body.isConnected){offReviewReset();return;}throw err;});
-      const decline=!mine?button('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
+      const decline=!mine?formButton('Decline…',()=>confirmAction(`Decline the change to ${e.name}`,'The version in force stays; the proposal is kept in History.',async reason=>{
         await command('policy.decline',{reason},p.id,p.revision);d.close();notify('Proposal declined.');await refresh();},'Decline'),'secondary'):null;
       // The review: the shared skeleton while it is read ("Still loading · 0:18" past 15 s), then the effect; a failed
       // read says so in words with Retry (its error goes to Report this problem, never shown raw).

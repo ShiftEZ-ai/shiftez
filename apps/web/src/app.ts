@@ -10369,7 +10369,7 @@ async function rulesPage(target:HTMLElement){
       // Exceptions are one counted control (as in the catalogue), not a section under the list: the panel holds the
       // collection, its approvals and Request exception.
       compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>exceptionsPanel(),'secondary'),'shield'),
-      (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(button('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
+      (canPropose||permits(CAPABILITY.APPROVER))&&all.length?compact(formButton('Group similar rules',()=>groupRulesDialog(),'secondary'),'layers'):null,
       permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?compact(button('Duty staffing approvals',()=>dutyStaffingReviews(ctx()),'secondary'),'clock'):null],pendingExceptions),
     canPropose?formButton('Add rule',()=>policyForm(ctx()),'primary'):null));
   if(none&&!canPropose)target.append(empty('No rules yet','Coordinators add rules; they appear here for you to approve before they apply.',null,'rules'));

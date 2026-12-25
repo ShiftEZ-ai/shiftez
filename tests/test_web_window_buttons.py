@@ -16,11 +16,8 @@ def pressed(opener):
     return re.compile(rf"(?<![\w.])(?:button|iconButton)\(({LABEL}),\s*(?:async\s*)?\(\)=>(?:\{{\s*(?:close\(\);\s*)*)?(?:void |await )?({opener})\(")
 
 
-# The Rules pages' own files are rebuilt in #4030.
-REBUILT = {'rule_catalogue.ts', 'rule_review.ts', 'rule_simplify.ts', 'rules_tree.ts'}
-# Lines that open work changes, Rules (#4030), the person card (#4611) and the Sheet: to be said there, then taken out here.
-OPEN_WORK = {'app.ts': {"'Group similar rules'"},
-             'sheet.ts': {"'Paste from Excel'"},  # QA's own pull request
+# Lines that open work changes, the person card (#4611) and the Sheet: to be said there, then taken out here.
+OPEN_WORK = {'sheet.ts': {"'Paste from Excel'"},  # QA's own pull request
              'person_card.ts': {"'Edit '+label,'edit'", "'Add contact'"}}
 
 
@@ -48,7 +45,7 @@ def unsaid(source, exported=frozenset()):
 def test_a_button_that_opens_a_window_says_so():
     sources = {p.name: p.read_text(encoding='utf-8') for p in sorted(SRC.glob('*.ts'))}
     exported = {name for source in sources.values() for _, name, out, opens in declared(source) if out and opens}
-    found = [f'{name}: {label}' for name, source in sources.items() if name not in REBUILT
+    found = [f'{name}: {label}' for name, source in sources.items()
              for label in unsaid(source, exported) if label not in OPEN_WORK.get(name, ())]
     assert not found, 'Use formButton, or opensForm(iconButton(…)):\n' + '\n'.join(found)
 

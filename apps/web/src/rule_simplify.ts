@@ -2,7 +2,7 @@
  *  in ONE reviewed proposal — before → after, the server's proof that behaviour is unchanged, its blockers, and what
  *  each rule becomes. A coordinator or admin proposes; another approver activates; Undo brings the previous rules back
  *  exactly. Nothing here decides equivalence: the page shows what the server previewed and recorded. */
-import {el,button,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,note,notify,plural,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
+import {el,button,formButton,armed,compact,relabel,confirmAction,empty,formatDate,labelOf,note,notify,plural,ruleFacts,statusBadge,CAPABILITY} from './dom.js';
 import {fullNameOf} from './person_label.js';
 import {get,command,sessionChanged,WITHDRAWN,awaitJob,keptRead,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
@@ -204,14 +204,14 @@ function actions(ctx:Context,record:Row|null,plan:Row,state:string,mine:boolean,
   const buttons:HTMLElement[]=[];
   const checking=['not_checked','queued','running'].includes(proofState);
   if(state==='preview'&&!ready&&!checking)buttons.push(button('Preview again',()=>simplifyPanel(ctx,refresh),'secondary'));
-  if(state==='preview'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))buttons.push(button('Propose',()=>confirmAction('Simplify rules','One proposal for the whole department. The current rules apply until another authorised person activates it.',async reason=>{
+  if(state==='preview'&&can(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))buttons.push(formButton('Propose',()=>confirmAction('Simplify rules','One proposal for the whole department. The current rules apply until another authorised person activates it.',async reason=>{
     await command('rule.migrate_to_catalogue',{version:2,plan_hash:plan.plan_hash,reason});await done('Proposed; it applies once another authorised person activates it.');},'Propose'),'primary',{disabled:!ready,why:(plan.blocked||[]).length?'Clear what stops the move first, then preview again.':checking?'Wait for the behaviour check: Propose turns on when it passes.':'The behaviour check must confirm nothing changes first.'}));
   const decides=mayDecide(ctx.me,'rule.activate',mine);
-  if(state==='proposed'&&can(CAPABILITY.APPROVER)&&decides)buttons.push(button('Activate',()=>decide('rule.catalogue.activate','Activate the simplified rules',
+  if(state==='proposed'&&can(CAPABILITY.APPROVER)&&decides)buttons.push(formButton('Activate',()=>decide('rule.catalogue.activate','Activate the simplified rules',
     'Your independent approval activates the complete proposal. Rechecks the exact inputs, then replaces the department’s rules in one step. Undo brings them back.','Activate','Rules simplified.'),'primary',{disabled:!ready,why:checking?'Wait for the behaviour check.':'Clear what stops the move first.'}));
   if(state==='proposed'&&can(CAPABILITY.APPROVER,CAPABILITY.COORDINATOR,CAPABILITY.ADMIN))buttons.push(mine?armed(button('Withdraw',async()=>{await command('rule.catalogue.decline',{reason:WITHDRAWN},record!.id,record!.revision);await done('Proposal withdrawn.');},'secondary'),'Withdraw?')
-    :button('Decline',()=>decide('rule.catalogue.decline','Decline the simplification','The current rules stay; the proposal is kept in the history.','Decline','Declined.'),'secondary'));
-  if(state==='active'&&can(CAPABILITY.APPROVER))buttons.push(button('Undo',()=>decide('rule.catalogue.undo','Undo the simplification',
+    :formButton('Decline',()=>decide('rule.catalogue.decline','Decline the simplification','The current rules stay; the proposal is kept in the history.','Decline','Declined.'),'secondary'));
+  if(state==='active'&&can(CAPABILITY.APPROVER))buttons.push(formButton('Undo',()=>decide('rule.catalogue.undo','Undo the simplification',
     'The previous rules apply again exactly as before. The simplified rules and person records are kept in the history.','Undo','The previous rules apply again.',true),'secondary'));
   const who=state==='preview'?'Coordinators and admins propose; another approver activates.':state==='proposed'?(mine&&!decides?'Another approver activates it: you proposed it.':mine?'You proposed it; your self-approval permission lets you activate it with a reason.':'An approver who did not propose it activates it.'):state==='active'?'An approver can undo it.':'';
   return el('footer',{class:'rs-actions'},el('span',{class:'muted'},who),el('span',{class:'grow'}),...buttons);

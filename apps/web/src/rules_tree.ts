@@ -340,7 +340,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',()=>o.exceptions!(),'secondary'),'shield')]:[]),
       ...(!captured&&o.staffing?[compact(button('Duty staffing approvals',()=>o.staffing!(),'secondary'),'clock')]:[]),
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
-      compact(button('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
+      compact(formButton('Print or export…',()=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views:saved.map(v=>({id:v.id,name:v.name})),scope,sourceLabel})),'secondary'),'printer'),
       context,simplify||''],(!captured&&o.exceptions?pendingExceptions:0)+(context?otherPending:0)),
     ...(canEdit?[discardBtn,proposeBtn]:[]),add),
     ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(unlisted,o)]),holder,footerStatus(count,status));

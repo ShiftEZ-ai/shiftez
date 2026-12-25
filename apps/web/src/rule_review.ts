@@ -1,5 +1,5 @@
 import {get,command,request,ApiError,rotaMeta,sessionChanged,sessionKey,onSessionReset} from './api.js';
-import {weekdayOptions,el,button,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi,holdAfterPress} from './dom.js';
+import {weekdayOptions,el,button,formButton,note,select,area,check,showDialog,table,notify,field,formDialog,multi,toLocal,icon,plural,spanLabel,bidi,holdAfterPress} from './dom.js';
 import type {Row} from './types.js';
 import {conditionBuilder,scopeAsConditions} from './conditions.js';
 import {ruleConditionFields,safetyRule,type Context} from './forms.js';
@@ -213,15 +213,15 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
               if(result)details.append(el('p',{},`Completed in ${Number(result.elapsed_seconds).toFixed(1)} seconds`));
               for(const [index,finding] of (result?.checks?.proposed?.diagnostics||[]).entries()){
                 details.append(diagnosticContext(finding,name,zone),note(finding.message));
-                if(finding.candidate_count)details.append(button('View candidates for this shortage',()=>candidateReview(trial.id,name,zone,index,'proposed',finding)));
+                if(finding.candidate_count)details.append(formButton('View candidates for this shortage',()=>candidateReview(trial.id,name,zone,index,'proposed',finding)));
               }
               for(const finding of result?.checks?.proposed?.validation?.findings||[])details.append(note(finding.message));
             });
           }));
           // The findings this rule adds, each in one line with its one action; those already there only on demand.
-          if(diff&&(adds||kept))actions.append(button(adds?`View ${plural(adds,'new problem')}`:`View existing (${kept})`,()=>showDialog(w.name||'Rota check','Only what this rule adds or makes worse. A check applies only to the inputs it checked.',details=>{
+          if(diff&&(adds||kept))actions.append(formButton(adds?`View ${plural(adds,'new problem')}`:`View existing (${kept})`,()=>showDialog(w.name||'Rota check','Only what this rule adds or makes worse. A check applies only to the inputs it checked.',details=>{
             const line=(f:Finding)=>el('li',{class:'review-finding'},el('span',{},f.worse?'Worse: ':'',f.text),
-              f.item.candidate_count?button('View candidates',()=>candidateReview(job!.id,name,zone,f.index,f.phase,f.item),'secondary small'):'');
+              f.item.candidate_count?formButton('View candidates',()=>candidateReview(job!.id,name,zone,f.index,f.phase,f.item),'secondary small'):'');
             const detailTone=tone||(adds?'err':'ok');
             details.append(el('p',{class:'review-result '+detailTone},icon(detailTone==='ok'?'check':'alert'),el('span',{},label)));
             // A handover has no single person. Its issue below already names both protected duties.

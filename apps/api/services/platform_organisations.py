@@ -1,0 +1,199 @@
+"""The platform operator's organisations: list, create, pause and reactivate. Never their content.
+
+The operator is authorised in a transaction of their own organisation. The change then runs in a second one bound to
+the organisation it is about, so it never holds two organisations at once. Each change is audited in the organisation
+it is about, where its own administrators can read it.
+"""
+from dataclasses import replace
+
+from sqlalchemy import func, or_, select
+
+from apps.api import live, models as m
+from apps.api.auth import require_permission
+from apps.api.db import bind_organisation, retry_write
+from apps.api.errors import require
+from apps.api.schema import require_current_schema
+from apps.api.serialization import json_value
+from packages.contracts import schemas as s
+from packages.domain.time import aware
+from .audit_log import command_event
+from .departments import is_test_deployment, possible_first_admins
+from .organisations import provision
+
+PERMISSION = 'platform.organisations'
+CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
+EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
+
+
+def _first_admins(db, organisation_ids):
+    """Who was invited with each organisation, by organisation id. One made on the host has no such record."""
+    from .accounts import account_rows
+    created = db.execute(select(m.Department.organisation_id, m.AuditEvent.detail).join(
+        m.Department, m.Department.id == m.AuditEvent.department_id).where(
+        m.AuditEvent.action == CREATED, m.Department.organisation_id.in_(organisation_ids))).all()
+    invited = {organisation: detail['first_admin_identity_id'] for organisation, detail in created}
+    names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(
+        m.Identity.id.in_(invited.values()))).all())
+    accounts = account_rows(db, list(names))
+    return {organisation: {'identity_id': ident, 'display_name': names[ident], **{
+                key: accounts[ident][key] for key in ('username', 'accepted_at', 'invite_expires_at')}}
+            for organisation, ident in invited.items() if ident in accounts}
+
+
+def _rows(db, actor, organisations):
+    ids = [row.id for row in organisations]
+    D, B, today = m.Department, m.RoleBinding, m.now().date()
+    departments = dict(db.execute(select(D.organisation_id, func.count()).where(D.organisation_id.in_(ids))
+                                  .group_by(D.organisation_id)).all())
+    sign_ins = {row.organisation_id: row for row in db.execute(select(
+        D.organisation_id, func.count(m.Identity.id.distinct()).label('people'),
+        func.max(m.Identity.last_sign_in_at).label('last'))
+        .join(B, B.department_id == D.id).join(m.Identity, m.Identity.id == B.identity_id).where(
+            D.organisation_id.in_(ids), B.revoked.is_(False), m.Identity.disabled.is_(False),
+            or_(B.ends_on.is_(None), B.ends_on > today)).group_by(D.organisation_id))}
+    admins = _first_admins(db, ids)
+    return [s.PlatformOrganisation.model_validate(json_value({
+        **{key: getattr(row, key) for key in ('id', 'name', 'timezone', 'week_start', 'paused_reason')},
+        **{key: aware(value) if (value := getattr(row, key)) else None for key in ('created_at', 'paused_at')},
+        'departments': departments.get(row.id, 0),
+        'sign_ins': sign_ins[row.id].people if row.id in sign_ins else 0,
+        'last_sign_in_at': aware(sign_ins[row.id].last) if row.id in sign_ins and sign_ins[row.id].last else None,
+        'own': row.id == actor.organisation_id,
+        'first_admin': {key: value for key, value in admins[row.id].items() if key != 'identity_id'}
+                       if row.id in admins else None,
+    })) for row in organisations]
+
+
+def listing(db, actor):
+    require_permission(actor, PERMISSION)
+    O = m.Organisation
+    rows = list(db.scalars(select(O).order_by(func.lower(O.name), O.id).limit(s.PLATFORM_ORGANISATION_LIMITS['rows'])))
+    return {'organisations': _rows(db, actor, rows), 'total': db.scalar(select(func.count()).select_from(O))}
+
+
+def _found(db, organisation_id, *, lock=False):
+    query = select(m.Organisation).where(m.Organisation.id == organisation_id)
+    row = db.scalar(query.with_for_update() if lock else query)
+    require(row is not None, 'NOT_FOUND', 'Organisation not found', 404)
+    return row
+
+
+def detail(db, actor, organisation_id, settings):
+    require_permission(actor, PERMISSION)
+    organisation = _found(db, organisation_id)
+    E = m.AuditEvent
+    first = _first_admins(db, [organisation.id]).get(organisation.id, {}).get('identity_id')
+    events = db.execute(select(E.id, E.action, E.reason, E.created_at, m.Identity.display_name)
+        .join(m.Department, m.Department.id == E.department_id).join(m.Identity, m.Identity.id == E.actor_id)
+        # Only what happened here: an administrator's own resend to a colleague is not the platform's to read.
+        .where(m.Department.organisation_id == organisation.id, E.action.in_(EVENTS),
+               or_(E.action != 'account.resend', E.detail['platform'].as_boolean().is_(True) & (E.target_id == first)))
+        .order_by(E.created_at.desc(), E.id).limit(s.PLATFORM_ORGANISATION_LIMITS['events']))
+    return {'organisation': _rows(db, actor, [organisation])[0],
+            'events': [{'id': row.id, 'action': row.action, 'actor': row.display_name, 'reason': row.reason,
+                        'created_at': aware(row.created_at)} for row in events],
+            'department_admins': possible_first_admins(db, actor, settings)
+                                 if organisation.id == actor.organisation_id and is_test_deployment(settings) else None}
+
+
+def _acting_in(actor, department):
+    """The operator, for one change inside the organisation it is about. Its session stays with its own."""
+    return replace(actor, organisation_id=department.organisation_id, department_id=department.id, person_id=None,
+                   roles=frozenset({'admin', s.INSTALLATION_ADMIN_ROLE, *s.SYSTEM_ROLES}))
+
+
+def _first_department(db, organisation_id):
+    return db.scalar(select(m.Department).where(m.Department.organisation_id == organisation_id)
+                     .order_by(m.Department.created_at, m.Department.id).limit(1))
+
+
+def _audit(db, actor, department, action, reason, correlation_id, target_id=None, **detail):
+    db.add(m.AuditEvent(department_id=department.id, actor_id=actor.identity_id, action=action,
+                        target_id=target_id or department.organisation_id, reason=reason,
+                        detail={'platform': True, **detail}, correlation_id=correlation_id))
+
+
+def _write(engine, organisation_id, operation, correlation_id):
+    def run(db):
+        require_current_schema(db)
+        bind_organisation(db, organisation_id)
+        return operation(db)
+    return retry_write(engine, run, context={'correlation_id': correlation_id})
+
+
+def _changed(db, actor, organisation):
+    db.flush()
+    return {'organisation': _rows(db, actor, [organisation])[0], 'one_time_link': db.info.pop('one_time_link', None)}
+
+
+def create(engine, actor, value, settings, correlation_id):
+    require_permission(actor, PERMISSION)
+
+    def operation(db):
+        from .accounts import invite
+        db.info.pop('one_time_link', None)  # a retried attempt starts without the last one's link
+        made = db.get(m.Organisation, value.id)
+        if made is not None:
+            # The same request again: say what it made, and change nothing.
+            maker = db.scalar(select(m.AuditEvent.actor_id).join(
+                m.Department, m.Department.id == m.AuditEvent.department_id).where(
+                m.Department.organisation_id == made.id, m.AuditEvent.action == CREATED))
+            require(maker == actor.identity_id and made.name == value.name, 'ORGANISATION_EXISTS',
+                    'Another organisation already uses this id. Start again', 409)
+            return _changed(db, actor, made)
+        taken = db.scalar(select(m.Organisation.id).where(func.lower(m.Organisation.name) == value.name.lower()).limit(1))
+        require(taken is None, 'ORGANISATION_NAME_TAKEN', 'Another organisation already has this name', 409)
+        organisation, department = provision(db, organisation_id=value.id, name=value.name, timezone=value.timezone,
+                                             week_start=value.week_start, department_name=value.department_name)
+        inside = _acting_in(actor, department)
+        invited = s.AccountInvite(**value.first_admin.model_dump(), roles=['admin', s.INSTALLATION_ADMIN_ROLE],
+                                  reason=value.reason)
+        # Last: it also writes the sign-in service, which a later refusal here could not take back.
+        result = invite(db, inside, invited, settings)
+        db.add(command_event(db, 'account.invite', result, department_id=department.id, actor_id=actor.identity_id,
+                             target_id=result['record']['id'], reason=value.reason, correlation_id=correlation_id,
+                             detail={'platform': True}))
+        _audit(db, actor, department, CREATED, value.reason, correlation_id, target_label=organisation.name,
+               first_admin_identity_id=result['record']['id'])
+        return _changed(db, actor, organisation)
+    return _write(engine, value.id, operation, correlation_id)
+
+
+def set_paused(engine, actor, organisation_id, paused, reason, correlation_id):
+    """Pausing refuses sign-ins, sessions, agents and calendar feeds, and holds background work. It deletes nothing."""
+    require_permission(actor, PERMISSION)
+    require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
+            'You are signed in to this organisation, so it cannot be paused here', 409)
+
+    def operation(db):
+        organisation = _found(db, organisation_id, lock=True)
+        require((organisation.paused_at is None) == paused, 'ORGANISATION_STATE',
+                'This organisation is already ' + ('paused' if paused else 'active'), 409)
+        organisation.paused_at, organisation.paused_reason = (m.now(), reason) if paused else (None, None)
+        _audit(db, actor, _first_department(db, organisation_id), PAUSED if paused else REACTIVATED, reason,
+               correlation_id, target_label=organisation.name)
+        # Open pages check their session again at once instead of at the next ping.
+        for department_id in db.scalars(select(m.Department.id).where(m.Department.organisation_id == organisation_id)):
+            live.signal(db, department_id, scope='access')
+        return _changed(db, actor, organisation)
+    return _write(engine, organisation_id, operation, correlation_id)
+
+
+def reissue_invitation(engine, actor, organisation_id, reason, settings, correlation_id):
+    """A new link for the first administrator. The earlier one stops working."""
+    require_permission(actor, PERMISSION)
+
+    def operation(db):
+        from .accounts import issue_link
+        db.info.pop('one_time_link', None)
+        organisation = _found(db, organisation_id)
+        invited = _first_admins(db, [organisation_id]).get(organisation_id)
+        require(invited is not None, 'NO_PLATFORM_INVITATION',
+                'This organisation was not set up here. Ask one of its administrators to send the invitation', 409)
+        department = _first_department(db, organisation_id)
+        identity = db.get(m.Identity, invited['identity_id'])
+        require(not identity.disabled, 'IDENTITY_DISABLED', 'This sign-in was disabled by the organisation', 409)
+        link = issue_link(db, _acting_in(actor, department), identity.id, 'invite', settings)
+        _audit(db, actor, department, 'account.resend', reason, correlation_id, target_id=identity.id, link_id=link['id'])
+        return _changed(db, actor, organisation)
+    return _write(engine, organisation_id, operation, correlation_id)

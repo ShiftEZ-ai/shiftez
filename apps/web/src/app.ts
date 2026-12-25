@@ -169,6 +169,7 @@ import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,ruleCata
 import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
 import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
+import {platformOrganisationsPage} from './platform_organisations.js';
 import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
 import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest,recentAgentCallsSection} from './agent_access.js';
 import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
@@ -952,6 +953,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   access:{title:'Access & approvals',holds:()=>[[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR],[CAPABILITY.PROGRAMME_LEAD]],phone:parts=>tabsFor('access').some(t=>t.phone&&(!parts[0]||t.key===parts[0])),roles:[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ACCESS_SYSTEM_ROLES,CAPABILITY.ACCESS_INSTALLATION_ADMIN],live:['access','people','rules','requests']},
   system:{title:'System',holds:()=>[[CAPABILITY.CATALOGUE_READ],[CAPABILITY.AUDIT_READ],[CAPABILITY.FEEDBACK_READ_ALL]],roles:[CAPABILITY.CATALOGUE_READ,CAPABILITY.SYSTEM_OPERATIONS,CAPABILITY.AUDIT_READ,CAPABILITY.FEEDBACK_READ_ALL],
     live:['jobs','settings','access','people','catalogue','feedback']},
+  // Every organisation on the deployment, for the platform operator alone (platform_organisations.ts). Desktop-only: no `phone`.
+  console:{title:'Console',holds:()=>[[CAPABILITY.OPERATOR]],roles:[CAPABILITY.OPERATOR],live:[]},
   // The Inbox follows the unread count the pulse carries (onPulse) and changes named for it.
   inbox:{title:TERMS.inbox,holds:()=>[],roles:[],phone:()=>true,live:['inbox']},
   // Everyone's own reports (feedback.ts); Developers triage all of them in System › Feedback.
@@ -1051,6 +1054,7 @@ const SIGNED_OUT:Record<string,string>={
   SESSION_EXPIRED:'You were signed out after a period of inactivity, or your session was ended. Sign in to continue where you left off.',
   ACCESS_REVOKED:'Your access was revoked. Contact a department admin if this is unexpected.',
   FORBIDDEN:'Your access was revoked. Contact a department admin if this is unexpected.',  // no role is left (/api/me, /api/pulse)
+  ORGANISATION_PAUSED:'Access for your organisation is paused. Its data is kept. Contact your organisation’s administrator.',
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
 };
 /** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
@@ -1419,9 +1423,9 @@ showPersonHover(ctx);
 /** Sidebar and command-menu label: the page title up to ' & ' (Workload & reports → Workload), so both always start with the same word. */
 /** Sidebar and command-menu label: the page title up to ' & ' (Programmes & rotations → Programmes), so both always start with the same word. */
 const navLabel=(id:string)=>id==='access'?paths[id].title:paths[id].title.split(' & ')[0];
-const navIcons:Record<string,IconName>={home:'home',schedule:'calendar',requests:'hand',people:'people',programmes:'book',insights:'chart',configuration:'gear',rules:'rules',inbox:'inbox',access:'shield',system:'monitor'};  // System is not Configuration: its own icon (G-04)
+const navIcons:Record<string,IconName>={home:'home',schedule:'calendar',requests:'hand',people:'people',programmes:'book',insights:'chart',configuration:'gear',rules:'rules',inbox:'inbox',access:'shield',system:'monitor',console:'layers'};  // System is not Configuration: its own icon (G-04)
 // Ten pages. Merged pages keep working through ROUTE_ALIASES (routes.ts).
-const navGroups:[string,string[]][]=[['Work',['home','schedule','requests']],['Team',['people','programmes','insights']],['Setup',['rules','configuration','access','system']]];
+const navGroups:[string,string[]][]=[['Work',['home','schedule','requests']],['Team',['people','programmes','insights']],['Setup',['rules','configuration','access','system']],['Platform',['console']]];
 // The inbox is personal, not admin: the bell in the top bar opens it (with its unread count), so it has no sidebar entry.
 /** A page made of tabs (PAGE_TABS) is open to anyone who may see one of its tabs. */
 const tabsFor=(id:string)=>(PAGE_TABS[id]||[]).filter(t=>permits(...t.roles));
@@ -3008,7 +3012,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const waitDrafts=!keep&&!changedPage&&view==='schedule'?awaitPickerAdoption(PLANNER_DRAFTS):()=>{};
   dragWorkspace=null;dragSource=null;if(!keep&&!homeNow){dropHoverCard();if(!changedPage&&view==='schedule'&&active&&active.closest('.topbar,#main')){if(active.matches(FOCUS_CONTROLS))lostFocus=controlKey(active);lostCause=active.closest<HTMLElement>('[data-cause]')?.getAttribute('data-cause')||null;}shell();}const main=document.querySelector<HTMLElement>('#main')!;
   main.classList.toggle('page-planner',view==='schedule'&&!schedSubPage());  // the Fix list is a list: the window scrolls it
-  main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights'].includes(view));
+  main.classList.toggle('page-contained',view==='rules');main.classList.toggle('page-wide',['schedule','people','configuration','insights','console'].includes(view));
   // SW3-C-12: a planning address (a draft to edit, the Fix list) or a role-restricted tab/section is refused the same
   // way on any device ("Restricted page"), before the phone desktop notice; a turned-off feature shows "Not available".
   const planningLink=view==='schedule'&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage(routeParts))&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ADMIN);
@@ -3126,6 +3130,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       return pageTabs(t,{people:t=>accessPage(t,data!,'people'),routes:t=>routingPage(ctx(),t,{phone:phoneLite()}),history:t=>accessPage(t,data!,'history')},
         data?()=>data.then(a=>({people:a.identities.length,history:a.bindings.length})).catch(()=>({})):undefined);},
     system:t=>pageTabs(t,{imports:dataPage,bulk:async t=>bulkEditorPage(t,ctx()),operations:operationsPage,delivery:t=>systemDeliveryPage(t,dirty=>setLeaveCheck(serial,dirty)),audit:auditPage,feedback:t=>feedbackPage(t,{mine:false,query:routeQuery,triage:may('feedback.triage'),github:may('feedback.export_github')})}),
+    console:t=>pageTabs(t,{organisations:t=>platformOrganisationsPage(t,{zone:zone(),refresh:()=>refresh()})}),
     inbox:inboxPage,
     feedback:t=>feedbackPage(t,{mine:true,query:routeQuery,triage:false,github:false}),
   };

@@ -22,7 +22,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine, func, inspect, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
-from apps.api.settings import (Settings, new_department_display_settings, new_department_session_limits,
+from apps.api.settings import (Settings, new_department_session_limits,
                                new_department_timezone, refuse_test_flags, secret_from_env)
 from apps.api.db import make_engine, transaction
 from apps.api.errors import Problem
@@ -564,19 +564,9 @@ def init_institution(settings, args, invite, confirmed):
             with transaction(engine, write=True) as db:
                 if db.scalar(select(func.count()).select_from(m.Organisation)):
                     raise RuntimeError("Refusing to bootstrap a nonempty installation")
-                org = m.Organisation(name=args.organisation, timezone=args.timezone, week_start=args.week_start)
-                db.add(org); db.flush()
-                dept = m.Department(organisation_id=org.id, name=args.department,
-                                    display_settings=new_department_display_settings(), **new_department_session_limits())
-                db.add(dept); db.flush()
-                from apps.api.services.event_defaults import seed_department
-                seed_department(db, dept)
-                from apps.api.services.leave_types import seed as seed_leave_types
-                seed_leave_types(db, dept.id)
-                from apps.api.services.contacts import seed as seed_contacts
-                seed_contacts(db, dept.id)
-                from apps.api.services.scoring_defaults import seed as seed_scoring_defaults
-                seed_scoring_defaults(db, dept.id)
+                from apps.api.services.organisations import provision
+                _, dept = provision(db, name=args.organisation, timezone=args.timezone, week_start=args.week_start,
+                                    department_name=args.department)
                 actor = maintenance_identity(db, m, select)
                 correlation_id = m.uid()
                 [receipt] = apply(db, actor, dept, [{"kind": "account.invite", "payload": invite.model_dump(mode="json")}],

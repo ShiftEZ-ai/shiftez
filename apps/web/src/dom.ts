@@ -282,6 +282,11 @@ export const departmentTimeZone=()=>departmentZone||'UTC';
 export const departmentToday=()=>departmentZone?toLocal(new Date().toISOString(),departmentZone).slice(0,10):new Date().toISOString().slice(0,10);
 /** Weekday numbers in the department's display order (Sunday first here). */
 export const weekOrder=()=>Array.from({length:7},(_,i)=>(firstWeekday+i)%7);
+/** Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice. */
+export function timeZoneChoices(saved:string):Choice[]{
+  const known=(Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone')||[];
+  return [...new Set([saved,...known,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
+}
 export const weekdayOptions=()=>weekOrder().map(i=>({value:String(i),label:WEEKDAYS[i]}));
 /** Chosen weekdays (server numbers) named in the department's week order, whatever order they were stored in
  *  ("Sunday, Monday" for a Sunday-first week); `short` gives "Sun, Mon". */

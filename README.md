@@ -141,6 +141,10 @@ python scripts/manage.py init-institution \
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).
 
+### More Organisations
+
+One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.
+
 ## Documentation & Contributing
 
 - [AGENTS.md](AGENTS.md) — Architecture, commands, invariants, and coding conventions

@@ -809,5 +809,10 @@
     "class": "destructive",
     "sha256": "0c053d7761d522f7a5b942147750ce49243d1f33be654cb8ce35b6e54e31a36f",
     "review": "Creates the empty department-owned publication_rules relation, its immutability guard and, on PostgreSQL, forced row-level security on that new table only, plus one unique index on publications (department_id, id) for its composite foreign key. No existing column or row changes; the class reflects the row-security and trigger statements, which the source classifier does not prove additive."
+  },
+  "0179_organisation_pause": {
+    "class": "additive",
+    "sha256": "bc616e695890da24207fd8c22bac45801f63d551000bfb682658bee3910737c1",
+    "review": "Adds two nullable organisation columns, paused_at and paused_reason. Existing organisation records are preserved and stay active."
   }
 }

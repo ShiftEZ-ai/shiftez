@@ -140,16 +140,22 @@ export function accessPeopleEmptyState(opts:{admin:boolean;accountsEnabled:boole
   return {title:'No people can sign in yet',description:'People appear here once an administrator invites them or adds an institutional sign-in.',actionLabel:null};
 }
 
+/** The sign-in name of someone being invited: from their email until it is typed. */
+export function signInNameField(email:HTMLInputElement){
+  const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
+  username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
+  let edited=false;username.input.addEventListener('input',()=>{edited=true;});
+  email.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.value);});
+  return username;
+}
+
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
 export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
   formDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',form=>{
     const name=field('Name shown in the app','text','',{required:true,maxLength:160});
     const email=field('Email','email','',{required:true,maxLength:254,autocomplete:'off'});
-    const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
-    username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
-    let edited=false;username.input.addEventListener('input',()=>{edited=true;});
-    email.input.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.input.value);});
+    const username=signInNameField(email.input);
     const people=peoplePickerScope(undefined,()=>choices);
     const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
     void people.load();

@@ -1,0 +1,253 @@
+"""The platform operator sets up, pauses and reactivates organisations. Two synthetic ones, the second not clinical."""
+from dataclasses import replace
+from datetime import date
+import json
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select, update
+
+from apps.api import models as m
+from apps.api.db import transaction
+from apps.api.main import create_app
+from apps.worker.main import oldest_queued_job
+from packages.contracts import schemas as s
+from .test_accounts import PASSWORD, anonymous, sign_in, token_of
+from .test_agent_oauth import enable, tokens_for
+from .test_agent_transport import call
+from .test_postgres_roles import runtime  # noqa: F401 (the production-shaped role harness)
+
+PATH = "/api/platform/organisations"
+REASON = "Synthetic platform change"
+
+
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def platform(request, tmp_path):
+    """The harness with a managed users file; on PostgreSQL the API runs as the production-shaped role."""
+    h = request.getfixturevalue("h" if request.param == "sqlite" else "runtime")
+    users = tmp_path / "users.yml"
+    users.write_text(json.dumps({"users": {}}), encoding="utf-8")
+    h.settings = replace(h.settings, identity_users_file=str(users))
+    h.app = create_app(h.settings, engine=h.app.state.engine)
+    h.users = users
+    return h
+
+
+def value(**changes):
+    return {"id": str(uuid4()), "name": "Harbour Logistics (test)", "timezone": "Europe/Dublin", "week_start": 1,
+            "department_name": "Night warehouse (test)", "reason": REASON,
+            "first_admin": {"display_name": "Avery Quill (test)", "username": "avery.quill",
+                            "email": "avery.quill@example.test"}, **changes}
+
+
+def post(h, path="", body=None, role="operator", status=200):
+    response = h.client(role).post(PATH + path, json=body or {"reason": REASON})
+    assert response.status_code == status, response.text
+    return response.json()
+
+
+def refusal(h, *args, **options):
+    return post(h, *args, **options)["error"]["code"]
+
+
+def accept(h, link):
+    reply = anonymous(h).post("/api/account-links/" + token_of({"one_time_link": link}), json={"password": PASSWORD})
+    assert reply.status_code == 200, reply.text
+
+
+@pytest.fixture
+def harbour(platform):
+    """The second organisation, set up through the platform, with its administrator signed in."""
+    h, request = platform, value()
+    made = post(h, body=request)
+    accept(h, made["one_time_link"])
+    client, status = sign_in(h, "avery.quill", PASSWORD)
+    assert status == 200
+    return h, request["id"], client
+
+
+def listed(h):
+    return {row["id"]: row for row in h.get("operator", PATH)["organisations"]}
+
+
+def test_a_new_organisation_is_ready_for_its_invited_administrator(harbour):
+    h, organisation, client = harbour
+    me = client.get("/api/me").json()
+    assert me["organisation"]["id"] == organisation and me["organisation"]["timezone"] == "Europe/Dublin"
+    assert {"admin", s.INSTALLATION_ADMIN_ROLE} <= set(me["roles"]) and "operator" not in me["roles"]
+    assert client.get("/api/access").status_code == 200
+    row = listed(h)[organisation]
+    assert (row["name"], row["departments"], row["sign_ins"], row["own"], row["paused_at"]) == (
+        "Harbour Logistics (test)", 1, 1, False, None)
+    assert row["last_sign_in_at"] and row["first_admin"]["accepted_at"] and "email" not in row["first_admin"]
+    assert listed(h)[h.seed["organisation_id"]]["own"] is True
+    # The administrator starts with leave types and sees nobody from the first organisation.
+    assert client.get("/api/catalogues").json()["leave_types"]
+    text = client.get("/api/access").text + client.get("/api/directory").text
+    assert h.seed["organisation_id"] not in text and "Fictional" not in text
+
+
+def test_every_step_is_audited_where_its_own_auditor_reads_it(harbour):
+    h, organisation, client = harbour
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=client.get("/api/me").json()["identity_id"], role="auditor", starts_on=date(2020, 1, 1),
+                             department_id=client.get("/api/me").json()["department"]["id"]))
+    post(h, f"/{organisation}/pause")
+    post(h, f"/{organisation}/reactivate")
+    seen = client.get("/api/audit").json()["events"]
+    actions = {row["action"]: row for row in seen}
+    assert {"organisation.create", "organisation.pause", "organisation.reactivate", "account.invite"} <= set(actions)
+    assert all(actions["organisation." + verb]["reason"] == REASON for verb in ("create", "pause", "reactivate"))
+    assert not any(row["action"].startswith("organisation.") for row in h.get("auditor", "/api/audit")["events"])
+    detail = h.get("operator", f"{PATH}/{organisation}")
+    assert [row["action"] for row in detail["events"]] == [
+        "organisation.reactivate", "organisation.pause", "organisation.create"]
+
+
+def test_a_repeated_request_makes_one_organisation_and_no_second_link(platform):
+    h, request = platform, value()
+    first, again = post(h, body=request), post(h, body=request)
+    assert first["one_time_link"] and again["one_time_link"] is None
+    assert again["organisation"] == first["organisation"]
+    assert h.get("operator", PATH)["total"] == 2
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Identity).where(m.Identity.subject == "avery.quill")) == 1
+        assert first["one_time_link"].rsplit("/", 1)[1] not in json.dumps([e.detail for e in db.scalars(select(m.AuditEvent))])
+    assert refusal(h, body={**request, "name": "Something else (test)"}, status=409) == "ORGANISATION_EXISTS"
+
+
+@pytest.mark.parametrize("change,status,code", [
+    ({"name": " harbour LOGISTICS (test) "}, 409, "ORGANISATION_NAME_TAKEN"),
+    ({"name": "Another (test)"}, 409, "USERNAME_TAKEN"),
+    ({"timezone": "Mars/Olympus"}, 422, "SCHEMA_INVALID"),
+    ({"name": "   "}, 422, "SCHEMA_INVALID"),
+])
+def test_a_refused_request_leaves_nothing_behind(platform, change, status, code):
+    h = platform
+    post(h, body=value())
+    before = h.users.read_text(encoding="utf-8")
+    assert refusal(h, body=value(**change), status=status) == code
+    assert h.get("operator", PATH)["total"] == 2 and h.users.read_text(encoding="utf-8") == before
+
+
+def test_a_new_invitation_replaces_the_earlier_link(platform):
+    h, request = platform, value()
+    first = post(h, body=request)["one_time_link"]
+    second = post(h, f"/{request['id']}/invitation")["one_time_link"]
+    assert first != second
+    assert anonymous(h).get("/api/account-links/" + first.rsplit("/", 1)[1]).status_code == 404
+    accept(h, second)
+    assert "account.resend" in [row["action"] for row in h.get("operator", f"{PATH}/{request['id']}")["events"]]
+    assert refusal(h, f"/{request['id']}/invitation", status=409)
+    assert refusal(h, f"/{h.seed['organisation_id']}/invitation", status=409) == "NO_PLATFORM_INVITATION"
+
+
+def test_pausing_stops_one_organisation_and_reactivating_restores_it(harbour):
+    h, organisation, client = harbour
+    paused = post(h, f"/{organisation}/pause")["organisation"]
+    assert paused["paused_at"] and paused["paused_reason"] == REASON
+    refused = client.get("/api/me")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (401, "ORGANISATION_PAUSED")
+    assert sign_in(h, "avery.quill", PASSWORD)[1] == 403
+    assert h.client("staff").get("/api/me").status_code == 200
+    assert refusal(h, f"/{organisation}/pause", status=409) == "ORGANISATION_STATE"
+    active = post(h, f"/{organisation}/reactivate")["organisation"]
+    assert active["paused_at"] is None and active["paused_reason"] is None
+    assert client.get("/api/me").status_code == 200  # the same session, still signed in
+    assert sign_in(h, "avery.quill", PASSWORD)[1] == 200
+    assert refusal(h, f"/{organisation}/reactivate", status=409) == "ORGANISATION_STATE"
+
+
+def test_only_the_right_password_learns_that_an_organisation_is_paused(harbour):
+    h, organisation, _ = harbour
+    post(h, f"/{organisation}/pause")
+    wrong = anonymous(h).post("/auth/login", json={"username": "avery.quill", "password": "Synthetic wrong password 1"})
+    assert wrong.status_code == 401 and "paused" not in wrong.text.lower()
+
+
+def test_the_operators_own_organisation_cannot_be_paused(platform):
+    own = platform.seed["organisation_id"]
+    assert refusal(platform, f"/{own}/pause", status=409) == "OWN_ORGANISATION"
+    assert platform.client("staff").get("/api/me").status_code == 200
+
+
+def pause_directly(h, paused=True):
+    """The seeded organisation holds the operator, so the page cannot pause it; these reads only need the state."""
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(update(m.Organisation).where(m.Organisation.id == h.seed["organisation_id"]).values(
+            paused_at=m.now() if paused else None))
+
+
+def test_calendar_links_wait_while_the_organisation_is_paused(platform):
+    h = platform
+    person = h.get("staff", "/api/me")["person_id"]
+    made = h.command("staff", "calendar_feed.create", {"expected_feed_id": None, "expected_person_id": person})
+    url = made["path"]
+    assert anonymous(h).get(url).status_code == 200
+    pause_directly(h)
+    assert anonymous(h).get(url).status_code == 403
+    pause_directly(h, False)
+    assert anonymous(h).get(url).status_code == 200
+
+
+def test_agents_are_refused_while_the_organisation_is_paused(h, tmp_path):
+    enable(h, tmp_path)
+    headers = {"Authorization": "Bearer " + tokens_for(h)["access_token"]}
+    assert call(h, "find_colleague", headers=headers).status_code == 200
+    pause_directly(h)
+    refused = call(h, "find_colleague", headers=headers)
+    assert refused.status_code == 403 and "ORGANISATION_PAUSED" in refused.text
+    pause_directly(h, False)
+    assert call(h, "find_colleague", headers=headers).status_code == 200
+
+
+def test_queued_work_waits_while_the_organisation_is_paused(platform):
+    h, workspace = platform, platform.workspace()
+    with transaction(h.app.state.engine, write=True) as db:
+        job = m.Job(workspace_id=workspace["id"], department_id=h.seed["department_id"], requested_by=h.seed["identities"]["coordinator"],
+                    kind="validation", status="queued", input_fingerprint="0" * 64, input_snapshot={})
+        db.add(job); db.flush()
+        queued = job.id
+    assert oldest_queued_job(h.app.state.engine)["job_id"] == queued
+    pause_directly(h)
+    assert oldest_queued_job(h.app.state.engine)["job_id"] is None
+    pause_directly(h, False)
+    assert oldest_queued_job(h.app.state.engine)["job_id"] == queued
+
+
+@pytest.mark.parametrize("role", sorted(set(s.ROLE_NAMES) - {"operator"}))
+def test_no_other_role_reads_or_changes_organisations(h, role):
+    if role not in h.seed["identities"] and role != s.INSTALLATION_ADMIN_ROLE:
+        from .governance_support import identity
+        identity(h, role, [role])
+    client, own = h.client(role), h.seed["organisation_id"]
+    answers = [client.get(PATH), client.get(f"{PATH}/{own}"), client.post(PATH, json=value()),
+               *(client.post(f"{PATH}/{own}/{step}", json={"reason": REASON}) for step in ("pause", "reactivate", "invitation"))]
+    assert {(row.status_code, row.json()["error"]["code"]) for row in answers} == {(403, "FORBIDDEN")}
+
+
+def test_one_organisation_cannot_change_what_every_organisation_shares(harbour):
+    h, _, client = harbour
+    # The second organisation's administrator holds the installation role, but only for its own settings.
+    status = client.get("/api/admin/branding").json()
+    assert status["can_edit"] is False and status["editor_role"] == "operator"
+    upload = client.post("/api/admin/branding/images", content=b"x", headers={"content-type": "image/png"})
+    assert (upload.status_code, upload.json()["error"]["code"]) == (403, "FORBIDDEN")
+    config = client.get("/api/admin/auth-config")
+    assert (config.status_code, config.json()["error"]["code"]) == (403, "FORBIDDEN")
+    assert "Every organisation here shares this setting" in config.json()["error"]["message"]
+
+
+def test_the_only_organisation_keeps_its_shared_settings(h):
+    assert h.client(s.INSTALLATION_ADMIN_ROLE).get("/api/admin/branding").json()["can_edit"] is True
+
+
+def test_a_department_can_be_added_only_to_the_operators_own_organisation(harbour):
+    from .test_department_create import name_test_administrators
+    h, organisation, _ = harbour
+    name_test_administrators(h)
+    own = h.get("operator", f"{PATH}/{h.seed['organisation_id']}")["department_admins"]
+    ids = {row["id"] for row in own}
+    assert {h.seed["identities"][role] for role in ("admin", "coordinator")} <= ids
+    assert h.seed["identities"]["operator"] not in ids and "Avery Quill (test)" not in str(own)
+    assert h.get("operator", f"{PATH}/{organisation}")["department_admins"] is None

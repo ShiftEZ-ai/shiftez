@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import and_, or_, select
 from packages.contracts import schemas as s
 from apps.api import models as m
-from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_role, person_access
+from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_permission, require_role, person_access
 from apps.api.errors import require
 from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours
 from .common import scoped, expected, history, range_overlaps, bump_inputs
@@ -238,6 +238,22 @@ def can_edit_organisation_settings(db, actor):
     # Connected agents never hold the installation role (auth.agent_roles), whatever their sign-in holds.
     return (actor.agent_grant_id is None and actor.permits('admin')
             and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
+
+
+def shared_settings_role(db):
+    """Who changes what the whole deployment shares (name and logo, sign-in settings): its installation admins while it
+    holds one organisation, and only the platform operator once it holds more, so no customer changes another's."""
+    return s.SYSTEM_ROLES[0] if len(db.scalars(select(m.Organisation.id).limit(2)).all()) > 1 else s.INSTALLATION_ADMIN_ROLE
+
+
+def may_change_shared_settings(db, actor):
+    return actor.permits(shared_settings_role(db), *s.SYSTEM_ROLES)
+
+
+def require_shared_settings(db, actor):
+    require_permission(actor, 'access.installation_admin')
+    require(may_change_shared_settings(db, actor), 'FORBIDDEN',
+            f"Every organisation here shares this setting. Ask {s.ROLE_WITH_ARTICLE[s.SYSTEM_ROLES[0]]} to change it", 403)
 
 
 def display_settings(db, actor, command):

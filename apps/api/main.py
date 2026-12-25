@@ -693,7 +693,7 @@ def create_app(settings: Settings | None = None, engine=None):
             enforce(engine, 'commands', [session_identity(engine, request.cookies.get(cookie_name))],
                     settings.rate_commands_per_minute, 60, 'Too many changes; wait a minute and try again')
             with transaction(engine) as db:
-                branding.require_editor(actor_for(request, db, write=True))
+                branding.require_editor(db, actor_for(request, db, write=True))
 
         await run_in_threadpool(authorize)
         content = await request.body()
@@ -5151,6 +5151,49 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
+    def platform_organisation_list(request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.listing(db, actor_for(request, db))
+
+    @app.get("/api/platform/organisations/{organisation_id}", response_model=s.PlatformOrganisationDetail)
+    def platform_organisation(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        with transaction(engine) as db:
+            return platform_organisations.detail(db, actor_for(request, db), organisation_id, settings)
+
+    def platform_writer(request):
+        """The operator, checked in their own organisation. The change itself runs bound to the other one."""
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        with transaction(engine) as db:
+            return actor_for(request, db, write=True)
+
+    @app.post("/api/platform/organisations", response_model=s.PlatformOrganisationChanged)
+    def create_platform_organisation(data: s.PlatformOrganisationCreate, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.create(engine, platform_writer(request), data, settings, request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/pause", response_model=s.PlatformOrganisationChanged)
+    def pause_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, True, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/reactivate", response_model=s.PlatformOrganisationChanged)
+    def reactivate_platform_organisation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
+                                                 request.state.correlation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
+    def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.reissue_invitation(engine, platform_writer(request), organisation_id, data.reason,
+                                                         settings, request.state.correlation_id)
 
     @app.get("/api/operations")
     def operations(request: Request, offset: int = 0, state: str | None = Query(None, max_length=200),

@@ -114,6 +114,9 @@ class Organisation(Record, Base):
     share_people_between_departments: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     input_revision: Mapped[int] = mapped_column(Integer, default=1)
     availability_revision: Mapped[int] = mapped_column(Integer, default=1)
+    # Paused by a platform operator while set (services/organisation_pause.py). No rota reads either column.
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    paused_reason: Mapped[str | None] = mapped_column(String(500))
     __table_args__ = (CheckConstraint("week_start BETWEEN 0 AND 6"),)
 
 

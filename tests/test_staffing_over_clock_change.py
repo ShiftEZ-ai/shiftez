@@ -150,11 +150,11 @@ def test_a_row_after_the_end_on_the_wall_is_reported_as_outside(london):  # noqa
     assert 'REQUIREMENT_OUTSIDE_SHIFT' in {f['code'] for f in h.detail(w)['workspace']['validation']['findings'] if f['severity'] == 'error'}
 
 
-@pytest.mark.parametrize('starts,ends', [('01:30', '01:30'), ('01:45', '01:15')])
-def test_a_duty_without_time_on_the_wall_keeps_its_rows(starts, ends):
-    """From the first 01:30 to the second is one real hour and none on the wall."""
+@pytest.mark.parametrize('starts,ends', [('01:30', '01:30'), ('01:45', '01:15'), ('01:30', '01:45')])
+def test_a_duty_inside_the_hour_that_comes_twice_keeps_its_rows(starts, ends):
+    """From the first 01:30 to the second 01:45 is 75 real minutes and 15 on the wall: a row from minute 30 is inside."""
     moment = lambda clock, fold: aware(datetime.combine(date(2027, 10, 31), datetime.strptime(clock, '%H:%M').time(), ZoneInfo('Europe/London')).replace(fold=fold))
-    rows = [row(0, 15, 1), row(15, None, 2)]
+    rows = [row(0, 30, 1), row(30, None, 2)]
     assert duty_minutes(rows, moment(starts, 0), moment(ends, 1), 'Europe/London') is rows
 
 

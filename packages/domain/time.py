@@ -244,11 +244,12 @@ def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str) ->
     if not repeated:
         return rows
     minute, local = timedelta(minutes=1), zone_info(zone)
-    start = aware(start)
-    clock, real = start.astimezone(local).replace(tzinfo=None), (aware(end) - start) // minute
-    wall = real - repeated // minute
-    if wall <= 0:  # from the first 01:30 to the second: no time on the wall passes
+    start, end = aware(start), aware(end)
+    # A duty that begins and ends inside the hour that comes twice keeps its stored minutes: the wall says nothing useful.
+    if all(t.replace(fold=0).utcoffset() != t.replace(fold=1).utcoffset() for t in (start.astimezone(local), end.astimezone(local))):
         return rows
+    clock, real = start.astimezone(local).replace(tzinfo=None), (end - start) // minute
+    wall = real - repeated // minute
 
     def moment(value):
         return ((clock + value * minute).replace(tzinfo=local, fold=0).astimezone(UTC) - start) // minute

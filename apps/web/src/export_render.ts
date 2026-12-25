@@ -108,7 +108,8 @@ export function* drawLayout(m:LayoutModel,only?:readonly string[],without:Off={}
   const open=<T extends Element>(n:T):T=>key.mark(n,'open',el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'1'),'Open place',LEGEND_ORDER.state);
   // A team lead or a skill nobody here has: in words at the session, a "!" where only numbers fit (words again without a key).
   const lacking=(r:RoleGap)=>el('span',{class:'xl-open'},ROLE_GAP_WORDS[r]);
-  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},'!'),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},'!'),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
+  const LACKS={lead:'!TL',role:'!'} as const;  // two marks: a sheet may lack both
+  const lackMark=(r:RoleGap):HTMLElement=>without.key?lacking(r):key.mark(el('span',{class:'xl-open xl-lacks','aria-label':ROLE_GAP_WORDS[r]},LACKS[r]),'role-'+r,el('span',{class:'xl-open lg-mark','aria-hidden':'true'},LACKS[r]),ROLE_GAP_WORDS[r],LEGEND_ORDER.state);
   const lacksIn=(c:Cover|null)=>(c?.roles||[]).flatMap(r=>[' ',lackMark(r)]);
   const closed=<T extends Element>(n:T):T=>key.mark(n,'closed',bars?el('span',{class:'xl-bar xl-off lg-mark','aria-hidden':'true'}):el('span',{class:'xl-closed lg-mark','aria-hidden':'true'},'Closed'),'Closed session',LEGEND_ORDER.state);
   const context=<T extends Element>(n:T):T=>key.mark(n,'ctx',bars?el('span',{class:'xl-bar xl-context lg-mark','aria-hidden':'true'}):el('span',{class:'xl-context lg-mark','aria-hidden':'true'},'Name'),'Published, read-only',LEGEND_ORDER.layer);

@@ -77,7 +77,8 @@ const byOnePerson=(l:Layout)=>l.rows==='person'||l.kind==='grid'&&l.columns==='p
 /** The switches that change something here (`status`: whether the sheet may say what is closed). */
 export function flagsOf(l:Layout,data:boolean,status:boolean):('coverage'|'totals'|'closed'|'compact'|'overnight')[]{
   const grid=l.kind==='grid',counts=l.cells==='counts',person=[l.rows,grid?l.columns:'',l.group_by].some(isPersonDim);
-  return [...(l.kind!=='list'&&!(grid&&(isPersonDim(l.columns)||isTimeAxis(l.rows)))&&!(data&&counts&&person)?['coverage'] as const:[]),
+  // On a sheet its head adds them up in every layout; a data file says them only at a count or a day.
+  return [...(!data||l.kind!=='list'&&!(grid&&(isPersonDim(l.columns)||isTimeAxis(l.rows)&&!counts))&&!(counts&&person)?['coverage'] as const:[]),
     ...(l.kind!=='list'&&(l.rows==='person'||counts)&&!(data&&l.kind==='bars')?['totals'] as const:[]),...(status?['closed'] as const:[]),
     ...(grid&&!counts&&!(data&&byOnePerson(l))?['compact'] as const:[]),...(l.kind==='bars'?['overnight'] as const:[])];
 }

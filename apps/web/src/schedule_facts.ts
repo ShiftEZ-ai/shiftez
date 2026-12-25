@@ -25,7 +25,7 @@ export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Troub
   if(f.must.some(x=>LEAD.has(x.code)))return {kind:'lead'};
   if(f.must.some(x=>SUPERVISOR.has(x.code)))return {kind:'supervisor'};
   if(f.open)return {kind:'open',count:f.open};
-  return f.must[0]?{kind:'rule',words:f.must[0].message}:null;
+  return f.must[0]?{kind:'rule',words:f.must[0].message}:clash?{kind:'clash',person:''}:null;
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
@@ -57,7 +57,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
 export function troubleWords(t:Trouble,name:(id:string)=>string):string{
   switch(t.kind){
     case 'away':return `${name(t.person)} away`;
-    case 'clash':return `${name(t.person)} in two places`;
+    case 'clash':return t.person?`${name(t.person)} in two places`:'Double-booked';
     case 'lead':return 'No team lead';
     case 'supervisor':return 'No supervisor';
     case 'open':return `${t.count} open`;

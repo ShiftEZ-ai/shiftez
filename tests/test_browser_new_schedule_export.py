@@ -319,3 +319,38 @@ def test_published_paper_names_who_is_absent_and_nobody_who_does_not_count(brows
         assert not errors, errors
     finally:
         context.close()
+
+
+def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
+    """Coverage scrolls on screen; on paper its last days and its Total were cut off while the dialog said one page (#4945).
+    No view, over two weeks or a month, has a cell outside its page or inside a box that hides it."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled, watch
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    lost = """pages => pages.flatMap((p, at) => { const paper = p.getBoundingClientRect();
+        return [...p.querySelectorAll('th,td,[role=columnheader],[role=gridcell],[role=cell],.wl-day,.wl-session')].filter(n => { const r = n.getBoundingClientRect(); if (!r.width || n.closest('.sr-only')) return false;
+            if (r.right > paper.right + 1 || r.left < paper.left - 1) return true;
+            for (let q = n.parentElement; q && q !== p; q = q.parentElement) if (getComputedStyle(q).overflowX !== 'visible' && r.right > q.getBoundingClientRect().right + 1) return true;
+            return false; }).map(n => [at, n.className, n.textContent.slice(0, 40)]); }).slice(0, 5)"""
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={d['id']}&look=new")
+        for layout in ('coverage', 'board', 'hours', 'month', 'list', 'grid', 'people'):
+            page.evaluate(CHANGE, {'layout': layout})
+            settled(page)
+            dialog, preview = open_export(page)
+            for name in ('2 weeks', 'This month'):
+                pick_range(dialog, name)
+                expect(preview.get_by_text('Drawing…', exact=True)).to_have_count(0)
+                assert preview.locator('.export-page').evaluate_all(lost) == [], (layout, name)
+                if layout == 'coverage':
+                    expect(preview.locator('.wl-cover thead .wl-cover-total').first).to_be_visible()
+                    days = preview.locator('.wl-cover thead').first.locator('.wl-dh').count()
+                    assert days == (14 if name == '2 weeks' else 31), days
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()

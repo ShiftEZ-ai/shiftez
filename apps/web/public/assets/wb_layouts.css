@@ -242,6 +242,12 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 
 /* paper: a name is never cut, and nothing scrolls */
 .wl-paper .wl-hours-scroll{overflow:visible}
+/* What scrolls on screen is whole on paper, so its width is measured and scaled to the page. */
+.wl-paper .wl-cover-scroll{overflow:visible;border:0}
+.wl-paper .wl-cover{min-width:calc(12rem + 3.25rem*(var(--cols) + 1))}
+.wl-paper .wl-cover :is(th,td){min-width:3.25rem}
+.wl-paper .wl-cover :is(th,td):first-child{position:static;width:12rem;min-width:12rem}
+.wl-paper .wl-cover :is(.wl-cell-word,.wk-uncounted,.wl-cover-name small){white-space:normal}
 .wl-board-paper{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:var(--space-1);font-size:var(--text-xs)}
 .wl-board-paper th{padding:var(--space-1) var(--space-2);background:var(--sub);text-align:start;font-weight:620}
 .wl-board-paper th small{color:var(--muted);font-weight:500}

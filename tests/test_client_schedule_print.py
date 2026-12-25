@@ -357,8 +357,9 @@ def test_paper_counts_everyone_as_the_screen_does_and_breaks_only_words_no_day_c
 
 
 def test_the_schedules_own_published_paper_points_at_nobody(client_modules):
-    """What the new Schedule's views draw for paper: no finding left at the name of somebody who fills no place or does not
-    count as a team lead, and how many instead, by the same count as the sheets. A check that is out of date counts nobody."""
+    """What the Schedule's own views draw for paper: a finding stands at its session, never at a name, but for a missing
+    supervisor, as on the sheets. Who fills no place is a number, by the sheets' own count. A check that is out of date
+    counts nobody."""
     at = {'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z'}
 
     def duty(i, who):
@@ -368,12 +369,13 @@ def test_the_schedules_own_published_paper_points_at_nobody(client_modules):
     def found(code, shift, person, severity='error'):
         return {'code': code, 'severity': severity, 'shift_id': shift, 'person_id': person, 'message': code}
     findings = [found('NOT_ELIGIBLE', 'alone', 'a'), found('LEAD_NOT_QUALIFIED', 'pair', 'b'), found('RESTRICTION', 'pair', 'c'), found('NOT_ELIGIBLE', 'same', 'a'), found('NOT_ELIGIBLE', 'same', 'c'),
-                found('MIN_REST', 'pair', 'c')]
+                found('MIN_REST', 'pair', 'c'), found('SUPERVISION_GAP', 'pair', 'c')]
+    shifts[3]['double_booking_conflicts'] = [{'code': 'TIME_OVERLAP', 'person_id': 'b'}, {'code': 'UNAVAILABLE', 'person_id': 'b'}]
     data = {'workspace': {'id': 'w', 'status': 'published', 'validation': {'findings': findings, 'coverage': []}}, 'shifts': shifts}
     seen, old, kept = run(client_modules, """
-        const was = JSON.stringify(input), say = d => [d.workspace.validation.findings.map(f => [f.code, f.person_id]), d.shifts.map(s => [s.uncounted_people || 0, s.participants.filter(p => p.team_lead).length])];
+        const was = JSON.stringify(input), say = d => [d.workspace.validation.findings.map(f => [f.code, f.person_id]), d.shifts.map(s => [s.uncounted_people || 0, s.participants.filter(p => p.team_lead).length]), d.shifts[3].double_booking_conflicts.map(c => c.person_id)];
         return [say(publishedPaper(input, true)), say(publishedPaper(input, false)), JSON.stringify(input) === was];""", data, publishedPaper='schedule_print')
-    left = [['LEAD_NOT_QUALIFIED', None], ['MIN_REST', 'c']]
+    left = [['LEAD_NOT_QUALIFIED', None], ['MIN_REST', None], ['SUPERVISION_GAP', 'c']]
     # One of a pair is a number; everybody, or the only one, would be a name.
-    assert seen == [left, [[0, 0], [1, 0], [0, 0], [0, 1]]]
-    assert old == [left, [[0, 0]] * 3 + [[0, 1]]] and kept
+    assert seen == [left, [[0, 0], [1, 0], [0, 0], [0, 1]], [None, 'b']]
+    assert old == [left, [[0, 0]] * 3 + [[0, 1]], [None, 'b']] and kept

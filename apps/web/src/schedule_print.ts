@@ -624,16 +624,18 @@ const noPlace=(f:Row)=>NO_PLACE_CODES.has(String(f.code));
 const uncountedOn=(s:Row,named:readonly Row[],absent:ReadonlySet<string>,errors:readonly Row[]):number=>{
   const out=new Set(errors.filter(noPlace).map(f=>String(f.person_id))),here=(list:readonly Row[])=>new Set(list.map(p=>String(p.person_id)).filter(id=>!absent.has(id)));
   const none=[...here(s.participants as Row[])].filter(id=>out.has(id)).length;return here(named).size>none?none:0;};
-/** A published rota as the Schedule's own views draw it for paper, which may hang on a wall: nobody is pointed at for
- *  filling no place, or for leading without counting as a team lead. The session says how many (`uncounted_people`) and what
- *  it lacks. `counts`: the check holds, and this reader sees it. */
+/** A published rota as the Schedule's own views draw it for paper, which may hang on a wall: what the check found stands at
+ *  the session, never at a person. Only who is absent and whose supervisor is missing is said beside a name, as on the
+ *  sheets. Who fills no place, or leads without counting as a team lead, is not marked at all: the session says how many
+ *  (`uncounted_people`) and what it lacks. `counts`: the check holds, and this reader sees it. */
 export function publishedPaper(data:WorkspaceData,counts:boolean):WorkspaceData{
-  const v=data.workspace.validation,errors=new Map<string,Row[]>();if(!v)return data;
-  for(const f of v.findings as unknown as Row[])if(f.shift_id&&f.severity==='error'){const l=errors.get(f.shift_id);if(l)l.push(f);else errors.set(f.shift_id,[f]);}
+  const v=data.workspace.validation,errors=new Map<string,Row[]>(),found=(v?.findings||[]) as unknown as Row[];
+  for(const f of found)if(f.shift_id&&f.severity==='error'){const l=errors.get(f.shift_id);if(l)l.push(f);else errors.set(f.shift_id,[f]);}
   const unqualified=(f:Row)=>f.code==='LEAD_NOT_QUALIFIED'&&f.severity==='error';
-  return {...data,workspace:{...data.workspace,validation:{...v,findings:(v.findings as unknown as Row[]).filter(f=>!noPlace(f)).map(f=>unqualified(f)?{...f,person_id:null}:f) as unknown as typeof v.findings}},
-    shifts:data.shifts.map(s=>{const own=errors.get(s.id);if(!own||s.context)return s;const leads=new Set(own.filter(unqualified).map(f=>String(f.person_id)));
-      return {...s,uncounted_people:counts?uncountedOn(s,drawnPeople(s).shown,absentFrom(s,'published'),own):0,participants:leads.size?s.participants.map(p=>leads.has(String(p.person_id))?{...p,team_lead:false}:p):s.participants};})};
+  return {...data,workspace:{...data.workspace,validation:v&&{...v,findings:found.filter(f=>!noPlace(f)).map(f=>f.person_id&&!BOX_CODES.has(String(f.code))?{...f,person_id:null}:f) as unknown as typeof v.findings}},
+    shifts:data.shifts.map(s=>{if(s.context)return s;const own=errors.get(s.id)||[],leads=new Set(own.filter(unqualified).map(f=>String(f.person_id)));
+      return {...s,uncounted_people:counts?uncountedOn(s,drawnPeople(s).shown,absentFrom(s,'published'),own):0,participants:leads.size?s.participants.map(p=>leads.has(String(p.person_id))?{...p,team_lead:false}:p):s.participants,
+        ...(s.double_booking_conflicts?.length?{double_booking_conflicts:s.double_booking_conflicts.map(c=>String(c.code)==='TIME_OVERLAP'?{...c,person_id:null}:c) as unknown as typeof s.double_booking_conflicts}:{})};})};
 }
 
 /** Build structured `PrintData` from the Schedule's live state (reuses planner_week / schedule_item single sources). */

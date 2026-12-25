@@ -1,4 +1,5 @@
 import {el,select,area,field,check,plural,button,notify,announce,formDialog,latestReading,formatDate,type Choice} from './dom.js';
+import {asUtf8} from './text_file.js';
 import {parseDay} from './date_picker.js';
 import {ApiError,request,sessionChanged} from './api.js';
 import {BULK_LIMITS,SCORE_CHECK_LIMITS,TIME_RESOLVE_BATCH_MAX,type TimeResolveBatchResult} from './generated.js';
@@ -144,6 +145,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
       try{
         const limit=SCORE_CHECK_LIMITS.file_bytes;
         if(source.size>limit)throw new Error(`The file must be at most ${limit/1024/1024} MiB.`);
+        const read=await asUtf8(source);if(mine!==uploadId)return;source=read.file;
         const reply=await readFile(source,sheet);
         if(mine!==uploadId)return;
         table=reply;uploading=false;
@@ -157,7 +159,7 @@ export function pasteDialog(o:{noun:[string,string];fields:SheetField[];candidat
         layout.input.addEventListener('change',()=>{grid=layout.input.value==='grid';hints.hidden=!grid;
           uploadId++;uploading=false;header=[];gridTable=null;fileError.textContent='';picked.clear();included.clear();
           if(grid)startGrid();else void analyse();});
-        fileStatus.replaceChildren(el('p',{class:'muted'},source.name+(reply.sheet==='CSV'?'':` · ${reply.sheet}`)),
+        fileStatus.replaceChildren(el('p',{class:'muted'},source.name+(reply.sheet==='CSV'?'':` · ${reply.sheet}`)),read.shown,
           ...(worksheet?[worksheet.wrap]:[]),...(reply.header.length?[layout.wrap,hints]:[]));
         if(!reply.header.length)fileError.textContent='This file has no header row.';
         if(grid)startGrid();else void analyse();

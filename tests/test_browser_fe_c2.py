@@ -224,7 +224,7 @@ def test_a_views_own_filter_is_counted_on_the_filter_button(browser, live_server
         button = page.locator('.config-pane .dt-tool').filter(has_text='Filter').first
         expect(button.locator('.dt-tool-count')).to_have_text('1')
         expect(button).not_to_have_class(re.compile(r'\bon\b'))
-        expect(button).to_have_attribute('aria-label', 'Filter (1 from the view)')
+        expect(button).to_have_attribute('aria-label', 'Filter, 1 from the view')
     finally:
         context.close()
 
@@ -339,13 +339,13 @@ def test_an_uncertain_rule_effect_can_be_attached_with_a_reasoned_acknowledgemen
 
 
 def test_wish_priority_is_set_in_configuration_and_kept_by_other_saves(browser, live_server, h):
-    """F-C1 (maintenance): the three wish-priority settings are on Staff preferences in the contract's words and defaults, and
+    """F-C1 (maintenance): the three wish-priority settings are on Staff wishes in the contract's words and defaults, and
     saving another setting sends them as they are (never back to their defaults)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        pane.get_by_role('tab', name='Staff preferences', exact=True).click()
+        pane.get_by_role('tab', name='Staff wishes', exact=True).click()
         decay = pane.get_by_label('Wish priority retained per period', exact=True)
         expect(decay).to_have_value('0.5')
         expect(pane.get_by_label('Wish history periods', exact=True)).to_have_value('6')

@@ -20,7 +20,7 @@ def test_segment_editor_preview_and_staffing_option_never_autosave(browser,live_
         form.get_by_role('checkbox',name=re.compile('^Keep assigned — ')).check()
         before=h.detail(w)
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert h.detail(w)==before
         save_dialog(form,'Save draft session')
         assert h.detail(w)['shifts'][0]['participants'][0]['fixed']
@@ -73,7 +73,7 @@ def test_segment_editor_preview_and_staffing_option_never_autosave(browser,live_
         context.close()
 
 
-def test_draft_impact_findings_are_shown_under_labelled_headings(browser,live_server,h):
+def test_a_change_leads_with_its_own_issues_and_folds_the_rest_of_the_rota(browser,live_server,h):
     w=h.workspace('Draft impact findings shown')
     w=h.shift(w,start='2026-10-05T08:00:00+02:00',end='2026-10-05T12:00:00+02:00',people=[])['workspace']  # an open place: a finding elsewhere in the rota
     h.shift(w)
@@ -85,12 +85,13 @@ def test_draft_impact_findings_are_shown_under_labelled_headings(browser,live_se
         form=page.locator('.dock-panel')
         form.get_by_role('checkbox',name=re.compile('^Keep assigned — ')).check()
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
-        heading=form.get_by_role('heading',name=re.compile(r'^(Checks for changed sessions|Other rota checks) · \d+$')).first
-        expect(heading).to_be_visible()
-        # The findings are read without opening anything.
-        expect(form.locator('section.preview-findings table').first).to_be_visible()
-        expect(form.locator('section.preview-findings details')).to_have_count(0)
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
+        # The open place is another session's: it stands folded, with its count, and is there to read.
+        rest=form.locator('details.fx-rest')
+        expect(rest.locator('summary')).to_have_text(re.compile(r'^(Already|Elsewhere) in the rota · \d+ must fix$'))
+        expect(rest.locator('.fx-issues')).to_be_hidden()
+        rest.locator('summary').click()
+        expect(rest.locator('.fx-issues li').first).to_be_visible()
     finally:
         context.close()
 

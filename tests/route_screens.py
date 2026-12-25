@@ -42,6 +42,18 @@ AXE_RUN = """async rules => (await axe.run(document, {resultTypes: ['violations'
 # WCAG 2.2 A and AA, contrast and the 24 px target included. Only contrast can differ between the themes.
 AXE_RULES = {"runOnly": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"], "rules": {"target-size": {"enabled": True}}}
 AXE_CONTRAST = {"runOnly": {"type": "rule", "values": ["color-contrast"]}}
+# What each block of the page, or of the dialog over it, says to the eye (DESIGN.md, Quiet screens).
+TEXTS = """() => {
+    const root = [...document.querySelectorAll('dialog[open]')].at(-1) || document.body, said = new Map();
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let text; text = walker.nextNode();) {
+        let block = text.parentElement;
+        if (!text.data.trim() || block.closest('.sr-only, script, style, select, textarea')
+            || !block.checkVisibility({visibilityProperty: true, opacityProperty: true})) continue;
+        while (block !== root && getComputedStyle(block).display === 'inline') block = block.parentElement;
+        said.set(block, (said.get(block) || '') + ' ' + text.data);
+    }
+    return [...said.values()].map(words => words.replace(/\\s+/g, ' ').trim()); }"""
 # A cold open of one screen. Times are only reported: they depend on the runner.
 MAX_REQUESTS = 200
 MAX_BYTES = 3_000_000
@@ -359,6 +371,7 @@ class Studio:
             if count > most:
                 record["findings"].append({"kind": kind, "detail": f"{count:,} {kind}, over {most:,}"})
         self._picture(page, screen, state, record)
+        record["texts"] = [_public(text) for text in page.evaluate(TEXTS)]
         record["findings"] += [finding for finding in traffic.findings() if finding["detail"] != screen.shows]
 
     def _interrupted(self, page, traffic, screen, records):

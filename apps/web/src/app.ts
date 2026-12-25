@@ -10751,7 +10751,7 @@ async function workloadPage(target:HTMLElement){
         {key:'ot_hours',label:'Overtime hours',num:true,sort:r=>Number(r.planned_overtime_hours),cell:r=>r.planned_overtime_hours},
         ...(report.rows.some((r:Row)=>r.overtime_offered_hours!=null)?[{key:'ot_offered',label:'Overtime offered (h)',num:true,hidden:report.rows.every((r:Row)=>!Number(r.overtime_offered_hours)),sort:(r:Row)=>Number(r.overtime_offered_hours),cell:(r:Row)=>r.overtime_offered_hours}]:[]),
         ...(report.metric_version!=='scheduled-v1'?[{key:'reserved',label:'Reserved hours',num:true,sort:(r:Row)=>Number(r.reserved_hours),cell:(r:Row)=>r.reserved_hours},{key:'off_cover',label:'Off-cover hours',num:true,sort:(r:Row)=>Number(r.off_cover_hours),cell:(r:Row)=>r.off_cover_hours}]:[]),
-      ],onOpen:r=>void reportDuties(r,pub.current),rowButtons:r=>[button('View duties',()=>reportDuties(r,pub.current),'ghost small')]}).root,
+      ],onOpen:r=>void reportDuties(r,pub.current),rowButtons:r=>[iconButton('View duties','chevronRight',()=>reportDuties(r,pub.current),{class:'bare','data-tip':'View duties'})]}).root,
   );
   // Nothing applies: no empty panel.
   const noQuotas=report.quotas&&!report.quotas.rows.length&&report.quotas.complete&&!report.quotas.empty_policy_ids?.length;

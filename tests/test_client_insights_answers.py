@@ -108,6 +108,8 @@ def test_own_limits_are_never_given_as_one_range(client_modules):
 def test_staff_read_only_their_own_side_of_the_goal(client_modules):
     over = run(client_modules, 'goalVerdict', goal(share('Ana', 74, 'above')), 'Fair share', False)
     assert over == {'tone': 'out', 'text': '74 h, 1.5 h over the limit', 'more': ''}
+    under = run(client_modules, 'goalVerdict', {**goal(share('Ana', 7, 'below', 11, 9.8, 12)), 'unit': 'duties'}, 'Fair share', False)
+    assert under['text'] == '7 duties, 2.8 under the minimum'  # the unit once
     within = run(client_modules, 'goalVerdict', goal(share('Ana', 60, 'within')), 'Fair share', False)
     assert within == {'tone': 'ok', 'text': '60 h, within the goal', 'more': ''}
 

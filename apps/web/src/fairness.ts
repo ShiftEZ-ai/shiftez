@@ -1,5 +1,5 @@
 import {skeleton,observeSize} from './loading.js';
-import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
+import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {nameText,personName,shownName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
@@ -486,7 +486,7 @@ export function personLines(rows:Row[],months:string[],unit:string,label:string,
 }
 function monthBars(months:Record<string,number>,unit:string,label:string,pick:(month:string)=>void):HTMLElement{
   const keys=Object.keys(months).sort(),max=Math.max(1,...keys.map(k=>months[k]));
-  if(!keys.length)return emptyLine('None in this period.',null,'fx-none');
+  if(!keys.length)return emptyLine('None',null,'fx-none');
   const bars=el('div',{class:'fx-bars',role:'group','aria-label':label},...keys.map(k=>{
     const count=countUnit(months[k],unit);
     const b=el('button',{type:'button',class:'fx-bar-col','aria-label':shownName([num(months[k]),monthYear(k)],`${count}. Show who`),'data-tip':count},
@@ -547,7 +547,7 @@ export function exportDownloadRow(
   available=true,
 ):HTMLElement{
   const missing=()=>!available||!!control&&control.input.required&&!control.input.value;
-  const go=withIcon(button('Download',()=>{if(!missing())return onDownload(url(),file);},'secondary',{'aria-label':'Download '+title}),'download');
+  const go=iconButton('Download '+title,'download',()=>{if(!missing())return onDownload(url(),file);},{class:'secondary','data-tip':'Download'});
   // A picker with nothing chosen yet: Download waits for it, never the browser's own message (I-30). Nothing is red
   // before anything is chosen (B7 exports): the picker's placeholder says what is needed, and the disabled Download
   // gives the reason to screen readers.
@@ -627,7 +627,7 @@ export function goalVerdict(goal:Row,title:string,planner:boolean):{tone:'ok'|'o
   const rows=(goal.people||[]) as Row[],unit=String(goal.unit||''),n=rows.length;
   if(!n)return {tone:'none',text:`${title} applies to nobody in this rota`,more:''};
   if(!planner){const r=rows[0],has=countUnit(r.actual,unit);
-    return r.status==='within'?{tone:'ok',text:`${has}, within the goal`,more:''}:{tone:'out',text:`${has}, ${countUnit(Math.abs(goalExcess(r)),unit)} ${r.status==='above'?'over the limit':'under the minimum'}`,more:''};}
+    return r.status==='within'?{tone:'ok',text:`${has}, within the goal`,more:''}:{tone:'out',text:`${has}, ${unit==='h'?countUnit(Math.abs(goalExcess(r)),unit):num(Math.abs(goalExcess(r)))} ${r.status==='above'?'over the limit':'under the minimum'}`,more:''};}
   const above=rows.filter(r=>r.status==='above').length,below=rows.filter(r=>r.status==='below').length,of=`${above+below} of ${n}`;
   const more=n===1?[countUnit(rows[0].actual,unit),goalRange(rows,unit).replace(/^./,c=>c.toUpperCase())].filter(Boolean).join(' · '):'';
   if(!above&&!below)return {tone:'ok',text:n===1?'1 person is within the goal':'Everyone is within the goal',more};
@@ -953,7 +953,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const past=(goal:Row,r:Row)=>{const x=goalExcess(r);return x?`${countUnit(Math.abs(x),goal.unit)} ${x>0?'over':'under'}`:'';};
     const nameOf=(r:Row)=>{const who=r.name+(r.partner_name?' · '+r.partner_name:''),shown=personName(r.person_id,r.name)+(r.partner_name?' · '+personName(r.partner_id,r.partner_name):'');
       return el('span',{class:'truncate','data-ctip':who},shown,shown===who?'':el('span',{class:'sr-only'},', '+who));};
-    const person=(goal:Row,r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},nameOf(r),el('small',{class:'muted'},[countUnit(r.actual,goal.unit),past(goal,r)].filter(Boolean).join(' · ')));
+    const person=(goal:Row,r:Row)=>{const b=el('button',{type:'button',class:'fx-link'},planner?nameOf(r):el('span',{class:'sr-only'},nameOf(r),' '),el('small',{class:'muted'},[countUnit(r.actual,goal.unit),past(goal,r)].filter(Boolean).join(' · ')));
       b.addEventListener('click',()=>sessions(goal,r));return el('li',{},b);};
     // The whole list docks beside the page (C26: lists are panels, never modals); a long one gets the panel search.
     const allOut=(goal:Row,out:Row[],over:number)=>out.length>over?button(`All ${out.length}`,()=>dockPanel({key:'fairness-goal',title:title(goal),sub:`${out.length} outside the goal · ${goal.unit}`,build:({body})=>{
@@ -982,8 +982,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       const basis=goalBasis(goal),named=planner&&new Set(rows.map(r=>num(r.expected))).size===1;
       const tip=[`${title(goal)}: ${counts(goal)}, ${levelWords(goal.strength||'medium').toLowerCase()}.`,basis?basis+'.':'',whole?`Everyone listed is available all ${plural(rotaDays,'day')}.`:'',
         light.length||below.length?`Before you move duties, check who can take more: part-time hours and who may work each clinic are not shown here.${known?' Days available exclude leave and rotations elsewhere.':''}`:''].filter(Boolean).join(' ');
-      const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text)),v.more?el('p',{class:'muted'},v.more):null,
-        el('p',{class:'fx-shared'},basis&&!named?badge(SHARE_BADGE[String(goal.share_by)]||'','neutral'):null,helpButton('About this goal',tip,'page-info')));
+      const verdict=el('div',{class:'fx-verdict '+v.tone},el('p',{class:'fx-verdict-words'},icon(v.tone==='out'?'alert':'check'),el('strong',{},v.text),basis&&!named?badge(SHARE_BADGE[String(goal.share_by)]||'','neutral'):null,helpButton('About this goal',tip,'page-info')),v.more?el('p',{class:'muted'},v.more):null);
       if(!planner){const r=rows[0],most=Math.max(r.actual,r.high??0,r.expected)||1,bar=el('span',{class:'fx-track','aria-hidden':'true'},el('span',{class:'fx-band'}),el('span',{class:'fx-fill '+r.status}));
         for(const [k,x] of [['--v',r.actual],['--lo',r.low??0],['--hi',r.high??most]] as const)bar.style.setProperty(k,String(Math.min(1,x/most)));
         const allowed=goalRange(rows,unit).replace(/^./,c=>c.toUpperCase());  // the bar is their own; the words at its end are what the goal allows

@@ -228,7 +228,7 @@ and a 340px side column (one column on phones; with Today on the page the side c
 a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
 one read of today's published sessions, a duty still running from yesterday included with its day) and answers three questions. The strip shows
 who is on now and what starts next, so only the open places are put in words, in its corner ("No open places" only when the check covers every session still
-ahead; otherwise nothing is claimed); a phone, which has no strip, also says how many people are on duty now. Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a
+ahead; otherwise nothing is claimed); a phone, which has no strip, also says how many people are on duty now, and each of its rows shows the count by the people mark. Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a
 ratio; teal while it runs; dashed red for an open place or another gap; flat-edged where it runs past the strip) and the now line, beside a
 **Now** column with the people there by name, each gap as a dashed "1 open · 13:30" button, or else "From 14:00" / "Finished 12:00". A clinic with a gap still to
 come is first and never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
@@ -247,7 +247,7 @@ is empty unless a draft or an amendment has something to say, then it says that 
 With nothing else for the side column, Notices joins the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar across the page (`home_weeks.ts`), so the same duties are never listed twice: four whole weeks from the organisation's first weekday, their own duties and time
 away on their days, from one read of their own calendar (28 days) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
-Needs you then stands beside the hero. Rest is a gap in the list; only a short rest is put in words ("Only 11.5 hours of rest before this", "10 h rest" on the calendar), and a screen reader hears every one (`restWords`).
+Needs you then stands beside the hero. Rest is a gap in the list; only a short rest is put in words ("10 h rest after", "10 h rest" on the calendar), and a screen reader hears every one (`restWords`).
 **Insights**: each tab leads with its answer in one short headline, worked out only from figures the tab already shows; the picture says the rest and a caveat is one help tip away. **Fairness** answers in this order: is it fair, who carries too much or
 too little, by how much, what to do. The first card is the department's own goal most people are outside of (`goalVerdict`, `goalDots`): a headline ("24 of 45 over the limit"), a dot per person over the allowed range with the equal share and **what the goal
 allows** written at their lines (the server's limits, never the share alone: they differ), then who is over or under (top five, **All N** docks the rest), with the

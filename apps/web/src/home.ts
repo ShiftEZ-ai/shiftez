@@ -682,9 +682,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(reviewOrApproved)state=outdatedOf(shownRota)?statusBadge('outdated')
         :waitingOnly?badge(statusLabel('submitted'),'info','',{icon:'clock'})
         :statusBadge(shownRota.status);
-      const parts=word?word.split(' · ').filter(Boolean):[];
+      const parts=word?word.split(' · ').filter(Boolean):[],keyed=parts[0]==='Draft'&&parts.length>1&&!!pct;  // the amber bar and its key say Draft
       const said=parts.length===1&&(shown===length||action&&!shown);  // the bar with its key, or Start, already says it
-      const meta=said?el('span',{class:'sr-only home-month-state'},word):parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      const meta=said?el('span',{class:'sr-only home-month-state'},word):parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:keyed&&!i?'sr-only':'home-month-part'},i?el('span',{class:keyed&&i===1?'sr-only':'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
@@ -986,11 +986,11 @@ function awayToday(ctx:Context,today:string){
     const kind=(e:Row)=>e.kind==='rotation'?'Rotation':e.leave_type_name||(leaveShown()==='none'?'Away':(String(e.label).split(' · ')[1]||String(e.label).replace(/^./,c=>c.toUpperCase())));
     const hue=(e:Row,k:string)=>colourOf(e.leave_type_id?leaveTypes().find(t=>t.id===e.leave_type_id):undefined,k.toLowerCase());
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
-    const LIMIT=8,key=legend('Key');
-    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
-        el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
-      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
+    const LIMIT=8;  // each row says its kind beside its dot, so the card needs no key
+    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e);
+      return el('li',{},el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'}),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
+        el('small',{class:'muted'},until<=today?k:`${k} · to ${leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
+      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null)];
   });
 }
 

@@ -72,10 +72,10 @@ def test_whole_days_away_have_no_hours_and_end_on_their_last_day(client_modules)
     assert days['2027-01-02']['items'] == []
 
 
-def test_rest_is_said_in_plain_words(client_modules):
+def test_rest_is_said_in_a_few_words(client_modules):
     base = {'rest_before_hours': 43, 'rest_after_hours': 11.5, 'consecutive_duty_days': 1, 'tight_turnaround': True}
-    assert words(client_modules, base, 'before') == {'text': '43 hours of rest before this', 'tight': False}
-    assert words(client_modules, base, 'after') == {'text': 'Only 11.5 hours of rest after it', 'tight': True}
-    assert words(client_modules, {**base, 'rest_before_hours': None, 'consecutive_duty_days': 4}, 'before') == {'text': '4 days in a row with a duty', 'tight': False}
+    assert words(client_modules, base, 'before') == {'text': '43 h rest before', 'tight': False}
+    assert words(client_modules, base, 'after') == {'text': '11.5 h rest after', 'tight': True}
+    assert words(client_modules, {**base, 'rest_before_hours': None, 'consecutive_duty_days': 4}, 'before') == {'text': '4 days in a row', 'tight': False}
     assert words(client_modules, {**base, 'rest_before_hours': None}, 'before') is None
     assert words(client_modules, None, 'before') is None

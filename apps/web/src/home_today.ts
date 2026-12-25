@@ -144,7 +144,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     const key=legend('Key'),inView=m.clinics.filter((c,i)=>all||c.gap||i<TODAY_ROWS),hidden=m.clinics.length-inView.length;
     // A small department names everyone on duty; a large one the first few of each clinic, the rest behind +N.
     const names=Math.min(12,Math.max(3,Math.floor(24/Math.max(1,inView.filter(c=>c.people.length).length))));
-    const line=()=>nowIn(m)?key.mark(el('span',{class:'home-strip-line','aria-hidden':'true'}),'line','lg-now-line','Now',3):null;
+    const line=()=>nowIn(m)?el('span',{class:'home-strip-line','aria-hidden':'true'}):null;
     const grid=()=>m.ticks.map(t=>at(el('span',{class:'home-strip-tick','aria-hidden':'true'}),'--x',share(m,t.at)));
     const nowAt=share(m,m.at),strip=el('div',{class:'home-strip','data-all':all});
     at(strip,'--now',nowAt);
@@ -197,7 +197,7 @@ export function todayView(data:Row,today:string,zone:string,navigate:(path:strin
     return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
       const words=gapWords(g),time=el('span',{class:'muted home-today-when'},when(g)),name=el('span',{class:'home-clinic'},g.clinic);
       const place={'data-row':`${g.clinic} ${g.label}`};
-      if(!words.length)return el('li',place,el('span',{class:'home-today-main'},name,time),people(g),el('span',{class:'muted home-today-count'},`${g.on} on duty`));
+      if(!words.length)return el('li',place,el('span',{class:'home-today-main'},name,time),people(g),el('span',{class:'muted home-today-count','data-tip':`${g.on} on duty`},icon('people'),String(g.on),el('span',{class:'sr-only'},' on duty')));
       const row=el('button',{type:'button',class:'home-today-row','aria-label':shownName([g.clinic,when(g),words[0]],`${g.label}${g.short.length>1?`, ${plural(g.short.length,'short session')}`:''}. Open in Schedule`)},
         el('span',{class:'home-today-main'},name,time),el('span',{class:'rp open'},words[0]),icon('chevronRight'));
       row.addEventListener('click',()=>openGroup(g,zone,navigate));

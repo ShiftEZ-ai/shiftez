@@ -417,13 +417,13 @@ def test_only_short_rest_is_put_in_words(browser, live_server, h):
                 duties = coming.locator('.hw-item.duty')
                 expect(duties).to_have_count(3)
                 expect(duties.nth(1).locator('.hw-note')).to_have_text('10 h rest')
-                expect(duties.nth(1)).to_have_accessible_name(re.compile('Only 10 hours of rest before this'))
+                expect(duties.nth(1)).to_have_accessible_name(re.compile('10 h rest before'))
                 expect(duties.nth(2).locator('.hw-note')).to_have_count(0)
-                expect(duties.nth(2)).to_have_accessible_name(re.compile(r'\d+ hours of rest before this'))
+                expect(duties.nth(2)).to_have_accessible_name(re.compile(r'\d+ h rest before'))
             else:
                 rows = coming.locator('.home-duty-list li')
                 expect(rows).to_have_count(2)
-                expect(rows.nth(0).locator('.turnaround-meta.tight')).to_have_text('Only 10 hours of rest before this')
+                expect(rows.nth(0).locator('.turnaround-meta.tight')).to_have_text('Short rest: 10 h rest before')
                 expect(rows.nth(1).locator('.turnaround-meta')).to_have_count(0)
-                expect(rows.nth(1).locator('.sr-only')).to_contain_text(re.compile(r'\d+ hours of rest before this'))
+                expect(rows.nth(1).locator('.sr-only')).to_contain_text(re.compile(r'\d+ h rest before'))
             assert page.evaluate(CUT) == []

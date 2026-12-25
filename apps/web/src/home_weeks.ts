@@ -32,18 +32,18 @@ export function weeksModel(events:Row[],publications:Row[],today:string,zone:str
   return {days:days.map(day=>({day,today:day===today,past:day<today,known:covers(day),items:out.get(day)!})),duties,until:known.at(-1)||''};
 }
 
-/** The rest around one duty, in plain words: what a person asks is how long they are off, and whether it is short. */
+/** The rest around one duty, in a few words: what a person asks is how long they are off, and whether it is short. */
 export function restWords(t:DutyTurnaround|null|undefined,which:'before'|'after'):{text:string;tight:boolean}|null{
   if(!t)return null;
   const hours=which==='before'?t.rest_before_hours:t.rest_after_hours,run=Math.round(t.consecutive_duty_days||1);
   const tight=hours!=null&&hours<=TIGHT_TURNAROUND_HOURS,n=hours==null?null:Math.round(hours*10)/10;
-  const parts=[n==null?'':`${tight?'Only ':''}${plural(n,'hour')} of rest ${which==='before'?'before this':'after it'}`,run>2?`${run} days in a row with a duty`:''].filter(Boolean);
+  const parts=[n==null?'':`${n} h rest ${which}`,run>2?`${run} days in a row`:''].filter(Boolean);
   return parts.length?{text:parts.join(' · '),tight}:null;
 }
 /** Short rest in words, with its mark. Enough rest is left to the gap between the duties, and said to a screen reader. */
 export function restNode(t:DutyTurnaround|null|undefined,which:'before'|'after',cls:string):HTMLElement|null{
   const w=restWords(t,which);if(!w)return null;
-  return w.tight?el('small',{class:'turnaround-meta tight '+cls,'data-turnaround':'tight'},icon('clock'),el('span',{},w.text)):el('span',{class:'sr-only','data-turnaround':'normal'},w.text);
+  return w.tight?el('small',{class:'turnaround-meta tight '+cls,'data-turnaround':'tight'},icon('clock'),el('span',{},el('span',{class:'sr-only'},'Short rest: '),w.text)):el('span',{class:'sr-only','data-turnaround':'normal'},w.text);
 }
 
 /** The calendar itself. `press`: a duty's button, on any of its days; `acts`: whether that opens its menu (else the Schedule). */

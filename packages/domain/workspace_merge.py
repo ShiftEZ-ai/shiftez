@@ -39,6 +39,12 @@ def stays(before, after, now):
     return kept
 
 
+def covers(supervisor, trainee):
+    """The supervisor is there for all of the trainee's time on the session."""
+    spans = presence_intervals(supervisor)
+    return all(any(a <= lo and hi <= b for a, b in spans) for lo, hi in presence_intervals(trainee))
+
+
 def at(sid, rota_id, row):
     """One session as a preview names it: its id in the rota, if it is there, and in the draft."""
     return {'shift_id': rota_id, 'draft_shift_id': sid, 'start': row.get('start'), 'end': row.get('end')}
@@ -57,11 +63,14 @@ def adjustment_key(row):
     return tuple(str(row.get(k) or '') for k in ('policy_id', 'line_id', 'number', 'person_id', 'starts_on', 'ends_on'))
 
 
-def plan(source_id, base, fork, source, target, session_map, *, assignment_allowed, adjustment_allowed, settled=None):
+def plan(source_id, base, fork, source, target, session_map, *, assignment_allowed, adjustment_allowed, settled=None,
+         coordinator=True):
     """Every change of the draft since it was copied, as bundles that go together. Nothing is dropped unnamed.
 
     `facts` names each bundle's `sessions` and `people`, and its `causes` where it is not simply merged. Changes the rota
-    already has are no bundle, so that a count of bundles is what a merge does; `settled` receives them."""
+    already has are no bundle, so that a count of bundles is what a merge does; `settled` receives them.
+    `coordinator`: whether the Rota Coordinator merges. Nobody else may set "Keep assigned" in the rota, or leave a
+    trainee without their named supervisor, so a preview for them must not promise it."""
     settled = settled if settled is not None else []
     old = {s['id']: s for s in fork['shifts']}
     proposed = {s['id']: s for s in source['shifts']}
@@ -77,7 +86,7 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             'changes': [], 'facts': {'sessions': sessions, 'people': sorted(pids), 'causes': causes, **facts},
             'changed_inputs': []})
     unmerged = {}
-    def classify(bundle, pid, now, before, yours, rota, *, conflict=False):
+    def classify(bundle, pid, now, before, yours, rota, *, conflict=False, relied=(), missing=False):
         if now is None or not all(assignment_allowed(pid, now, row) for row in (before, yours, rota) if row):
             bundle.update(kind='out_of_scope', allowed_choices=['not_merged'])
             bundle['facts']['causes'].append('gone' if now is None else 'another_group')
@@ -86,8 +95,9 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             return
         reason = ('This session is locked.' if now.get('locked') else 'This session is closed.' if now.get('cancelled') else
                   'This assignment is fixed.' if rota and rota.get('fixed') else
-                  'Another assignment relies on this supervisor.' if yours is None and any(
-                      p.get('supervisor_person_id') == pid for p in now['participants']) else None)
+                  'Another assignment relies on this supervisor.' if relied and (yours is None or not coordinator
+                      and not all(covers(yours, trainee) for trainee in relied)) else
+                  'The supervisor named here is no longer on this session in the rota.' if missing else None)
         if reason:
             bundle.update(kind='protected_coupling', allowed_choices=['rota', 'not_merged'])
             bundle['facts'].setdefault('protection_reasons', []).append(reason)
@@ -111,7 +121,7 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
                      fields=fields, closed=bool(right.get('cancelled')))
             continue
         for cause, key in stays(left, right, now) if now is not None else ():
-            unmerged.setdefault((cause, key), []).append(at(sid, parent_id, right))
+            unmerged.setdefault((cause, key), ({}, set()))[0][sid] = at(sid, parent_id, right)
         a, b, c, initial = ({p['person_id']: p for p in (row or {}).get('participants', [])}
                             for row in (left, right, now, original))
         changed = {pid for pid in a.keys() | b.keys() if assignment(a.get(pid)) != assignment(b.get(pid))}
@@ -144,17 +154,36 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
             if linked:
                 links.append(linked)
                 connected.update(linked)
+        def named(rows, pid):
+            return (rows.get(pid) or {}).get('supervisor_person_id')
+        for pid in changed:
+            # A trainee goes with the supervisor they are named to, and with the one they leave.
+            if named(a, pid) != named(b, pid):
+                links.append({pid, named(a, pid), named(b, pid)} & changed)
+        # Who is on the session once every change of the draft is in, each with the supervisor named then.
+        after = {pid: p for pid, p in c.items() if pid not in changed} | {pid: b[pid] for pid in changed if pid in b}
         for pid in sorted(changed | connected):
             before, yours, rota = assignment(a.get(pid)), assignment(b.get(pid)), assignment(c.get(pid))
+            behind = False
+            if yours and not coordinator and yours['fixed'] != (fixed := bool(rota and rota['fixed'])):
+                behind = yours['fixed'] != bool(before and before['fixed']) and now is not None
+                if behind:
+                    sessions, pids = unmerged.setdefault(('keep_assigned', ''), ({}, set()))
+                    sessions[sid] = at(sid, parent_id, now)
+                    pids.add(pid)
+                yours = {**yours, 'fixed': fixed}
             if yours == rota:
-                settled.append((sid, pid))
+                if not behind:  # Named above: the rota does not have it.
+                    settled.append((sid, pid))
                 continue
             bundle = person_bundle(pid)
             bundle['facts']['sessions'].append(at(sid, parent_id, now or original))
             bundle['changes'].append({'shift_id': parent_id, 'person_id': pid, 'before': before,
                 'yours': yours, 'rota': rota, 'source': {k: b[pid].get(k) for k in
                 ('source_actor_id', 'source', 'source_run_id', 'source_at')} if pid in b else {}})
-            classify(bundle, pid, now, before, yours, rota, conflict=pid in conflicts)
+            classify(bundle, pid, now, before, yours, rota, conflict=pid in conflicts,
+                     relied=[p for p in after.values() if p.get('supervisor_person_id') == pid],
+                     missing=bool(yours) and named(b, pid) in b and named(b, pid) not in after)
             if now is not None and definition(original) != definition(now):
                 if bundle['kind'] not in {'out_of_scope', 'protected_coupling'}:
                     bundle.update(kind='input_changed', allowed_choices=['rota', 'yours'])
@@ -203,8 +232,8 @@ def plan(source_id, base, fork, source, target, session_map, *, assignment_allow
                 'changed_inputs': [], 'allowed_choices': ['not_merged'] if kind == 'out_of_scope' else
                 ['rota', 'yours'] if kind == 'both_changed' else ['yours']})
     # One row for all locks (or all sessions of one duty type), not one per session.
-    for (cause, key), sessions in sorted(unmerged.items()):
-        left_out('stays', (cause, key), [cause], sessions)
+    for (cause, key), (sessions, pids) in sorted(unmerged.items(), key=lambda item: item[0]):
+        left_out('stays', (cause, key), [cause], list(sessions.values()), pids)
     for bundle in bundles:
         if 'sessions' in bundle['facts']:
             bundle['facts']['sessions'].sort(key=lambda s: (str(s['start']), s['draft_shift_id']))

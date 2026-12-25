@@ -27,11 +27,13 @@ LEFT_OUT = {
     'locked': 'Locked in your draft only. The people are merged, the lock is not.',
     'unlocked': 'Unlocked in your draft only. The rota keeps its lock.',
     'type_version': 'Your draft has another version of this duty type. The people are merged, the version is not.',
-    'details': 'You changed other details of the session. The people are merged, the details are not.'}
+    'details': 'You changed other details of the session. The people are merged, the details are not.',
+    'keep_assigned': 'Only a Rota Coordinator sets “Keep assigned” in the rota. The rota’s own setting stays.'}
 
 
 # What stays behind without anybody's work being lost, by its own name.
-KEPT_BEHIND = {'locked': 'Locks', 'unlocked': 'Unlocked sessions', 'type_version': 'Duty type version', 'details': 'Session details'}
+KEPT_BEHIND = {'locked': 'Locks', 'unlocked': 'Unlocked sessions', 'type_version': 'Duty type version', 'details': 'Session details',
+               'keep_assigned': 'Keep assigned'}
 
 
 def left_out_words(facts):
@@ -84,7 +86,8 @@ def prepare(db, actor, source, target):
         return allowed(pid, interval, interval)
     settled = []
     bundles = plan(source.id, fork.base_content, fork.fork_content, source_content, content,
-                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed, settled=settled)
+                   fork.session_map, assignment_allowed=allowed, adjustment_allowed=adjustment_allowed, settled=settled,
+                   coordinator=is_coordinator)
     for bundle in bundles:
         adjustment = bundle.get('yours') or bundle.get('before') or {}
         person = data['people'].get(bundle.get('person_id') or adjustment.get('person_id'), {})

@@ -400,17 +400,14 @@ def test_a_merge_whose_rota_changed_while_it_waited_fails_closed_and_keeps_the_d
         expect(panel.locator('.merge-foot')).to_contain_text('Waiting to start')
         h.shift(rota, start=shift['start'], end=shift['end'], people=[], role='admin')  # the target moves on meanwhile
         run_jobs(h)
-        failed = panel.locator('.merge-error')
-        expect(failed).to_contain_text('The draft or the rota changed meanwhile. Preview the merge again.')
-        expect(yours).to_have_attribute('aria-checked', 'true')
-        expect(panel.get_by_role('button', name='Merge 1 change')).to_be_enabled()
+        # Refused, it reads the new state by itself and keeps the choice.
+        worked(panel, h)
+        expect(panel.locator('.notice.warning')).to_have_text('The draft or the rota changed meanwhile. Nothing was merged. This is how it stands now.')
         shot(page, 'g3-merge-failed-desktop-light')
         kept_shift = next(x for x in h.detail(rota)['shifts'] if x['id'] == shift['id'])
         assert [(p['person_id'], p.get('team_lead')) for p in kept_shift['participants']] == [(mine, True)]  # nothing merged
         kept = h.get('coordinator', '/api/workspaces/' + draft['id'])['workspace']
         assert kept['visibility'] == 'private' and not kept['archived_at']
-        failed.get_by_role('button', name='Preview again').click()
-        worked(panel, h)
         expect(panel.get_by_role('region', name='Need a look').get_by_role('radio', name='Yours')).to_have_attribute('aria-checked', 'true')
         expect(panel.get_by_role('button', name='Merge 1 change')).to_be_enabled()
     finally:
@@ -448,10 +445,11 @@ def test_a_merge_whose_scope_changed_says_so_and_keeps_the_review(browser, live_
         expect(merge).to_be_enabled()
         add_group(h, people=[h.seed['people'][1]], primary_priority=20)  # group versions changed: the preview is stale
         merge.click()
-        # Refused when queued, or failed closed by the worker: said where the button is either way.
-        expect(panel.locator('.merge-foot .long-work, .merge-error')).to_be_visible()
+        # Refused when queued, or failed closed by the worker: either way the panel reads the new state by itself.
+        expect(panel).to_contain_text('Waiting to start')
         run_jobs(h)
-        expect(panel.locator('.merge-error .notice')).to_be_visible()
+        worked(panel, h)
+        expect(panel.locator('.notice.warning')).to_contain_text('Nothing was merged.')
         expect(merge).to_be_enabled()
         assert h.detail(rota)['shifts'][0]['participants'] == []
     finally:

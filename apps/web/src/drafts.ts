@@ -90,7 +90,7 @@ const KIND:Record<MergeBundle['kind'],{glyph:Parameters<typeof icon>[0];label:st
   input_changed:{glyph:'calendar',label:'Changed since you copied',sentence:'The rota’s session changed since you copied'},
   out_of_scope:{glyph:'people',label:'Not merged',sentence:'Not merged'}};
 /** What stays behind although the people are merged: a lock, another version of the duty type, other details. */
-const STAYS=new Set(['locked','unlocked','type_version','details']);
+const STAYS=new Set(['locked','unlocked','type_version','details','keep_assigned']);
 const FIRST_SESSIONS=3;
 const CHOICE_WORDS:Record<Choice,string>={rota:'Rota’s',yours:'Yours',left_out:'Left out',not_merged:'Not merged'};
 /** SX-26: a change is a session changed (a replace is one, not its removal and addition rows). */
@@ -99,9 +99,12 @@ const STAGE:Record<string,string>={checking:'Checking your changes against the r
 /** Why a merge job ended without a result, in plain words (a failed job carries only its code). */
 function mergeFailed(j:Row){const code=String(j.error_code||j.status.toUpperCase());
   return new ApiError(code,j.status==='cancelled'?'The merge was cancelled. Nothing changed.'
-    :/STALE|MERGE_RULE_CHANGED/.test(code)?'The draft or the rota changed meanwhile. Preview the merge again.'
+    :outdated(code)?MOVED_ON
     :code==='MERGE_CONFLICT'?'Merging would add or worsen a must-fix cause. Preview the merge again.'
     :`The merge could not finish. Reference: ${code}`,409);}
+/** The rota, the draft or what decides them changed after the preview: another planner merged first, for one. */
+const outdated=(code:unknown)=>/STALE|MERGE_RULE_CHANGED/.test(String(code));
+const MOVED_ON='The draft or the rota changed meanwhile. Nothing was merged.';
 /** An applied merge followed to its end, whatever page is open: a page left, a lost connection or a new sign-in only
  *  interrupts the reading. Null once `held()` says its account signed out; throws when the job cannot be read any more. */
 async function followMerge(job:Row,seen:(j:Row)=>void,held:()=>boolean):Promise<Row|null>{
@@ -142,9 +145,9 @@ async function mergeJob<T>(kind:string,payload:Record<string,unknown>,rota:Row,r
 export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=>string;ring:(shiftIds:string[])=>void;done:(rotaId:string)=>unknown;
   person:(id:string)=>string;/** The rota's Fix-list summary now (the merge's "from"). */before?:{must:number;places_open:number}|null}
 /** Merge into rota… (maintenance): the docked panel, the same as the auto-schedule result (a merge applies a proposal). */
-export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>()){
+export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(),said=''){
   // A new preview reads the rota as it is now: a failed merge may mean the rota moved on since this page read it.
-  const again=async(choices:Map<string,Choice>)=>{const now=await get<{revision:number}>(`/api/workspaces/${h.rota.id}/summary`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
+  const again=async(choices:Map<string,Choice>,why='')=>{const now=await get<{revision:number}>(`/api/workspaces/${h.rota.id}/summary`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices,why);};
   dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${w.name} → ${h.rota.name}`,width:480,build:({body,close})=>{
     body.append(working('Checking your changes against the rota…'));
     mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota'},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
@@ -195,7 +198,7 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
       // A merge may never add a must-fix or make one worse (D20): said, and Merge stays off.
       const worse=blocked?[outcome('err','Merging would add or worsen a must-fix cause'),issueList((p.new_or_worse_findings||[]).map(f=>({severity:'error' as const,words:String(f.message||'')})),{limit:3,expand:true})]:null;
       const disclose=w.visibility==='private'?el('p',{class:'g-held'},icon('eye'),'Merging shares this draft and its history with department planners'):'';
-      body.replaceChildren(...(worse||[head]),changed,
+      body.replaceChildren(said?note(`${said} This is how it stands now.`,'warning'):'',...(worse||[head]),changed,
         look.length?el('section',{'aria-label':'Need a look'},el('div',{class:'decide-head'},el('h3',{},'Need a look'),badge(String(look.length),'warn')),el('ul',{class:'fix-list merge-look'},...look.map(row))):'',
         after,
         fits.length?el('section',{'aria-label':'Changes that fit'},el('h3',{},`${plural(fit,'change')} that fit${fit===1?'s':''}`),el('ul',{class:'fix-list merge-fits'},...fits.map(row))):'',
@@ -224,6 +227,8 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
           if(open)closeDock();notify(`${plural(merging(),'change')} merged into ${h.rota.name}. ${w.name} is archived.`);if(open)await h.done(h.rota.id);}
         catch(e){
           if(!body.isConnected){if((e as ApiError).code==='CANCELLED')notify((e as Error).message,'info');else notify((e as Error).message,'error',undefined,e);return;}
+          // A press on what is no longer so merges nothing and shows how it is now, with the choices already made.
+          if(e instanceof ApiError&&outdated(e.code))return void await again(chosen,MOVED_ON).catch(reportError);
           label();dismiss.hidden=false;slot.replaceChildren(UNDO);
           // Said where the button is; the draft and these choices stay, and a new preview keeps them.
           if(!sessionChanged(e))body.querySelector('.merge-foot')?.before(el('div',{class:'merge-error'},note((e as Error).message,'error',e),

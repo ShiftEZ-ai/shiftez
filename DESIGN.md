@@ -1170,6 +1170,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
+    opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced
+    or cleared, a value on a row not drawn yet, or a line or column left out, which the bar and Preview count. Values
+    pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
+    sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
+    one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the

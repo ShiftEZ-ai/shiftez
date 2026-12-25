@@ -23,7 +23,7 @@ def read_file(data, filename, sheet=None, person_column=None):
     suffix = PurePath(filename).suffix.casefold()
     require(suffix in SPREADSHEET_EXTENSIONS, 'LEAVE_FILE_FORMAT', 'Choose a .csv, .tsv or .xlsx file.', 400)
     try:
-        prepared = prepare_score_check_file(data, filename)
+        prepared = prepare_score_check_file(data, filename, times=False)
     except EmptySpreadsheet as error:
         raise Problem(400, 'LEAVE_FILE_HEADER', 'This file has no header row.') from error
     except ScoreCheckParseError as error:

@@ -1154,12 +1154,16 @@ jobs:
           overwrite: true
 
   quality-walk:
-    name: Screen walk
+    name: Screen walk (${{ matrix.half }}/2)
     needs: [quality-plan, quality]
     if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.quality-plan.result != 'skipped' }}
     continue-on-error: true
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        half: [1, 2]
     steps:
       - *quality_checkout
       - *quality_download_plan
@@ -1174,17 +1178,19 @@ jobs:
       - *quality_chromium_save
 
       - name: Open every page, form and row action of each role
-        timeout-minutes: 45
+        timeout-minutes: 30
         env:
-          QUALITY_JOB: screen-walk
+          # About half of the time each. The other half is everything else, so a new role or page is always in one of them.
+          CASES: "${{ matrix.half == 2 && 'not ' || '' }}([admin- or admin_configuration or [approver- or [staff-)"
+          QUALITY_JOB: screen-walk-${{ matrix.half }}
           QUALITY_RECORDS: ${{ runner.temp }}/quality-records
           UI_COVERAGE_DIR: ${{ runner.temp }}/ui-coverage
-        run: python -m pytest tests/ui_coverage_walk.py -p scripts.ci_quality -n auto --timeout 300
+        run: python -m pytest tests/ui_coverage_walk.py -k "$CASES" -p scripts.ci_quality -n auto --timeout 300
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: quality-records-screen-walk
+          name: quality-records-screen-walk-${{ matrix.half }}
           path: ${{ runner.temp }}/quality-records/*.jsonl
           if-no-files-found: error
           retention-days: 30
@@ -1194,7 +1200,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
         with:
-          name: ui-coverage
+          name: ui-coverage-${{ matrix.half }}
           path: ${{ runner.temp }}/ui-coverage/*.json
           if-no-files-found: ignore
           retention-days: 7

@@ -29,7 +29,7 @@ def test_multiple_patterns_share_one_review_and_save_in_planner(browser,live_ser
             option.check()
         page.keyboard.press('Escape')  # closes the list only
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert h.detail(w)['shifts'] == []
         form.get_by_role('button',name='Add sessions',exact=True).click()
         expect(form).not_to_be_visible()
@@ -115,7 +115,7 @@ def test_following_occurrence_preview_and_apply_in_real_ui(browser,live_server,h
         form.get_by_label('Change reason',exact=True).fill('Reviewed same-series future timing')
         # The optional preview shows the impact and saves nothing.
         form.get_by_role('button',name='Calculate draft impact',exact=True).click()
-        expect(form.get_by_text('Not saved yet: review what this changes',exact=False)).to_be_visible()
+        expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert h.detail(w)['shifts']==before
         # D-077: values changed after the preview still save on ONE press; Save never runs or waits for a preview.
         form.get_by_label('Change reason',exact=True).fill('Reviewed same-series future timing, confirmed')

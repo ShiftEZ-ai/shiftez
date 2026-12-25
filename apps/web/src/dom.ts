@@ -759,6 +759,8 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** A heading with its explanation behind "?" beside it, outside the heading's own name. */
+export const helpHeading = (heading: HTMLElement, text: string) => el('div', {class: 'field-head'}, heading, helpButton(`About ${heading.textContent}`, text));
 /** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
 export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
   if (!label) return help;
@@ -933,7 +935,8 @@ export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
 export const emptyLine=(text:string,action?:Node|null,cls='')=>el('p',{class:'muted empty-line'+(cls?' '+cls:'')},text,...(action?[' ',action]:[]));
-export const sectionHead = (title: string, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},el('h2',{},title),description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
+/** `title` is the section's name, or its `helpHeading` when an explanation waits behind "?". */
+export const sectionHead = (title: string|HTMLElement, description?: string, ...actions: Child[]) => el('div',{class:'section-head'},el('div',{},typeof title==='string'?el('h2',{},title):title,description ? el('p',{class:'muted'},description) : null),el('div',{class:'actions'},...actions.map(a=>a instanceof Element?compact(a):a)));
 /** The icon for an action, from its first word: every header and toolbar button gets one from this single list. */
 const ACTION_ICONS:[RegExp,IconName][]=[
   [/^(add|new|create|record|give|grant|authorise|invite|propose|request)\b/i,'plus'],[/^(submit|send|post|publish)\b/i,'send'],
@@ -1039,13 +1042,18 @@ export function button(label: string, action: () => unknown | Promise<unknown>, 
 /** The button opens a form or another dialog, which a screen reader then says. (A menu or popover: opens, below.) */
 export const opensForm=<T extends HTMLElement>(b:T):T=>{b.setAttribute('aria-haspopup','dialog');return b;};
 export const formButton=(...made:Parameters<typeof button>)=>opensForm(button(...made));
-/** Icon-only button: accessible name and hover/focus tooltip come from `label`. */
+/** Icon-only button: accessible name and hover/focus tooltip come from `label`. It takes every press: a second one often
+ *  means the next step (Undo, Redo, the next page), and what queues or refuses it is the action's own. `once` is for an
+ *  action whose second press would send the SAME save again: held while it runs, not disabled, so the focus stays. */
 /** A text button with a leading icon (the one way buttons get icons). */
 export const withIcon=(node:HTMLButtonElement,name:IconName)=>{node.prepend(icon(name));return node;};
 export function iconButton(label: string, name: IconName, action: (event: MouseEvent) => unknown, attrs: Record<string, unknown> = {}) {
-  const {class:extra,...rest}=attrs;
+  const {class:extra,once,...rest}=attrs;
   const b = el('button',{type:'button','aria-label':label,'data-tip':label,...rest,class:`icon-button ${extra||''}`},icon(name));
-  b.addEventListener('click',event=>{try{const r=action(event);if(r instanceof Promise)r.catch(e=>{reportError(e);});}catch(e){reportError(e);}});
+  let running=false;
+  b.addEventListener('click',event=>{if(running)return;try{const r=action(event);if(!(r instanceof Promise))return;
+    const done=r.catch(e=>{reportError(e);});if(!once)return;
+    running=true;b.setAttribute('aria-busy','true');void done.finally(()=>{running=false;b.removeAttribute('aria-busy');});}catch(e){reportError(e);}});
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
@@ -1865,7 +1873,8 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
   if((e.key!=='ArrowDown'&&e.key!=='ArrowUp')||e.altKey||e.ctrlKey||e.metaKey||e.defaultPrevented)return;
   const t=e.target instanceof HTMLElement&&e.target.matches('[aria-haspopup=menu]:not([aria-expanded=true])')?e.target:null;
   if(!t)return;e.preventDefault();openAtEnd=e.key==='ArrowUp';t.click();openAtEnd=false;});
-export type HoverContent={build:()=>Node[];delay:number;plain?:boolean};
+export type HoverContent={build:()=>Node[];delay:number;plain?:boolean;/** The card's own class; `who-card` (a person's facts) is passive help, as a label's tip is. */cls?:string;
+  /** Shown for keyboard focus only: a wide control about a person, whose name shows the card under the pointer. */focusOnly?:boolean};
 const hoverCards=new WeakMap<HTMLElement,HoverContent>();
 let hoverTimer=0,hoverLeaveTimer=0,hoverSequence=0,hoverNode:HTMLElement|null=null,hoverTarget:HTMLElement|null=null;
 let hoverRedraw:(()=>void)|null=null,hoverWatch:MutationObserver|null=null,dismissedHover:HTMLElement|null=null;
@@ -1913,8 +1922,8 @@ export function keepHover(){
     if(now&&now.target!==hoverTarget&&hoverKey(now.target)===key){suppressHoverAt=null;at!.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse',clientX:pointer.x,clientY:pointer.y}));}};
 }
 /** Hover/focus card for dense grids. Content is built lazily; never steals focus. */
-export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280){
-  hoverCards.set(target,{build,delay});
+export function hoverCard(target:HTMLElement,build:()=>Node[],delay=280,o:Pick<HoverContent,'cls'|'focusOnly'>={}){
+  hoverCards.set(target,{build,delay,...o});
 }
 /** One resolver for every card inside `root` (a planner grid): asked for each element the pointer or focus is on, it
  *  builds the card from what that element names (ids), read when shown, so no element holds a card of its own. */
@@ -1964,11 +1973,11 @@ function showHover(content:ReturnType<typeof hoverContent>,fromFocus=false){
   window.clearTimeout(hoverLeaveTimer);
   if(!content||content.target===dismissedHover||content.target===hoverTarget)return;
   helpFromFocus=fromFocus;
-  dropHoverCard();const {target,build,delay,plain}=content;hoverTarget=target;
+  dropHoverCard();const {target,build,delay,plain,cls}=content;hoverTarget=target;
   hoverTimer=window.setTimeout(()=>{
     if(!target.isConnected||shut(target)||covered(target)){dropHoverCard();return;}
     const parts=build();if(!parts.some(n=>n.nodeType===1||n.textContent?.trim())){dropHoverCard();return;}  // never an empty box
-    const card=el('div',{class:plain?'help-tooltip':'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
+    const card=el('div',{class:plain?'help-tooltip':cls?'hovercard '+cls:'hovercard',role:'tooltip',id:`hover-help-${++hoverSequence}`},...parts);
     (target.closest('dialog')||document.body).append(card);hoverNode=card;
     // Like the shared picker: escape ancestor clipping in the top layer, with fixed positioning as the fallback.
     if('showPopover' in card){card.setAttribute('popover','manual');card.showPopover();}
@@ -2025,7 +2034,7 @@ export function enhanceTooltips(){
     // A redraw that moves something under a resting mouse hovers it without the mouse moving: the card keyboard focus
     // holds stays (WCAG 1.4.13); only a mouse that moves takes it over.
     if(helpFromFocus&&focusHolds()&&pointer&&e.clientX===pointer.x&&e.clientY===pointer.y)return;
-    const content=hoverContent(e.target);if(content)showHover(content);
+    const content=hoverContent(e.target);if(content&&!content.focusOnly)showHover(content);
   });
   document.addEventListener('pointerout',e=>{
     if(dismissedHover&&!dismissedHover.contains(e.relatedTarget as Node))dismissedHover=null;
@@ -2052,7 +2061,7 @@ export function enhanceTooltips(){
   window.addEventListener('keydown',e=>{if(e.key==='Escape'&&(hoverNode||hoverTarget)){
     if(hoverNode){
       const layer=e.target instanceof Element?e.target.closest('dialog[open],.side-panel:not([hidden]):not(.slot-covered),.popover'):null;
-      const passiveHelp=hoverNode.classList.contains('help-tooltip')&&!hoverTarget?.matches('button[data-help]');
+      const passiveHelp=hoverNode.matches('.help-tooltip,.who-card')&&!hoverTarget?.matches('button[data-help]');
       const dockedOpen=!layer&&passiveHelp&&!document.querySelector('dialog[open],.popover')&&!!document.querySelector('.dock-panel');
       // A passive label in the focused modal, side panel or popover must not take an Escape from its close/unsaved-changes
       // guard. Nor may help on a control outside that layer (behind a modal/popover, or beside a docked panel at desktop widths).
@@ -3397,7 +3406,7 @@ export function table(headings: Child[], rows: Child[][], emptyText='Nothing to 
   const body=rows.length?rows.map(row=>el('tr',{},...row.map((c,i)=>el('td',{class:numeric[i]?'num':''},c)))):[el('tr',{class:'empty-row'},el('td',{colspan:String(headings.length)},emptyText))];
   const grid=el('table',{class:'plain-table'},el('thead',{},el('tr',{},...headings.map((h,i)=>el('th',{scope:'col',class:numeric[i]?'num':''},h)))),el('tbody',{},...body));
   tableColumnMenus(grid,true,true);  // only a table that can wrap gets column menus (X-18)
-  return el('div',{class:'table-scroll',tabindex:0,'aria-label':'Scrollable data table'},grid);
+  return el('div',{class:'table-scroll',role:'region',tabindex:0,'aria-label':'Scrollable data table'},grid);
 }
 /** Each open dialog's own close, so leaving a page closes it the same way (closeDialogs). */
 const closers=new WeakMap<HTMLDialogElement,()=>void>();
@@ -3507,7 +3516,7 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
   const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
   const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>shown(n)&&!n.closest('[data-list-filters]'))  // a list's filters are no form to fill in
     ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
@@ -3757,6 +3766,34 @@ export const formValues=(form:HTMLElement,without?:Element)=>JSON.stringify([...
 export class NotLoaded extends Error{constructor(message:string,readonly again:()=>Promise<unknown>){super(message);}}
 /** Tells a form that such a list is there now, whoever asked for it again. */
 export const nowLoaded=(form:Element|null|undefined)=>form?.dispatchEvent(new Event('needed-read'));
+const NOT_TYPED=['checkbox','radio','range','color','file'];
+const typedInto=(n:HTMLElement)=>n.tagName==='TEXTAREA'||n.tagName==='INPUT'&&!NOT_TYPED.includes((n as HTMLInputElement).type)&&n.getAttribute('role')!=='combobox';
+/** While a command this form sent has no answer yet, its fields only show: the window closes over the answer, so what was
+ *  typed since would be lost without a word. From the moment the command leaves (api.ts) until it is refused or the save
+ *  has ended (`end`); before that an edit stops the save. What a late answer draws into the form meanwhile is held from the
+ *  moment it is there, and is let go with the rest. Cancel stays. The field in focus keeps it: keys pressed
+ *  meanwhile never reach the page's shortcuts. */
+function holdWhileSent(form:HTMLFormElement):()=>void{
+  let seen=ownSavesSent(),back=()=>{};const sent=new Set<unknown>();
+  const release=()=>{sent.clear();back();back=()=>{};};
+  const leaves=(e:Event)=>{
+    if(ownSavesSent()===seen)return;  // a check of the app's own
+    seen=ownSavesSent();sent.add((e as CustomEvent).detail?.payload);
+    if(sent.size>1)return;
+    const at=document.activeElement as HTMLElement|null,held:(()=>void)[]=[];
+    const hold=()=>{for(const n of form.querySelectorAll<HTMLElement>('input,select,textarea,button,[tabindex]')){
+      if(n.closest('.form-footer'))continue;
+      if(typedInto(n)){const t=n as HTMLInputElement;if(t.readOnly)continue;
+        t.readOnly=true;t.dataset.sent='';held.push(()=>{delete t.dataset.sent;if(t.getAttribute('aria-disabled')!=='true')t.readOnly=false;});}
+      else if(!n.inert){n.inert=true;held.push(()=>{n.inert=false;});}
+    }};
+    hold();const drawn=new MutationObserver(hold);drawn.observe(form,{childList:true,subtree:true});
+    back=()=>{drawn.disconnect();for(const undo of held)undo();if(at?.isConnected&&form.contains(at)&&document.activeElement===document.body)at.focus({preventScroll:true});};
+  };
+  const answered=(e:Event)=>{if(sent.delete((e as CustomEvent).detail?.payload)&&!sent.size)release();};
+  window.addEventListener('rota-saving',leaves);window.addEventListener('rota-save-settled',answered);
+  return ()=>{window.removeEventListener('rota-saving',leaves);window.removeEventListener('rota-save-settled',answered);release();};
+}
 /** The one form body (fields, error line, Cancel and Save, steps): in a modal dialog (formDialog) or a docked side panel. */
 export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build:(form:HTMLFormElement)=>()=>Promise<void>,submitLabel='Save',refusalAction?:RefusalAction){
     const form=el('form',{class:'form-grid',novalidate:true}),error=el('div',{class:'span-2','aria-live':'assertive'});
@@ -3804,12 +3841,12 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
     };
     form.addEventListener('submit',async event=>{
       event.preventDefault(); if(submit.disabled)return;
-      if(!form.reportValidity()){const summary=validationSummary(form);if(summary)error.replaceChildren(note(summary,'error'));return;}
+      if(!form.reportValidity()){const summary=validationSummary(form);if(summary){const said=note(summary,'error');said.removeAttribute('role');error.replaceChildren(said);}return;}  // shown here; said once, with the focus on the field (watchErrors)
       // Disabling the focused Save drops the focus to the page; a refused save gives it back (only if nothing else took it).
       // The one busy button (loading.ts): disabled at once, a spinner and "Saving…" only past 300 ms (no flash).
       const hadFocus=document.activeElement===submit,restoreFocus=pressFocus(submit),done=busy(submit,submit.dataset.busy||'Saving…');error.replaceChildren();
       // The form says any refusal itself (its error line below): the app's generic conflict message stays quiet (ownErrors).
-      const sentBefore=ownSavesSent();let sentValues='';
+      const sentBefore=ownSavesSent(),end=holdWhileSent(form);let sentValues='';
       try {if(unsure&&await settled())return;
         if(!settlesItself.has(form)){sentValues=values();touched=false;}
         await ownErrors(save);form.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));close();} catch(e) {
@@ -3831,7 +3868,7 @@ export function formInto(body:HTMLElement,close:()=>void,tryClose:()=>void,build
           const field=document.activeElement as HTMLInputElement|null;
           typing=field?.matches?.('input,textarea')?{field,value:field.value}:undefined;
           error.replaceChildren(said); error.scrollIntoView({block:'nearest'});
-          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();
+          if(action&&hadFocus)action.focus({preventScroll:true});}} /* an empty message: the form already shows why */ finally {await done();end();
         if(form.dataset.submitReason)disabledWhy(submit,form.dataset.submitReason);
         restoreFocus();}
     });body.append(form);
@@ -4111,11 +4148,13 @@ export function configSectionLayout(options:{
   sectionLabel:string;
   /** Above the section menu, outside its scroller (the settings search). */
   finder?:HTMLElement;
+  /** The section shown, as the row the menu folds into on a narrow page. */
+  here?:HTMLElement;
 }):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
   const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
   const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
   const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
-  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,nav):nav,pane);
+  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,options.here||null,nav):nav,pane);
   return {skip,layout,nav,pane};
 }
 

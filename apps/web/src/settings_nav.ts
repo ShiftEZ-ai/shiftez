@@ -28,6 +28,18 @@ export function areaList(kinds:readonly string[],shown:string,item:(kind:string)
   });
 }
 
+/** The menu as one closed row, "Messages & alerts › Notifications", where the page is too narrow for it at the side (a
+ *  side panel is open, app.css): a press opens the menu under it, and choosing a section closes it again. */
+export function menuRow(shown:string,label=kindLabel(shown)):HTMLElement{
+  const area=areaOf(shown),glyph=(AREA_ICONS as Record<string,IconName>)[area];
+  const row=el('button',{type:'button',class:'config-here','aria-expanded':'false'},icon(glyph||'settings'),el('span',{class:'sr-only'},'Settings menu: '),
+    el('span',{class:'config-here-words'},glyph?el('span',{class:'config-here-area'},area):null,glyph?el('span',{class:'config-here-step'},' › '):null,el('span',{class:'config-here-section'},label)),icon('chevronDown'));
+  const open=(to:boolean)=>{row.setAttribute('aria-expanded',String(to));row.closest('.config-side')?.classList.toggle('menu-open',to);};
+  row.addEventListener('click',()=>open(row.getAttribute('aria-expanded')!=='true'));
+  row.addEventListener('keydown',e=>{if(e.key==='Escape'&&row.getAttribute('aria-expanded')==='true'){e.stopPropagation();open(false);}});
+  return row;
+}
+
 /** The settings search: a combobox over the section menu. Typing lists settings by name with where they are and what
  *  they do; Enter or a click opens the section at the setting. `open`: goes there. */
 let typed='';
@@ -90,5 +102,5 @@ export function revealSetting(pane:HTMLElement,f:Pick<Found,'key'|'label'|'tab'|
   return true;
 }
 /** The side as the page's skeleton shows it: the search and every section, usable before any count is known. */
-export const waitingSide=(kinds:readonly string[],shown:string,go:(kind:string)=>unknown,finder?:HTMLElement)=>el('div',{class:'config-side'},finder||null,el('nav',{class:'tabs config-nav','aria-label':'Configuration sections'},
+export const waitingSide=(kinds:readonly string[],shown:string,go:(kind:string)=>unknown,finder?:HTMLElement)=>el('div',{class:'config-side'},finder||null,menuRow(shown),el('nav',{class:'tabs config-nav','aria-label':'Configuration sections'},
   ...areaList(kinds,shown,k=>button(kindLabel(k),()=>go(k),'secondary',{class:'button'+(k===shown?' active':''),'data-section':k,'aria-current':k===shown?'page':undefined}))));

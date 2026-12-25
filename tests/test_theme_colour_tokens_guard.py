@@ -15,6 +15,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'apps/web/public/assets'
 WEB_SRC = ROOT / 'apps/web/src'
@@ -160,7 +163,8 @@ def _scan_css_blocks(
 def scan_css_offenders(css: str, label: str, *, tokens_section_marker: str | None = None) -> list[str]:
     """Return every raw colour literal found outside approved :root / dark theme token blocks."""
     clean = _strip_css_comments(css)
-    marker_idx = css.index(tokens_section_marker) if tokens_section_marker else None
+    # The marker is a comment itself, so its place is counted in the text without comments, which is what is scanned.
+    marker_idx = len(_strip_css_comments(css[:css.index(tokens_section_marker)])) if tokens_section_marker else None
     return _scan_css_blocks(clean, clean, 0, label, marker_idx=marker_idx)
 
 
@@ -278,6 +282,12 @@ def test_guard_scanners_catch_synthetic_regressions_and_allow_alpha_masks():
     assert any('rgba(...)' in h for h in css_hits)
     assert any('hsl(...)' in h for h in css_hits)
     assert any('mask-image' in h and '#123456' in h for h in css_hits)
+
+    # The tokens end at their marker, however much comment stands before it.
+    marker = '/* ---------- Base ---------- */'
+    past_marker = f"/* {'a long comment ' * 40}*/\n:root{{--ink:#0F172A}}\n{marker}\n:root{{--late:#abcdef}}\n"
+    [late] = scan_css_offenders(past_marker, 'sample.css', tokens_section_marker=marker)
+    assert '#abcdef' in late
 
     sample_ts = """
     // Comment mentioning #abc is ignored

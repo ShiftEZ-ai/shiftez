@@ -714,6 +714,11 @@ def _(h, kind):
     return Change('staff', {**choice, 'view_id': second['id']}, saved)
 
 
+@case('table_view.set_tabs')
+def _(h, kind):
+    return Change('staff', {'table_key': 'people', 'tabs': {'order': ['week', view(h)['id']], 'style': 'icon'}})
+
+
 # ---- Rules: proposals, activation, retirement and the catalogue ----
 
 def proposal(h, hours=12, role='coordinator'):

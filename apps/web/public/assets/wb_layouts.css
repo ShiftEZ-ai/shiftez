@@ -227,6 +227,7 @@
 .wl-only{display:inline-flex;align-items:center;gap:var(--space-2);min-height:var(--space-6)}
 /* any rows by any columns (schedule_matrix.ts): the Week grid's own cells, several duties in each */
 .mx-grid .mx-day{min-width:0}
+.mx-grid .wk-toggle.fixed{cursor:default;background:none}
 .mx-grid .mx-cell{display:flex;flex-flow:row wrap;align-content:flex-start;align-items:center;gap:var(--pill-gap);min-width:0}
 .mx-item{display:flex;flex-flow:row wrap;align-items:center;gap:var(--pill-gap);min-width:0;max-width:100%}
 .mx-item.closed{opacity:.6}

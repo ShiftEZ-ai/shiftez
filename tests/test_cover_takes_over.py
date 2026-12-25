@@ -1,7 +1,7 @@
 """Covering someone who leads the team or supervises: the stand-in takes that over too, when somebody can."""
 import copy
 
-from apps.api.services.issues import best_replacements, issue_key
+from apps.api.services.issues import best_replacements, issue_key, seat_supervisors
 
 from .test_fill_options import historical_type
 from .test_manual_supervision_staffing import checked, world
@@ -70,3 +70,28 @@ def test_a_covered_team_lead_leaves_nothing_to_fix(h):
     [seat] = detail['shifts'][0]['participants']
     assert seat['person_id'] == plan['plan'][0]['replacement_id'] and seat['team_lead'] is True
     assert not [f for f in detail['workspace']['validation']['findings'] if f['severity'] == 'error']
+
+
+def test_a_lead_a_limit_refuses_is_never_promised(h):
+    """Someone who may lead, but whom a limit on lead turns stops, covers the place without it, and the row says so."""
+    w = _led(h)
+    leads = h.seed['people'][0]
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'metric': 'lead_turns',
+              'comparison': 'maximum', 'amount': 0})
+    data = h.snapshot(h.detail(w)['workspace'])
+    shift = data['shifts'][0]
+    data['availability'].append({'id': 'away', 'person_id': leads, 'start': START, 'end': END, 'kind': 'recorded_leave'})
+    others = set(h.seed['people'][1:3])
+    [row] = best_replacements(data, {(shift['id'], leads): ['k']}, others)
+    assert row['replacement_id'] in others
+    assert 'team_lead' not in row and row['left'] == ['team_lead']
+
+
+def test_supervisor_and_trainee_replaced_together_keep_the_plans_order():
+    supervisor = {'assignment_id': 's', 'replacement_id': 'stand-in', 'trainee_ids': ['t', 'u']}
+    trainee = {'assignment_id': 't', 'replacement_id': 'new', 'supervisor_person_id': 'named'}
+    # The trainee's own row comes last: whoever it named stays, and nobody is given to someone who needs no supervisor.
+    assert seat_supervisors([supervisor, trainee]) == {'s': None, 't': 'named', 'u': 'stand-in'}
+    assert seat_supervisors([supervisor, {**trainee, 'supervisor_person_id': None}])['t'] is None
+    # The supervisor's comes last: the trainees on the place by then go with it.
+    assert seat_supervisors([trainee, supervisor])['t'] == 'stand-in'

@@ -49,6 +49,29 @@ def retention(h):
     return current, result, bundles
 
 
+@pytest.mark.parametrize('transient', [False, True])
+def test_overlay_copies_only_what_an_applied_proposal_changes(h, transient):
+    workspace = h.shift(h.workspace())['workspace']
+    data = {**h.snapshot(workspace), '_synthetic_cache': {'kept': []}}
+    shift = data['shifts'][0]
+    old = shift['participants'][0]
+    result = {'additions': [{'shift_id': shift['id'], 'participant': {**old, 'id': 'added'}}],
+              'removals': [{'shift_id': shift['id'], 'assignment_id': old['id'], 'person_id': old['person_id']}]}
+    saved = copy.deepcopy(data)
+    value = overlay(data, result, [0], [0], transient=transient)
+    assert [p['id'] for p in value['shifts'][0]['participants']] == [
+        *(p['id'] for p in shift['participants'] if p['id'] != old['id']), 'added']
+    # A caller may mark the new rota's rows and fill its caches; the reviewed one never changes.
+    value['workspace']['name'] = 'marked'
+    value['_synthetic_cache']['kept'].append(1)
+    for row in value['shifts']:
+        row['marked'] = True
+        for person in row['participants']:
+            person['marked'] = True
+    assert data == saved
+    assert all(value[key] is data[key] for key in ('people', 'policies', 'types', 'grants'))
+
+
 @pytest.mark.parametrize('percent', [-1, 0, 100, 101, False, True, 1.0, '20', None])
 def test_retention_rejects_invalid_subset_search_percent(monkeypatch, percent):
     def unexpected_search(*args):

@@ -221,3 +221,16 @@ def test_a_trainee_without_a_supervisor_is_in_the_file_as_the_sheets_say_it(clie
     on, off = run(client_modules, code, data, pageData='page_data')
     assert [[w.get('n') for w in s['w']] for s in on] == [['Needs supervisor'], [None, None]] and on[0]['o'] == 2
     assert 'supervisor' not in str(off).lower() and off[0]['o'] == 2
+
+
+def test_who_fills_no_place_is_marked_where_places_are_counted_and_only_there(client_modules):
+    period = days('2026-12-07', 1)
+    on = [{'person_id': 'p018', 'uncounted': True}, 'p019', {'person_id': 'p020', 'participation': 'trainee', 'uncounted': True, 'team_problem': {'words': 'Needs supervisor', 'open': True}}]
+    code = """const src = extra => ({schedule: {...input, ...extra}, name: id => input.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now'});
+        return [[['people', 'open'], {}], [['people', 'supervisor', 'places'], {check_old: true}], [['people'], {}], [['people', 'open'], {checked: false}], [['people', 'open'], {tallies: false}]].map(([on, extra]) => {
+            const {page} = pageData(src(extra), on, true); return [page.sessions[0].w.map(w => w.n || ''), page.unc || '', pageHolds(page).says]; });"""
+    told, old, plain, unchecked, untold = run(client_modules, code, schedule([session(1, period[0], on, cover='short')], people(21), period), pageData='page_data', pageHolds='page_data')
+    says = ['Marks who fills no place, never why']
+    assert told == [['not counted', '', 'not counted'], 'Does not fill a place: see the rota check', says]
+    assert old == [['not counted', '', 'not counted, Needs supervisor'], 'Did not fill a place at the last rota check, which is out of date', says]
+    assert plain == unchecked == untold == [['', '', ''], '', []]

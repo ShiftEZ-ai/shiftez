@@ -751,8 +751,10 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-# What somebody types while recording, deciding or covering an absence can say why the person is away.
-ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'bulk.')
+# What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
+# note, which the swap form promises only to the colleague and the reviewers.
+ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
+                          'bulk.')
 
 
 def tells_why_away(event):

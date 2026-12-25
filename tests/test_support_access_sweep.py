@@ -1,5 +1,5 @@
 """A support session against every route: no write is accepted, and no read says why anyone is away."""
-from datetime import timedelta
+from datetime import date, timedelta
 
 import pytest
 from sqlalchemy import select, text
@@ -54,8 +54,8 @@ def test_a_valid_write_is_refused_to_support(prepared, key):  # noqa: F811
     assert changed(before, stored(world), ATTEMPT_RECORDS | RECEIPTS) == []
 
 
-def type_reasons(h, person):
-    """Say why somebody is away in every command that records, decides or covers an absence. Returns the texts by command."""
+def type_reasons(h, owner, person):
+    """Say why somebody is away in every command that records, decides or covers an absence, or offers a duty. Returns the texts by command."""
     typed = {}
 
     def why(kind):
@@ -93,6 +93,16 @@ def type_reasons(h, person):
     # No separate absence reason: this text is also kept as the absence's own.
     h.command("coordinator", "publication.change", {"kind": "absence", "shift_id": shift["id"], "reason": why("publication.change"),
                                                     "assignment_id": shift["participants"][0]["id"]}, publication)
+    rota = h.shift(h.workspace("Synthetic swapped rota", "2026-12-20", "2026-12-27"), start=at(21), end=at(21, "12:00"))["workspace"]
+    publication = h.publish(rota)["publication_id"]
+    shift, = h.get("coordinator", f"/api/publications/{publication}")["snapshot"]["shifts"]
+    with transaction(owner, write=True) as db:  # somebody signed in who can take the duty
+        colleague = m.Identity(issuer="local-development", subject="synthetic_colleague", display_name="Synthetic colleague", person_id=person)
+        db.add(colleague)
+        db.flush()
+        db.add(m.RoleBinding(identity_id=colleague.id, department_id=h.seed["department_id"], role="staff", starts_on=date(2020, 1, 1)))
+    h.command("staff", "swap.offer", {"kind": "give", "publication_id": publication, "assignment_id": shift["participants"][0]["id"],
+        "expires_at": (m.now() + timedelta(hours=6)).isoformat(), "reason": why("swap.offer")})
     return typed
 
 
@@ -107,7 +117,7 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
         db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["staff"], action="request.create",
                             target_id=m.uid(), reason="Absence reported", correlation_id="synthetic",
                             detail={"absence_category": CATEGORY}))
-    typed = type_reasons(h, h.seed["people"][1])
+    typed = type_reasons(h, owner, h.seed["people"][1])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
@@ -125,11 +135,13 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
             problems.append(f"{path}: {reply.status_code} {reply.text[:120]}")
         problems += [f"{path} tells support {secret}" for secret in secrets if secret in text_body(reply)]
     for path, search in (("/api/audit", {"limit": 100}), ("/api/audit", {"fold": True}), ("/api/audit.csv", {}), ("/api/audit.jsonl", {})):
+        nothing = support.get(path, params={**search, "q": "nothing holds these words"})  # once: exports are limited per minute
+        assert nothing.status_code == 200, nothing.text
         for command, text_typed in typed.items():
             found, hidden = (text_body(client.get(path, params={**search, "q": text_typed})) for client in (auditor, support))
             if text_typed not in found:
                 problems.append(f"{path} {search}: the auditor no longer finds the reason of {command}")
-            if hidden != text_body(support.get(path, params={**search, "q": "nothing holds these words"})):
+            if hidden != text_body(nothing):
                 problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
     assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values()}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

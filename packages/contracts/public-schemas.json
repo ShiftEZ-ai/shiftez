@@ -29807,6 +29807,18 @@
             "default": null,
             "title": "Actual"
           },
+          "count_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Note"
+          },
           "proration": {
             "anyOf": [
               {
@@ -88555,6 +88567,18 @@
             "default": null,
             "title": "Actual"
           },
+          "count_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Note"
+          },
           "proration": {
             "anyOf": [
               {
@@ -89919,6 +89943,18 @@
             ],
             "default": null,
             "title": "Actual"
+          },
+          "count_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Note"
           },
           "proration": {
             "anyOf": [
@@ -91708,6 +91744,18 @@
             "default": null,
             "title": "Actual"
           },
+          "count_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Note"
+          },
           "proration": {
             "anyOf": [
               {
@@ -92737,6 +92785,18 @@
             ],
             "default": null,
             "title": "Actual"
+          },
+          "count_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Count Note"
           },
           "proration": {
             "anyOf": [

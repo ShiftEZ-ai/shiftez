@@ -5346,6 +5346,7 @@ class FindingCause(Schema):
     required: float = Field(ge=0)
     possible: float | None = Field(default=None, ge=0)
     actual: float | None = Field(default=None, ge=0)
+    count_note: str | None = None
     proration: QuotaProration | None = None
     population_people: int | None = Field(default=None, ge=0)
     qualified_people: int | None = Field(default=None, ge=0)

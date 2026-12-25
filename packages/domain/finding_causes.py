@@ -606,7 +606,7 @@ class FindingCauses:
         self.capacities[key] = min(maxima) if maxima else None
         return self.capacities[key]
 
-    def quota(self, policy, pid, a, b, amount, *, state=None, actual=None, proration=None):
+    def quota(self, policy, pid, a, b, amount, *, state=None, actual=None, proration=None, count_note=None):
         from .generation_scope import population_allows
         from .quotas import quota_opportunity
         from .validation import person_rows
@@ -717,6 +717,8 @@ class FindingCauses:
         result['cause'].update(self.leave_classification(pid))
         if actual is not None:
             result['cause']['actual'] = actual
+        if count_note:
+            result['cause']['count_note'] = count_note
         if proration:
             result['cause']['proration'] = proration
         return result

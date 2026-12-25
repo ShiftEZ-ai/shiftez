@@ -2658,6 +2658,7 @@ export type FindingCause = {
   "required": number;
   "possible"?: number | null;
   "actual"?: number | null;
+  "count_note"?: string | null;
   "proration"?: QuotaProration | null;
   "population_people"?: number | null;
   "qualified_people"?: number | null;

@@ -3,7 +3,7 @@ from collections.abc import Mapping
 from copy import deepcopy
 import secrets
 from packages.contracts import schemas as s
-from sqlalchemy import delete, insert, select, update
+from sqlalchemy import and_, delete, insert, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
 from uuid import uuid4
@@ -1202,8 +1202,18 @@ def superseded_runs(db, jobs):
     candidates = [job for job in jobs if job.kind == 'generation' and job.status == 'succeeded']
     if not candidates:
         return set()
-    runs = run_facts(db, m.Job.workspace_id.in_({job.workspace_id for job in candidates}),
-                     m.Job.created_at >= min(job.created_at for job in candidates))
+    oldest = {}
+    for job in candidates:
+        oldest[job.workspace_id] = min(job.created_at, oldest.get(job.workspace_id, job.created_at))
+    # Frozen inputs are large: read them only for a rota where a newer live run could replace one of these.
+    J = m.Job
+    replaceable = set(db.scalars(select(J.workspace_id).where(
+        J.kind == 'generation', J.status.in_(LIVE_RUN_STATUSES), generation_admitted(db, J),
+        or_(*(and_(J.workspace_id == wid, J.created_at > created) for wid, created in oldest.items()))).distinct()))
+    if not replaceable:
+        return set()
+    runs = run_facts(db, J.workspace_id.in_(replaceable),
+                     J.created_at >= min(oldest[wid] for wid in replaceable))
     return {job.id for job in candidates if job.id in runs
             and any(other != job.id and supersedes(run, runs[job.id]) for other, run in runs.items())}
 
@@ -1219,8 +1229,6 @@ def record_supersessions(db, job):
 
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
     """Read a bounded supersession batch without opening the global writer."""
-    from sqlalchemy import and_, or_
-
     if not 1 <= workspaces or not 1 <= rows:
         raise ValueError('supersession backfill limits must be positive')
     J = m.Job
@@ -1293,7 +1301,7 @@ def backfill_supersessions(db, workspaces=50, rows=200):
 
 def superseded_flag(db, outer):
     """Build the one-statement predicate used by list, detail and Home reads."""
-    from sqlalchemy import and_, cast, exists, func, literal, true
+    from sqlalchemy import cast, exists, func, literal, true
     from sqlalchemy.dialects.postgresql import JSONB
     from sqlalchemy.orm import aliased
     newer = aliased(m.Job, name='newer_runs')

@@ -1786,7 +1786,8 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
         'places_open': places_open,
         'open_sessions': sum(bool(row['places_open']) for row in by_shift.values()),
     }
-    return {**delta, 'summary_counts': summary_counts}
+    base_checked = bool(before_check) and before_check.get('scope') != 'command_changes'
+    return {**delta, 'summary_counts': summary_counts, 'base_checked': base_checked}
 
 
 def assignment_source(actor, source: s.AssignmentSourceKind, run_id=None):

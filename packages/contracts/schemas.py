@@ -484,6 +484,8 @@ class DraftEditDelta(Schema):
     current_fingerprint: str = Field(min_length=1)
     current_input_revision: int | None = Field(default=None, ge=0)
     current_availability_revision: int | None = Field(default=None, ge=0)
+    # A save checked in full, compared with a complete check: a copy still waiting for that one cannot take this patch.
+    base_checked: bool = False
     # A pending edit's queued check, returned to the coordinator who saved it to follow. Never proof that it passed.
     validation_job_id: ID | None = None
 

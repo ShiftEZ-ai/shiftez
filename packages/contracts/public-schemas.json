@@ -27593,6 +27593,11 @@
         "default": null,
         "title": "Current Availability Revision"
       },
+      "base_checked": {
+        "default": false,
+        "title": "Base Checked",
+        "type": "boolean"
+      },
       "validation_job_id": {
         "anyOf": [
           {
@@ -58650,6 +58655,11 @@
             ],
             "default": null,
             "title": "Current Availability Revision"
+          },
+          "base_checked": {
+            "default": false,
+            "title": "Base Checked",
+            "type": "boolean"
           },
           "validation_job_id": {
             "anyOf": [

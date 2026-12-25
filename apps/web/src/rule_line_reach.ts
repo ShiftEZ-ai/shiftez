@@ -12,7 +12,7 @@ import {get} from './api.js';
 import {lineReachPath} from './rule_check_api.js';
 import {conditionsText} from './conditions.js';
 import type {Context} from './forms.js';
-import type {Condition,Conditions,RuleLine} from './generated.js';
+import type {Condition,Conditions,RuleCompactReach,RuleLine,RuleReachGroup} from './generated.js';
 import type {Row} from './types.js';
 import {lastIncludedDate} from './date_picker.js';
 
@@ -24,6 +24,11 @@ export type Reach={people:Map<string,Load>;clinics:Map<string,{kind:'service'|'l
   /** Person or clinic id → the line's filter rows that matched it ("who.0", "where.1.2": the server's matched_paths). */paths:Map<string,Set<string>>;
   /** What the counts are of: "Rota name · 4 – 10 Oct", or "today" without counts. */period:string};
 type Side='who'|'where';
+/** The compact reach of a rule check as the rows every reader here takes: one for each line. */
+export function reachRows({ids,lines}:RuleCompactReach):{lines:Row[]}{
+  const each=(groups:RuleReachGroup[],key:string)=>groups.flatMap(({matched_paths,count,at})=>at.map(n=>({[key]:ids[n],matched_paths,count})));
+  return {lines:lines.map(l=>({line_id:l.line_id,people:each(l.people,'person_id'),clinics:each(l.clinics,'service_id'),places:each(l.places,'location_id')})) as unknown as Row[]};
+}
 type Group={label:string;ids:string[]};
 
 export const readsReach=(ctx:Context)=>ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);

@@ -717,7 +717,8 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
             'workspace_id': workspace_id}
 
 
-def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
+def check_policy(db, actor, definition, *, preview=True, stored_quota=False, reach_details=True):
+    """`reach_details`: False leaves out whom the rule reaches, which only the full reply shows; both refuse the same."""
     require_catalogue_read(actor, 'policies')
     require_role(actor, "coordinator", "admin", "approver")
     issues = _activation_phase(db, 'compile', definition_issues, definition, stored_quota=stored_quota)
@@ -733,17 +734,19 @@ def check_policy(db, actor, definition, *, preview=True, stored_quota=False):
                 # Activation needs the admission checks; reach details belong to the operator's preview.
                 check_definition_count_budget({'tags': tag_data(db, [actor.department_id])}, value.model_dump(mode='json'))
                 return result
-            from packages.domain.rule_map import reach
             people = people_data(db, actor, independence.today(db, actor.department_id))
             data, a, b = people
             result["people_now"] = people_now(db, actor, value.scope.model_dump(mode="json"), people)
+            check_definition_count_budget(data, value.model_dump(mode='json'))
+            from packages.domain.rule_map import reach
             preview_record = {'id': 'preview', 'department_id': actor.department_id, 'status': 'active', 'active': True,
                               'starts_on': None, 'ends_on': None, 'definition': value.model_dump(mode='json')}
-            check_definition_count_budget(data, preview_record['definition'])
             data['policies'] = [preview_record]
             # This preview contains only the proposed rule, without other rules' source bindings.
             data['_catalogue_v2_materialized'] = True
-            result['reach_details'] = reach(data, with_tags(data)['policies'], a, b, details=True)['details'].get('preview', {'lines': []})
+            found = reach(data, with_tags(data)['policies'], a, b, details=True, refusals=not reach_details)['details']
+            if reach_details:
+                result['reach_details'] = found.get('preview', {'lines': []})
             return result
         result = _activation_phase(db, 'validation', validate)
     return result

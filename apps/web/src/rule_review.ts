@@ -189,7 +189,7 @@ export async function ruleReview(given:Partial<Row>|Row[],canCheck:boolean,canAp
               definition.scope={conditions:who.read(),weekdays:scopeDays.values().map(Number),start_time:scopeStart.input.value,end_time:scopeEnd.input.value};
               if(ruleDays)definition.rule.weekdays=ruleDays.values().map(Number);
               for(const {key,control} of times)definition.rule[key]=control.input.value;
-              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition})});
+              const checked=await request<{compatible:boolean;issues:Array<{message:string}>}>('/api/policies/check',{method:'POST',body:JSON.stringify({definition,reply:'compact'})});
               if(!checked.compatible)throw new Error(checked.issues.map(i=>i.message).join(' '));
               const current=(await rotaMeta(w.id)).workspace;
               const queued=await command('job.create',{workspace_id:w.id,kind:'feasibility',check_seconds:Number(budget.input.value),rule_changes:[{policy_id:policy.id,expected_revision:policy.revision,definition}]},undefined,current.revision);

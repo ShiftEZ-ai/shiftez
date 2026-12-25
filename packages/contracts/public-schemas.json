@@ -41066,6 +41066,17 @@
         "type": "array",
         "writeOnly": true
       },
+      "reply": {
+        "default": "full",
+        "description": "`compact` leaves `check` out of the reply and its receipt, and works out the reach only where it can refuse a line. The same checks still decide whether the proposal is saved.",
+        "enum": [
+          "full",
+          "compact"
+        ],
+        "title": "Reply",
+        "type": "string",
+        "writeOnly": true
+      },
       "consolidates": {
         "description": "Rota-only or older rules of the same family this version takes over, as read from its conflicts. Approval retires them with the version before; retiring this version brings them all back. Omit lines to use the ones the conflicts read suggests.",
         "items": {
@@ -78781,9 +78792,130 @@
     "title": "RuleCatalogueInForce",
     "type": "object"
   },
+  "RuleCompactReach": {
+    "$defs": {
+      "RuleReachGroup": {
+        "additionalProperties": false,
+        "description": "People, or clinics or places, that the same filters of a line matched. `at`: their positions in `ids`.",
+        "properties": {
+          "matched_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Matched Paths",
+            "type": "array"
+          },
+          "count": {
+            "anyOf": [
+              {
+                "enum": [
+                  "each",
+                  "together"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "How clinics and places are counted. None for people.",
+            "title": "Count"
+          },
+          "at": {
+            "items": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "At",
+            "type": "array"
+          }
+        },
+        "required": [
+          "matched_paths",
+          "at"
+        ],
+        "title": "RuleReachGroup",
+        "type": "object"
+      },
+      "RuleReachLine": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "people": {
+            "items": {
+              "$ref": "#/$defs/RuleReachGroup"
+            },
+            "title": "People",
+            "type": "array"
+          },
+          "clinics": {
+            "items": {
+              "$ref": "#/$defs/RuleReachGroup"
+            },
+            "title": "Clinics",
+            "type": "array"
+          },
+          "places": {
+            "items": {
+              "$ref": "#/$defs/RuleReachGroup"
+            },
+            "title": "Places",
+            "type": "array"
+          }
+        },
+        "required": [
+          "line_id",
+          "people",
+          "clinics",
+          "places"
+        ],
+        "title": "RuleReachLine",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Whom and where each checked line reaches: each line and each ID once, without the configured limits.",
+    "properties": {
+      "ids": {
+        "items": {
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+          "type": "string"
+        },
+        "title": "Ids",
+        "type": "array"
+      },
+      "lines": {
+        "items": {
+          "$ref": "#/$defs/RuleReachLine"
+        },
+        "title": "Lines",
+        "type": "array"
+      }
+    },
+    "required": [
+      "ids",
+      "lines"
+    ],
+    "title": "RuleCompactReach",
+    "type": "object"
+  },
   "RuleCatalogueCheckContext": {
     "additionalProperties": false,
     "properties": {
+      "reply": {
+        "default": "full",
+        "enum": [
+          "full",
+          "compact"
+        ],
+        "title": "Reply",
+        "type": "string"
+      },
       "day": {
         "anyOf": [
           {

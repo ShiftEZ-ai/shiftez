@@ -151,7 +151,7 @@ export const activeSummaryCheck=(s?:{checking?:boolean;check_stop?:unknown;stale
 export const summaryWaits=(s:{checking?:boolean;check_stop?:unknown;stale?:boolean})=>!!(s.checking||s.check_stop||s.stale);
 /** Whether a rota's last check answers for it as it is now: the ONE question the footer, the Fix list and Year ask of the
  *  rota as read (whole, a window or compact). An amendment's check is current when its own changes were checked. */
-export const checkHolds=(d?:{workspace?:{validation_current?:unknown;base_publication_id?:unknown}|null;health?:{fresh?:unknown}|null}|null)=>
+export const checkHolds=(d?:{workspace?:Row|null;health?:{fresh?:unknown}|null}|null)=>
   !!d?.workspace&&(d.workspace.validation_current===true||!!d.workspace.base_publication_id&&d.health?.fresh===true);
 /** A check that never started, said once: checkingWords past the bound, and a take-over that failed too. */
 export const CHECK_NOT_STARTED="Check hasn't started";

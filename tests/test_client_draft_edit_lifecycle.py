@@ -799,7 +799,7 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(save_harness(client_modules, PAGE)
         + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'), ('planner_logic.js', 'hasCheck'),
-                  ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
+                  ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT,checkHolds'),
                   ('dom.js', 'button,formButton,compact,popup,notYet'))
         + r"""
 const CAPABILITY={COORDINATOR:'coordinator'},permits=()=>true,editableDraft=()=>true,me={identity_id:'u1'},phoneQuery={matches:false};

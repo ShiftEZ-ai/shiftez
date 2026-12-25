@@ -1363,7 +1363,7 @@ def gate_model(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     return (f"const r = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});"
             f"const {{hasCheck}} = await import({json.dumps((client_modules / 'planner_logic.js').as_uri())});" + r"""
-const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILED, CHECK_RESULTS_LOADING} = r;
+const {summaryGateCheck, checkUnfinished, CHECK_STOPPED_WHY, CHECK_RESULTS_FAILED, CHECK_RESULTS_LOADING, checkHolds} = r;
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
 const serverChecking = v => v?.scope === 'command_changes';
 let autoChecking = false, autoCheckKey = '', checkJob = null, checkUnstarted = '', checkStop = null, checkCancelled = '';
@@ -1876,7 +1876,7 @@ def test_the_gate_watch_times_the_job_it_shows_and_repaints_only_when_the_gate_c
         cut(source, r'\n(function workerConflict\(.*?\nfunction checkSuperseded\(.*?\n\})\n'),
         cut(source, r'\n(function watchGateCheck\(.*?\n\})\n'),
     ])
-    got = node(f"const {{checkBoundMs}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
+    got = node(f"const {{checkBoundMs, checkHolds}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let shown = null, checkJob = null, gateKind = 'waiting', changes = 0, nextTimer = 0;
 const jobWorkers = new Map(), rotaWorkers = new Map(), rotaWorkerTimers = new Map(), checkOwed = new Map(), summaryRevisions = new Map();
 const scheduleCache = {drafts:new Map()}, fixCache = new Map(), knownRevision = () => undefined;
@@ -2418,7 +2418,7 @@ def test_a_failed_worker_read_is_forgotten_and_asked_again_while_it_is_still_wan
         cut(source, r'\n(const readRotaWorkers = .*?\n\};)\n'),
         cut(source, r'\n(function watchGateCheck\(.*?\n\})\n'),
     ])
-    got = node(f"const {{checkCancellable, checkBoundMs}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
+    got = node(f"const {{checkCancellable, checkBoundMs, checkHolds}} = await import({json.dumps((client_modules / 'rule_check_api.js').as_uri())});" + r"""
 let checkJob = null, checkDueTimer, me = {id:'u1'};
 const jobWorkers = new Map(), workerReads = new Map(), workerReadAt = new Map();
 const rotaWorkers = new Map(), rotaWorkerReads = new Map(), rotaWorkerTimers = new Map();

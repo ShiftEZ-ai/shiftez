@@ -688,3 +688,39 @@ def test_needs_cover_on_a_rota_never_checked_keeps_every_session_and_offers_the_
             assert db.get(m.Workspace, w['id']).validation
     finally:
         context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_ready_is_said_only_while_the_last_check_still_holds(h, browser, live_server, role):
+    """One question for the footer and the Fix list's first line, in Week, Year (which reads no session) and on the Fix
+    list page: a rota just checked is ready on each; once a change's check failed, none says so."""
+    first, second = h.seed['people'][:2]
+    w = h.lifecycle(h.shift(h.workspace(), people=[first])['workspace'], 'validate')['workspace']
+    shift, = h.detail(w)['shifts']
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
+    ready, gate = page.locator('.app-footer .health-pill.ok'), page.locator('#main .fix-gate')
+    pages = {'week': f"schedule/week/2026-10-04?edit={w['id']}", 'year': f"schedule/year/2026-10-04?edit={w['id']}", 'fix list': f"schedule/issues?draft={w['id']}"}
+    try:
+        for name, route in pages.items():
+            navigate(page, route)
+            expect(ready, name).to_have_text(re.compile('^Ready'))
+        expect(gate).to_contain_text('Nothing must be fixed')
+        if role == 'coordinator':  # their page asks for the next check itself
+            return
+        worker_up(h)
+        edit(h, w, shift, [{**shift['participants'][0], 'person_id': second}])
+        with transaction(h.app.state.engine, write=True) as db:  # its check fails; nobody asks for another
+            for job in db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.status == 'queued')):
+                job.status, job.completed_at, job.error_code, job.revision = 'failed', m.now(), 'JOB_FAILED', job.revision + 1
+        page.reload()
+        for name, route in reversed(pages.items()):
+            navigate(page, route)
+            expect(page.locator('.app-footer'), name).to_contain_text(re.compile('check', re.IGNORECASE))
+            reads_settled(page)
+            expect(ready, name).to_have_count(0)
+            expect(page.locator('.app-footer'), name).not_to_contain_text('Ready')
+            shot(page, f"{role}-check-failed-{name.replace(' ', '-')}", full_page=False)
+            if name == 'fix list':
+                expect(gate).not_to_contain_text(re.compile('Nothing must be fixed|places filled'))
+    finally:
+        context.close()

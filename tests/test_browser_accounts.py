@@ -115,6 +115,7 @@ def test_invite_accept_and_sign_in(users_file, browser, live_server, h):
         page.get_by_role("button", name="Set password", exact=True).click()
         expect(page.get_by_text("Your password is set", exact=False)).to_be_visible()
         # maintenance (3a94628fe): taken to sign-in offering the account just set up, its password only.
+        expect(page.get_by_text("Password saved. Sign in with it now.", exact=True)).to_be_visible()
         expect(page.locator(".login-account")).to_contain_text("invited.person")
         # Identifier-first sign-in (f87383cea): the password is asked once Continue is pressed for that account.
         expect(page.get_by_label("Password", exact=True)).to_be_hidden()

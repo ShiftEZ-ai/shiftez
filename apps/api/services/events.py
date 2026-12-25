@@ -441,16 +441,16 @@ def rsvp(db, actor, command):
 
 def reconcile(db, *, pending_only=False):
     """Extend event windows and reconcile near-term audiences once per department-local day."""
-    departments = list(db.scalars(select(m.Department).where(select(m.Event.id).where(
-        m.Event.department_id == m.Department.id).exists())))
+    holds_events = select(m.Event.id).where(m.Event.department_id == m.Department.id).exists()
+    if pending_only:
+        # The worker's poll reads two columns, not every settings document of each department.
+        now = m.now()
+        return any(checked is None or checked < now.astimezone(ZoneInfo(zone)).date() for checked, zone in db.execute(
+            select(m.Department.events_checked_on, m.Organisation.timezone)
+            .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(holds_events)))
+    departments = list(db.scalars(select(m.Department).where(holds_events)))
     changed = set()
     for department in departments:
-        if pending_only:
-            zone = db.get(m.Organisation, department.organisation_id).timezone
-            day = m.now().astimezone(ZoneInfo(zone)).date()
-            if department.events_checked_on is None or department.events_checked_on < day:
-                return True
-            continue
         department_id = department.id
         try:
             with db.begin_nested():

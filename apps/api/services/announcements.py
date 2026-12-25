@@ -281,15 +281,13 @@ def remind(db, actor, command):
 
 def reconcile(db, *, pending_only=False):
     """Recheck current notices once per local day, including Home-only notices and late joiners."""
+    if pending_only:
+        return _reconcile_pending(db)
     departments = list(db.scalars(select(m.Department).where(select(m.DepartmentContent.id).where(
         m.DepartmentContent.department_id == m.Department.id, m.DepartmentContent.kind == "announcement",
         m.DepartmentContent.active.is_(True)).exists())))
     changed = set()
     for department in departments:
-        if pending_only:
-            if _reconcile_department(db, department, pending_only=True):
-                return True
-            continue
         department_id = department.id
         try:
             with db.begin_nested():
@@ -302,13 +300,25 @@ def reconcile(db, *, pending_only=False):
     return changed
 
 
-def _reconcile_department(db, department, *, pending_only=False):
-    day, moment = today(db, department.id), m.now()
+def _reconcile_pending(db):
+    """The worker's poll: whether any department has a notice to recheck, without reading each one in turn."""
+    D, O, moment, groups = m.Department, m.Organisation, m.now(), {}
+    for department_id, zone, days, interval in db.execute(select(
+            D.id, O.timezone, D.announcement_auto_reminder_days, D.announcement_reminder_interval_hours)
+            .join(O, O.id == D.organisation_id).where(select(m.DepartmentContent.id).where(
+                m.DepartmentContent.department_id == D.id, m.DepartmentContent.kind == "announcement",
+                m.DepartmentContent.active.is_(True)).exists())):
+        groups.setdefault((moment.astimezone(ZoneInfo(zone)).date(), days, interval), []).append(department_id)
+    return any(db.scalar(select(m.DepartmentContent.id).where(
+        *_to_reconcile(departments, day, moment, days, interval)).limit(1)) is not None
+        for (day, days, interval), departments in groups.items())
+
+
+def _to_reconcile(departments, day, moment, days, interval):
     unchecked = or_(m.DepartmentContent.receipts_checked_on.is_(None), m.DepartmentContent.receipts_checked_on < day)
-    days = department.announcement_auto_reminder_days
     eligible = unchecked
     if days:
-        cooldown = timedelta(hours=max(days * 24, department.announcement_reminder_interval_hours))
+        cooldown = timedelta(hours=max(days * 24, interval))
         pending = select(m.AnnouncementReceipt.id).where(
             m.AnnouncementReceipt.content_id == m.DepartmentContent.id, _pending(m.DepartmentContent)).exists()
         due = and_(m.DepartmentContent.starts_on <= day - timedelta(days=days),
@@ -316,12 +326,16 @@ def _reconcile_department(db, department, *, pending_only=False):
             or_(m.DepartmentContent.last_reminded_at.is_(None), m.DepartmentContent.last_reminded_at <= moment - cooldown),
             pending)
         eligible = or_(unchecked, due)
-    query = select(m.DepartmentContent).where(m.DepartmentContent.department_id == department.id,
-        m.DepartmentContent.kind == "announcement", m.DepartmentContent.active.is_(True), m.DepartmentContent.starts_on <= day,
-        or_(m.DepartmentContent.ends_on.is_(None), m.DepartmentContent.ends_on > day),
-        eligible)
-    if pending_only:
-        return db.scalar(query.with_only_columns(m.DepartmentContent.id).limit(1)) is not None
+    return (m.DepartmentContent.department_id.in_(departments), m.DepartmentContent.kind == "announcement",
+        m.DepartmentContent.active.is_(True), m.DepartmentContent.starts_on <= day,
+        or_(m.DepartmentContent.ends_on.is_(None), m.DepartmentContent.ends_on > day), eligible)
+
+
+def _reconcile_department(db, department):
+    day, moment = today(db, department.id), m.now()
+    days, interval = department.announcement_auto_reminder_days, department.announcement_reminder_interval_hours
+    cooldown = timedelta(hours=max((days or 0) * 24, interval))
+    query = select(m.DepartmentContent).where(*_to_reconcile([department.id], day, moment, days, interval))
     from apps.api.settings import Settings
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     rows = list(db.scalars(query.order_by(m.DepartmentContent.id).limit(settings.worker_batch_size)))

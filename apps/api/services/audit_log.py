@@ -679,7 +679,7 @@ def hidden_withdrawal_reason(db, actor, event):
 
 
 def displayed_reason(db, actor, event):
-    return masked_reason(event, hidden_withdrawal_reason(db, actor, event))
+    return masked_reason(event, hidden_withdrawal_reason(db, actor, event), actor=actor)
 
 
 def with_displayed_reason(db, actor, query):
@@ -706,7 +706,7 @@ def with_displayed_reason(db, actor, query):
     overrides = (query.order_by(None).join(receipt, linked).where(relevant)
         .with_only_columns(event.id, hidden_withdrawal_reason(db, actor, event).label('reason'))
         .cte().prefix_with('MATERIALIZED'))
-    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason)
+    return query.outerjoin(overrides, overrides.c.id == event.id), masked_reason(event, overrides.c.reason, actor=actor)
 
 
 def read_scope(actor):
@@ -751,15 +751,27 @@ def expand(query, run_id):
         or_(_older(query, newest, newest_id), m.AuditEvent.id == newest_id))
 
 
-def masked_reason(event, withdrawal=None):
-    """Use the displayed reason for audit rows, grouping, searches and export."""
+# What somebody types while recording, deciding or covering an absence can say why the person is away.
+ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'bulk.')
+
+
+def tells_why_away(event):
+    """An entry whose typed reason may say why somebody is away. Every change of a bulk change carries the same text."""
+    return or_(event.detail['batch_id'].as_string().is_not(None),
+               *(event.action.startswith(prefix, autoescape=True) for prefix in ABSENCE_REASON_ACTIONS))
+
+
+def masked_reason(event, withdrawal=None, *, actor=None):
+    """Use the displayed reason for audit rows, grouping, searches and export. Support access never reads why somebody
+    is away, so it gets no reason for those entries (leave_disclosure.leave_setting hides the records themselves)."""
     fields = func.coalesce(event.detail['payload_fields'].as_string(), '')
     absence = or_(and_(event.action == 'request.create', or_(
         event.reason == 'Absence reported', event.detail['absence_category'].as_string().is_not(None),
         and_(fields.like('%"assignment_id"%'), fields.like('%"publication_id"%')))),
         and_(event.action == 'request.decide', event.reason == ABSENCE_WITHDRAWAL_REASON))
     reason = case((absence, literal('')), else_=event.reason)
-    return reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    shown = reason if withdrawal is None else func.coalesce(withdrawal, reason)
+    return shown if actor is None or actor.support_grant_id is None else case((tells_why_away(event), literal('')), else_=shown)
 
 
 def system_role_grant_source(event):
@@ -819,7 +831,7 @@ def folded(db, query, zone, limit, cursor=None, *, reason=None, actor=None):
         day = cast(func.timezone(zone.key, e.created_at), Date)
     source = query.order_by(None).with_only_columns(e.id, e.seq, e.created_at, e.action, e.actor_id,
         system_role_grant_source(e).label('actor_source'),
-        (masked_reason(e) if reason is None else reason).label('reason'),
+        (masked_reason(e, actor=actor) if reason is None else reason).label('reason'),
         func.coalesce(e.detail['catalogue'].as_string(), '').label('catalogue'), day.label('day'),
         case((or_(e.detail['leave_allowance_changes'].as_string().is_not(None), e.detail['changes'].as_string().is_not(None),
                   e.action.in_(RULE_SUBJECT_ACTIONS)), e.id), else_='').label('separate_event')).subquery()

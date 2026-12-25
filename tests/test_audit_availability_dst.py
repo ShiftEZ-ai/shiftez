@@ -186,7 +186,7 @@ def invalid_weekly_pattern(h):
         db.add(row)
         db.flush()
         actor = SimpleNamespace(department_id=department.id, organisation_id=department.organisation_id,
-                                permits=lambda *_roles: True)
+                                support_grant_id=None, permits=lambda *_roles: True)
         return actor, row.id
 
 

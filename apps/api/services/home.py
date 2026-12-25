@@ -352,7 +352,11 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     my_ids = {actor.identity_id, *(db.scalars(select(I.id).where(I.person_id == actor.person_id)) if actor.person_id else ())}
     R = m.RequestRecord
     pending_requests = availability.pending_request_decisions(db, actor)
-    waiting = db.scalar(select(func.count()).select_from(pending_requests.subquery())) or 0
+    from .support_access import waiting_count
+    waiting, support_waiting = db.execute(select(  # one read for both counts
+        select(func.count()).select_from(pending_requests.subquery()).scalar_subquery(),
+        waiting_count(actor) if can(*PERMISSIONS["support.decide"]) else literal(0))).one()
+    add(14, "support_requests", support_waiting)
     add(25, "requests", waiting, sample=[{"person": n, "person_id": pid, "kind": k, "start": aware(a).isoformat(), "end": aware(b).isoformat()}
         for k, a, b, n, pid in db.execute(pending_requests.with_only_columns(R.kind, R.start, R.end, P.display_name, R.person_id)
             .join(P, P.id == R.person_id).order_by(R.start, R.id).limit(2))] if waiting else [])

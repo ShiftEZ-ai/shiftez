@@ -17,6 +17,7 @@ from apps.api.snapshots import shift_records, workspace_shifts, project_series_s
 from apps.api.services import former_staff, schedule
 from apps.api.services.events import schedule_occurrences
 from apps.api.services.date_sets import data as date_set_data
+from apps.api.services.leave_disclosure import leave_setting
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
@@ -181,7 +182,7 @@ def _schedule_revision_stamp(db, actor, zone, start, end, organisation, departme
     source_sig = tuple((s['id'], s.get('kind'), s.get('name'), s.get('status'), v) for s, _, v in rows)
     return (organisation.revision, organisation.input_revision, organisation.availability_revision,
             organisation.timezone, department.revision, department.catalogue_revision,
-            department.leave_reason_display, source_sig, agg)
+            leave_setting(department, actor), source_sig, agg)
 
 
 def _operational_expiry(rows):
@@ -1085,7 +1086,7 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     tag = etag(representation, start, end, actor.organisation_id, actor.department_id,
                actor.identity_id, actor.person_id, sorted(actor.roles), planner, include_colleagues,
                zone, organisation.input_revision,
-               organisation.availability_revision, department.catalogue_revision, department.leave_reason_display,
+               organisation.availability_revision, department.catalogue_revision, leave_setting(department, actor),
                today,
                [(shift['id'], shift['absence_reports']) for shift in shifts if shift.get('absence_reports')],
                sorted(exclude), [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],

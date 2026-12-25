@@ -382,7 +382,7 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
         try:
             for role, client in clients.items():
                 cookie = client.cookies['rota_session']
-                stream_request = Request({'type': 'http', 'path': '/api/events',
+                stream_request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                                           'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
                 streams[role] = stream = (await endpoint(stream_request)).body_iterator
                 assert await anext(stream) == ': connected\n\n'
@@ -552,7 +552,7 @@ def test_sse_delivers_repeated_scopes_and_safe_fallbacks_without_counter_changes
     monkeypatch.setattr(history, 'wait', ready)
 
     async def scenario():
-        request = Request({'type': 'http', 'path': '/api/events',
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                            'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
         response = await endpoint(request)
         iterator = response.body_iterator
@@ -588,7 +588,7 @@ def test_sse_exposes_a_command_key_only_to_its_writer(h, history):
         try:
             for role, client in clients.items():
                 cookie = client.cookies['rota_session']
-                request = Request({'type': 'http', 'path': '/api/events',
+                request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                                    'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
                 response = await endpoint(request)
                 streams[role] = stream = response.body_iterator
@@ -648,7 +648,7 @@ def test_sse_classifies_pulse_failures_without_false_expiry(h, monkeypatch, stat
     monkeypatch.setattr(main.live_updates, 'wait', ready)
 
     async def scenario():
-        request = Request({'type': 'http', 'path': '/api/events',
+        request = Request({'type': 'http', 'method': 'GET', 'path': '/api/events',
                            'headers': [(b'cookie', f'rota_session={cookie}'.encode())]}, receive)
         response = await endpoint(request)
         iterator = response.body_iterator

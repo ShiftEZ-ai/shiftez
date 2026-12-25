@@ -272,8 +272,9 @@ def board(db, actor, start, end, programme_id=None):
     leave = []
     if people_ids:
         from . import leave_types
+        from .leave_disclosure import leave_setting
         department = db.get(m.Department, dep)
-        typed = not team or (department.leave_reason_display != "none" and actor.permits(*BOARD_ROLES))
+        typed = not team or (leave_setting(department, actor) != "none" and actor.permits(*BOARD_ROLES))
         A = m.Availability
         rows = [dict(person_id=a.person_id, start=a.start, end=a.end, leave_type_id=a.leave_type_id, leave_type=a.leave_type, kind=a.kind)
                 for a in db.scalars(select(A).where(A.department_id == dep, A.person_id.in_(people_ids), A.retracted.is_(False),

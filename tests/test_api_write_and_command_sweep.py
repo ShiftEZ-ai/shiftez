@@ -203,7 +203,10 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
-                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+                      for step in ("pause", "reactivate", "invitation", "support", "support/{grant_id}/end",
+                                   "support/{grant_id}/open"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+    ("POST", "/api/support-access/{grant_id}/{decision}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
+    ("POST", "/api/support-access/leave"): WriteRouteSpec(ALL, csrf=True, mutates=True),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),

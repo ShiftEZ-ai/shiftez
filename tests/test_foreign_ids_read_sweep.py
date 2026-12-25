@@ -181,7 +181,7 @@ ROWS = {"workspace_id": m.Workspace, "job_id": m.Job, "service_id": m.Service, "
         "history": m.DefinitionHistory, "audit_event": m.AuditEvent, "actor": m.RoleBinding, "content_id": m.DepartmentContent}
 SIBLING = "sec_sweep_sibling_"
 GROUPS = 4
-WORDS = {"catalogue_id", "kind", "day"}  # path parameters that name a word of the product or a date, not a record
+WORDS = {"catalogue_id", "kind", "day", "decision"}  # path parameters that name a word of the product or a date, not a record
 # Nobody in this world can read these even with their own record; the same lookup is open in the route named.
 CLOSED = {("/api/fairness/distribution", "workspace_id"): "Read only for a goal's id: /api/fairness/goals",
           ("/api/fairness/sessions", "workspace_id"): "Read only for a workload goal's id: /api/fairness/distribution's workspace lookup",

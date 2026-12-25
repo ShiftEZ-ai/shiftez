@@ -19,7 +19,7 @@ from .models import (Account, AuditEvent, AuthLoginEvent, DefinitionHistory, Dep
 from .errors import Problem, require
 from .settings import password_login_enabled
 from packages.domain.time import aware
-from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES
+from packages.contracts.schemas import CATALOGUE_READS, EXPLICIT_ROLES, INSTALLATION_ADMIN_ROLE, PERMISSIONS, ROLE_NAMES, SUPPORT_ROLES
 
 from . import identity_store
 from .identity_store import HASHER as PASSWORDS, _DUMMY as _DUMMY_HASH
@@ -79,6 +79,7 @@ class Actor:
     session_id: str
     agent_grant_id: str | None = None
     is_test: bool = False
+    support_grant_id: str | None = None
 
     def permits(self, *roles: str) -> bool:
         return bool(self.roles.intersection(roles))
@@ -295,6 +296,32 @@ def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESS
     raise SessionExpired(message)
 
 
+SUPPORT_ENDED_MESSAGE = "This support access has ended. Sign in again to go on in your own organisation"
+
+
+def operator_home(db, identity_id, moment):
+    """The department where an identity holds the operator role now, in an organisation that is not paused."""
+    rows = db.execute(select(RoleBinding, Organisation.timezone).join(Department, Department.id == RoleBinding.department_id)
+        .join(Organisation, Organisation.id == Department.organisation_id).where(
+            RoleBinding.identity_id == identity_id, RoleBinding.role.in_(PERMISSIONS["platform.organisations"]),
+            RoleBinding.revoked.is_(False), Organisation.paused_at.is_(None)).order_by(RoleBinding.created_at, RoleBinding.id))
+    return next((binding.department_id for binding, zone in rows if _live_installation_grant(binding, zone, moment)), None)
+
+
+def _support_roles(db, session, department, moment):
+    """What a support session may read, for as long as the approval lasts and its holder is still an operator."""
+    from .db import bind_organisation
+    from .models import SupportGrant
+    bind_organisation(db, department.organisation_id)  # row security hides the grant from an unbound transaction
+    grant = db.scalar(select(SupportGrant).where(SupportGrant.id == session.support_grant_id,
+        SupportGrant.department_id == department.id, SupportGrant.requested_by == session.identity_id)
+        .execution_options(populate_existing=True))
+    require(grant is not None and grant.ended_at is None and grant.expires_at is not None
+            and aware(grant.expires_at) > moment and operator_home(db, session.identity_id, moment) is not None,
+            "SUPPORT_ENDED", SUPPORT_ENDED_MESSAGE, 401)
+    return frozenset(SUPPORT_ROLES)
+
+
 def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
     result = db.execute(_session_lookup(db, digest(token))).first()
@@ -310,15 +337,41 @@ def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     if write:
         require(bool(csrf) and secrets.compare_digest(session.csrf_hash, digest(csrf)),
                 "CSRF_FAILED", "Refresh your session before saving", 403)
-    roles = _session_roles(db, identity.id, session.department_id, moment)
+    support = session.support_grant_id is not None
+    roles = (_support_roles(db, session, department, moment) if support
+             else _session_roles(db, identity.id, session.department_id, moment))
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
     # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
     require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
-                  roles, identity.person_id, session.id,
+                  roles, None if support else identity.person_id, session.id, support_grant_id=session.support_grant_id,
                   is_test=settings.publish_test_people_only and is_test_identity(identity, db))
     return actor, department, state, limits
+
+
+def replace_session(db, actor, department_id, settings, *, support_grant_id=None):
+    """End this session and go on in another department, without extending the sign-in it began with."""
+    old = db.scalar(select(Session).where(Session.id == actor.session_id).with_for_update())
+    require(old is not None and not old.revoked, "SESSION_EXPIRED", SESSION_EXPIRED_MESSAGE, 401)
+    moment, created = now(), aware(old.created_at)
+    idle, hours = session_limits(db.get(Department, department_id), settings)
+    deadline = session_expiry(created, moment, idle, hours)
+    require(deadline is None or deadline > moment, "SIGN_IN_AGAIN",
+            "You signed in too long ago for this. Sign out, sign in again and retry", 409)
+    cookie_deadline = session_expiry(created, moment, None, hours)
+    token, csrf = secrets.token_urlsafe(48), secrets.token_urlsafe(32)
+    session = Session(identity_id=old.identity_id, department_id=department_id, created_at=created,
+                      token_hash=digest(token), csrf_hash=digest(csrf), expires_at=deadline or moment,
+                      expiry_unlimited=deadline is None, last_active_at=moment, device_label=old.device_label,
+                      network_label=old.network_label, auth_method=old.auth_method, oidc_id_token=old.oidc_id_token,
+                      support_grant_id=support_grant_id)
+    revoke_session(old)
+    db.add(session)
+    db.flush()
+    return {"token": token, "csrf": csrf, "expires_at": deadline.isoformat() if deadline else None,
+            "session_id": session.id, "display_name": actor.display_name,
+            "cookie_expires_at": cookie_deadline.isoformat() if cookie_deadline else None}
 
 
 def ended_session(db, token, csrf, expected_session_id=None):
@@ -378,12 +431,19 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
 
 def session_actor(db, token, csrf, settings) -> Actor:
     """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
-    return _response_authority(db, token, csrf, True, settings)[0]
+    return refuse_support_change(_response_authority(db, token, csrf, True, settings)[0])
+
+
+def refuse_support_change(actor):
+    require(actor.support_grant_id is None, "SUPPORT_READ_ONLY", "Support access is read only, so nothing was changed", 403)
+    return actor
 
 
 def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None,
-                 expected_session_id: str | None = None, paused_too: bool = False) -> Actor:
-    """paused_too: only for signing out, which a paused organisation must not prevent."""
+                 expected_session_id: str | None = None, paused_too: bool = False,
+                 support_too: bool = False) -> Actor:
+    """paused_too: only for signing out, which a paused organisation must not prevent. support_too: only for what a
+    read-only support session may still do to itself: renew, leave and sign out."""
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
@@ -391,6 +451,8 @@ def authenticate(db, token: str | None, csrf: str | None = None, write: bool = F
     # A stale tab must not record activity for the session that replaced its own.
     require(expected_session_id is None or expected_session_id == actor.session_id,
             "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
+    if write and not support_too:
+        refuse_support_change(actor)
     request_db = request_database.get()
     if request_db is not None and request_db.activity_at is not None and db.info.get('_restart_auth_read'):
         arrived = request_db.activity_at

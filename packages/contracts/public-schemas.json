@@ -3700,6 +3700,22 @@
         ],
         "title": "MeDutyType",
         "type": "object"
+      },
+      "MeSupport": {
+        "additionalProperties": false,
+        "description": "Set in a support session: read only, in the organisation that approved it, until this moment.",
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "title": "MeSupport",
+        "type": "object"
       }
     },
     "additionalProperties": false,
@@ -3821,6 +3837,17 @@
             "type": "null"
           }
         ]
+      },
+      "support": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/MeSupport"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       },
       "duty_types": {
         "items": {
@@ -122859,6 +122886,431 @@
       "flags"
     ],
     "title": "FeatureFlagList",
+    "type": "object"
+  },
+  "SupportRequest": {
+    "additionalProperties": false,
+    "properties": {
+      "department_id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Department Id",
+        "type": "string"
+      },
+      "hours": {
+        "maximum": 72,
+        "minimum": 1,
+        "title": "Hours",
+        "type": "integer"
+      },
+      "reason": {
+        "maxLength": 500,
+        "minLength": 3,
+        "title": "Reason",
+        "type": "string"
+      }
+    },
+    "required": [
+      "department_id",
+      "hours",
+      "reason"
+    ],
+    "title": "SupportRequest",
+    "type": "object"
+  },
+  "SupportGrantView": {
+    "additionalProperties": false,
+    "properties": {
+      "id": {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "title": "Id",
+        "type": "string"
+      },
+      "department": {
+        "title": "Department",
+        "type": "string"
+      },
+      "requested_by": {
+        "title": "Requested By",
+        "type": "string"
+      },
+      "mine": {
+        "title": "Mine",
+        "type": "boolean"
+      },
+      "reason": {
+        "title": "Reason",
+        "type": "string"
+      },
+      "hours": {
+        "title": "Hours",
+        "type": "integer"
+      },
+      "state": {
+        "enum": [
+          "pending",
+          "lapsed",
+          "declined",
+          "active",
+          "expired",
+          "ended"
+        ],
+        "title": "State",
+        "type": "string"
+      },
+      "created_at": {
+        "format": "date-time",
+        "title": "Created At",
+        "type": "string"
+      },
+      "decided_by": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decided By"
+      },
+      "decided_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Decided At"
+      },
+      "expires_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Expires At"
+      },
+      "ended_at": {
+        "anyOf": [
+          {
+            "format": "date-time",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ended At"
+      }
+    },
+    "required": [
+      "id",
+      "department",
+      "requested_by",
+      "mine",
+      "reason",
+      "hours",
+      "state",
+      "created_at",
+      "decided_by",
+      "decided_at",
+      "expires_at",
+      "ended_at"
+    ],
+    "title": "SupportGrantView",
+    "type": "object"
+  },
+  "SupportGrantList": {
+    "$defs": {
+      "SupportGrantView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "lapsed",
+              "declined",
+              "active",
+              "expired",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "required": [
+          "id",
+          "department",
+          "requested_by",
+          "mine",
+          "reason",
+          "hours",
+          "state",
+          "created_at",
+          "decided_by",
+          "decided_at",
+          "expires_at",
+          "ended_at"
+        ],
+        "title": "SupportGrantView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "grants": {
+        "items": {
+          "$ref": "#/$defs/SupportGrantView"
+        },
+        "title": "Grants",
+        "type": "array"
+      }
+    },
+    "required": [
+      "grants"
+    ],
+    "title": "SupportGrantList",
+    "type": "object"
+  },
+  "PlatformSupport": {
+    "$defs": {
+      "SupportDepartment": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "SupportDepartment",
+        "type": "object"
+      },
+      "SupportGrantView": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "department": {
+            "title": "Department",
+            "type": "string"
+          },
+          "requested_by": {
+            "title": "Requested By",
+            "type": "string"
+          },
+          "mine": {
+            "title": "Mine",
+            "type": "boolean"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "hours": {
+            "title": "Hours",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "lapsed",
+              "declined",
+              "active",
+              "expired",
+              "ended"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ended At"
+          }
+        },
+        "required": [
+          "id",
+          "department",
+          "requested_by",
+          "mine",
+          "reason",
+          "hours",
+          "state",
+          "created_at",
+          "decided_by",
+          "decided_at",
+          "expires_at",
+          "ended_at"
+        ],
+        "title": "SupportGrantView",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "properties": {
+      "grants": {
+        "items": {
+          "$ref": "#/$defs/SupportGrantView"
+        },
+        "title": "Grants",
+        "type": "array"
+      },
+      "departments": {
+        "items": {
+          "$ref": "#/$defs/SupportDepartment"
+        },
+        "title": "Departments",
+        "type": "array"
+      }
+    },
+    "required": [
+      "grants",
+      "departments"
+    ],
+    "title": "PlatformSupport",
     "type": "object"
   },
   "PlatformOrganisationCreate": {

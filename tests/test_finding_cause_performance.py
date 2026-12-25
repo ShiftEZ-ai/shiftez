@@ -68,13 +68,13 @@ def test_department_missing_session_cause_cpu_budget(department_finding_causes):
 
 @pytest.fixture(scope='module')
 def department_opposing_maxima(department_quota_preparation):
-    """Every line asks for more than the same line allows, with the sessions to do it."""
+    """Every other rule asks each person for more than the rules between allow, with the sessions to do it."""
     _, _, source, *_ = department_quota_preparation
     data = copy.deepcopy(source)
     data['rotations'] = []
-    for policy in data['policies']:
+    for n, policy in enumerate(data['policies']):
         for line in policy['definition']['rule']['lines']:
-            line['numbers'] = {'min': {'value': 2, 'level': 'mandatory'}, 'max': {'value': 1, 'level': 'mandatory'}}
+            line['numbers'] = {'max': {'value': 1, 'level': 'mandatory'}} if n % 2 else {'min': {'value': 2, 'level': 'mandatory'}}
         policy['definition'] = PolicyDefinition.model_validate(policy['definition']).model_dump(mode='json')
     before = copy.deepcopy(data)
     read = Counter()

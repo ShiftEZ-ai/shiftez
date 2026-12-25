@@ -1218,18 +1218,24 @@ def record_supersessions(db, job):
 
 
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
-    """Read a bounded supersession batch without opening the global writer."""
+    """Read a bounded supersession batch of one organisation, which the transaction then names, without opening the
+    global writer."""
     from sqlalchemy import and_, or_
+    from apps.api.db import bind_organisation
 
     if not 1 <= workspaces or not 1 <= rows:
         raise ValueError('supersession backfill limits must be positive')
     J = m.Job
     pending = (J.kind == 'generation', J.supersedes.is_(None))
-    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
-                          .where(*pending)
-                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
-    if not selected:
+    organisation_id = db.scalar(select(m.Department.organisation_id).join(J, J.department_id == m.Department.id)
+                                .where(*pending).order_by(J.workspace_id, J.created_at, J.id).limit(1))
+    if organisation_id is None:
         return [], False
+    bind_organisation(db, organisation_id)
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
+                          .where(*pending, J.department_id.in_(departments))
+                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
     rota_ids = []
     for row in selected:
         if row.workspace_id not in rota_ids:

@@ -522,6 +522,9 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
     v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
     both = {'match': 'all', 'conditions': [*at('service_ids', clinic)['conditions'], *at('assignment_type_ids', h.seed['type'])['conditions']]}
     v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])
+    h.configure('recurring_series', {'name': 'Synthetic usual session', 'starts_on': '2026-01-01', 'location_id': h.seed['locations'][0],
+                'assignment_type_id': h.seed['type'], 'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'service_ids': [clinic],
+                'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]}})
     day = dt.date.fromisoformat(TEST_NOW[:10])
     with transaction(h.app.state.engine, write=True) as db:
         for policy in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
@@ -542,7 +545,7 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         view(page, 'Week map')
         reads = []
         page.on('request', lambda r: '/api/policies/applies' in r.url and reads.append(r.url))
-        page.locator('.wr-week').get_by_role('button', name='A person').click()
+        page.locator('.wr-week').get_by_role('radio', name='A person', exact=True).click()
         page.locator('.wr-week select').evaluate(choose, who)
         beside = page.locator('.wr-week-side')
         expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).to_be_visible()
@@ -552,7 +555,9 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).not_to_contain_text('Sat')
         expect(beside).to_contain_text('Week of ')
         assert len(reads) <= 2 and all('days=7' in url for url in reads)  # one for each person shown
-        page.locator('.wr-week').get_by_role('button', name='A clinic').click()
+        # The clinic's usual session meets both staffing lines: neither is drawn as the one that holds.
+        page.locator('.wr-week').get_by_role('radio', name='A clinic', exact=True).click()
+        expect(page.locator('.wr-block').first.locator('b')).to_have_count(0)
         expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
         assert errors == []
     finally:

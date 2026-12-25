@@ -98,7 +98,8 @@ def test_without_a_clear_answer_nothing_more_is_sent(browser, live_server, h):
         context.close()
 
 
-def test_proposing_again_after_a_stop_sends_only_what_is_left(browser, live_server, h):
+@pytest.mark.parametrize('undone', [False, True])
+def test_proposing_again_after_a_stop_sends_only_what_is_left(browser, live_server, h, undone):
     two_rules(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
@@ -117,11 +118,22 @@ def test_proposing_again_after_a_stop_sends_only_what_is_left(browser, live_serv
         propose = dialog.get_by_role('button', name='Propose', exact=True)
         propose.click()
         expect(dialog).to_contain_text('1 of 2 proposed. Stopped at')
+        first = toast(page, 'Rule proposed')  # what was sent has its own Undo
+        expect(first).to_be_visible()
+        if undone:
+            first.get_by_role('button', name='Undo', exact=True).click()
+            expect(toast(page, 'Proposal withdrawn')).to_be_visible()
         propose.click()
-        expect(toast(page, 'Proposed 2 rules')).to_be_visible()
+        # The message counts what its own Undo takes back.
+        said = toast(page, 'Proposed 2 rules' if undone else 'Proposed 1 rule (')
+        expect(said).to_be_visible()
         expect(toast(page, 'Not sent')).to_have_count(0)
-        assert len(sent) == 3 and sent[1] == sent[2] != sent[0]
-        assert entry(h, 'duties_per_week')['proposed'] and entry(h, 'duties_per_month')['proposed']
+        first_rule, second_rule = sent[:2]
+        assert sent[2:] == ([first_rule, second_rule] if undone else [second_rule])
+        assert entry(h, first_rule)['proposed'] and entry(h, second_rule)['proposed']
+        said.get_by_role('button', name='Undo', exact=True).click()
+        expect(toast(page, 'Proposals withdrawn' if undone else 'Proposal withdrawn')).to_be_visible()
+        assert entry(h, second_rule)['proposed'] is None and (entry(h, first_rule)['proposed'] is None) is undone
     finally:
         context.close()
 

@@ -1011,14 +1011,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const total=totalChanges();
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
-    // Kept across a retry in the same dialog: what was sent is never sent, or called unsent, again.
-    let n=0,proposedId='';const sent=new Set<string>();
+    // Kept across a retry in the same dialog: what was sent is not sent again, unless its Undo brought the change back.
+    const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
-      const refused:string[]=[];
+      // This press alone: an earlier one said what it sent, with its own Undo.
+      const refused:string[]=[],left=rules.filter(e=>!sent.has(e.id)||changesOf(e)),done:Entry[]=[];let proposedId='';
       // One Undo for all that was sent, however slow one of them is.
-      await holdUndo(async()=>{for(const e of rules){
-        if(sent.has(e.id))continue;
-        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);sent.add(e.id);n++;}
+      await holdUndo(async()=>{for(const e of left){
+        try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);sent.add(e.id);done.push(e);}
         catch(err){
           if(sessionChanged(err))throw err;
           const why=`${e.name}: ${(err as Error).message}`;
@@ -1026,14 +1026,15 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           // answer (the connection, a server fault), or when nobody's would be taken (signed out, too many), nothing more is sent.
           if(err instanceof ApiError&&[400,404,409,422].includes(err.status)&&!maybeSavedKind(err)){refused.push(why);continue;}
           await orHeld(refresh());
-          throw new Error([`${n} of ${rules.length} proposed.`,...(refused.length?[`Not sent: ${refused.join(' ')}`]:[]),`Stopped at ${why}`].join(' '));
+          throw new Error([`${done.length} of ${left.length} proposed.`,...(refused.length?[`Not sent: ${refused.join(' ')}`]:[]),`Stopped at ${why}`].join(' '));
         }
       }});
+      const n=done.length;
       if(!n){await orHeld(refresh());throw new Error(`Nothing was proposed. ${refused.join(' ')}`);}
       if(!refused.length)applied.clear();o.setLeave?.(null);  // a kept change keeps its fixes staged
-      if(refused.length)notify(`${n} of ${rules.length} proposed. Not sent, and kept as unsent changes: ${refused.join(' ')}`,'warning',undefined,undefined,undefined,{undoOnWarning:true,stay:true});
-      else notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
-        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);
+      if(refused.length)notify(`${n} of ${left.length} proposed. Not sent, and kept as unsent changes: ${refused.join(' ')}`,'warning',undefined,undefined,undefined,{undoOnWarning:true,stay:true});
+      else notify(n===1?`Proposed 1 rule (${done[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
+        'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>done[0],done[0].name).hash)}:undefined);
       await refresh();},'Propose',intro);
   }
 

@@ -20,7 +20,18 @@ def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
              'let heldUntold', 'let streamBack')
-    return '\n'.join(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names) + '\n'
+    return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
+
+
+# The pause before the page is read again (read_again.ts), without its clock: `AGAIN_RUNS()` is the pause running out.
+AGAIN = 'let againOn=false;const again={failed(){againOn=true;},paused:()=>againOn,anew(){againOn=false;},read(){againOn=false;},later(){againOn=true;},during:p=>p,trying:()=>false,failing:()=>againOn,back(){againOn=false;return true;},shown(){}};'
+
+
+def read_again(source):
+    """What a failed read owes, and what ends it, as compiled."""
+    return '\n'.join([cut(source, r'\n(let againAll = [^\n]*;)\n'), cut(source, r'\n(const readAgain = .*? \};)\n'), cut(source, r'\n(const againRead = .*? \};)\n'), cut(source, r'\n(const againAnew = [^\n]*;)\n'), cut(source, r'\n(const againBack = [^\n]*;)\n'),
+                      cut(source, r'\n(const readingAgain = .*?return read;\s*\};)\n'),
+                      'const AGAIN_RUNS=' + cut(source, r'\nconst again = readAgainAfter\((\(\) => \{.*?\n\})\);\n').replace('() => {', '() => {againOn=false;', 1) + ';'])
 
 
 def node(script):
@@ -42,7 +53,7 @@ def test_audit_feed_renders_rule_names_and_versions(client_modules):
     feed = cut(source, r'\n(function auditFeed\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value, formatTime=value=>value.slice(11,16);
 const rovingList=()=>{{}}, iconButton=()=>el('button',{{}});
@@ -81,7 +92,7 @@ const liveView=async()=>({liveRun:()=>({finish:(_,card)=>{finished=card;}})});
 """ + '\n'.join((linked, jobs_helpers, current, waiting, finish)) + r"""
 function panelActions(latestRead){
   const actions=[],feedback={append:action=>actions.push(action)},sub={},w=data.workspace;
-  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label;
+  const st=()=>({step:3}),solverReceipt=()=>null,button=label=>label,formButton=button;
   let latestRun,staleNote;
 """ + panel + r"""
   return actions;
@@ -309,7 +320,7 @@ def test_queued_job_already_drawn_during_load_needs_no_second_redraw(client_modu
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     queue = cut(source, r'\n\s*(const loadQueuedJob = async .*?)\n\s*function runScope\(')
     resume = cut(source, r'\n\s*(const resumeControls = .*?)\n\s*const load = async \(firstRead,')
-    twice = cut(source, r'\n\s*(const twice = button\(.*?;)\n\s*if \(reviewable\)')
+    twice = cut(source, r'\n\s*(const twice = formButton\(.*?;)\n\s*if \(reviewable\)')
     got = node(r"""
 const w={id:'draft'},workspaceId=w.id,view='schedule',serial=1,session=1,sessionKey=()=>session,schedSubPage=()=>false;
 const latest={id:'prior'},job={id:'queued',revision:1},events=[],settings={},st=()=>settings,cpSat=true,drawStep=()=>{};
@@ -319,7 +330,7 @@ const renderPage=async()=>events.push('redraw');
 const load=async()=>{events.push('load');lastSchedulingBody={id:w.id,serial:renderSerial,revisions:new Map([[job.id,job.revision]])};};
 const stillShown=id=>events.push(['still shown',id]);
 const defaults={search_minutes:5},maxMinutes=30,doubled=10,reviewable=false,duration=String;
-const button=(_,press)=>press,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
+const button=(_,press)=>press,formButton=button,confirmAction=(_,text,accept)=>{pending=accept('Continue search');};
 const timeField=()=>({value:()=>7,input:{reportValidity:()=>true,addEventListener:()=>{}}});
 // No other check request of the draft on its way, and no check of it going (app.ts claimCheckRequest,
 // checkObserved): the background check is asked for, and its job followed (followCheckJob).
@@ -660,6 +671,54 @@ console.log(JSON.stringify({beforePulse,onRequests,afterFirstNav,afterSecondNav}
         'afterSecondNav': {'loads': 1},
     }, got
 
+def test_the_draw_that_first_shows_a_page_gives_it_the_focus_whichever_it_is(client_modules):
+    """A live update while a page loads starts a second draw, which overtakes the first: then the second one opens the page.
+    What a person holds by then is theirs, and a page that stands already is not opened again."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    held = cut(source, r"\n(let unopened = [^\n]*;)\n")
+    draw = cut(source, r"\n( *const composite = active\?\.closest.*?else if \(pageHeld\)\s*focusRedrawnMain\(main\);\s*\};)\n")
+    out = node(r"""
+class E{constructor(tag,area=''){this.tag=tag;this.area=area;this.isConnected=true;}
+  closest(s){return s.split(',').some(p=>p.trim()===this.area)?this:null;}matches(s){return s.split(',').some(p=>p.trim().split('[')[0]===this.tag);}
+  getAttribute(){return null;}get textContent(){return '';}querySelectorAll(){return [];}focus(){document.activeElement=this;given.push(this.name||this.tag);}}
+class HTMLInputElement extends E{}
+const body=new E('body'),document={body,activeElement:body,querySelector:()=>shown,querySelectorAll:()=>[]},root=body,paths={home:{title:''}};
+let given=[],frames=[],scrolls=[],view='home',renderedView='home',shown=null;
+const requestAnimationFrame=f=>frames.push(f),setTimeout=f=>f(),scrollTo=(x,y)=>scrolls.push(y),documentTitle=()=>{},viewTitle=()=>'',pageStep=()=>view+'/',focusRedrawnMain=m=>m.focus();
+""" + held + r"""
+const page=name=>{const main=new E('main','#main');main.id='main';main.name=name;return main;};
+// As drawPage: what it knows when it starts, and `show()`, its end when no newer draw overtook it.
+function begin(name){const main=page(name),changedPage=view!==renderedView,active=document.activeElement;
+""" + draw + r"""
+  renderedView=view;
+  return {main,show(){const was=shown;shown=main;if(was){was.isConnected=false;if(document.activeElement===was)document.activeElement=body;}orient();frames.splice(0).forEach(f=>f());}};}
+const start=(at=body)=>{given=[];scrolls=[];renderedView='home';view='home';shown=page('home');document.activeElement=at;view='inbox';};
+const result=()=>({given:[...given],holds:document.activeElement.name||document.activeElement.tag,scrolled:scrolls.length});
+const out={},nav=Object.assign(new E('a','.sidebar'),{name:'nav'}),field=Object.assign(new HTMLInputElement('input','dialog'),{name:'field'});
+start();begin('one').show();out.plain=result();
+start();begin('one');begin('two').show();out.overtaken=result();
+start();begin('one');begin('two');begin('three').show();out.twice=result();
+start(nav);begin('one');begin('two').show();out.fromTheMenu=result();
+start();begin('one');document.activeElement=field;begin('two').show();out.inAField=result();
+start();begin('one');document.activeElement=Object.assign(new HTMLInputElement('input','.topbar'),{name:'field above'});begin('two').show();out.inAFieldAbove=result();
+start();begin('one');document.activeElement=Object.assign(new E('button','.dock-panel'),{name:'panel'});begin('two').show();begin('live').show();out.inAPanel=result();
+start();begin('one');begin('two').show();given=[];document.activeElement=body;begin('live').show();out.liveAfterwards=result();
+start();begin('one');view='home';begin('home again').show();given=[];document.activeElement=body;begin('live').show();out.leftBeforeItWasShown=result();
+start();begin('one').show();given=[];begin('live').show();out.heldByThePage=result();
+console.log(JSON.stringify(out));
+""")
+    assert out['plain'] == {'given': ['one'], 'holds': 'one', 'scrolled': 1}
+    assert out['overtaken'] == {'given': ['two'], 'holds': 'two', 'scrolled': 1}
+    assert out['twice'] == {'given': ['three'], 'holds': 'three', 'scrolled': 1}
+    assert out['fromTheMenu'] == {'given': ['two'], 'holds': 'two', 'scrolled': 1}
+    # A person who went on, a page that stood there already and a page left again keep what they have.
+    assert out['inAField'] == {'given': [], 'holds': 'field', 'scrolled': 0}
+    assert out['inAFieldAbove'] == {'given': [], 'holds': 'field above', 'scrolled': 0}
+    assert out['inAPanel'] == {'given': [], 'holds': 'panel', 'scrolled': 0}
+    assert out['liveAfterwards'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['leftBeforeItWasShown'] == {'given': [], 'holds': 'body', 'scrolled': 1}
+    assert out['heldByThePage'] == {'given': ['live'], 'holds': 'live', 'scrolled': 1}
+
 
 def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_modules):
     """Two draws of one page wait for the same lists. Only the newer one may be the page being built: an older one that
@@ -946,7 +1005,7 @@ let me={}, bootAttempt=0, drops=0, refreshForeground=null, refreshScopes, refres
 const savedKinds=new Set(), routeParts=[], toasts=[];
 const pageStep=()=>'people/', sessionKey=()=>1, view='people';
 const refused=e=>e.status===403, failedPageName=()=>'People';
-const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{};
+const forgetReads=()=>{}, readAfresh=()=>{}, applyDisplay=()=>{}, showConnection=()=>{}, loadNavBadges=()=>{}, transientRead=()=>true;
 const ME_SCOPES=[], LIST_SCOPES=[], loadCatalogues=async()=>{}, readerBusy=()=>false, renderPage=async()=>{};
 const background=async()=>{throw new Error('Connection lost.');};
 const sessionChanged=()=>false, document={querySelector:()=>banner};
@@ -1057,6 +1116,7 @@ def test_audit_words_account_and_invitation_sentences_are_grammatical(client_mod
     audit_words = cut(source, r'\n(function auditWords\(action, n = 1, e\) \{.*?\n\})\n')
     got = node(
         f"const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + f"const {{aOrAn}}=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + r"""
 const singularOf=()=>'record',kindLabel=()=>'',find=()=>undefined,plural=(n,one,many)=>`${n} ${n===1?one:many}`;
 """ + audit_noun + "\n" + audit_verb + "\n" + audit_words + r"""
@@ -1370,7 +1430,7 @@ let footerLeft=true,dropping=true,server={activity:6,input_revision:1,availabili
 const document={visibilityState:'visible',querySelector:s=>s==='.app-footer [data-check-line]'&&footerLeft?{}:null,querySelectorAll:()=>[]};
 const asked=[],refreshes=[];let refresh=async(_,scopes)=>{asked.push(scopes?[...scopes]:null);refreshes.push(seenActivity);redrawOwed=false;
   if(dropping){refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError('READ_UNAVAILABLE','Connection lost.',0)};}
-  else{refreshFailed=false;footerLeft=false;}};
+  else{refreshFailed=false;footerLeft=false;againAnew();}},booting=false;globalThis.resuming=()=>false;
 let session=1,background=async()=>({...server}),freshBackground=path=>background(path);
 const nothing=()=>{},sessionKey=()=>session,sessionChanged=()=>false;
 const unreadCounts=[],inboxPulse=async count=>{unreadCounts.push(count);};
@@ -1626,19 +1686,43 @@ def test_a_refresh_a_dropped_read_failed_leaves_its_pulse_owed_until_the_connect
     """Issue 3287: the live stream reopened after the check's wait and its opening pulse (changes null, a newer
     activity) refreshed the page while /api/workspaces still dropped. The failed refresh had counted that activity as
     seen and paid the owed redraw, so when the browser came back online nothing looked moved or owed and the footer
-    stayed on "Checking the rota" with Submit disabled. The failed refresh now pays nothing; the next pulse reads again,
-    once per pulse (never in a loop of its own), and the first one after the read answers settles the footer."""
+    stayed on "Checking the rota" with Submit disabled. The failed refresh pays nothing. A pulse meanwhile reads nothing
+    either (#4473): the page is read again when its pause runs out, and at once when the connection returns."""
     got = reconnect_pulse(client_modules, r"""
 await onPulse({activity:6,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});await settle();
 const opened=state();
-await onPulse();await settle();const periodic=state();     // still dropping: one more read, and it is still owed
+await onPulse();await onPulse({activity:7,input_revision:1,availability_revision:1,roles:['coordinator'],changes:null});await settle();
+const paused=[state(),again.paused(),againAll];            // still dropping, and somebody changed something: owed, not read yet
+AGAIN_RUNS();await settle();await settle();const ranOut=[state(),again.paused()];  // one more read, and it is still owed
 dropping=false;await online();const back=state();         // the connection returns
 await onPulse();await settle();const after=state();       // the periodic check after it reads nothing
-console.log(JSON.stringify({opened,periodic,back,after}));""")
-    assert got['opened'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 1, 'footerLeft': True}, got
-    assert got['periodic'] == {'seenActivity': 5, 'redrawOwed': True, 'refreshes': 2, 'footerLeft': True}, got
+console.log(JSON.stringify({opened,paused,ranOut,back,after}));""")
+    assert got['opened'] == {'seenActivity': 5, 'redrawOwed': False, 'refreshes': 1, 'footerLeft': True}, got
+    assert got['paused'] == [got['opened'], True, True], got
+    assert got['ranOut'] == [{**got['opened'], 'refreshes': 2}, True], got
     assert got['back'] == {'seenActivity': 6, 'redrawOwed': False, 'refreshes': 3, 'footerLeft': False}, got
     assert got['after'] == got['back'], got
+
+
+@pytest.mark.parametrize('ends', ['read', 'the reader is busy', 'a fault', 'refused', 'no answer in time'])
+def test_a_change_during_a_healthy_read_is_heard_as_soon_as_it_ends(client_modules, ends):
+    """The pause for a page that failed (#4473) is not there for one that did not: a colleague's change that arrives while
+    a pulse's read is on its way is kept, and read at once when that read ends, however it ends."""
+    got = reconnect_pulse(client_modules, f"const ends={ends!r};" + r"""
+globalThis.heldAlready=()=>false;globalThis.forgetDraftFixes=()=>{};let finish,caught=null;const gates=[];showConnection=(ok,e)=>{caught||=e;};
+refreshFailed=false;redrawOwed=false;footerLeft=false;dropping=false;drawFailure=null;
+const asks=[];const slow=(_,scopes)=>{asks.push(scopes?[...scopes]:null);if(asks.length>1)return Promise.resolve();
+  return new Promise(done=>{finish=()=>{const fault=(code,status)=>{refreshFailed=true;drawFailure={what:'the rota',cause:new ApiError(code,'Synthetic failure.',status)};};
+    if(ends==='the reader is busy')redrawOwed=true;else if(ends==='a fault')fault('INTERNAL_ERROR',500);else if(ends==='refused')fault('FORBIDDEN',403);
+    else if(ends==='no answer in time')fault('READ_TIMEOUT',0);done();};});};
+refresh=slow;flushPulse=()=>{if(polling||!burst)return;const pulse=burst;burst=null;void onPulse(pulse);};
+const changed=(activity,id)=>({activity,input_revision:1,availability_revision:1,roles:['coordinator'],changes:[{scope:'workspace',id}]});
+void onPulse(changed(6,'w1'));await settle();gates.push(again.paused());if(!finish)throw caught;
+await onPulse(changed(7,'w2'));await settle();const during=[asks.length,again.paused()];
+finish();await settle();await settle();console.log(JSON.stringify([gates,during,asks.length,seenActivity]));""")
+    # Only a page that now has failed waits for its pause; the change is then read by that try, in full (againAll).
+    waits = ends == 'no answer in time'
+    assert got[:2] == [[False], [1, False]] and got[2] == (1 if waits else 2), got
 
 
 def test_coming_online_redraws_a_failed_refresh_or_a_check_footer_left_behind_and_nothing_else(client_modules):
@@ -1996,6 +2080,7 @@ const fixListFor = async (id, data, force) => {
   return {summary: {must: 1, could: 0}, causes: []};
 };
 const reportError = () => calls.push('reportError');
+const sessionChanged = () => false;
 const couldntLoad = s => s;
 const redraw = () => calls.push('redraw');
 const focusIn = () => () => {};
@@ -2047,7 +2132,8 @@ console.log(JSON.stringify({first: calls.slice(0, beforeStale), afterStale, afte
         'dockPanel',
     ], got
     assert got['afterStale'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
-    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True]], got
+    # The draw still current says that its rota could not be read (#4676); the overtaken one said nothing.
+    assert got['afterFail'] == [['wholeRota', 'r1', True, True], ['wholeRota', 'r1', True, True], 'reportError'], got
 
 
 def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_modules):
@@ -2061,7 +2147,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
-    again = cut(source, r'\n(const readAgain = \(e\) => \{.*?\};)\n')
+    beside = cut(source, r'\n(const listsBeside = [^\n]*)\n')
+    again = AGAIN + read_again(source)
     got = node(f"const {{ApiError,sessionChanged,notReadable,notAnswered,transientRead}}=await import({json.dumps((client_modules / 'api.js').as_uri())});" + r"""
 class FakeEl {
   constructor(tag='div'){this.tag=tag.toUpperCase();this.children=[];this.parentNode=null;this.className='';this.inert=false;this._attrs={};this._connected=false;}
@@ -2129,26 +2216,28 @@ const leaving=(then,where)=>{leavingCalls.push(where);return leavingAllowed;};
 const updateAfter=failed=>{updateCalls++;return failed?updateResult:'none';};
 const dockDirty=()=>false,sheetStagedCount=()=>0;
 const unsavedNow=()=>!!leaveCheck?.()||dockDirty()||sheetStagedCount()>0;
-let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='';
-const went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
-  forgetRota=id=>gone.push('kept '+id),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>gone.push(...words),typedWords=()=>['My own words'],may=()=>team,checkViewDraft=()=>rotaOpen;
-""" + again + "\n" + drawn + "\n" + action + r"""
-function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota=''}){
-  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
+let view='configuration',lostRota=null,staffAllDuties=false,team=false,gone=[],frame={},rotaOpen='',words=[],earlier=0,saving=false,directoryRows=['Staff 01'];
+const notify=said=>gone.push(said),went=what=>()=>{gone.push(what);},dropHoverCard=went('card'),closePopover=went('popover'),closeDialogs=went('dialogs'),closeDock=went('panel'),
+  forgetRota=id=>gone.push('kept '+id),dropEarlierReads=()=>{earlier++;},ownSavingNow=()=>saving,tellSaves=(plain,given)=>gone.push('save told'+(given?' in the window':'')),clearOfflineDuties=went('offline copy'),bareFrame=went('frame'),showTyped=(said,words)=>{gone.push(...words);return {};},typedWords=()=>words,may=()=>team,checkViewDraft=()=>rotaOpen;
+const listsRefused=new WeakSet(),isSettings=k=>['department','names','scheduling-groups'].includes(k),sectionOf=k=>k.replace('-','_');let routeParts=['department'];
+""" + beside + "\n" + again + "\n" + drawn + "\n" + action + r"""
+function runCase({error, waited=false, hasShown=true, dirty=true, update='none', secondFail=false, on='configuration', lost=false, reads=false, colleagues=false, rota='', words:own=['My own words'], lists=false, parts=['department'], underWay=false, pausing=false}){
+  words=own;saving=underWay;earlier=0;directoryRows=['Staff 01'];routeParts=parts;if(lists)listsRefused.add(error);  view=on;lostRota=lost?error:null;team=reads;staffAllDuties=colleagues;gone=[];rotaOpen=rota;
   const form=el('div',{class:'config-layout'},'form-content');
   const main=new FakeEl('main');
   const body=new FakeEl('div');
   const shownBefore=hasShown?[form]:[];
-  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,routeParts=['department'],serial=1,sameRota=false;
+  const keptBanner=null,keptFailed=null,keep=false,homeNow=null,serial=1,sameRota=false;
   const savedTitle=el('div',{class:'page-title'},'Configuration');
   const savedAction=el('button',{},'Save');
   const savedStatus=el('span',{},'Department');
   const frameShown=!waited&&hasShown?{title:savedTitle,actions:[savedAction],status:[savedStatus]}:null;
   topActions.replaceChildren();footStatus.replaceChildren();
-  if(hasShown){body.append(form);main.append(body);}else main.append(body);
+  const line=el('p',{class:'sk-slow'},'Still loading');body.inert=waited;
+  if(hasShown){if(waited)body.append(line);body.append(form);main.append(body);}else main.append(body);
   renderSerial=1;quietRenderSerial=1;deferredPlannerBar=null;
   leaveCheck=dirty?()=>true:null;pendingLeave=null;
-  refreshFailed=false;pageFailed=false;redrawOwed=false;
+  refreshFailed=false;pageFailed=false;redrawOwed=false;again.anew();againMore=pausing;if(pausing)again.failed();
   updateCalls=0;updateResult=update;staleCalls=[];orientCalls=0;leavingAllowed=false;leavingCalls=[];retryCalls=0;reloaded=0;
   """ + restore_frame + "\n" + restore_shown + r"""
   listening=0;
@@ -2178,6 +2267,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     pageFailed,
     refreshFailed,
     redrawOwed,
+    readAgain: again.paused()||againMore,
     loadedView: main.getAttribute('data-loaded-view'),
     loadedTab: main.getAttribute('data-loaded-tab'),
     noticeCount: notices.length,
@@ -2189,16 +2279,37 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     updateCalls,
     staleCalls,
     gone,
+    dropped: earlier === 1 && directoryRows === null,
+    usable: !main.inert && !body.inert || !main.children.includes(body),
+    loadingLine: line.parentNode === main || line.parentNode === body && main.children.includes(body),
     waiting: [opening, listening],
+    oriented: orientCalls,
     frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
   };
 }
 const out={
-  refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
-  refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true}),
-  notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
+  refusedUnsaved: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, on:'schedule'}),
+  ...Object.fromEntries([['configuration',['department'],true],['requests',[],true],['inbox',[],true],['feedback',[],true],['insights',['fairness'],true],
+    ['people',[],false],['programmes',[],false],['rules',[],false],['configuration',['categories'],false],['configuration',['names'],false],['configuration',['scheduling-groups'],false],['configuration',[],false],['access',[],false],['people',['related','leave'],false]]
+    .flatMap(([on,parts,stays])=>[true,false].map(dirty=>[`lists ${on} ${parts} ${dirty} ${stays}`,runCase({error:new ApiError('FORBIDDEN','No.',403), dirty, on, parts, lists:true})]))),
+  ...Object.fromEntries([403,404].flatMap(status=>[true,false].flatMap(dirty=>[['page',{on:'people',parts:[]}],['rota',{on:'schedule',lost:true}],['lists',{on:'requests',parts:[],lists:true}]]
+    .map(([what,o])=>[`paused ${what} ${status} ${dirty}`,runCase({error:new ApiError(status===403?'FORBIDDEN':'NOT_FOUND','No.',status),dirty,pausing:true,...o})])))),
+  pausedNoAnswer: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), dirty:false, pausing:true, on:'people', parts:[]}),
+  listsWaited: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, waited:true, on:'requests', parts:[], lists:true}),
+  refusedSaving: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, underWay:true}),
+  refusedSavingChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[], underWay:true}),
+  refusedChosen: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, words:[]}),
+  refusedUnsavedElsewhere: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true}),
+  refusedUnsavedTwice: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:true, secondFail:true, on:'schedule'}),
+  notFoundUnsaved: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true, on:'schedule'}),
+  notFoundUnsavedElsewhere: runCase({error:new ApiError('NOT_FOUND','Record gone.',404), waited:false, hasShown:true, dirty:true}),
   outdatedUnsaved: runCase({error:new TypeError('Unexpected shape'), waited:false, hasShown:true, dirty:true, update:'ask'}),
   refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
+  stayedThenFailed: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), waited:true, hasShown:true, dirty:false}),
+  stayedThenRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), waited:true, hasShown:true, dirty:false}),
+  // A page that fails before it was ever shown: what it shows instead (the note, Retry) opens it.
+  ...Object.fromEntries([[403,'FORBIDDEN'],[404,'NOT_FOUND'],[500,'INTERNAL_ERROR'],[503,'DATABASE_UNAVAILABLE'],[0,'READ_UNAVAILABLE'],[401,'SESSION_EXPIRED']].flatMap(([status,code])=>
+    [true,false].map(waited=>[`failed at first ${status} ${waited}`,runCase({error:new ApiError(code,'No.',status),waited,hasShown:false,dirty:false,on:'people',parts:[]})]))),
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
@@ -2213,16 +2324,17 @@ const out={
   ownGone: runCase({error:new ApiError('NOT_FOUND','Gone.',404), dirty:true, on:'schedule', lost:true}),
   colleaguesRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, colleagues:true}),
   teamRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:false, on:'schedule', lost:true, reads:true}),
+  listRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, on:'requests', lost:true}),
   besideRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), dirty:true, on:'schedule'}),
 };
 console.log(JSON.stringify(out));""")
     # However a draw fails, the page stops counting as opening and stops listening for rules being rebuilt.
     assert {case: r['waiting'] for case, r in got.items()} == {case: [False, 0] for case in got}
 
-    # 1. Background 403 refusal with unsaved form: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
+    # 1. A list beside the Schedule's rota refused (403) with something unsaved: keeps form, guard, frame, shows refusal notice (no duplicate on repeat).
     r = got['refusedUnsaved']
     assert r['formKept'] and r['guardKept'] and not r['pageFailed'] and r['redrawOwed']
-    assert r['loadedView'] == 'configuration' and r['loadedTab'] == 'department'
+    assert r['loadedView'] == 'schedule' and r['loadedTab'] == 'department'
     assert r['frameRestored']
     assert r['noticeCount'] == 1 and r['noticeText'] == ['Not available for your role.']
     assert r['noticeRoles'] == ['status'] and r['noticeButtons'] == []
@@ -2237,6 +2349,38 @@ console.log(JSON.stringify(out));""")
     assert nf['noticeButtons'] == ['Retry']
     assert nf['leavingCalls'] == ['Configuration'] and nf['retryCalls'] == 0
 
+    # Every other page is drawn as refused, whatever is typed, and gives the words back (#4446).
+    for case in ('refusedUnsavedElsewhere', 'notFoundUnsavedElsewhere'):
+        assert got[case]['bodyWiped'] and got[case]['pageFailed'] and not got[case]['guardKept'] and got[case]['noticeCount'] == 0, case
+        assert got[case]['gone'] == ['card', 'popover', 'dialogs', 'panel', 'kept ', 'frame', 'My own words'], case
+
+    # The shared lists refused beside a page's own read leave the page and what is typed on it; where they are the page, or it
+    # is not certain, the page goes.
+    shared = {case.split(' ')[1]: r for case, r in got.items() if case.startswith('lists ')}
+    assert len(shared) >= 9
+    for case, r in got.items():
+        if case.startswith('lists '):
+            dirty, stays = (word == 'true' for word in case.rsplit(' ', 2)[1:])
+            assert (r['formKept'], r['bodyWiped']) == (stays, not stays), case
+            if stays:
+                assert r['guardKept'] is dirty and r['noticeText'] == ['Not available for your role.'] and r['gone'] == ['popover'], case
+    # Refused is an answer: whatever was refused, no try planned before is left over, and refused lists are not asked for at
+    # every pulse either. (With something unsaved, giving it up draws the page again, as ever.)
+    paused = {case: r for case, r in got.items() if case.startswith('paused ')}
+    assert len(paused) == 12 and not any(r['readAgain'] for r in paused.values()), paused
+    assert {case for case, r in paused.items() if r['redrawOwed']} == {'paused lists 403 true', 'paused lists 404 true'}
+    assert got['pausedNoAnswer']['readAgain']
+    assert got['listsWaited']['formKept'] and got['listsWaited']['usable'] and not got['listsWaited']['loadingLine']  # after a save of their own
+
+    # Refused with a save on its way: how it ended is told when it is known (tellSaves), never that it was not saved.
+    assert got['refusedSaving']['gone'][-2:] == ['My own words', 'save told in the window']
+    assert got['refusedSavingChosen']['gone'][-1] == 'save told'
+    # What was asked for before the refusal is not drawn after it; a page that stays keeps its reads.
+    assert got['refusedSaving']['dropped'] and got['refusedChosen']['dropped'] and not got['serverError']['dropped']
+
+    # Something chosen, nothing typed: it cannot be given back, so it is said.
+    assert got['refusedChosen']['gone'][-1] == 'That page is no longer available to you. Your unsaved changes were not saved.'
+
     # 3. Outdated tab ('ask') with unsaved form: keeps form & guard, shows notice with Reload to update.
     od = got['outdatedUnsaved']
     assert od['formKept'] and od['guardKept'] and not od['pageFailed']
@@ -2244,6 +2388,9 @@ console.log(JSON.stringify(out));""")
 
     # 4. Clean page or user navigation: still shows normal refusal page and clears guard.
     assert not got['refusedClean']['formKept'] and got['refusedClean']['pageFailed'] and not got['refusedClean']['guardKept']
+    # Later live redraws find it opened: they neither scroll it to its top nor take the focus (#4768).
+    first = {name: case for name, case in got.items() if name.startswith('failed at first')}
+    assert len(first) == 12 and all(case['oriented'] == 1 and not case['redrawOwed'] for case in first.values()), first
     assert not got['refusedNav']['formKept'] and got['refusedNav']['pageFailed'] and not got['refusedNav']['guardKept']
 
     # 5. Session expiry (401) during background redraw with unsaved edits: keeps form/guard underneath resume shade, no extra notice or update check.
@@ -2265,8 +2412,18 @@ console.log(JSON.stringify(out));""")
     # 8. A schedule keeps its days whenever the server gave no usable answer (#4397), and asks again when it was only unavailable.
     for case in ('scheduleUnavailable', 'scheduleNoAnswer', 'scheduleUnreadable', 'scheduleFault'):
         assert got[case]['formKept'] and got[case]['refreshFailed'] and not got[case]['gone'], case
-        assert got[case]['redrawOwed'] is (case != 'scheduleFault'), case
-    assert not got['serverError']['redrawOwed'] and got['unreadableElsewhere']['bodyWiped']
+        assert got[case]['readAgain'] is (case != 'scheduleFault'), case
+    assert not got['serverError']['readAgain']
+    # So does every other page, also under an answer that is not data.
+    assert got['unreadableElsewhere']['formKept'] and got['unreadableElsewhere']['staleCalls'] == [[True, 200]]
+    assert got['unreadableElsewhere']['readAgain']
+
+    # A page that stayed while the person waited for it to be read again: failed, it can be used, as possibly old, without the
+    # line that said it was loading; refused, nothing of it is left.
+    assert got['stayedThenFailed']['formKept'] and got['stayedThenFailed']['usable'] and not got['stayedThenFailed']['loadingLine']
+    assert got['stayedThenFailed']['staleCalls'] == [[True, 503]] and got['stayedThenFailed']['readAgain']
+    assert got['stayedThenRefused']['bodyWiped'] and got['stayedThenRefused']['usable'] and not got['stayedThenRefused']['loadingLine']
+    assert got['stayedThenRefused']['staleCalls'] == []
 
     # 9. Refused or gone: everything of the days on screen, whatever is unsaved; a person's own also in the phone's saved copy.
     every = ['card', 'popover', 'dialogs', 'panel', 'kept ']
@@ -2274,6 +2431,7 @@ console.log(JSON.stringify(out));""")
         assert got[case]['bodyWiped'] and not got[case]['staleCalls'], case
         assert got[case]['gone'] == every + ['offline copy'] * copy + ['frame', 'My own words'], case
     assert got['rotaRefused']['gone'] == [*every[:4], 'kept r1', 'frame', 'My own words']
+    assert got['listRefused']['bodyWiped'] and got['listRefused']['gone'] == [*every, 'frame', 'My own words']
     assert got['besideRefused']['formKept'] and got['besideRefused']['gone'] == []
 
 
@@ -2304,7 +2462,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
-  const main={childNodes:nodes,getAttribute:k=>k==='data-loaded-view'?shown:shownTab},document={querySelector:()=>main};
+  const main={childNodes:nodes,getAttribute:k=>k==='data-loaded-view'?shown:shownTab},document={querySelector:sel=>sel==='dialog[data-typed]'?null:main};
   """ + rule + r"""
   return previous.length>0;
 };
@@ -2788,7 +2946,7 @@ def test_audit_log_kind_chips_use_shared_badge_palette_only(client_modules):
     recent = cut(home_js, r'\n(function recentChanges\(.*?\n\})\n')
     setup = f"""
 const {{AUDIT_ACTION_CATALOGUE}}=await import({json.dumps((client_modules/'generated.js').as_uri())});
-const {{el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
+const {{aOrAn,el,isolate,badge,formatDate,formatTime}}=await import({json.dumps((client_modules/'dom.js').as_uri())});
 const {{personRef}}=await import({json.dumps((client_modules/'person_label.js').as_uri())});
 document.createDocumentFragment=()=>new N('fragment');
 const zone=()=> 'UTC', toLocal=value=>value;
@@ -3063,7 +3221,7 @@ def test_linked_hold_explains_the_saved_round_in_both_views(client_modules):
     module = json.dumps((client_modules / 'autoschedule_result.js').as_uri())
     got = node(DOM_GLOBALS + f"const {{outcome,allocationQualityHeld,allocationQualityMessage}}=await import({module});"
                + linked + r"""
-const name=()=> 'Room A', button=label=>label, solverReceipt=()=>null;
+const name=()=> 'Room A', button=label=>label, formButton=button, solverReceipt=()=>null;
 function views(quality){
   const r={validation:{valid:true},allocation_quality:[]},result={status:'succeeded',sequence_bound:true,result:r,
     reconciliation:{status:'allocation_quality_held',allocation_quality:[quality]}};

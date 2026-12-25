@@ -186,14 +186,14 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
   function rowOf(r:T,p:TimelinePerson|undefined,t:TimelineDraw<T>):TimelineRow{
     const name=String(r.display_name||'');
     const open=o.open?()=>o.open!(r):undefined;
-    if(!p)return {id:r.id,name,sub:t.sub(r),bars:[],open};
+    if(!p)return {id:r.id,name,person:true,sub:t.sub(r),bars:[],open};
     const hidden=new Set(t.settings.hidden),on=(kind:string)=>!hidden.has(kind);
     const bars=p.items.filter(it=>on(it.kind)).map(it=>itemBar(p,it,t.end)).filter((b):b is Bar=>!!b);
     const zones:Zone[]=p.conflicts.map(c=>{const [a,b]=conflictDays(c,t.start,t.end,zone);return {start:a,end:b,label:c.message,tone:c.severity==='error'?'error':'approval'};});
     const errors=p.conflicts.filter(c=>c.severity==='error'&&c.shift_id).flatMap(c=>{const [a,b]=conflictDays(c,t.start,t.end,zone),out:string[]=[];for(let d=a;d<b;d=plusDays(d,1))out.push(d);return out;});
     // A density strip only where there is something to show (an empty strip says nothing), and then always with its key.
     const density=layers.find(l=>STYLES[l.style_key]?.style==='heat'),dense=density&&on(density.kind)&&(p.duty_density.length||errors.length)?density:null;
-    return {id:r.id,name,sub:t.sub(r),bars,zones,flag:p.conflicts.find(c=>c.severity==='error')?.message,open,
+    return {id:r.id,name,person:true,sub:t.sub(r),bars,zones,flag:p.conflicts.find(c=>c.severity==='error')?.message,open,
       heat:dense?{levels:Object.fromEntries(p.duty_density.map(x=>[x.day,Math.min(3,x.count)])),errors}:undefined,
       keys:dense?[{key:'layer:'+dense.kind,mark:'tl-heat-key',words:dense.label,order:1}]:undefined};
   }
@@ -226,7 +226,7 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
         const rows=groups.map(g=>({key:g.key,name:g.name,rows:g.rows.map((r):TimelineRow=>{const pp=people.get(r.id),name=String(r.display_name||''),sub=t.sub(r);
           // The name alone: the grade is the group's heading and in each stretch's card (approved v2).
           // A person's record is desktop work (M29): on a phone the name is not a button.
-          return {id:r.id,name,label:personName(r.id,name),open:o.open&&!phoneQuery.matches?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
+          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open&&!phoneQuery.matches?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
         // People, not rows: someone with two ranks is in both groups.
         const all=new Set(rows.flatMap(g=>g.rows.map(r=>r.id)));
         // A phone too: one person per row, the months swipe under the names (no list of cards).

@@ -3,7 +3,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
-from .test_browser import browser, live_server, sign_in, navigate, pick_calendar_layout, pick_view, save_dialog, toolbar, close_popover, set_layout, choose, planner_filter, filter_pick, view_settings, press_escape  # noqa: F401
+from .test_browser import reads_settled, wait_held, browser, live_server, sign_in, navigate, pick_calendar_layout, pick_view, save_dialog, toolbar, close_popover, set_layout, choose, planner_filter, filter_pick, view_settings, press_escape  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -120,7 +120,7 @@ def test_planner_view_settings_belong_to_the_renderer_and_keep_hidden_choices(br
                 calendar_filters = page.get_by_role('dialog', name='Filter')
                 filter_pick(calendar_filters, 'Consultation mode', label)  # The last field must be reachable.
                 expect(calendar_filters.get_by_role('button', name=f'Consultation mode: {label}', exact=True)).to_be_visible()
-                expect(page.get_by_role('button', name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+                expect(page.get_by_role('button', name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
                 press_escape(page)  # Dismiss pointer help before sending one Escape to the Filter popover.
                 expect(page.get_by_role('tooltip')).to_have_count(0)
                 expect(calendar_filters).to_have_count(0)
@@ -239,8 +239,11 @@ def test_failed_publication_rule_checks_show_a_neutral_unchecked_day(browser, li
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     try:
-        page.route("**/api/publications/*/coverage", lambda route: route.abort())
+        cut = []
+        page.route("**/api/publications/*/coverage", lambda route: (cut.append(route), route.abort()))
         navigate(page, "schedule/week/2026-10-04?edit=none")
+        wait_held(page, cut)
+        reads_settled(page)  # the failed check is all the page has
         expect(page.locator("#schedule-view .pchip").first).to_be_visible()
         navigate(page, "schedule/year/2026-10-04?edit=none")
         day = page.locator('.sd-yday[aria-label^="4 Oct 2026:"]')

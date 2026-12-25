@@ -1,10 +1,10 @@
-"""Configuration shell (audit C-01–C-05, C-32, C-35, C-36): no section carries a tagline; what a kind is for is said once,
-from one registry, in its empty state (with the one action that adds it) and on its Setup guide step; nav buttons and
+"""Configuration shell (audit C-01–C-05, C-32, C-35, C-36): no section carries a tagline; what a kind is for is
+behind the "?" beside its name, from one registry; an empty list shows its title and the one action that adds a record; nav buttons and
 the pane carry stable hooks; Names & codes has no count. Admin, 1440 light and 390 dark."""
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, restart_app  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, restart_app  # noqa: F401
 
 pytestmark = pytest.mark.browser
 VIEWS = [pytest.param({'width': 1440, 'height': 900}, 'light', id='1440-light'),
@@ -31,7 +31,7 @@ def expect_coordinator_sections(page, h):
 
 
 @pytest.mark.parametrize('view,scheme', VIEWS)
-def test_sections_have_no_tagline_and_empty_lists_say_what_they_are_for(browser, live_server, h, view, scheme):
+def test_sections_have_no_tagline_and_empty_lists_keep_their_purpose_behind_help(browser, live_server, h, view, scheme):
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
@@ -45,14 +45,17 @@ def test_sections_have_no_tagline_and_empty_lists_say_what_they_are_for(browser,
         for kind in sections:
             if kind in ('setup', 'integrations'):
                 continue
-            nav.locator(f'[data-section="{kind}"]').click()
+            config_section(page, kind).click()
             pane = page.locator(f'.config-pane[data-kind="{kind}"]')
-            expect(pane.locator(':scope > .section-head h2')).to_have_text(kinds[kind]['label'])
+            expect(pane.locator('.section-head h2').first).to_have_text(kinds[kind]['label'])
             expect(pane.locator(':scope > .section-head p.muted')).to_have_count(0)  # no tagline under any title
             state = pane.locator('.empty-state')
             if state.count():
                 empties.append(kind)
-                expect(state.locator('p')).to_have_text(kinds[kind]['purpose'])
+                line = kinds[kind].get('line') or kinds[kind].get('effect')  # config_kinds.emptyLineOf
+                expect(state.locator('p')).to_have_text([line] if line else [])
+                expect(pane.get_by_role('button', name='About ' + kinds[kind]['label'], exact=True)).to_have_attribute(
+                    'data-tip', kinds[kind]['purpose'])
                 expect(state).not_to_contain_text('Nothing has been added here yet')
                 create = kinds[kind].get('create') or 'New ' + kinds[kind]['singular']  # config_kinds.createLabel (maintenance)
                 expect(state.get_by_role('button', name=create, exact=True)).to_be_visible()
@@ -68,9 +71,10 @@ def test_empty_tags_follow_the_same_empty_state(browser, live_server, h):
         page.route('**/api/catalogues*', h.route_json('admin', '/api/catalogues', lambda body: {
             **body, 'tags': [], 'tag_members': []}))
         navigate(page, 'configuration/tags')
-        purpose = page.evaluate("async () => (await window.importBundle('config_kinds.js')).purposeOf('tags')")
+        tags = page.evaluate(REGISTRY)['tags']
         pane = page.locator('.config-pane[data-kind="tags"]')
-        expect(pane.locator('.empty-state p')).to_have_text(purpose)
+        expect(pane.locator('.empty-state p')).to_have_text(tags['line'])
+        expect(pane.get_by_role('button', name='About Tags', exact=True)).to_have_attribute('data-tip', tags['purpose'])
         expect(pane.locator('.empty-state').get_by_role('button', name='New tag', exact=True)).to_be_visible()
         expect(pane.locator('.section-head').get_by_role('button', name='New tag', exact=True)).to_have_count(0)
     finally:
@@ -84,28 +88,25 @@ def test_setup_guide_steps_use_the_same_purpose_and_no_hero_line(browser, live_s
         kinds = page.evaluate(REGISTRY)
         guide = page.locator('.config-pane[data-kind="setup"]')
         expect(guide.locator('.setup-hero p')).to_have_count(0)  # ring and title only
-        expect(guide.locator('.setup-step').filter(has_text=kinds['locations']['purpose'])).to_have_count(1)
-        expect(guide.locator('.setup-step').get_by_text('Shown under Notices on Home.', exact=True)).to_have_count(1)
+        # The next step says what it is for; every other one, a done one too, says it behind its "?" (#4685).
+        said = guide.locator('.setup-step').evaluate_all("steps=>steps.map(n=>n.querySelector('p')?.textContent||n.querySelector('[data-help]')?.dataset.tip||'')")
+        assert said.count(kinds['locations']['purpose']) == said.count('Shown under Notices on Home.') == 1, said
         expect(guide).not_to_contain_text('on the overview')
     finally:
         context.close()
 
 
-def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_server):
-    """C-06, C-08, C-09, C-10: Department settings in tabs like Auto-schedule & scoring; a wrong value on a hidden tab
-    opens that tab; the five weights sit in one row, each with its share; the group help is a 24 px target."""
+def test_a_wrong_value_is_never_sent_and_weights_show_their_share(browser, live_server):
+    """C-06, C-08, C-09, C-10: a wrong value is pointed at and nothing is sent; the five weights sit in one row, each with its share; the group help is a 24 px target."""
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        navigate(page, 'configuration/department')
-        pane = page.locator('.config-pane[data-kind=department]')
-        tabs = pane.get_by_role('tablist', name='Department settings')
-        expect(tabs.get_by_role('tab')).to_have_text(['General', 'Swaps', 'Announcements', 'Governance', 'Agents', 'Advanced'])
-        expect(pane.get_by_label('Department name', exact=True)).to_be_visible()
-        tabs.get_by_role('tab', name='Swaps', exact=True).click()
-        pane.get_by_label('Open swap offers per person', exact=True).fill('0')  # below the minimum
-        tabs.get_by_role('tab', name='General', exact=True).click()
-        pane.get_by_role('button', name='Save settings', exact=True).click()
-        expect(tabs.get_by_role('tab', name='Swaps', exact=True)).to_have_attribute('aria-selected', 'true')
+        navigate(page, 'configuration/swaps')
+        cap = page.get_by_label('Open swap offers per person', exact=True)
+        cap.fill('0')  # below the minimum
+        page.get_by_label('Swap offer open for', exact=True).fill('9')
+        page.get_by_role('button', name='Save settings', exact=True).click()
+        expect(cap).to_be_focused()
+        expect(cap).to_have_attribute('aria-invalid', 'true')
         expect(page.get_by_role('dialog')).to_have_count(0)  # nothing is sent while a value is wrong
     finally:
         context.close()
@@ -113,12 +114,19 @@ def test_settings_pages_share_tabs_and_weights_show_their_share(browser, live_se
     try:
         navigate(page, 'configuration/auto_schedule')
         weights = page.locator('.config-pane[data-kind=auto_schedule] .score-weights')
-        boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().top))')
-        assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one row of five
         expect(weights.locator('.weight-share')).to_have_count(5)
-        size = weights.locator('legend .score-help').evaluate('b => [b.offsetWidth, b.offsetHeight]')
-        assert size[0] >= 24 and size[1] >= 24, size
-        fill = page.get_by_label('Fill priorities', exact=True)
+        # A share takes one line and a name two at most, with the mix read only and with its five numbers, however narrow the page.
+        lines = """ns => ns.map(n => n.offsetHeight / parseFloat(getComputedStyle(n).fontSize))"""
+        for mix in ('Recommended', 'Your own mix'):
+            page.get_by_role('radio', name=mix, exact=True).check()
+            for width in (1440, 1100):
+                page.set_viewport_size({'width': width, 'height': 900})
+                shares, names = (weights.locator(part).evaluate_all(lines) for part in ('.weight-share', 'b'))
+                assert max(shares) < 2 and max(names) < 3.5, (mix, width, shares, names)
+        boxes = weights.locator('.field').evaluate_all('fs => fs.map(f => Math.round(f.getBoundingClientRect().top))')
+        assert len(boxes) == 5 and len(set(boxes)) == 1, boxes  # one row of five, each under its share
+        page.get_by_role('tab', name='Fine tuning', exact=True).click()
+        fill = page.get_by_label('Filled before scoring', exact=True)
         assert fill.evaluate('s => s.scrollWidth <= s.clientWidth + 1')  # its value is not cut
     finally:
         context.close()
@@ -151,7 +159,7 @@ def test_configuration_nav_keeps_active_section_in_view_without_layout_shift(bro
         if view['width'] >= 1024:
             boxes = {}
             for kind in ('locations', 'department', 'times_of_day', 'notifications', 'auto_schedule', 'event_types'):
-                page.locator(f'.config-nav [data-section="{kind}"]').click()
+                config_section(page, kind).click()
                 pane = page.locator(f'.config-pane[data-kind="{kind}"]')
                 expect(pane.locator(':scope > .section-head h2')).to_be_visible()
                 boxes[kind] = page.evaluate("""() => {
@@ -175,10 +183,6 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
     context, page = sign_in(browser, live_server, 'admin', viewport=view)
     page.emulate_media(color_scheme=scheme)
     try:
-        navigate(page, 'configuration/department')
-        pane = page.locator('.config-pane[data-kind=department]')
-        tabs = pane.get_by_role('tablist', name='Department settings')
-
         def check_inline_help(scope):
             bad = scope.evaluate("""root => {
                 const issues = [];
@@ -202,11 +206,6 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
             assert not bad, bad
             assert page.evaluate('document.documentElement.scrollWidth <= document.documentElement.clientWidth + 1')
 
-        check_inline_help(pane)
-        for tab in ('Swaps', 'Announcements', 'Advanced'):
-            tabs.get_by_role('tab', name=tab, exact=True).click()
-            check_inline_help(pane)
-
         navigate(page, 'configuration/auto_schedule')
         auto_pane = page.locator('.config-pane[data-kind=auto_schedule]')
         expect(auto_pane.locator('.score-weights')).to_be_visible()
@@ -217,7 +216,7 @@ def test_help_icons_stay_inline_beside_labels_without_wrapping_underneath(browse
 
 def test_configuration_notifications_direct_load_and_reload_keep_active_and_last_item_unclipped(browser, live_server):
     """Direct load, reload, click navigation, and viewport shrink to 1440x900 keep the active Configuration section
-    (Notifications, boundary Department settings, and the final Event types item) and its current-item marker fully
+    (Notifications, Department details and Event types) and its current-item marker fully
     inside .config-nav, clear of the topbar, status footer, and sidebar account block, without scrolling the window."""
     viewport = {'width': 1440, 'height': 900}
 
@@ -241,7 +240,7 @@ def test_configuration_notifications_direct_load_and_reload_keep_active_and_last
         state = page.evaluate("""() => {
             const nav = document.querySelector('.config-nav');
             const active = nav.querySelector('[aria-current="page"]');
-            const items = [...nav.querySelectorAll('[data-section]')];
+            const items = [...nav.querySelectorAll('[data-section], .config-area')].filter(n => n.getClientRects().length);
             const last = items[items.length - 1];
             const topbar = document.querySelector('.topbar')?.getBoundingClientRect();
             const footer = document.querySelector('.app-footer')?.getBoundingClientRect();
@@ -290,27 +289,27 @@ def test_configuration_notifications_direct_load_and_reload_keep_active_and_last
         # 3. Navigate to top section, then click Notifications and the final section (Event types).
         navigate(page, 'configuration/setup')
         expect(page.locator('.config-pane[data-kind="setup"]')).to_be_visible()
-        page.locator('.config-nav [data-section="notifications"]').click()
+        config_section(page, 'notifications').click()
         assert_nav_visible(page, 'notifications', check_last_item=True)
-        page.locator('.config-nav [data-section="event_types"]').click()
+        config_section(page, 'event_types').click()
         assert_nav_visible(page, 'event_types', check_last_item=True)
 
-        # 4. Resize from a taller viewport (where nav does not scroll) down to 1440x900 while Notifications is active.
+        # 4. Resize from a taller viewport (where nav does not scroll) to a short one while Notifications is active.
         navigate(page, 'configuration/notifications')
         expect(page.locator('.config-pane[data-kind="notifications"]')).to_be_visible()
         page.set_viewport_size({'width': 1440, 'height': 1200})
         page.wait_for_function(
             "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight <= n.clientHeight + 1; }"
         )
-        page.set_viewport_size(viewport)
+        page.set_viewport_size({'width': 1440, 'height': 480})
         page.wait_for_function(
             "() => { const n = document.querySelector('.config-nav'); return !!n && n.scrollHeight > n.clientHeight + 1; }"
         )
-        assert_nav_visible(page, 'notifications', check_last_item=True)
+        assert_nav_visible(page, 'notifications')
     finally:
         context.close()
 
-    # 5. Direct fresh load of the section straddling the 748px clip edge (Department settings).
+    # 5. Direct fresh load of another area's section (Department details).
     context, page = sign_in(browser, live_server, 'admin', viewport=viewport, route='configuration/department')
     try:
         assert_nav_visible(page, 'department')

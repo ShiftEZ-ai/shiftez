@@ -516,8 +516,8 @@ shiftForm(ctx,{workspace,shifts},shift);await settle();
 const form=document.querySelector('form'),link=named(form,'Named supervisor');
 // Refused every time for changed inputs, with the session as it was: asked again three times at most, then the person decides.
 const followed=mode==='stale-inputs'&&!changed;
-if(followed)for(let i=0;i<400&&!/keeps changing/.test(form.textContent);i++)await settle();
-if(changed)for(let i=0;i<400&&!/changed: its lock/.test(form.textContent);i++)await settle();
+if(followed)await until(()=>/keeps changing/.test(form.textContent));
+if(changed)await until(()=>/changed: its lock/.test(form.textContent));
 const asked=options.length;assert.equal(asked,followed?4:1);assert.ok(link.disabled);assert.equal(link.value,'');
 assert.ok(!link.options.some(o=>o.value==='s1'));
 // Where the form waits for the person, Save is one way to ask again. It sends nothing before the answer is there (below).

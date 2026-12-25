@@ -233,6 +233,7 @@ def test_staff_reach_their_calendar_subscription_from_schedule_and_search(browse
         expect(link).to_have_value(re.compile(r'/calendar/[\w-]+\.ics$'))
         expect(link).to_be_focused()
         assert h.get('staff', '/api/calendar-feed')['active'] is True
+        expect(dialog.locator('.subscription-detail small')).to_have_text('“Duty” and times')  # what the choice shows, seen
         detail = dialog.get_by_role('radio', name='Event and date', exact=True)
         held = []
         page.route('**/api/commands', lambda route: held.append(route))
@@ -572,6 +573,9 @@ def test_subscribe_from_two_inactive_visits_keeps_the_first_installed_link(brows
     first_context, first = sign_in(browser, live_server, 'staff')
     next_context, other = sign_in(browser, live_server, 'staff')
     try:
+        # The other visit hears nothing from here on: told of the new link, it would rightly offer that one's actions instead.
+        other.route(re.compile(r'/api/(events|pulse)'), lambda route: route.abort('failed'))
+        other.reload()
         for page in (other, first):
             navigate(page, 'insights/exports')
             expect(page.get_by_role('button', name='Subscribe in my calendar')).to_be_visible()

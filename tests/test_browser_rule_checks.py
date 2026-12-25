@@ -66,6 +66,7 @@ def test_unsaved_fm_rule_is_checked_through_editor_without_saving(browser, live_
     navigate(page, 'rules')
     page.get_by_role('button', name='Add rule', exact=True).click()
     editor = page.get_by_role('dialog', name='Add rule', exact=True)
+    editor.get_by_role('radio', name='Time restriction', exact=True).check()
     editor.get_by_label('Rule title', exact=True).fill('FM protected clinic day')
     editor.get_by_label('Policy owner', exact=True).fill('FM coordinator')
     editor.get_by_label('Source or departmental decision', exact=True).fill('Unsaved rule browser trial')

@@ -153,7 +153,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         prepare_deferred_generation(engine, original, h.settings)
         summary = {'stage': 'summarizing', 'search_elapsed_seconds': 420}
         assert retry_write(engine, lambda db: heartbeat_job(db, original, summary))
-        expect(panel.locator('.auto-stage')).to_contain_text('Scoring')
+        expect(panel.locator('.auto-stage')).to_contain_text('4/5 Checking result')
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_be_enabled()
         expect(add_time).to_have_count(0)
         with transaction(engine) as db:
@@ -401,7 +401,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
     context, page = sign_in(browser, cp_server, 'admin')
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         maximum = page.get_by_role('textbox', name='Maximum search time', exact=True)
         minutes = page.get_by_role('textbox', name='Search time', exact=True)
         maximum.fill('9 min')
@@ -418,7 +418,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(maximum).to_have_value(minutes_words(AUTO_SCHEDULE_LIMITS['default_max_minutes']))
         page.reload()
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         expect(page.get_by_role('textbox', name='Search time', exact=True)).to_have_value(
             minutes_words(AUTO_SCHEDULE_LIMITS['default_minutes']))
     finally:

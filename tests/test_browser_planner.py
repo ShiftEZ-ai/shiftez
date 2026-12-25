@@ -32,17 +32,15 @@ def test_absent_participant_is_not_labelled_covered_and_closure_reason_is_visibl
         expect(details.get_by_text('Private detail never shown',exact=True)).to_have_count(0)
         session_action(page, 'Prepare automatic cover')
         dialog.get_by_label('Change reason',exact=True).fill('Keep the FM clinic open with available staff')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Prepare automatic cover')
         expect(session_row(page).get_by_text('Covered',exact=True)).to_be_visible()
         assert [p['person_id'] for p in h.detail(w)['shifts'][0]['participants']]==[h.seed['people'][1]]
         open_session(page)
         session_action(page, 'Close session')
         dialog.get_by_label('Closure reason',exact=True).fill('Reviewed test clinic closure')
-        dialog.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(dialog.get_by_text('Not saved yet.',exact=False)).to_be_visible(timeout=20000)
-        save_dialog(dialog,'Apply previewed draft change')
+        save_dialog(dialog,'Close 1 session')
         expect(session_row(page).get_by_text('Closed',exact=True)).to_be_visible()
         # The calendar grid shows the closed session with its reason.
         pick_view(page,'Week')
@@ -119,7 +117,7 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.locator('#main .wk-grid')).to_be_visible()
         expect(filters).to_be_visible()
         expect(filters.locator('.cond-line .pick-button').first).to_contain_text(person)
-        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.locator('.planner-toolbar').get_by_role('button',name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         close_popover(page)
         # The scheduling disclosure survives the same rerender used by polling; planner tools stay one menu away.
         pick_view(page,'Week')
@@ -148,10 +146,9 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         expect(page.get_by_role('checkbox',name=re.compile('^Select ')).first).to_be_checked()
         page.locator('#selection-bar').get_by_role('button',name='Close sessions',exact=True).click()
         form=page.get_by_role('dialog');form.get_by_label('Closure reason',exact=True).fill('Preview one exact cancellation')
-        form.get_by_role('button',name='Calculate impact',exact=True).click()
         expect(form.get_by_text('Not saved yet.',exact=False)).to_be_visible()
         assert not any(s['cancelled'] for s in h.detail(w)['shifts'])
-        save_dialog(form,'Apply previewed draft change')
+        save_dialog(form,'Close 1 session')
         assert sum(s['cancelled'] for s in h.detail(w)['shifts'])==1
         assert h.detail(w)['workspace']['status']=='draft'
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
@@ -492,7 +489,7 @@ def test_a_week_says_how_to_read_it_and_selects_with_a_24px_target(browser, live
         expect(page.locator('#selection-bar')).to_be_hidden()
 
         page.get_by_role('button', name='How to read this schedule').click()
-        expect(page.locator('.wk-help')).to_contain_text('Press Y, M, W, D, T, P, C or L')
+        expect(page.locator('.wk-help li').filter(has_text='Views').locator('kbd')).to_have_text(list('YMWDTPCL'))
         page.get_by_role('button', name='Close help', exact=True).click()
 
         day = page.locator('.wk-day').nth(0)
@@ -680,6 +677,53 @@ def test_drop_shows_the_preview_before_the_reason(browser, live_server, h):
         expect(dialog.get_by_text('Not saved yet', exact=False)).to_be_visible(timeout=20000)
         assert dialog.evaluate("""d => {const p = d.querySelector('.form-section'), r = d.querySelector('textarea');
           return !!(p.compareDocumentPosition(r) & Node.DOCUMENT_POSITION_FOLLOWING);}"""), 'the preview comes before the note'
+    finally:
+        context.close()
+
+
+def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browser, live_server, h):
+    """The whole cell takes the drop: with an open place the move opens for that session, without one a word says why."""
+    a, b, c = h.seed['people']
+    typ = needing_type(h, 'One or two people')
+    w = h.shift(h.workspace('Free space week rota'), people=[a], typ=typ)['workspace']
+    opened = h.shift(w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00', people=[], typ=typ)
+    w = h.shift(opened['workspace'], start='2026-10-05T08:00:00+02:00', end='2026-10-05T12:00:00+02:00', people=[b, c], typ=typ)['workspace']
+    for day in ('07', '08'):
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
+    w = h.lifecycle(w, 'validate')['workspace']
+    full = next(s['id'] for s in h.detail(w)['shifts'] if len(s['participants']) == 2)
+    context, page = sign_in(browser, live_server, 'coordinator', route=f"schedule/week/2026-10-04?edit={w['id']}")
+
+    def beside_the_names(shift):
+        """A point of the cell that is on no name and no other control."""
+        cell = page.locator(f".wk-grid .wk-cell[data-session~='{shift}']")
+        point = cell.evaluate("""c => {const r = c.getBoundingClientRect();
+          for (let y = r.bottom - 3; y > r.top; y -= 3) for (let x = r.right - 3; x > r.left; x -= 3) {
+            const at = document.elementFromPoint(x, y);
+            if (at && c.contains(at) && !at.closest('button, a, [data-move-target]')) return {x: x - r.left, y: y - r.top};}
+          return null;}""")
+        assert point, 'the cell has free space'
+        return cell, point
+
+    try:
+        chip = page.locator(f".wk-grid {draft_chip(a)}").first
+        chip.evaluate("c => c.dispatchEvent(new DragEvent('dragstart', {bubbles: true, cancelable: true, dataTransfer: new DataTransfer()}))")
+        expect(page.locator('.toast.info')).to_contain_text('Whole rota loaded · drag again')
+        cell, point = beside_the_names(full)
+        chip.drag_to(cell, target_position=point)
+        expect(page.locator('.toast').filter(has_text='No open place here. Drop on a person to exchange.')).to_be_visible()
+        expect(page.get_by_role('dialog')).to_have_count(0)
+        cell, point = beside_the_names(opened['shift_id'])
+        chip.drag_to(cell, target_position=point)
+        dialog = page.get_by_role('dialog').filter(has=page.get_by_label('Move to session', exact=True))
+        expect(dialog.get_by_label('Move to session', exact=True)).to_have_value(opened['shift_id'])
+        # Checked by itself, and said as one line: who, from and to.
+        expect(dialog.locator('.fx-move')).to_have_count(1, timeout=20000)
+        # What is already in the rota is folded, with the footer's own number: three open sessions are one problem there.
+        expect(page.locator('.app-footer .health-pill.err').first).to_contain_text('1 must fix')
+        expect(dialog.locator('.fx-rest summary')).to_have_text('Already in the rota · 1 must fix')
+        expect(dialog.get_by_role('button', name='Calculate draft impact')).to_be_hidden()
+        assert h.detail(w)['workspace']['revision'] == w['revision']
     finally:
         context.close()
 

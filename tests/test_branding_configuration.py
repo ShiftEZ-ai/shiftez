@@ -111,6 +111,21 @@ def test_branding_is_revision_guarded_audited_and_undoable_without_rewriting_his
     assert first['settings'] == names_without_reason()
 
 
+@pytest.mark.usefixtures('branding_editor')
+def test_only_a_published_logo_is_kept_by_the_browser(h):
+    image = upload(h)
+    with TestClient(h.app, base_url=h.settings.public_origin) as public:
+        staged = public.get(image['url'])
+        assert staged.status_code == 404 and staged.headers['cache-control'] == 'no-store'  # readable once published
+        h.command('admin', 'branding.update', names(emblem_image_id=image['image_id']), revision=1)
+        shown = public.get(image['url'])
+        assert shown.status_code == 200
+        assert shown.headers['cache-control'] == 'public, max-age=31536000, immutable'
+        # Which logo is current is asked afresh each time, so a new one shows at once.
+        current = public.get('/api/branding')
+        assert current.json()['emblem_url'] == image['url'] and current.headers['cache-control'] == 'no-store'
+
+
 def names_without_reason():
     return {**s.BrandingSettings().model_dump(), **{k: v for k, v in names().items() if k != 'reason'}}
 

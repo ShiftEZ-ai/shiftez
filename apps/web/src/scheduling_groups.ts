@@ -8,6 +8,7 @@ import {formButton,helpHeading,el,field,area,button,note,empty,sectionHead,ruleF
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
+import {historyButton} from './settings_history.js';
 import {dataTable} from './table_view.js';
 import {kindLabel,emptyLineOf,helpOf,createLabel} from './config_kinds.js';
 import {GENERATION_SCOPE_CAPABILITY,type Conditions,type PlanningSettingsDefinition} from './generated.js';
@@ -79,7 +80,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
     ['Private drafts per person',s.active_private_drafts_per_owner?String(s.active_private_drafts_per_owner):'No limit'],
     ['Archive private drafts after',s.archive_after_days?plural(s.archive_after_days,'day'):'Never']]);
   const settingsBox=el('section',{class:'panel planning-settings','aria-label':'Rota Coordinators and private drafts'},
-    sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),withIcon(formButton('History',()=>settingsHistory(),'ghost small'),'history')]:[])),facts);
+    sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),historyButton('scheduling_groups',{done:redraw})]:[])),facts);
 
   // One empty state everywhere (C-03): the kind's line and its one Create, never also in the head.
   const create=()=>admin?withIcon(formButton(createLabel('scheduling_groups'),()=>groupForm(),'primary'),'plus'):null;
@@ -171,12 +172,5 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
       const num=(f:typeof limit)=>f.input.value?Number(f.input.value):null;
       return async()=>{await command('planning.settings',{definition:{coordinator_identity_ids:ids,active_private_drafts_per_owner:num(limit),archive_after_days:num(age)},reason:reason.input.value.trim()},undefined,settings.settings?.revision);
         notify('Saved.');if(ids.length)saved?.();await redraw();};});
-  }
-  function settingsHistory(){
-    historyDialog('Rota Coordinators and private drafts history','Rota Coordinators',async()=>{
-      const r=await get<{versions:SettingsVersion[]}>('/api/planning-settings?history=true&limit=100');
-      return {more:false,versions:r.versions.map(v=>({version:v.revision,saved:formatDate(v.created_at,deps.zone),by:who(v.actor_id),actor_id:v.actor_id,reason:v.reason,
-        value:people(v.definition.coordinator_identity_ids||[])||'None',
-        restore:admin&&v.revision!==settings.settings?.revision?restoreForm(v.revision,reason=>command('planning.settings.rollback',{version_id:v.id,reason},undefined,settings.settings?.revision),'Earlier settings restored.'):undefined}))};});
   }
 }

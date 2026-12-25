@@ -3529,7 +3529,7 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
   const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
   const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>shown(n)&&!n.closest('[data-list-filters]'))  // a list's filters are no form to fill in
     ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');
@@ -4159,11 +4159,13 @@ export function configSectionLayout(options:{
   sectionLabel:string;
   /** Above the section menu, outside its scroller (the settings search). */
   finder?:HTMLElement;
+  /** The section shown, as the row the menu folds into on a narrow page. */
+  here?:HTMLElement;
 }):{skip:HTMLAnchorElement;layout:HTMLElement;nav:HTMLElement;pane:HTMLElement}{
   const skip=skipLink(SECTION_CONTENT_ID,`Skip to ${options.sectionLabel}`);
   const nav=el('nav',{class:'tabs config-nav','aria-label':options.navLabel},...options.navItems);
   const pane=el('div',{class:'config-pane',id:SECTION_CONTENT_ID,'data-kind':options.sectionKind,tabindex:-1});
-  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,nav):nav,pane);
+  const layout=el('div',{class:'config-layout'},options.finder?el('div',{class:'config-side'},options.finder,options.here||null,nav):nav,pane);
   return {skip,layout,nav,pane};
 }
 

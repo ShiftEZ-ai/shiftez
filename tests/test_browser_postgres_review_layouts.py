@@ -165,18 +165,17 @@ def test_personal_list_survives_reload_and_bulk_closure_requires_explicit_save(b
         expect(actions.get_by_text("2 sessions selected", exact=True)).to_have_count(1)
         actions.get_by_role("button", name="Close sessions", exact=True).click()
 
-        dialog = page.get_by_role("dialog", name="Close sessions", exact=True)
+        dialog = page.get_by_role("dialog", name="Close 2 sessions", exact=True)
         dialog.get_by_label("Closure reason", exact=True).fill(reason)
-        dialog.get_by_role("button", name="Calculate impact", exact=True).click()
-        expect(dialog.get_by_text("Not saved yet. 0 added, 0 removed, 2 changed.", exact=False)).to_be_visible()
-        impact = dialog.get_by_role("table").filter(has=page.get_by_role("columnheader", name="Changed fields", exact=True))
-        expect(impact.get_by_role("cell", name=re.compile(r" · Open · Unlocked$"))).to_have_count(2)
-        expect(impact.get_by_role("cell", name=re.compile(rf" · Closed · {re.escape(reason)} · Unlocked$"))).to_have_count(2)
+        expect(dialog.get_by_text("Not saved yet.", exact=False)).to_be_visible()
+        # One line per session with what differs; the reason stands in its own field.
+        expect(dialog.locator(".fx-session")).to_have_count(2)
+        expect(dialog.locator(".fx-what").get_by_text("Closed", exact=True)).to_have_count(2)
         after_preview = h.detail(draft)
         assert after_preview["shifts"] == before["shifts"]
         assert after_preview["workspace"]["content_revision"] == before["workspace"]["content_revision"]
 
-        save_dialog(dialog, "Apply previewed draft change")
+        save_dialog(dialog, "Close 2 sessions")
         restart_app(page)
         expect(saved).to_be_visible()
         for row in rows[:2]:

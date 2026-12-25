@@ -1,5 +1,5 @@
 import {brand} from './brand.js';
-import {skeleton,swapWhen,sizeMounted,SLOW_AFTER} from './loading.js';
+import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
@@ -8,7 +8,7 @@ import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupReady,setupCounts,canActOnSetup} from './setup_guide.js';
 import {workspaceForm,type Context} from './forms.js';
 import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
-import {get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
+import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
 import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
@@ -546,7 +546,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     void get<HomeData>('/api/home',{fresh:true,quiet}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried));};
   body.append(skeleton('lines','Loading what needs you…'));waiting(node,reading.then(d=>take(d)));
   return {node,notices:(pending:Row[])=>{acks=pending.map(n=>({key:'acknowledge',tone:'warn',count:1,title:'Notice to acknowledge',context:String(n.name||''),action:'Read',
-    go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));draw();}};
+    go:()=>{const at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.querySelector<HTMLElement>('.home-notice-more:not([hidden])[aria-expanded=false]')?.click();at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}));draw();}};
 }
 
 // ---- Rota: the months around today ----
@@ -1052,6 +1052,34 @@ function markNoticesRead(list:HTMLElement,ids:string[]){
     unread.classList.add('home-notice-unread');list.after(unread);});
 }
 
+/** What someone wrote in a notice, as text: nothing in it is markup. Its web addresses are links (http and https, without
+ *  a name or password in them); the full stop or bracket after one is not part of it. */
+export function noticeText(text:string):Child[]{
+  const parts:Child[]=[];let at=0;
+  for(const found of text.matchAll(/https?:\/\/[^\s<>"“”]+/gi)){
+    let shown=found[0].replace(/[.,;:!?'’»…]+$/,'');if(!shown.includes('('))shown=shown.replace(/\)+[.,;:!?'’»…]*$/,'');
+    let url:URL;try{url=new URL(shown);}catch{continue;}
+    if(!['http:','https:'].includes(url.protocol)||url.username||url.password)continue;
+    parts.push(text.slice(at,found.index),el('a',{href:url.href,target:'_blank',rel:'noopener noreferrer'},shown));at=found.index+shown.length;
+  }
+  parts.push(text.slice(at));return parts.filter(p=>p!=='');
+}
+/** The notices someone opened with "Read": they stay open when the card is drawn again. */
+const openNotices=new Set<string>();
+onSessionReset(()=>openNotices.clear());
+/** A notice's text with its line breaks: the first lines, and "Read" when there is more. Its links are reached by keyboard
+ *  too, so one that is still hidden opens the text. */
+function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
+  const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
+  const more=button('Read',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
+  const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
+    more.textContent=open?'Show less':'Read';more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',`${more.textContent}: ${item.name}`);};
+  show(openNotices.has(id));
+  text.addEventListener('focusin',()=>{if(!openNotices.has(id)&&!more.hidden)show(true);});
+  observeSize(text,()=>{if(!openNotices.has(id))more.hidden=text.scrollHeight<=text.clientHeight+1;else if(more.hidden)more.hidden=false;});
+  return {text,more};
+}
+
 /** "I acknowledge" on a notice that requires it; afterwards a quiet "Acknowledged". */
 function acknowledgeNotice(item:Row,after=()=>{}){
   const done=()=>el('small',{class:'muted home-notice-ack'},'Acknowledged');
@@ -1079,10 +1107,11 @@ function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
     const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
     // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).
     const list=(rows:Row[])=>el('ul',{class:'home-notice-list'},...rows.map(item=>{const important=item.importance==='important'||item.importance==='must_acknowledge';
-      const ask=item.acknowledgement_required&&!item.receipt?.acknowledged_at;
+      const ask=item.acknowledgement_required&&!item.receipt?.acknowledged_at,said=String(item.description||'').trim()?noticeBody(item):null;
       return el('li',{class:important||ask?'important':'','data-notice-id':item.kind==='announcement'?item.id:undefined},
       el('strong',{},ask?badge('Read and acknowledge','warn'):important?badge('Important','warn'):'',item.name),
-      item.description?el('p',{},item.description):null,item.url?el('a',{href:item.url,rel:'noopener noreferrer','aria-label':`Open link: ${item.name}`},'Open link'):null,acknowledgeNotice(item,waiting));}));
+      said?.text||null,item.url?el('a',{href:item.url,rel:'noopener noreferrer','aria-label':`Open link: ${item.name}`},'Open link'):null,
+      el('div',{class:'home-notice-acts'},said?.more||null,acknowledgeNotice(item,waiting)));}));
     // Four at a glance, but a notice still waiting for acknowledgement is never hidden behind the limit.
     const every=()=>{const all=list(items);all.dataset.all='1';return all;};
     if(unfolded())return [every()];  // "Show all" stays pressed across a background redraw

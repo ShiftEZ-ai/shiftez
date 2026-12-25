@@ -752,7 +752,7 @@ def test_status_views_replace_status_tabs_with_counts_and_a_warning(browser, liv
         expect(views).to_have_accessible_name('Saved views: Waiting for approval, 2 waiting for you')
         expect(rows(page)).to_have_count(2)
         # The view's own status filter is the view, not one the person set: Filter stays plain (X-01).
-        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter( \(\d+ from the view\))?$'))).to_be_visible()  # F-C2
+        expect(toolbar.get_by_role('button', name=re.compile(r'^Filter(, \d+ from the view)?$'))).to_be_visible()  # F-C2
         views.click()
         menu.get_by_role('menuitemradio', name=re.compile('^All requests')).click()
         expect(rows(page)).to_have_count(3)
@@ -1381,7 +1381,7 @@ def test_a_link_filters_on_top_of_saved_filters_without_changing_them(browser, l
         page.evaluate("location.hash='requests?status=waiting'")
         link = page.get_by_role('button', name=re.compile(r'^Remove filter Status: Waiting for approval \(from the link\)'))
         expect(link).to_be_visible(timeout=20000)
-        own = page.get_by_role('button', name=re.compile(r'^Filter: Leave \(1 active\)$'))
+        own = page.get_by_role('button', name=re.compile(r'^Filter: Leave, 1 active$'))
         expect(own).to_be_visible()  # still there
         expect(rows(page)).to_have_count(1)  # both hold: the waiting leave only
         link.click()

@@ -113,9 +113,10 @@ async function confirmDelete(w:Row,done:()=>unknown){
   }
 }
 
-type Conflict={key:string;kind:'solve'|'reason'|'over';what:string;person?:string|null;
+type Conflict={key:string;kind:'solve'|'reason'|'over'|'advice';what:string;person?:string|null;
   duties:{outside?:boolean;name?:string;start?:string;end?:string;workspace_id?:string;rota?:string;restored?:boolean}[]};
-type RestoreEffect={unchanged:boolean;conflicts:Conflict[];drafts:Row[];publication_id?:string;starts_on?:string;ends_on?:string};
+/** `alone`: this person's reason is enough; anybody else needs a second person, through the draft. */
+type RestoreEffect={unchanged:boolean;alone:boolean;conflicts:Conflict[];/** Advisory: shown, asks nothing. */advice:Conflict[];drafts:Row[];publication_id?:string;starts_on?:string;ends_on?:string};
 /** Restore: at once when nothing comes into conflict. A published rota is in force again the moment it is restored, so
  *  what changed meanwhile is shown first (services/restore_check.py): solved, or given a reason, before the press. */
 export async function restoreRota(w:Row,done:(w:Row)=>unknown){
@@ -126,31 +127,32 @@ export async function restoreRota(w:Row,done:(w:Row)=>unknown){
   };
   if((w.archive_state?.status||w.status)!=='published')return send();
   const effect=await get<RestoreEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/restore-effect`);
-  if(!effect.conflicts.length)return send();
+  if(!effect.conflicts.length&&!effect.advice.length)return send();
   restoreDialog(w,effect,send,done);
 }
 function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string;reason:string}[])=>Promise<void>,done:(w:Row)=>unknown){
-  const of=(kind:Conflict['kind'])=>effect.conflicts.filter(c=>c.kind===kind),solve=of('solve'),ask=of('reason'),over=of('over');
+  const of=(kind:Conflict['kind'])=>effect.conflicts.filter(c=>c.kind===kind),solve=of('solve'),ask=of('reason'),over=of('over'),second=!!ask.length&&!effect.alone,first=!!solve.length||second;
   const duty=(d:Conflict['duties'][number])=>d.outside?'another commitment'
     :`${d.name}, ${formatDay(d.start!)} ${formatTime(d.start!,departmentTimeZone())}–${formatTime(d.end!,departmentTimeZone())} · ${d.restored?'this rota':d.rota}`;
   const row=(c:Conflict,...more:HTMLElement[])=>el('li',{class:'rc-issue'},icon(c.kind==='solve'?'alert':'clock'),
     el('span',{class:'issue-text'},el('strong',{},[c.person,c.what].filter(Boolean).join(' · ')),...c.duties.map(d=>el('small',{},duty(d))),...more));
   const part=(title:string,rows:HTMLElement[])=>rows.length?[el('section',{class:'span-2','aria-label':title},el('h3',{},title),el('ul',{class:'rc-issues'},...rows))]:[];
   const reasons=new Map<string,HTMLTextAreaElement>();
-  const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Its people are told.':''}`,form=>{
+  const {dialog}=formDialog(`Restore · ${w.name}`,solve.length?'It would be in force again at once. Solve this first.':second?'It would be in force again at once. A second person has to approve this first.':`It is in force again at once.${String(effect.ends_on)>departmentToday()?' Its people are told.':''}`,form=>{
     form.append(...part('Must be solved first',solve.map(c=>row(c,...later(c)))),
-      ...part('Needs a reason',ask.map(c=>{const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
-      ...part('Already over',over.map(c=>row(c))));
+      ...part(second?'Needs a second person':'Needs a reason',ask.map(c=>{if(second)return row(c);const f=area('Reason','',2);f.input.required=!solve.length;f.input.minLength=3;f.input.maxLength=500;reasons.set(c.key,f.input);return row(c,f.wrap);})),
+      ...part('Good to know',effect.advice.map(c=>row(c))),...part('Already over',over.map(c=>row(c))));
     if(effect.drafts.length)form.append(note(`Will be checked again: ${effect.drafts.map(d=>d.name).join(', ')}.`,'info'));
     // The way out that is always there: this rota as a draft, solved and reviewed like any other, then published in its place.
-    if(solve.length)form.append(el('div',{class:'span-2 actions'},button('Change this rota first',async()=>{
+    if(first)form.append(el('div',{class:'span-2 actions'},button('Change this rota first',async()=>{
       const r=await command<{workspace:Row}>('workspace.create',{name:w.name,starts_on:effect.starts_on,ends_on:effect.ends_on,replaces_publication_id:effect.publication_id});
       dialog.remove();notify(`${w.name} is a draft now. Published, it comes back in place of the archived one.`);await done(r.workspace);
-    },'secondary'),helpButton('What happens when I change this rota first?','You get a draft with its sessions and people. Staff see nothing until it is checked, approved and published.')));
+    },'secondary'),el('small',{},second&&!solve.length?'A second person approves it before it is in force.':'It is checked and approved before it is in force.'),
+      helpButton('What happens when I change this rota first?','You get a draft with its sessions and people. Staff see nothing until it is checked, approved and published.')));
     return ()=>send([...reasons].map(([cause_id,f])=>({cause_id,reason:f.value.trim()})));
   },'Restore');
   const submit=dialog.querySelector<HTMLButtonElement>('button[type=submit]');
-  if(submit&&solve.length)disabledWhy(submit,'Solve the conflicts above first.');
+  if(submit&&first)disabledWhy(submit,solve.length?'Solve the conflicts above first.':'A second person has to approve this. Change this rota first.');
 }
 /** The other rota of a conflict, where it can be solved too. */
 const later=(c:Conflict):HTMLElement[]=>{

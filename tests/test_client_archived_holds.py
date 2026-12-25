@@ -27,7 +27,7 @@ process.exit(0);
 HOLDS = r"""
 const row = JSON.parse(process.argv[1]), sent = [];
 globalThis.fetch = async (url, init) => {
-  if (String(url).endsWith('/restore-effect')) return json({unchanged: true, conflicts: [], drafts: []});
+  if (String(url).endsWith('/restore-effect')) return json({unchanged: true, alone: false, conflicts: [], advice: [], drafts: []});
   sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'w1', revision: 8}}); };
 let shown = null;
 const box = mod.archivedHolds([row], w => { shown = w.id; });
@@ -136,8 +136,8 @@ DAY = {'shift_id': 's2', 'name': 'Day', 'start': '2026-10-11T06:00:00Z', 'end': 
        'workspace_id': 'w2', 'rota': 'Next rota', 'restored': False}
 
 
-def restoring(client_modules, *conflicts):
-    got = _run_node(client_modules, RESTORE, {'unchanged': False, 'drafts': [{'name': 'Draft beside it'}], 'publication_id': 'p1',
+def restoring(client_modules, *conflicts, alone=True, advice=()):
+    got = _run_node(client_modules, RESTORE, {'unchanged': False, 'alone': alone, 'advice': list(advice), 'drafts': [{'name': 'Draft beside it'}], 'publication_id': 'p1',
                                               'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'conflicts': list(conflicts)})
     assert got['failures'] == []
     return got
@@ -164,3 +164,17 @@ def test_what_may_be_excused_asks_for_a_reason_and_another_department_is_not_nam
                     {'key': 'o', 'kind': 'over', 'person': 'Staff 02', 'what': 'Double booking', 'duties': [NIGHT, {'outside': True}]})
     assert got['open'] and not got['off'] and got['reasons'] == 1 and not got['first'] and got['sent'] == []
     assert 'Needs a reason' in got['text'] and 'Already over' in got['text'] and 'another commitment' in got['text']
+
+
+def test_without_the_permission_a_reason_is_not_offered_and_the_draft_is_the_way(client_modules):
+    got = restoring(client_modules, {'key': 'k', 'kind': 'reason', 'person': 'Staff 01', 'what': 'On approved leave or away', 'duties': [NIGHT]},
+                    alone=False)
+    assert got['open'] and got['off'] and got['reasons'] == 0 and got['first']
+    assert 'Needs a second person' in got['text'] and 'A second person approves it before it is in force.' in got['text']
+    assert [kind for kind, _ in got['sent']] == ['workspace.create']
+
+
+def test_advice_is_shown_beside_a_restore_that_is_ready(client_modules):
+    got = restoring(client_modules, alone=False, advice=[{'key': 'a', 'kind': 'advice', 'person': 'Staff 01', 'what': 'Two duties in a week', 'duties': [NIGHT]}])
+    assert got['open'] and not got['off'] and got['reasons'] == 0 and not got['first'] and got['sent'] == []
+    assert 'Good to know' in got['text'] and 'Two duties in a week' in got['text']

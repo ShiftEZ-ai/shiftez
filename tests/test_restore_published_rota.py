@@ -1,5 +1,6 @@
 """Restoring an archived published rota follows the rule of Publish (issue 4840). It is in force again at once, so what
-changed while no check counted its duties is solved first, or excused with a reason, and never passes silently."""
+changed while no check counted its duties is solved first, or excused with a reason, and never passes silently. A reason is
+enough only from somebody who could approve their own rota alone: Restore is no way round the second person."""
 from datetime import datetime, timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .governance_support import identity
 from .test_planning_groups_drafts import edit
 from .test_archived_rota_days import archive, create, finished, kept, published, rotas  # noqa: F401
 
@@ -18,8 +20,8 @@ def effect(h, archived, role='coordinator', status=200):
     return h.get(role, f"/api/workspaces/{archived['id']}/restore-effect", status=status)
 
 
-def restore(h, archived, status=200, reasons=()):
-    return h.command('coordinator', 'workspace.restore', {'reason': 'Needed again', 'acknowledgements': [
+def restore(h, archived, status=200, reasons=(), role='coordinator'):
+    return h.command(role, 'workspace.restore', {'reason': 'Needed again', 'acknowledgements': [
         {'cause_id': key, 'reason': reason} for key, reason in reasons]}, archived['id'], archived['revision'], status=status)
 
 
@@ -124,23 +126,108 @@ def test_the_rota_can_be_changed_before_it_comes_back_and_takes_the_place_of_the
     assert restore(h, held)['workspace']['status'] == 'superseded'
 
 
-def test_leave_approved_meanwhile_needs_a_reason_that_is_kept_with_person_and_duty(rotas):  # noqa: F811
+def on_leave(h, person):
+    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'private_reason': 'Private note',
+              'start': '2026-10-10T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'})
+
+
+def may_approve_own_work(h, name='planner_and_approver', roles=('coordinator', 'approver')):
+    """Somebody with these roles and the permission to approve their own rotas."""
+    ident = identity(h, name, list(roles))
+    h.command('admin', 'self_approval.grant', {'identity_id': ident, 'actions': ['rota.approve'], 'starts_on': '2026-01-01',
+              'ends_on': '2027-01-01', 'reason': 'One planner this year'})
+    return name
+
+
+def excused(h):
+    with transaction(h.app.state.engine) as db:
+        return [(row.reason, row.detail) for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.restore'))
+                if (row.detail or {}).get('excused')]
+
+
+def test_leave_approved_meanwhile_needs_a_second_person_through_the_draft(rotas):  # noqa: F811
     h = rotas
     person = h.seed['people'][0]
     archived = archive(h, with_night(h))
-    h.command('coordinator', 'availability.record', {'person_id': person, 'kind': 'recorded_leave', 'private_reason': 'Private note',
-              'start': '2026-10-10T00:00:00+02:00', 'end': '2026-10-11T00:00:00+02:00'})
-    [row] = effect(h, archived)['conflicts']
-    assert (row['kind'], row['code'], row['person_id']) == ('reason', 'UNAVAILABLE', person)
-    assert 'Private note' not in str(row)
-    refused = restore(h, archived, status=409)['error']
-    assert refused['code'] == 'RESTORE_CONFLICTS' and 'Give a reason' in refused['message']
-    assert restore(h, archived, reasons=[(row['key'], 'Agreed with the person')])['workspace']['archived_at'] is None
+    on_leave(h, person)
+    found = effect(h, archived)
+    [row] = found['conflicts']
+    assert (row['kind'], row['code'], row['person_id'], found['alone']) == ('reason', 'UNAVAILABLE', person, False)
+    assert 'Private note' not in str(found)
+    # A reason alone is no way round the second person.
+    for reasons in ((), [(row['key'], 'Agreed with the person')]):
+        refused = restore(h, archived, status=409, reasons=reasons)['error']
+        assert refused['code'] == 'RESTORE_CONFLICTS' and 'A second person has to approve this' in refused['message']
+    assert excused(h) == [] and h.detail(archived)['workspace']['archived_at']
+    # The draft: the same person with a reason, then somebody else's approval.
+    draft = create(h, found['starts_on'], found['ends_on'], replaces_publication_id=found['publication_id'])['workspace']
+    [duty] = h.detail(draft)['shifts']
+    draft = edit(h, draft, duty, duty['participants'], override_reason='Agreed with the person')['workspace']
+    done = h.publish(draft)
+    rows = {p['id']: p for p in h.get('coordinator', '/api/publications')['publications']}
+    assert rows[done['publication_id']]['current'] and not rows[found['publication_id']]['current']
+
+
+def test_who_may_approve_their_own_work_restores_with_a_reason_kept_with_person_and_duty(rotas):  # noqa: F811
+    h = rotas
+    person, role = h.seed['people'][0], may_approve_own_work(h)
+    archived = archive(h, with_night(h))
+    on_leave(h, person)
+    found = effect(h, archived, role)
+    [row] = found['conflicts']
+    assert found['alone'] is True and row['kind'] == 'reason'
+    assert 'Give a reason' in restore(h, archived, status=409, role=role)['error']['message']
+    restored = restore(h, archived, role=role, reasons=[(row['key'], 'Agreed with the person')])['workspace']
+    assert restored['archived_at'] is None
+    [(reason, detail)] = excused(h)
+    assert reason == 'Agreed with the person'
+    assert detail['person_id'] == person and detail['shift_ids'] == [row['duties'][0]['shift_id']]
+    # Marked as their own decision, and told to approvers and auditors, as at Approve.
     with transaction(h.app.state.engine) as db:
-        [event] = [row for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.restore'))
-                   if (row.detail or {}).get('excused')]
-        assert event.reason == 'Agreed with the person'
-        assert event.detail['person_id'] == person and event.detail['shift_ids'] == [row['duties'][0]['shift_id']]
+        marks = [e.detail['self_approved'] for e in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.restore'))
+                 if (e.detail or {}).get('self_approved')]
+        assert [[mark['action'] for mark in used] for used in marks] == [['rota.approve']]
+        assert len(list(db.scalars(select(m.Outbox).where(m.Outbox.kind == 'self_approval')))) == 1
+
+
+def test_the_permission_alone_never_replaces_a_seat_it_could_not_fill_at_approve(h):
+    # Without an approver's role they could not approve the draft either.
+    planner = may_approve_own_work(h, 'planner_only', ['coordinator'])
+    both = may_approve_own_work(h)
+    archived = archive(h, with_night(h))
+    on_leave(h, h.seed['people'][0])
+    assert (effect(h, archived, planner)['alone'], effect(h, archived, both)['alone']) == (False, True)
+    # Two approvals: nobody fills both seats.
+    route = h.command('admin', 'review_route.create', {'name': 'Two approvals', 'purpose': 'rota', 'starts_on': '2020-01-01',
+        'definition': {'steps': [{'key': 'clinical', 'label': 'Two approvals', 'approvals_required': 2}]}, 'reason': 'Two people'})['route']
+    h.command('approver', 'review_route.activate', {'reason': 'Two people'}, route['id'], route['revision'])
+    found = effect(h, archived, both)
+    assert found['alone'] is False
+    refused = restore(h, archived, status=409, role=both, reasons=[(c['key'], 'Agreed') for c in found['conflicts']])
+    assert 'A second person has to approve this' in refused['error']['message']
+
+
+def test_the_permission_never_excuses_a_short_rest(h):
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    role = may_approve_own_work(h)
+    archived = archive(h, with_night(h))
+    next_rota(h)
+    [row] = effect(h, archived, role)['conflicts']
+    assert row['kind'] == 'solve'
+    refused = restore(h, archived, status=409, role=role, reasons=[(row['key'], 'We need everybody')])['error']
+    assert 'Solve this first' in refused['message']
+
+
+def test_advice_is_shown_and_asks_for_nothing(rotas):  # noqa: F811
+    h = rotas
+    h.policy({'kind': 'max_duties', 'maximum': 1, 'window': 'rolling'}, severity='advisory')
+    archived = archive(h, with_night(h))
+    next_rota(h)
+    found = effect(h, archived)
+    assert found['conflicts'] == [] and found['alone'] is False
+    assert (h.seed['people'][0], 'MAX_DUTIES') in {(row['person_id'], row['code']) for row in found['advice']}
+    assert restore(h, archived)['workspace']['archived_at'] is None
+    assert excused(h) == []
 
 
 def leaves(h, person):

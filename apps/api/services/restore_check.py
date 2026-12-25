@@ -1,9 +1,10 @@
 """What comes into conflict when an archived published rota is restored, by the rule that Publish follows.
 
 While a rota is archived no check counts its duties, so rotas published or changed meanwhile were checked without it.
-Restoring puts it back in force at once. A mandatory finding therefore stops Restore as it stops Publish: what a reason
-may excuse needs one, everything else is solved first, in the other rota or in a draft that takes this one's place
-(`schedule.takes_over`). Nothing here writes, except the audit of the reasons."""
+Restoring puts it back in force at once. A mandatory finding therefore stops Restore as it stops Publish. What a reason
+may excuse needs one, and a second person: only somebody who could approve their own rota alone gives it here. Everything
+else is solved first, in the other rota or in a draft that takes this one's place (`schedule.takes_over`) and is checked,
+approved and published like any other. Nothing here writes, except the audit of the reasons."""
 import json
 from datetime import timedelta
 from zoneinfo import ZoneInfo
@@ -19,7 +20,7 @@ from packages.domain.assignment_override import assignment_reason_allowed
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.rota_summary import COVERAGE_CODES, fix_list_context, normalized_check
 from packages.domain.time import aware
-from . import archive_effect, schedule
+from . import archive_effect, independence, reviews, schedule
 from .common import neutral_rota_name
 from .planning_preparation import command_compute
 
@@ -70,34 +71,44 @@ def words(finding):
                 finding['code'], finding['message'])
 
 
+def advice(before, after):
+    """New advisory findings. Compared with every old one, so a gap that only became milder is no news."""
+    return [f for f in comparison(before, after, severities=('error', 'warning'))['new_or_worse_findings']
+            if f['severity'] == 'warning']
+
+
 def own_findings(db, workspace, publication):
-    """The rota with today's people, leave and safety rules: (what must be solved, what a reason may excuse, its data)."""
+    """The rota with today's people, leave and safety rules: (what must be solved, what a reason may excuse, what is only
+    advice, its data)."""
     from packages.domain.validation import evaluate
     data = domain_snapshot(db, workspace, operational=True)
     issued = normalized_check(publication.validation) or {}
     issued = {**issued, 'valid': issued.get('valid', True), 'findings': issued.get('findings', [])}
     budget = {'_check_budget': check} if (check := db.info.get('_check_budget')) else {}
 
-    def new(value):
+    def check(value):
+        return evaluate({**value, **budget}, _skip_rounds=True)
+
+    def new(result):
         # A gap that was accepted when it was published is no news.
-        return comparison(issued, evaluate({**value, **budget}, _skip_rounds=True))['new_or_worse_findings']
+        return comparison(issued, result)['new_or_worse_findings']
 
     def compute():
-        solve, reasoned = split(data, new(data))
+        now = check(data)
+        solve, reasoned = split(data, new(now))
         if not reasoned:
-            return solve, []
+            return solve, [], advice(issued, now)
         # Excused people count as cover again, so judge what is left with their reasons in place.
         placed = {(f.get('shift_id'), f.get('person_id')) for f in reasoned}
         excused = {**data, 'shifts': [{**row, 'participants': [
             {**p, 'override_reason': REASONED} if (row['id'], p['person_id']) in placed else p for p in row['participants']]}
             for row in data['shifts']]}
-        return split(data, new(excused))[0], reasoned
-    solve, reasoned = command_compute(db, 'restore_check', data, compute, options={'issued': publication.fingerprint})
-    return solve, reasoned, data
+        return split(data, new(check(excused)))[0], reasoned, advice(issued, now)
+    return *command_compute(db, 'restore_check', data, compute, options={'issued': publication.fingerprint}), data
 
 
 def neighbour_findings(db, workspace, neighbour):
-    """What a published rota nearby gains when this one counts again: (what must be solved, what a reason excuses, data)."""
+    """What a published rota nearby gains when this one counts again, as `own_findings` gives it."""
     from packages.domain.validation import evaluate
     without = domain_snapshot(db, neighbour, operational=True)
     with schedule.counting(db, workspace):
@@ -106,22 +117,23 @@ def neighbour_findings(db, workspace, neighbour):
 
     def compute():
         before, after = (evaluate({**value, **budget}, _skip_rounds=True) for value in (without, data))
-        return split(data, comparison(before, after)['new_or_worse_findings'])
-    solve, reasoned = command_compute(db, 'restore_check', data, compute, options={'without': without['fingerprint']})
-    return solve, reasoned, data
+        return *split(data, comparison(before, after)['new_or_worse_findings']), advice(before, after)
+    return *command_compute(db, 'restore_check', data, compute, options={'without': without['fingerprint']}), data
 
 
 def effect(db, actor, workspace, publication):
     """The conflicts of restoring `workspace`, one row per person and duties, and the drafts that will be checked again.
 
-    `kind`: `solve` (Restore waits), `reason` (it needs one), `over` (every duty concerned has ended: shown only)."""
+    `kind`: `solve` (Restore waits), `reason` (it needs one), `over` (every duty concerned has ended: shown only).
+    `alone`: whether this person's reason is enough (`reviews.approves_alone`). `advice`: advisory, shown only."""
     now = m.now()
     today = now.astimezone(ZoneInfo(schedule.zone_of(db, workspace.department_id))).date()
     drafts = [row for row in archive_effect.readers(db, actor, workspace, archived=True)['rotas'] if row['status'] != 'published']
     known = {'publication_id': publication.id, 'starts_on': publication.starts_on.isoformat(),
-             'ends_on': schedule.until(publication).isoformat(), 'drafts': drafts}
+             'ends_on': schedule.until(publication).isoformat(), 'drafts': drafts,
+             'alone': reviews.approves_alone(db, actor, workspace)}
     if unchanged(db, workspace):
-        return {**known, 'unchanged': True, 'conflicts': []}
+        return {**known, 'unchanged': True, 'conflicts': [], 'advice': []}
     checks = [own_findings(db, workspace, publication)]
     first, last = publication.starts_on - SNAPSHOT_WINDOW_PADDING, schedule.until(publication) + SNAPSHOT_WINDOW_PADDING
     for other in schedule.current_publications(db, [workspace.department_id], max(first, today), last, light=True):
@@ -129,16 +141,20 @@ def effect(db, actor, workspace, publication):
             row = db.get(m.Workspace, other.workspace_id, options=(defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
             checks.append(neighbour_findings(db, workspace, row))
     names, rows = {}, {}
-    for solve, reasoned, data in checks:
+    order = {'solve': 0, 'reason': 1, 'advice': 2, 'over': 3}
+    for solve, reasoned, advised, data in checks:
         sessions = {row['id']: row for row in data['shifts']}
-        for finding, kind in [*((f, 'solve') for f in solve), *((f, 'reason') for f in reasoned)]:
+        for finding, kind in [*((f, 'solve') for f in solve), *((f, 'reason') for f in reasoned),
+                              *((f, 'advice') for f in advised)]:
             ids = sorted(sessions_of(finding) & sessions.keys(), key=lambda sid: (sessions[sid]['start'], sid))
             key = snapshot_hash([finding['code'], finding.get('person_id'), ids, str(finding.get('start')) if not ids else None])
             ends = [aware(sessions[sid]['end']) for sid in ids] or [aware(finding['end'])] * bool(finding.get('end'))
             if ends and max(ends) <= now:
+                if kind == 'advice':
+                    continue
                 kind = 'over'
-            # Both rotas report one double booking; where either says it must be solved, it must.
-            if key in rows and (rows[key]['kind'], kind) != ('reason', 'solve'):
+            # Both rotas report one double booking; the stricter answer holds.
+            if key in rows and order[rows[key]['kind']] <= order[kind]:
                 continue
             duties = []
             for sid in ids:
@@ -156,24 +172,31 @@ def effect(db, actor, workspace, publication):
             rows[key] = {'key': key, 'kind': kind, 'code': finding['code'], 'what': words(finding),
                          'person_id': finding.get('person_id'), 'person': person.get('display_name'), 'duties': duties,
                          'rule_id': finding.get('rule_id')}
-    order = {'solve': 0, 'reason': 1, 'over': 2}
-    return {**known, 'unchanged': False, 'conflicts': sorted(rows.values(), key=lambda row: (
-        order[row['kind']], next((d['start'] for d in row['duties'] if 'start' in d), ''), row['key']))}
+    found = sorted(rows.values(), key=lambda row: (
+        order[row['kind']], next((d['start'] for d in row['duties'] if 'start' in d), ''), row['key']))
+    return {**known, 'unchanged': False, 'conflicts': [row for row in found if row['kind'] != 'advice'],
+            'advice': [row for row in found if row['kind'] == 'advice']}
 
 
 def require_solved(db, actor, workspace, publication, reasons):
-    """Refuse a Restore that would pass a mandatory finding silently; record each reason with its person and duties."""
+    """Refuse a Restore that would pass a mandatory finding silently or without a second person; record each reason with
+    its person and duties."""
     found = effect(db, actor, workspace, publication)
     solve = [row for row in found['conflicts'] if row['kind'] == 'solve']
     asked = [row for row in found['conflicts'] if row['kind'] == 'reason']
     missing = [row for row in asked if not reasons.get(row['key'])]
-    if solve or missing:
-        count = len(solve) or len(missing)
-        said = '; '.join(' · '.join(filter(None, (row['person'], row['what']))) for row in (solve or missing)[:3])
+    second = asked if not found['alone'] else []
+    if stopped := solve or second or missing:
+        count = len(stopped)
+        said = '; '.join(' · '.join(filter(None, (row['person'], row['what']))) for row in stopped[:3])
         raise Problem(409, 'RESTORE_CONFLICTS', f"{said}{f' and {count - 3} more' if count > 3 else ''}. " + (
             'Solve this first: change the later rota, or change this one before it comes back.' if solve
+            else 'A second person has to approve this: change this rota before it comes back.' if second
             else 'Give a reason for each in Archived rotas › Restore.'), found)
-    for row in asked:
+    for n, row in enumerate(asked):
+        # Their own decision, as at Approve: a real reason, one mark in the audit and one notice to approvers and auditors.
+        independence.ensure(db, actor, 'rota.approve', False, 'A second person has to approve this', reasons[row['key']],
+                            workspace.id, record_decision=n == 0)
         db.add(m.AuditEvent(department_id=workspace.department_id, actor_id=actor.identity_id, target_id=workspace.id,
             action='workspace.restore', reason=reasons[row['key']], correlation_id=db.info.get('correlation_id', 'restore'),
             detail={'excused': row['code'], 'person_id': row['person_id'], 'rule_id': row['rule_id'],

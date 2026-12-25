@@ -11446,6 +11446,7 @@ class PersonCard(Schema):
     availability: PersonAvailability | None = None
     can_work: dict | None = None
     rules: list[dict] | None = None
+    rules_incomplete: int | None = None  # only with partial=true: rules that could not be worked out in full for today
 
 
 # What a contact kind does beside Copy reviewed: one mapping for the card's buttons and the server's dial

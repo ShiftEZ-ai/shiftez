@@ -2,7 +2,7 @@
  *  the organisation with the roles they hold in each. A role is given and removed here by the commands of Access & approvals
  *  (role.grant, role.revoke), for whichever department is named; Undo is theirs too. */
 import {INSTALLATION_ADMIN_ROLE,ROLE_NAMES,type OrganisationMember,type OrganisationMemberRole,type OrganisationMembers,type OrganisationOverview} from './generated.js';
-import {CAPABILITY,area,departmentToday,el,field,formDialog,formatDate,notify,roleForCapability,roleLabel,select} from './dom.js';
+import {CAPABILITY,alive,area,departmentToday,el,field,formDialog,formatDate,notify,roleForCapability,roleLabel,select} from './dom.js';
 import {command,get,type Undone} from './api.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {grantOverlap} from './planner_logic.js';
@@ -20,7 +20,7 @@ export async function readOrganisation():Promise<[OrganisationOverview,Organisat
 export function organisationPanels(me:Me,first:[OrganisationOverview,OrganisationMembers]):{root:HTMLElement;undone:(done:Undone)=>Promise<boolean>}{
   const today=departmentToday(),root=el('div',{class:'set-groups'}),here=String(me.department.id),rolesAt=(department:string)=>department===here?me.roles:ELSEWHERE;
   // Only these lists are read and drawn again after a change: unsaved settings above them stay.
-  const refresh=async()=>{const next=await readOrganisation();if(root.isConnected)draw(next);};
+  const refresh=async()=>{const next=await readOrganisation();if(alive(root))draw(next);};
   const section=(id:string,title:string,list:HTMLElement)=>el('section',{class:'set-group','aria-labelledby':id},el('h3',{id},title),list);
   function draw([overview,{members}]:[OrganisationOverview,OrganisationMembers]){
     const names=new Map(overview.departments.map(d=>[d.id,d.name])),nameOf=(r:OrganisationMemberRole)=>names.get(r.department_id)||'';

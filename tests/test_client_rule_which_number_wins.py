@@ -156,7 +156,7 @@ def department():
         data['tags'][i] = {'id': i, 'name': name, 'members': {'people': [P[n] for n in members]}}
     for i, name, members in ((G1, 'Programme 1', (0, 1, 4)), (G2, 'Programme 2', (1, 3, 6))):
         data['programmes'][i] = {'id': i, 'name': name, 'department_id': DEPARTMENT, **since}
-        data['programme_memberships'] += [{'id': uid(f'{name}{n}'), 'person_id': P[n], 'programme_id': i, **since} for n in members]
+        data['programme_memberships'] += [{'id': uid(f'{name}{n}'), 'person_id': P[n], 'programme_id': i, **since, 'ends_on': '2030-01-01'} for n in members]
     return data
 
 

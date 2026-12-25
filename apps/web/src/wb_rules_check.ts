@@ -18,12 +18,14 @@ type Applies={policy_id:string;name:string;kind:string;severity:string;applies:b
 /** Whom and which day were asked about last, while this page is used. */
 const last={person:'',day:'',name:'',lines:new Map<string,'wins'|'replaced'>()};
 export const askedNow=()=>last.person&&last.lines.size?{name:last.name,lines:last.lines}:null;
-export const forgetAsked=()=>{last.person='';last.day='';last.name='';last.lines=new Map();};
+/** The newest question asked: an older one's answer that comes late, from a panel drawn before too, changes nothing. */
+let request=0;
+export const forgetAsked=()=>{request++;last.person='';last.day='';last.name='';last.lines=new Map();};
 
 export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day:string)=>void,answered:()=>void):{root:HTMLElement;start:()=>void;turned:()=>void}{
   const who=select('Person',peopleChoices(ctx),last.person),day=field('Day','date',last.day||departmentToday(),{required:true}),out=el('div',{class:'wr-applies','aria-live':'polite'});
   who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
-  let request=0,answer:{rules:Applies[];open:string;on:string;person:string;first:string}|null=null;
+  let answer:{rules:Applies[];open:string;on:string;person:string;first:string}|null=null;
   const show=()=>{const {rules,open,on,person}=answer!;answer!.first=desk.current();out.replaceChildren(open?el('p',{class:'notice warning',role:'note'},open):'',...rules.length||!open?draw(rules,on):[],linkButton('See on the Schedule',()=>schedule(person,on)));};
   async function run(){
     const current=++request,person=who.input.value,on=dateValue(day.input);last.person=person;last.day=on||'';answer=null;
@@ -57,7 +59,7 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
       for(const [l,rs] of given){const k=(oneClinic(l)?sayKey(l)+JSON.stringify(besides(l)):l.id)+rs.map(r=>r.own_line!.slot+(r.exception?.id||'')).sort().join(),was=wins.get(k);if(was)was.n++;else wins.set(k,{l,n:1,rs});}
       const still=lost.filter(l=>![...wins.values()].some(w=>w.l===l));
       const won=[...wins.values()],mine=won.filter(w=>w.l.who?.conditions?.length),others=won.length>6&&mine.length?won.filter(w=>!mine.includes(w)&&!w.rs.some(r=>r.exception)):[],first=others.length?won.filter(w=>!others.includes(w)):won;
-      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),r.exception?.whole?el('s',{},copyNumbers(r.rule,r.severity)):copyNumbers(r.rule,r.severity),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
+      return el('section',{},head,el('ul',{},...first.slice(0,10).map(({l,n,rs})=>row(e!,l,n,rs)),...plain.slice(0,10).map(r=>el('li',{},el('span',{},r.name===name?'':r.name),copyNumbers(r.rule,r.severity,!r.applies||r.exception?.whole),r.exception?liftedBadge(r.exception):r.applies?'':badge('Replaced','neutral')))),
         first.length>10?el('p',{class:'wr-hint'},`${first.length-10} more`):'',
         others.length?el('p',{class:'wr-hint'},`${plural(others.length,'line')} by place, the same for everyone`):'',
         still.length?el('details',{},el('summary',{},`Replaced for this person (${still.length})`),el('ul',{},...still.map(l=>row(e!,l,1,[])))):'');
@@ -71,11 +73,13 @@ export function whichRule(ctx:Context,desk:RulesDesk,schedule:(person:string,day
   const liftedBadge=(x:NonNullable<Applies['exception']>)=>x.whole?badge(`Approved exception ${days(x)}`,'info'):badge('Exception for part','info','',{tip:partExceptionWords(days(x))});
   /** One line with the numbers it gives them (`rs`); none: another line took its place. */
   function row(e:Entry,l:RuleLine,n:number,rs:Applies[]):HTMLElement{
-    const won=new Set(rs.flatMap(r=>r.own_line!.slot.split('+'))),part=rs.length>0&&(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k)),exceptions=[...new Map(rs.flatMap(r=>r.exception?[[r.exception.id,r.exception] as const]:[])).values()];
-    const lost=!rs.length||rs.every(r=>r.exception?.whole),why=[...new Set(rs.map(r=>r.why))].join(' ');
-    const names=desk.list().names,stored=storedNumber(desk.list(),e,l),big=part?{...stored,number:el('span',{},...rs.map(r=>copyNumbers(r.rule,r.severity))),levels:[]}:stored,where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
-    const b=el('button',{type:'button',class:'wr-num','aria-label':`${big.number.textContent} ${big.unit}: open this line`},lost?el('s',{},big.number):big.number,big.unit?el('small',{},big.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
-    return el('li',{},b,el('span',{class:'wr-applies-level'},...big.levels),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why&&!lost?el('small',{class:'wr-applies-why'},why):'');
+    const won=new Set(rs.flatMap(r=>r.own_line!.slot.split('+'))),off=rs.filter(r=>r.exception?.whole),lost=off.length===rs.length,exceptions=[...new Map(rs.flatMap(r=>r.exception?[[r.exception.id,r.exception] as const]:[])).values()];
+    // Each number on its own where they differ: another line took one of them, or an exception lifts one and not the rest.
+    const part=rs.length>0&&(!lost&&off.length>0||(['min','max','target'] as const).some(k=>l.numbers[k]?.value!=null&&!won.has(k))),why=[...new Set(rs.filter(r=>!off.includes(r)).map(r=>r.why))].join(' ');
+    const names=desk.list().names,stored=storedNumber(desk.list(),e,l),drawn=part?rs.map(r=>copyNumbers(r.rule,r.severity,off.includes(r))):[],where=n>1?[`Each of ${n} clinics`,treeText(besides(l) as RuleLine['where'],names,'',2)].filter(Boolean).join(' · '):l.where?.conditions?.length?treeText(l.where,names,'',2):'',when=whenShort(e,l,settingsOf(e));
+    const said=part?drawn.map((x,i)=>`${x.textContent}${off.includes(rs[i])?' (lifted)':''}`).join(', '):stored.number.textContent+(off.length?' (lifted)':'');
+    const b=el('button',{type:'button',class:'wr-num','aria-label':`${said} ${stored.unit}: open this line`},part?el('span',{},...drawn.flatMap(x=>[x,' '])):lost?el('s',{},stored.number):stored.number,stored.unit?el('small',{},stored.unit):'');b.addEventListener('click',()=>desk.open(e.id,l.id));
+    return el('li',{},b,el('span',{class:'wr-applies-level'},...(part||lost?[]:stored.levels)),el('span',{class:'wr-applies-who'},pills(ctx,l.who,names,'Everyone',undefined,'Who',1),el('span',{class:'wr-applies-where'},[where,when].filter(Boolean).join(' · '))),exceptions.length?el('span',{class:'wr-applies-who'},...exceptions.map(liftedBadge)):'',why?el('small',{class:'wr-applies-why'},why):'');
   }
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
   return {root:el('div',{class:'wr-check'},el('div',{class:'wr-check-ask'},who.wrap,day.wrap),out),/** Once the rules are there: asks again for whoever was asked about last. */start:()=>void run(),/** Another rule is open: it comes first. */turned:()=>{if(answer&&answer.first!==desk.current())show();}};

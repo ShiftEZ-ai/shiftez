@@ -154,10 +154,12 @@ export function exceptionStage(r:Row):[string,Tone,string]{
 export const exceptionBadge=(r:Row)=>{const [words,tone,tip]=exceptionStage(r);return badge(words,tone,'',tip?{tip}:{});};
 /** Said of an approved exception that holds only a part of the period a rule counts: the number still counts. */
 export const partExceptionWords=(days:string)=>`The approved exception (${days}) lifts it only for a period wholly inside those days.`;
-/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. */
-export function copyNumbers(rule:Row,severity:string):HTMLElement{
-  const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
-  return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. One that does not hold for them (`off`) is struck
+ *  out and has no strength. */
+export function copyNumbers(rule:Row,severity:string,off=false):HTMLElement{
+  const l=ruleLimits(rule),level=off?undefined:severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
+  const numbers=numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+  return off?el('s',{},numbers):numbers;
 }
 /** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
  *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */

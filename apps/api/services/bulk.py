@@ -641,7 +641,7 @@ def _source_row(db, actor, item, value, checked=None):
                 proposed = s.AvailabilityInput.model_validate({**part, "person_id": row.id})
                 lead_protects(db, actor, proposed.kind, row.id, proposed.start, proposed.end)
             elif action == "catalogue.create" and part.get("catalogue") in PROGRAMME_CATALOGUES:
-                from .catalogue import CatalogueWrite, programme_write_access
+                from .catalogue import CatalogueWrite, enrolment_access, programme_write_access
                 schema = s.CATALOGUE_SCHEMAS[part["catalogue"]]
                 nested = part.get("value", {})
                 if not isinstance(nested, dict):
@@ -650,6 +650,8 @@ def _source_row(db, actor, item, value, checked=None):
                 supplied = {key: part[key] for key in schema.model_fields if key in part}
                 proposed = schema.model_validate({**supplied, **nested, "person_id": row.id})
                 programme_write_access(db, actor, part["catalogue"], proposed)
+                if part["catalogue"] == "programme_memberships":
+                    enrolment_access(db, actor, proposed)
     return row
 
 
@@ -1769,6 +1771,7 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                     **({"context_check_evidence": reply["context_check_evidence"]} if reply.get("context_check_evidence") else {}),
                     **({"resolved_finding": item["resolved_issue"]} if item.get("resolved_issue") else {}),
                     **({"self_approved": used} if (used := db.info.pop("self_approved", None)) else {}),
+                    **({"changes": changes} if (changes := db.info.pop("audit_changes", None)) else {}),
                     **({"entered_on_behalf_by": sorted(enterers)}
                        if (enterers := db.info.pop("entered_on_behalf_by", None)) else {})},
             correlation_id=db.info.get("correlation_id") or "bulk-preview")))

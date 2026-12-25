@@ -142,7 +142,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "integrations.github": ("operator",),
     "integrations.monitor": ("operator",),
     "ai.providers": ("operator",),
-    "audit.read": ("operator", "auditor"),
+    "audit.read": ("admin", "operator", "auditor"),
     "system.operations": ("operator", "auditor"),
     "system.auth_summary": ("operator",),
     "agent_calls.read": ("admin", "auditor", "operator"),
@@ -2184,6 +2184,9 @@ class NotificationReadResult(Schema):
     undo: 'Command | None' = None
 
 
+AuditGroup = Literal[tuple(AUDIT_GROUPS)]
+
+
 class AuditRow(Schema):
     id: ID
     revision: int
@@ -2201,6 +2204,8 @@ class AuditRow(Schema):
     target_label: str | None = None
     # The sentence after the actor (packages/contracts/audit.py audit_summary): search and CSV use the same text.
     summary: str | None = None
+    # An organisation-wide change made from another department: that department's name.
+    department: str | None = None
     count: int | None = None
     first_at: datetime | None = None
     last_at: datetime | None = None
@@ -11116,6 +11121,7 @@ class RotationBoard(Schema):
     leave: list[dict[str, Any]]
     changes: list[dict[str, Any]]
     can_plan: bool
+    can_enrol: bool
     can_note: bool
     note_person_ids: list[ID]
     reference_leave_conflicts: list[ID] = Field(default_factory=list)

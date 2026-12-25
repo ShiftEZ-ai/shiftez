@@ -6,6 +6,7 @@ from datetime import date
 
 import pytest
 
+from apps.api import models as m
 from apps.api.services import rule_catalogue
 from packages.domain import rule_lines as R
 from packages.domain import rule_map
@@ -169,3 +170,15 @@ def test_equal_tiers_are_never_paired_for_who_wins(monkeypatch):
     monkeypatch.setattr(R, '_pairs', lambda *args: pairs.extend(found := sweep(*args)) or found)
     assert R.outranking_by_number(policy) == {(0, 'max'): list(range(1, 200))}
     assert len(pairs) == 199  # one broad line against each narrow one, not the 19,900 pairs of the rule
+
+
+def test_saved_lines_are_found_by_id_once(monkeypatch):
+    lines = [{'id': L(n), 'numbers': {'min': {'value': 1, 'level': 'mandatory'}}, 'weekdays': [n % 7]} for n in range(50)]
+    current = m.Policy(definition={'rule': {'kind': 'catalogue', 'id': 'duties_per_month', 'lines': lines}}, starts_on=date(2026, 1, 1))
+    calls = []
+    monkeypatch.setattr(rule_catalogue, '_by_id', lambda given, by_id=rule_catalogue._by_id: calls.append(1) or by_id(given))
+    today = date(2026, 10, 4)
+    dated, _ = rule_catalogue._dated_lines(current, 'duties_per_month', {}, deepcopy(lines), 1, today, today)
+    assert len(calls) == 1
+    assert [line.get('starts_on') for line in dated] == [
+        rule_catalogue._dated_lines(current, 'duties_per_month', {}, [line], 1, today, today)[0][0].get('starts_on') for line in lines]

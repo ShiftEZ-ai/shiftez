@@ -1863,14 +1863,22 @@ def already_ended(given, line, today):
     return s.LIMIT_ALREADY_ENDED.format(day=day_words(date.fromisoformat(line['ends_on']) - timedelta(days=1)))
 
 
-def _block_start(current, rule, line, today):
+def _by_id(lines):
+    """The first line of each id."""
+    found = {}
+    for line in lines or []:
+        found.setdefault(line['id'], line)
+    return found
+
+
+def _block_start(current, rule, line, today, *, stored=None):
     """(where a limit counted over one block begins when it has no first day of its own, whether it is newly written). A new
     one begins today, or with a rule that begins later; one that names the first day of its block, on that day; one with
     only an end that has passed, which is history, with its rule. A stored one that waits for its dates, sent as it was,
-    begins with its rule."""
+    begins with its rule. `stored`: the current rule's lines by id, when the caller asks for many lines."""
     from packages.domain.rule_lines import _settings, undated_quota
     old = current.definition['rule'] if current else {}
-    was = next((one for one in old.get('lines') or [] if one['id'] == line.get('id')), None)
+    was = (_by_id(old.get('lines')) if stored is None else stored).get(line.get('id'))
     if was is not None and all(was.get(key) == line.get(key) for key in ('starts_on', 'ends_on')) and undated_quota(old, was):
         return current.starts_on, False
     block = {**_settings(rule, line).get('block_quota', {}), **(line.get('period') or {})}
@@ -1888,9 +1896,10 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     that is no limit counted over one block (`_block_start`)."""
     rule = {'id': catalogue_id, 'settings': settings or {}, 'catalogue_version': version}
     out, ended = [], []
+    stored = _by_id(current.definition['rule'].get('lines')) if current else {}
     for n, line in enumerate(given):
         try:
-            first, new = _block_start(current, rule, line, today)
+            first, new = _block_start(current, rule, line, today, stored=stored)
         except (KeyError, TypeError, ValueError, AttributeError):
             first, new = None, False  # one that cannot be read is for the validation to name
         [dated] = with_blocks(catalogue_id, settings, [line], start, version, first)
@@ -2070,7 +2079,8 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 
 
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
-           strength_context=None):
+           strength_context=None, relations_only=False):
+    """`relations_only`: just how each line relates to the broader ones, for a reader of nothing else (`review`)."""
     from pydantic import ValidationError
     from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking_by_number, tier, when
     from packages.domain.solver_rules import definition_issues
@@ -2198,6 +2208,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
         if catalogue_id == 'handover_overlap':
             from packages.domain.handover import pool_issues
             issues.extend(pool_issues(lines, data.get('tags', {})))
+        if relations_only:
+            return {'relations': line_relations(row, would) if not issues else {}}
         for n, line in enumerate(lines):
             minimum = line['numbers'].get('min') or {}
             if minimum.get('value') is None or minimum.get('level') == 'off':

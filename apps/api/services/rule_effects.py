@@ -894,7 +894,7 @@ def review(db, actor, policy_id, *, decision=None):
         rule = policy.definition['rule']
         relations = _check(db, actor, catalogue_entry(rule['id'], rule.get('catalogue_version', 1)),
             {**rule, 'balance_between_people': policy.definition.get('balance_between_people', True)},
-            policy_ends_on=policy.ends_on).get('relations', {})
+            policy_ends_on=policy.ends_on, relations_only=True).get('relations', {})
     summary = {}
     not_checked_count = sum(effect['status'] == 'not_checked' for effect in effects)
     # A policy with no retained check has historically returned no summary

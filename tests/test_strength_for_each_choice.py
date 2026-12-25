@@ -14,7 +14,7 @@ from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as cp_sat
 from packages.domain.generation import generate as greedy
 from packages.domain.rule_explainer import explain_rules
-from packages.domain.validation import evaluate
+from packages.domain.validation import evaluate, finding_observations
 from tests.rota_strategies import CLINIC, DEPARTMENT, RANK, ROOM, uid
 from tests.test_blank_dated import ADVICE, BLANK, FIRST, KINDS, MUST, on, rule, world
 
@@ -43,9 +43,9 @@ def sets(data, early=EARLY, late=LATE):
     return data
 
 
-def blank(everyone, advice, own, *where, side='max', kind=WEEK, until=FRIDAY):
+def blank(everyone, advice, own, *where, side='max', kind=WEEK, until=FRIDAY, hours=False):
     """Everyone `everyone`, a must; their rank `advice`, an advice before Friday; one person `own`, without a strength."""
-    policy = rule(kind, [(1, everyone, MUST, None, None), (2, advice, ADVICE, None, until), (3, own, BLANK, None, None)])
+    policy = rule(kind, [(1, everyone, MUST, None, None), (2, advice, ADVICE, None, until), (3, own, BLANK, None, None)], hours)
     for line in policy['definition']['rule']['lines']:
         line['where'] = {'match': 'all', 'conditions': copy.deepcopy(list(where))}
         if side == 'min':
@@ -342,3 +342,104 @@ def test_each_clinic_place_type_or_day_set_reads_like_the_rule_written_for_it_al
         found = by_choice(data, policy(each))
         for choice, where in alone.items():
             assert found.get(choice, []) == by_choice(data, policy(where)).get((), []), (seed, form, choice)
+
+
+def none_of(field, *values):
+    return {**any_of(field, *values), 'op': 'none'}
+
+
+NIGHT, DAY = any_of('assignment_type_ids', uid('night')), any_of('assignment_type_ids', uid('day'))
+# A choice that is a group itself: the whole where, and its first choice alone. Three day duties at the first clinic and place, on early days.
+NESTED = {'a day set or nights': (either(either(in_set('early'), NIGHT), in_set('late'), count='each'), either(in_set('early'), NIGHT)),
+          'a day set or a clinic': (either(either(in_set('early'), any_of('service_ids', CLINIC_2)), in_set('late'), count='each'), either(in_set('early'), any_of('service_ids', CLINIC_2))),
+          'a day set or a place': (either(either(in_set('early'), any_of('location_ids', ROOM_2)), in_set('late'), count='each'), either(in_set('early'), any_of('location_ids', ROOM_2))),
+          'a day set, nights or a clinic': (either(either(in_set('early'), NIGHT, any_of('service_ids', CLINIC_2)), in_set('late'), count='each'), either(in_set('early'), NIGHT, any_of('service_ids', CLINIC_2))),
+          'a day set, or anything but day duties': (either(either(in_set('early'), none_of('assignment_type_ids', uid('day'))), in_set('late'), count='each'), either(in_set('early'), none_of('assignment_type_ids', uid('day')))),
+          'a day set without its nights': (either(both(in_set('early'), none_of('assignment_type_ids', uid('night'))), in_set('late'), count='each'), both(in_set('early'), none_of('assignment_type_ids', uid('night')))),
+          'one of several inside all': (both(either(in_set('early'), NIGHT), any_of('service_ids', CLINIC, CLINIC_2, count='each')), both(either(in_set('early'), NIGHT), AT_A)),
+          'all inside one of several': (either(both(BOTH, DAY), NIGHT), both(in_set('early'), DAY))}
+
+
+@pytest.mark.parametrize('hours', [False, True], ids=['duties', 'hours'])
+@pytest.mark.parametrize('kind', [WEEK, 'a quota each calendar month', 'a quota of any seven days', 'a limit a week'])
+@pytest.mark.parametrize('form', NESTED)
+def test_a_choice_that_is_a_group_counts_only_what_the_group_counts(form, kind, hours):
+    """What is not known of a duty never counts as met: a day duty on Saturday is no reason for "early days, or a night"."""
+    each, alone = NESTED[form]
+    assert Conditions.model_validate(each) and Conditions.model_validate(alone)
+    data = places([(day, CLINIC, ROOM, 'day') for day in EARLY], None)
+    expected = codes(data, blank(2, 2, 5, alone, kind=kind, hours=hours))
+    assert codes(data, blank(2, 2, 5, each, kind=kind, hours=hours)) == expected
+    assert kind != 'a limit a week' or ('MAX_HOURS' if hours else 'MAX_DUTIES', 'error') in expected
+
+
+def test_counted_together_the_groups_share_one_strength():
+    """Without "Each" there is one limit for all of it, and the weekend belongs to it: the person's own 5 is a must there."""
+    data, apart = places([(day, CLINIC, ROOM, 'day') for day in EARLY], None), NESTED['a day set or nights'][0]
+    together = {key: value for key, value in apart.items() if key != 'count'}
+    assert ('MAX_DUTIES', 'error') in codes(data, blank(2, 2, 5, apart, kind='a limit a week'))
+    assert codes(data, blank(2, 2, 5, together, kind='a limit a week')) == []
+
+
+@pytest.mark.parametrize('schedule', [cp_sat, greedy])
+@pytest.mark.parametrize('form', ['a day set or nights', 'a day set or a clinic', 'a day set or a place', 'all inside one of several'])
+def test_both_schedulers_keep_everyones_must_in_a_choice_that_is_a_group(schedule, form):
+    data = places([(day, CLINIC, ROOM, 'day') for day in EARLY], None)
+    for shift in data['shifts']:
+        shift['participants'] = []
+    result = schedule({**data, 'policies': [blank(2, 2, 5, NESTED[form][0], kind='a limit a week')]}, 5, deterministic=True)
+    assert len(result['additions']) == 2
+
+
+def told(data, policy):
+    """What the check says of the rule: each line's count and limit, in which period. One finding can hold what several choices say."""
+    return {(f['code'], f['severity'], f['detail'].get('line'), f['detail'].get('actual'), f['detail'].get('maximum', f['detail'].get('amount')), f['start'], f['end'])
+            for f in finding_observations(checked(data, policy)) if f['code'].startswith(('QUOTA', 'MAX'))}
+
+
+def drawn_nested(seed):
+    """Choices that are groups themselves, and groups around the choices: ({choice: where}, where of all, rule, data)."""
+    r = random.Random(f'nested {seed}')
+    duties = [(day, r.choice(VALUES['service_ids']), r.choice(VALUES['location_ids']), r.choice(('day', 'day', 'night')))
+              for day in sorted(r.sample(range(14), r.choice([5, 7, 10])))]
+    data = places(duties, r.choice([None, CLINIC]))
+    early = sorted(r.sample(range(28), r.randint(3, 14)))
+    sets(data, early, sorted(set(range(28)) - set(early)))
+    fields = [field for field in VALUES if field != 'usual_assignee_ids']
+
+    def leaf(field=None):
+        field = field or r.choice(fields)
+        return (none_of if r.random() < .2 else any_of)(field, r.choice(VALUES[field]))
+
+    def part(dates):
+        lines = [leaf('date_set_ids') if dates else leaf(), leaf()]
+        r.shuffle(lines)
+        return r.choice([either, either, both])(*lines)
+    form = r.choice(['choices are groups', 'choices are groups', 'one of several inside all', 'all inside one of several'])
+    if form == 'choices are groups':
+        parts = [part(True), r.choice([leaf('date_set_ids'), leaf(), part(False)]), *([part(False)] if r.random() < .3 else [])]
+        alone, each = {(str(n),): where for n, where in enumerate(parts)}, either(*parts, count='each')
+    else:
+        field = r.choice(fields)
+        of_all, one = any_of(field, *VALUES[field], count='each'), {(value,): any_of(field, value) for value in VALUES[field]}
+        if form == 'one of several inside all':
+            beside = part(True)
+            while beside['match'] == 'all' and any(line['field'] == field for line in beside['conditions']):
+                beside = part(True)  # "nights" and "day duties" at once is no choice: "Each" does not list it
+            alone, each = {key: both(where, beside) for key, where in one.items()}, both(of_all, beside)
+        else:
+            beside, other = leaf(r.choice([name for name in fields if name != field])), leaf()
+            alone, each = {**{key: both(where, beside) for key, where in one.items()}, (): other}, either(both(of_all, beside), other)
+    kind = r.choice(['a limit a week', 'a limit a week', 'a limit a week', WEEK, 'a quota each calendar month', 'a quota of the whole block', 'a quota of any seven days'])
+    settings = {'kind': kind, 'side': 'max' if kind == 'a limit a week' else r.choice(['max', 'max', 'min']), 'until': r.choice([None, 8, FRIDAY, 13])}
+    numbers = [r.randint(1, 3), r.randint(1, 3), r.randint(1, 5)]
+    # A skill needs a level of groups for itself, so the contract has room for it only where the choices are not groups.
+    by_skill = form == 'one of several inside all' and r.random() < .5
+    return data, alone, each, lambda where: skilled(numbers, where, **settings) if by_skill else blank(*numbers, where, **settings), form
+
+
+@pytest.mark.parametrize('part', range(3))
+def test_each_choice_that_is_a_group_says_what_the_rule_written_for_it_alone_says(part):
+    for seed in range(part * 40, part * 40 + 40):
+        data, alone, each, policy, form = drawn_nested(seed)
+        assert told(data, policy(each)) == set().union(*(told(data, policy(where)) for where in alone.values())), (seed, form)

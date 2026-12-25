@@ -157,7 +157,7 @@ import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as A
 import {upcoming} from './agenda.js';
 import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAfter,afterSaves} from './stale_bundle.js';
 import {readAgainAfter} from './read_again.js';
-import {readPageAhead,endPageAhead} from './api.js';
+import {readPageAhead,endPageAhead,beginFirstReads,endFirstReads} from './api.js';
 import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
@@ -2796,6 +2796,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       }
       await agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
     }
+    const address=location.hash;beginFirstReads();
     const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
@@ -2816,7 +2817,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     // The new Schedule's own part loads beside the lists, not after them (a part that fails is asked for again by the page).
     if(view==='schedule'&&workbenchOn('schedule',routeQuery))void Promise.all([import('./wb_schedule.js').then(m=>m.scheduleStyles()),import('./wb_dims.js')]).catch(()=>{});
     const baseline=background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
-    // After the baseline, so nothing it misses can be missing from them.
+    // After the baseline, so nothing it misses can be missing from them: startup.ts has usually had it answered by now.
     void baseline.then(()=>{if(!stale())pageReadsAhead();});
     await Promise.all([lists,baseline]);
     // Live updates from the pulse just read, not from the first 10 s fallback tick: a change committed meanwhile that only
@@ -2829,7 +2830,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     const alert=/^\/n\//.test(location.pathname)?await alertNotification(new URL(location.href)):undefined;
     if(alert!==undefined)writeAddress('/'+location.hash);
     // The page asks first, then the sidebar's counts: a browser has few connections to an HTTP/1.1 server.
-    const drawn=renderPage();void loadNavBadges(true,undefined,undefined,rotaList);await drawn;if(!stale())endPageAhead();if(alert!==undefined){if(alert)openNoteTarget(alert as Row);else navigate('inbox');}
+    const drawn=renderPage();void loadNavBadges(true,undefined,undefined,rotaList);await drawn;if(!stale()){endPageAhead();endFirstReads(me,address);}if(alert!==undefined){if(alert)openNoteTarget(alert as Row);else navigate('inbox');}
     if(history.state?.signinEntriesCleared===true){
       writeAddress(undefined,{state:{step:stepOf()}});
       notify('You signed in to a different account or department, so the unsaved entries were cleared.','info');

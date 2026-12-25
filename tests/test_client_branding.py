@@ -125,11 +125,11 @@ const tick=()=>new Promise(r=>setImmediate(r));
 async function start(answer,failing=[],waits=[]){
   const logo={src:'',alt:'',cls:'',classList:{toggle(c,on){if(c==='brand-wordmark')logo.cls=on?c:'';else logo.own=on;}}},name={textContent:'Rota'},timers=[],drawn=[],ready=[];
   Object.defineProperty(logo,'src',{get:()=>drawn.at(-1)||'',set:v=>{drawn.push(v);}});
-  const world={localStorage:{getItem:()=>null},performance:{now:()=>0},HTMLScriptElement:class{},
+  const world={AbortController,location:{pathname:'/'},localStorage:{getItem:()=>null},performance:{now:()=>0},HTMLScriptElement:class{},
     fetch:()=>answer==='silent'?new Promise(()=>{}):Promise.resolve({ok:answer!==null,json:async()=>answer}),
     Image:class{decode(){return waits.includes(this.src)?new Promise(()=>{}):failing.includes(this.src)?Promise.reject(new Error('x')):Promise.resolve();}},
     setTimeout:(run,ms)=>{timers.push({run,ms});return timers.length;},clearTimeout:id=>{timers[id-1].off=true;},
-    document:{readyState:'loading',addEventListener:(type,run)=>{if(type==='readystatechange')ready.push(run);},
+    document:{cookie:'',readyState:'loading',addEventListener:(type,run)=>{if(type==='readystatechange')ready.push(run);},
       documentElement:{classList:{add(){},remove(){}},setAttribute(){}},
       querySelector:q=>q==='link[rel=icon]'?{href:'/bundled.png'}:q==='#main.boot > .brand-logo'?logo:q==='#main.boot > [data-brand-name]'?name:null}};
   runInNewContext(source,world);for(let i=0;i<4;i++)await tick();

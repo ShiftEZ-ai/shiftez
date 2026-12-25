@@ -1,9 +1,10 @@
 """Client-side budgets: Schedule grid redraws at department scale (maintenance) and start-up reads in one request (maintenance)."""
 import os
+import re
 import pytest
 from playwright.sync_api import expect  # noqa: F401
 
-from .test_browser import browser, live_server, sign_in, navigate, expect_loaded, COUNT_WORK  # noqa: F401
+from .test_browser import TEST_PASSWORD, browser, bundle_file, live_server, new_context, sign_in, navigate, expect_loaded, wait_until, COUNT_WORK  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -137,6 +138,81 @@ def test_boot_requests_parallel(browser, live_server, h, address):
         assert seen and ('boot=true' in seen[0]) == (address == 'home'), seen
         if address == 'people':
             assert len(seen) == 1, seen
+    finally:
+        context.close()
+
+
+def _paths(seen):
+    return [url.split('/', 3)[3].split('?')[0] for url in seen]
+
+
+@pytest.mark.parametrize('opened_before', [False, True])
+def test_boot_asks_for_the_page_beside_the_lists(browser, live_server, h, opened_before):
+    """The account and the live baseline are asked for before the app's own code is here, and Home's reads and the
+    contacts beside the shared lists, not after them. At an address this account has opened on this device before, all
+    of them are asked for before the app's code. Each is still asked for once."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    held, scripts, seen = [], [], []
+    try:
+        expect_loaded(page, 'home')
+        page.route('**/api/catalogues?boot=true*', lambda route: held.append(route))
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('request', lambda r: seen.append(r.url) if '/api/' in r.url else None)
+        page.on('framenavigated', lambda f: seen.clear() if f == page.main_frame else None)
+        page.wait_for_function("() => !!localStorage.getItem('rota.first-reads')")
+        if not opened_before:
+            page.evaluate("() => localStorage.removeItem('rota.first-reads')")
+        page.reload(wait_until='commit')
+        wait_until(page, lambda: scripts and {'api/me', 'api/pulse'} <= set(_paths(seen)), lambda: f'asked before the app: {seen}')
+        first = {'api/directory', 'api/home', 'api/home/rotas', 'api/schedule/sessions', 'api/calendar', 'api/content'}
+        if not opened_before:
+            scripts.pop().continue_()
+        wait_until(page, lambda: held and first <= set(_paths(seen)), lambda: f'asked beside the lists: {seen}')
+        expect(page.locator('#main[data-loaded-view]')).to_have_count(0)
+        if opened_before:
+            scripts.pop().continue_()
+        held.pop().continue_()
+        expect_loaded(page, 'home')
+        expect(page.locator('#main .loading')).to_have_count(0)
+        asked = _paths(seen)
+        assert {path: asked.count(path) for path in {'api/me', 'api/pulse', *first}} == dict.fromkeys({'api/me', 'api/pulse', *first}, 1)
+    finally:
+        context.close()
+
+
+def test_an_account_asked_for_before_another_sign_in_is_not_shown(browser, live_server, h):
+    """The account asked for while the app loads is used only with the cookies it was asked with: after another sign-in
+    in the meantime the app asks again and never shows the first person."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    scripts, seen = [], []
+    try:
+        expect_loaded(page, 'home')
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('response', lambda r: seen.append(r.json()['roles']) if r.url.endswith('/api/me') else None)
+        page.reload(wait_until='commit')
+        wait_until(page, lambda: scripts and seen, 'the account was not asked for before the app')
+        reply = context.request.post(live_server + '/auth/login', data={'username': 'staff', 'password': TEST_PASSWORD}, headers={'origin': live_server})
+        assert reply.ok
+        scripts.pop().continue_()
+        expect_loaded(page, 'home')
+        assert seen == [['coordinator'], ['staff']]
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, .*Coordinator'))).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_signed_out_the_sign_in_settings_come_with_the_account(browser, live_server, h):
+    context = new_context(browser)
+    page = context.new_page()
+    scripts, seen = [], []
+    try:
+        page.route(bundle_file('app.js'), lambda route: scripts.append(route))
+        page.on('request', lambda r: seen.append(r.url) if '/api/me' in r.url or '/api/pulse' in r.url or '/auth/' in r.url else None)
+        page.goto(live_server, wait_until='commit')
+        wait_until(page, lambda: scripts and sorted(_paths(seen)) == ['api/me', 'auth/config'], lambda: f'asked before the app: {seen}')
+        scripts.pop().continue_()
+        expect(page.get_by_label('Username or email', exact=True)).to_be_visible()
+        assert sorted(_paths(seen)) == ['api/me', 'auth/config']
     finally:
         context.close()
 

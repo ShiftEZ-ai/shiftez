@@ -196,7 +196,7 @@ def test_the_browser_tab_icon_is_the_branded_emblem_the_installed_app_uses(brows
 
 
 def test_home_waits_for_account_then_parallel_reads_and_never_reads_swap_options(browser, live_server, h):
-    """The account gates leave-types access; permitted leave and baseline reads remain parallel. Home never reads
+    """The account gates leave-types access and Home's reads; the live baseline waits for neither (startup.ts). Home never reads
     slow swap options only to decide whether Offer swap shows (the sheet says when nobody can receive it)."""
     me, days, ids = my_duties(h)
     context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
@@ -211,7 +211,8 @@ def test_home_waits_for_account_then_parallel_reads_and_never_reads_swap_options
         page.route('**/api/pulse', lambda route: baseline.append(route))
         page.goto(live_server + '/')
         wait_held(page, held)
-        assert not {'pulse', 'leave-types'} & set(seen), seen
+        assert not {'home', 'leave-types'} & set(seen), seen
+        wait_held(page, baseline)  # asked beside the account
         for route in held:
             route.continue_()
         page.unroute('**/api/me')

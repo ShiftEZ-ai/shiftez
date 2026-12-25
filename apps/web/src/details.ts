@@ -5,7 +5,7 @@
  *  This file is the frame and the way in; what each kind shows is registered by details_records.ts, and a kind with a
  *  panel of its own (a person, a session, a rule) by app.ts. A screen needs only openDetails, detailsChip and
  *  setDetailsSource, so it never imports what the panel draws. */
-import {alive,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
+import {alive,keepFocus,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
 import {dockPanel,dockItem,dockKey,type PanelPosition} from './side_panel.js';
 import {skeleton} from './loading.js';
 import {onSessionReset} from './api.js';
@@ -30,14 +30,16 @@ export type DetailsOptions={
 /** The sessions a screen shows, registered once per draw: the panel's counts and lists are about these days. `ctx` also
  *  names people and places a reader without lists only knows from the schedule itself. */
 export type DetailsSource={ctx:Context;shifts:readonly Row[];/** First and last day covered. */from:string;to:string;
+  /** The whole draft (kept by the page, or read when asked): a record's own counts and calendar are about all of it, a day's about that day. */
+  whole?:(()=>Promise<Pick<DetailsSource,'shifts'|'from'|'to'|'checks'>>)|null;
   /** The rota's last check, where this reader may see it. */checks?:Row|{coverage?:readonly object[];findings?:readonly object[]}|null;
   /** The lists behind the availability read (scheduleLeave). */revisions?:{current_input_revision:number;current_availability_revision:number}};
 let source:DetailsSource|null=null;
 export const setDetailsSource=(next:DetailsSource|null)=>{source=next;if(next)loadStyle();};
 export const detailsSource=()=>source;
-onSessionReset(()=>{source=null;});
+onSessionReset(()=>{source=null;last=null;});
 
-export type DetailsTab={key:string;label:string;/** 0 or absent: no number beside the name. */count?:number;build:()=>Node};
+export type DetailsTab={key:string;label:string;/** 0 or absent: no number beside the name. */count?:number|Promise<number>;build:()=>Node};
 export type DetailsBody={tabs:DetailsTab[];foot?:(HTMLElement|null|undefined|false)[]};
 export type DetailsView={title:string;sub?:Child;lead?:{icon?:IconName;hue?:string};
   /** ↑ ↓ when the screen gave no list of its own. */siblings?:readonly string[];
@@ -67,6 +69,8 @@ function loadStyle(){
   const href=new URL('./details.css',import.meta.url).href;
   if(![...document.querySelectorAll<HTMLLinkElement>('link[rel=stylesheet]')].some(l=>l.href===href))document.head.append(el('link',{rel:'stylesheet',href}));
 }
+/** What the panel last showed, kept on screen while a live update reads again. */
+let last:{key:string;content:DetailsBody}|null=null;
 /** What is open now and how it was opened, for a redraw with fresh data. */
 let shown:{ref:DetailsRef;o:DetailsOptions}|null=null;
 
@@ -87,7 +91,8 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
     build:({body})=>{
       shown=now;
       const draw=(content:DetailsBody)=>{
-        const items=content.tabs.map(t=>[t.key,t.count?[t.label,' ',el('span',{class:'tab-count'},String(t.count))]:t.label,t.build] as [string,Child,()=>Node]);
+        last={key:keyOf(ref),content};
+        const items=content.tabs.map(t=>[t.key,t.count?[t.label,' ',tabCount(t.count)]:t.label,t.build] as [string,Child,()=>Node]);
         const link=iconButton('Copy link','copy',async()=>{try{await navigator.clipboard.writeText(detailsLink({...ref,tab:state.tab}));notify('Link copied.');}
           catch{notify('Copying is blocked here.','warning');}},{class:'bare'});
         body.replaceChildren(tabs(`About ${view.title}`,items,state.tab,k=>{state.tab=now.ref.tab=k;},{panelsCls:'tab-panels det-panels'}),
@@ -96,12 +101,20 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
       const run=()=>{
         const content=view.load();
         if(!(content instanceof Promise)){draw(content);return;}
-        body.replaceChildren(skeleton('lines',`Loading ${view.title}…`));
-        content.then(c=>{if(alive(body))draw(c);},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
+        // A live update keeps what was there until the new read is in, and the focus on the same control.
+        if(o.refresh&&last?.key===keyOf(ref))draw(last.content);else body.replaceChildren(skeleton('lines',`Loading ${view.title}…`));
+        content.then(c=>{if(alive(body))keepFocus(body,()=>draw(c));},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
       };
       run();
     }});
   return true;
+}
+/** A number beside a tab's name; one still being read appears when it is in (none, or a failed read: no number). */
+function tabCount(n:number|Promise<number>):HTMLElement{
+  const b=el('span',{class:'tab-count'});
+  if(typeof n==='number')b.textContent=String(n);
+  else{b.hidden=true;n.then(v=>{if(v){b.textContent=String(v);b.hidden=false;}},()=>{});}
+  return b;
 }
 const failed=(e:unknown,retry:()=>void)=>el('div',{class:'det-section'},el('p',{role:'alert'},(e as Error).message),button('Try again',retry,'secondary small'));
 

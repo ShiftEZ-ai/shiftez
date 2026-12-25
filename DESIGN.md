@@ -269,8 +269,8 @@ Rules. A person and a session open their own panels through the same call.
 A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
 "‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
 Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
-side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. Its numbers are those of the days on
-screen and the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
 
 ### Phone scope
 

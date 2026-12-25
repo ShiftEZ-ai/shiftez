@@ -52,9 +52,19 @@ def test_a_session_s_clinic_opens_beside_the_schedule_and_back_returns(browser, 
         # The address opens it once and is clean again.
         expect(page).not_to_have_url(re.compile('details='))
         # Tabs carry their names, not marks alone, and say how many.
+        expect(panel.get_by_role('tab').nth(1)).to_have_text(re.compile('^Sessions'))
         names = [' '.join(t.split()) for t in panel.get_by_role('tab').all_inner_texts()]
         assert names[0] == 'Overview' and names[1] == 'Sessions 2' and names[2].startswith('People')
         nothing_cut(panel)
+        # At its narrowest every tab is still there, whole, and the footer meets the panel's edge.
+        panel.get_by_role('separator', name='Resize panel').focus()
+        page.keyboard.press('Home')
+        nothing_cut(panel)
+        edge, foot = panel.bounding_box(), panel.locator('.det-foot').bounding_box()
+        assert abs(edge['y'] + edge['height'] - foot['y'] - foot['height']) <= 1
+        for tab in panel.get_by_role('tab').all():
+            box = tab.bounding_box()
+            assert box['x'] + box['width'] <= edge['x'] + edge['width']
         panel.get_by_role('tab', name=re.compile('^Sessions')).click()
         expect(panel.locator('.det-session')).to_have_count(2)
         nothing_cut(panel)
@@ -71,6 +81,24 @@ def test_a_session_s_clinic_opens_beside_the_schedule_and_back_returns(browser, 
         expect(page.locator('.dock-panel.person-panel')).to_be_visible()
         page.locator('.dock-panel').get_by_role('button', name=re.compile('^Back to ')).click()
         expect(panel_of(page).get_by_role('heading', level=2)).to_have_text(clinic['name'])
+    finally:
+        context.close()
+
+
+def test_a_clinic_counts_the_whole_draft_and_a_day_its_own_hours(browser, live_server, h):
+    a = h.seed['people'][0]
+    w = h.workspace('Details panel check', end='2026-10-25')
+    for day in ('05', '19'):  # one week on screen, one later
+        w = h.shift(w, start=f'2026-10-{day}T08:00:00+02:00', end=f'2026-10-{day}T12:00:00+02:00', people=[a])['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1500, 'height': 900})
+    try:
+        open_rota(page, w['id'])
+        page.evaluate("([id, day]) => location.hash = `schedule/week/${day}?edit=${id}`", [w['id'], DAY])
+        panel = open_details(page, 'clinic:' + h.seed['services'][0] + ':sessions')
+        expect(panel.locator('.det-session')).to_have_count(2)
+        expect(panel.locator('.det-cal')).to_be_visible()
+        panel = open_details(page, 'day:' + DAY + ':people')
+        expect(panel.locator('.det-num')).to_have_text('4 h')
     finally:
         context.close()
 
@@ -160,6 +188,7 @@ def test_a_rule_and_its_line_open_in_place_with_a_way_back(browser, live_server,
         title = panel.get_by_role('heading', level=2).inner_text()
         panel.get_by_role('tab', name=re.compile('^Lines')).click()
         expect(panel.locator('.det-line')).to_have_count(len(rule['lines']))
+        expect(panel.locator('.det-line').first).to_contain_text('≤ 5 duties')  # a limit says what it counts
         nothing_cut(panel)
         panel.locator('.det-line').first.click()
         panel = panel_of(page)

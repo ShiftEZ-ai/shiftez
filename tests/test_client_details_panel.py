@@ -55,3 +55,13 @@ def test_the_same_session_on_other_days(client_modules):
     rows = [at('a', '06'), at('later', '08'), at('sooner', '05'), at('night', '07', '20'), at('elsewhere', '07', place='other')]
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(rows)], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0 and json.loads(out.stdout) == ['sooner', 'later'], out.stderr
+
+
+def test_a_problem_says_whose_it_is_and_a_leave_only_as_disclosed(client_modules):
+    name = "id=>({p1:'Staff One'})[id]||'Someone'"
+    say = lambda f: run(client_modules, f"r.problemWords(i,{name})", f)
+    away = {'code': 'UNAVAILABLE', 'person_id': 'p1', 'message': 'On leave or away at this time'}
+    assert say(away) == 'Staff One is away'
+    assert say({**away, 'leave': {'type': 'Annual', 'starts_on': '2026-10-05', 'ends_on': '2026-10-08'}}).startswith('Staff One is away · Annual · ')
+    assert say({'code': 'CUSTOM', 'person_id': 'p1', 'message': 'Too many nights'}) == 'Staff One: Too many nights'
+    assert say({'code': 'CUSTOM', 'message': 'No team lead'}) == 'No team lead'

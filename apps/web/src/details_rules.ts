@@ -4,7 +4,7 @@
 import {bidi,button,departmentToday,el,emptyLine,labelOf,plural,CAPABILITY} from './dom.js';
 import type {Context} from './forms.js';
 import {levelBadge} from './rule_view.js';
-import {countWords,effectiveOf,isOn,learnValidity,linesOf,namer,readRuleCatalogue,ruleHistory,ruleLevels,validText,valuesOf,whoWins,daysText,numbersText,appliesWord,type Entry} from './rule_catalogue.js';
+import {countWords,effectiveOf,isOn,learnValidity,linesOf,namer,readRuleCatalogue,ruleHistory,ruleLevels,settingsOf,unitText,unitWords,noLimitWords,validText,valuesOf,whoWins,daysText,numbersText,appliesWord,type Entry} from './rule_catalogue.js';
 import {reachOf,readsReach,savedReach} from './rule_line_reach.js';
 import {detailsChips,openDetails,provideDetails,type DetailsBody,type DetailsView} from './details.js';
 import {capped,detailsKindOfField,facts,peopleList,reading,recordChip,section} from './details_records.js';
@@ -24,6 +24,8 @@ async function entryOf(ctx:Context,id:string):Promise<Entry>{
   learnValidity(e,catalogue.day);return e;
 }
 const levels=(e:Entry,lines:RuleLine[])=>{const all=ruleLevels(e,lines,e.applied_strengths);return all.length?el('div',{class:'det-chips'},...all.map(l=>levelBadge(l))):null;};
+/** Its numbers with what they count ("≤ 4 duties a week · Mandatory"). */
+const asks=(e:Entry,l:RuleLine)=>numbersText(l,e.inherited?.[l.id],appliesWord(e),e.measures&&l.numbers.apply?'':unitText(e,l,settingsOf(e))||unitWords(e,l,e.inherited?.[l.id]),e.applied_strengths?.[l.id])||noLimitWords(l);
 /** Who a rule (or one line) covers today, each with their count against its limit where a rota holds today. */
 function covered(ctx:Context,e:Entry,line?:RuleLine):HTMLElement{
   const day=departmentToday();
@@ -42,7 +44,7 @@ function ruleBody(host:RulesHost,ctx:Context,e:Entry):DetailsBody{
   const lineRow=(l:RuleLine,i:number)=>{const state=effectiveOf(l,day);
     const b=el('button',{type:'button',class:'det-line','data-details':'line:'+ids[i]},
       el('b',{},`${i+1}. ${countWords(l.who,names,'Everyone')} at ${countWords(l.where,names,'all clinics')}`),
-      el('span',{},[numbersText(l,e.inherited?.[l.id],appliesWord(e),'',e.applied_strengths?.[l.id]),state!=='active'?validText(l):''].filter(Boolean).join(' · ')));
+      el('span',{},[asks(e,l),state!=='active'?validText(l):''].filter(Boolean).join(' · ')));
     b.addEventListener('click',()=>openDetails({kind:'line',id:ids[i]},{siblings:ids}));return el('li',{},b);};
   return {tabs:[
     {key:'overview',label:'Overview',build:()=>el('div',{class:'det'},el('p',{},bidi(e.description)),
@@ -55,11 +57,11 @@ function ruleBody(host:RulesHost,ctx:Context,e:Entry):DetailsBody{
   ],foot:[button(mayChange(ctx)?'Change in Rules':'Open in Rules',()=>host.open(e.id),'secondary small')]};
 }
 function lineBody(host:RulesHost,ctx:Context,e:Entry,line:RuleLine):DetailsBody{
-  const names=namer(ctx),applied=e.applied_strengths?.[line.id],reach=e.reach[line.id];
+  const names=namer(ctx),reach=e.reach[line.id];
   return {tabs:[
     {key:'overview',label:'Overview',build:()=>el('div',{class:'det'},
       facts([['Who',named(ctx,line,'who')||el('span',{},countWords(line.who,names,'Everyone'))],['Where',named(ctx,line,'where')||el('span',{},countWords(line.where,names,'All clinics'))],
-        ['Asks for',el('span',{},numbersText(line,e.inherited?.[line.id],appliesWord(e),'',applied)||'No number')],['Strength',levels(e,[line])],
+        ['Asks for',el('span',{},asks(e,line)||'No number')],['Strength',levels(e,[line])],
         ['Days',el('span',{},daysText(line))],['Dates',el('span',{},validText(line)||'Always')],['Note',line.note?el('span',{},bidi(String(line.note))):null]]),
       section('Rule',ruleButton(e)))},
     ...(e.rule&&readsReach(ctx)?[{key:'people',label:'People',count:reach,build:()=>covered(ctx,e,line)}]:[]),

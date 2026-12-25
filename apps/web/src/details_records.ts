@@ -8,12 +8,13 @@ import {readFailed,alive} from './dom.js';
 import {activeOn,type Context} from './forms.js';
 import {skeleton} from './loading.js';
 import {personName} from './person_label.js';
-import {addDays,isClosed} from './planner_logic.js';
+import {absentFrom,addDays,isClosed} from './planner_logic.js';
 import {coverOf} from './planner_week.js';
 import {countWords,isOn,lineWords,linesOf,namer,readRuleCatalogue,valuesOf,type Entry} from './rule_catalogue.js';
 import {scheduleLeave,weekOf} from './schedule.js';
 import {sessionCode,shiftPlace} from './schedule_item.js';
-import {findingMessage} from './findings.js';
+import {findingMessage,leaveText} from './findings.js';
+import {teamOrder} from './planner_teams.js';
 import {detailsChip,detailsChips,detailsSource,openDetails,provideDetails,DETAILS_KINDS,type DetailsBody,type DetailsKind,type DetailsSource,type DetailsTab,type DetailsView} from './details.js';
 import type {Row,WorkspaceData} from './types.js';
 
@@ -95,21 +96,30 @@ function checksOf(src:DetailsSource){
 }
 type Checks=ReturnType<typeof checksOf>;
 const troubled=(c:Checks,s:Row)=>c.open(s)>0||c.must(s).length>0;
-const troubleWords=(c:Checks,s:Row)=>[c.open(s)?`${c.open(s)} open`:'',...unique(c.must(s).map(f=>findingMessage(f as Parameters<typeof findingMessage>[0])))].filter(Boolean).join(' · ');
+/** Each problem in its own words, with whose it is; a leave's type and dates only as the server disclosed them. */
+export const problemWords=(f:Row,name:(id:string)=>string)=>{
+  const who=f.person_id?name(String(f.person_id)):'';
+  if(who&&f.code==='UNAVAILABLE')return [who+' is away',f.leave?leaveText(f.leave):''].filter(Boolean).join(' · ');
+  const said=findingMessage(f as Parameters<typeof findingMessage>[0]);
+  return who&&!said.includes(who)?`${who}: ${said}`:said;};
+const troubles=(c:Checks,s:Row)=>[c.open(s)?plural(c.open(s),'open place'):'',...unique(c.must(s).filter(f=>!(c.open(s)&&f.code==='COVERAGE_GAP')).map(f=>problemWords(f,personName)))].filter(Boolean);
 
 /** One session as a row: its duty mark, what and where, its hours, who is on it, and what must be fixed. */
 function sessionRow(src:DetailsSource,c:Checks,s:Row,siblings:readonly string[],o:{people?:boolean}={}):HTMLElement{
   const {ctx}=src,zone=zoneOf(ctx),place=shiftPlace(ctx,s),type=String(s.type_snapshot?.name||'Session'),bad=troubled(c,s),closed=isClosed(s);
   const name=`${type}${place?', '+place:''}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-  const open=el('button',{type:'button',class:'det-session','data-details':'session:'+s.id,'aria-label':name+(closed?', closed':'')+(bad?', '+troubleWords(c,s):'')},
+  const open=el('button',{type:'button',class:'det-session','data-details':'session:'+s.id,'aria-label':name+(closed?', closed':'')+(bad?', '+troubles(c,s).join(', '):'')},
     el('span',{class:`det-code duty-${typeColour(String(s.assignment_type_id),s.type_snapshot?.colour||'')}`,'aria-hidden':'true'},sessionCode(ctx,s)),
     el('span',{class:'det-what'},el('b',{},bidi(type)),place?el('span',{},bidi(place)):null),
     el('span',{class:'det-time'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`));
   open.addEventListener('click',()=>openDetails({kind:'session',id:String(s.id)},{siblings}));
-  const people=o.people===false?[]:peopleOn(s);
+  // As the grid says them: a supervisor before their trainees, who leads, who is with whom, and whoever is away struck through.
+  const people=o.people===false?[]:teamOrder(((s.participants||[]) as Row[]).filter(p=>p.person_id)),away=absentFrom(s,'',c.must(s));
+  const member=({p}:(typeof people)[number])=>{const id=String(p.person_id);
+    return detailsChip({kind:'person',id},[personName(id),p.team_lead?'team lead':'',p.supervisor_person_id&&p.supervisor_person_id!==id?'with '+personName(String(p.supervisor_person_id)):''].filter(Boolean).join(' · '),{icon:null,class:away.has(id)?'away':''});};
   return el('li',{class:'det-row'+(closed?' is-closed':'')},open,
-    people.length?detailsChips(people.map(personChip),['person','people'],6):null,
-    bad?el('p',{class:'det-bad'},icon('alert'),el('span',{},troubleWords(c,s))):closed?el('p',{class:'det-note'},'Closed'):null);
+    people.length?detailsChips(people.map(member),['person','people'],6):null,
+    bad?el('ul',{class:'det-bads'},...troubles(c,s).map(t=>el('li',{class:'det-bad'},icon('alert'),el('span',{},bidi(t))))):closed?el('p',{class:'det-note'},'Closed'):null);
 }
 /** Sessions under their days, each day opening too. */
 function sessionList(src:DetailsSource,c:Checks,list:readonly Row[],limit=20):HTMLElement{
@@ -139,13 +149,13 @@ function calendar(src:DetailsSource,c:Checks,list:readonly Row[]):HTMLElement|nu
 }
 
 /** People with a bar for how much each has here, most first; everyone opens. */
-export function peopleList(list:readonly {id:string;n:number;/** The limit it counts against. */of?:number;sub?:string}[],unit:[string,string],none='Nobody',counted=true):HTMLElement{
+export function peopleList(list:readonly {id:string;n:number;/** The limit it counts against. */of?:number;sub?:string}[],unit:[string,string],none='Nobody',counted=true,/** After the number ("h"). */suffix=''):HTMLElement{
   if(!list.length)return emptyLine(none);
   const most=Math.max(1,...list.map(x=>Math.max(x.n,x.of||0))),named=list.map(x=>({...x,name:personName(x.id)})).sort((a,b)=>b.n-a.n||a.name.localeCompare(b.name)),ids=named.map(x=>x.id);
   return el('ul',{class:'det-list det-people'},...capped(named.map(x=>{
     const bar=el('span',{class:'det-bar','aria-hidden':'true'},el('i',{}));(bar.firstChild as HTMLElement).style.setProperty('width',`${Math.round(x.n/most*100)}%`);
     return el('li',{class:'det-person'},detailsChip({kind:'person',id:x.id},x.name,{icon:null,siblings:ids,class:'plain'}),x.sub?el('small',{},x.sub):null,...(!counted?[]:[bar,
-      el('span',{class:'det-num'},String(x.n),x.of==null?'':` of ${x.of}`,el('span',{class:'sr-only'},' '+(x.n===1?unit[0]:unit[1])))]));}),24,['person','people']));
+      el('span',{class:'det-num'},String(x.n)+(suffix?' '+suffix:''),x.of==null?'':` of ${x.of}`,suffix?null:el('span',{class:'sr-only'},' '+(x.n===1?unit[0]:unit[1])))]));}),24,['person','people']));
 }
 
 /** A tab whose content is read on demand, with its own failure and Retry. */
@@ -245,9 +255,10 @@ function recordView(host:DetailsHost,kind:RecordKind,id:string):DetailsView|null
     siblings:list.filter(x=>x.active!==false).map(x=>x.id),
     load:()=>{
       const rules=()=>host.rules()?readRuleCatalogue(ctx).then(c=>c.entries,()=>null):Promise.resolve(null);
-      const src=detailsSource();
-      if(src&&!host.rules())return recordBody(host,src,kind,id,null);
-      return Promise.all([src||sourceNow(host),rules()]).then(([s,e])=>recordBody(host,s,kind,id,e));
+      // A draft: the whole rota's sessions, not only the days on screen; those stand in where the rest cannot be read.
+      const src=detailsSource(),all=src?.whole?src.whole().then(w=>({...src,...w}),()=>src):src||sourceNow(host);
+      if(src&&!src.whole&&!host.rules())return recordBody(host,src,kind,id,null);
+      return Promise.all([all,rules()]).then(([s,e])=>recordBody(host,s,kind,id,e));
     }};
 }
 
@@ -258,14 +269,16 @@ function dayBody(host:DetailsHost,src:DetailsSource,day:string):DetailsBody{
   const on=new Map<string,Row[]>();for(const s of live)for(const p of peopleOn(s))on.set(p,[...(on.get(p)||[]),s]);
   const hours=(id:string,ss:Row[])=>ss.reduce((n,s)=>{const p=((s.participants||[]) as Row[]).find(x=>String(x.person_id)===id);return n+(Date.parse(p?.end||s.end)-Date.parse(p?.start||s.start))/36e5;},0);
   const clinics=()=>{
-    const by=new Map<string,Row[]>();for(const s of list){const k=((s.service_ids||[]) as string[]).join('+');by.set(k,[...(by.get(k)||[]),s]);}
+    // What to fix stands first; the other sessions follow under their clinics.
+    const by=new Map<string,Row[]>();for(const s of list){if(bad.includes(s))continue;const k=((s.service_ids||[]) as string[]).join('+');by.set(k,[...(by.get(k)||[]),s]);}
     return el('div',{class:'det'},
-      el('div',{class:'det-stats'},stat(live.length,live.length===1?'session':'sessions'),stat(on.size,'on duty','people'),src.checks?stat(bad.length,'to fix',undefined,true):null),
+      el('div',{class:'det-stats'},stat(live.length,live.length===1?'session':'sessions'),stat(on.size,'on duty','people'),src.checks&&!bad.length?stat(0,'to fix'):null),
+      bad.length?section(`To fix · ${bad.length}`,el('ul',{class:'det-list'},...bad.map(s=>sessionRow(src,c,s,ids)))):null,
       list.length?null:emptyLine('No sessions on this day'),
       ...[...by].map(([key,ss])=>section(key?recordChips(ctx,'clinic',key.split('+'))||'Clinic':'No clinic',el('ul',{class:'det-list'},...ss.map(s=>sessionRow(src,c,s,ids))))));
   };
-  const away=()=>reading('leave',()=>scheduleLeave(ctx.me,day,addDays(day,1),src.revisions!).p,r=>{
-    const rows=r.availability.filter(a=>a.counts_as_unavailable!==false&&toLocal(a.start,zone).slice(0,10)<=day&&toLocal(new Date(Date.parse(a.end)-1).toISOString(),zone).slice(0,10)>=day);
+  const leave=()=>scheduleLeave(ctx.me,day,addDays(day,1),src.revisions!).p.then(r=>r.availability.filter(a=>a.counts_as_unavailable!==false&&toLocal(a.start,zone).slice(0,10)<=day&&toLocal(new Date(Date.parse(a.end)-1).toISOString(),zone).slice(0,10)>=day));
+  const away=()=>reading('leave',leave,rows=>{
     if(!rows.length)return emptyLine('Nobody is away');
     const people=unique(rows.map(a=>a.person_id));
     return el('div',{class:'det'},el('ul',{class:'det-list'},...rows.map(a=>el('li',{class:'det-person'},detailsChip({kind:'person',id:a.person_id},personName(a.person_id),{icon:null,siblings:people,class:'plain'}),
@@ -273,8 +286,8 @@ function dayBody(host:DetailsHost,src:DetailsSource,day:string):DetailsBody{
   const people=[...on].map(([id,ss])=>({id,n:Math.round(hours(id,ss)*10)/10,sub:ss.map(s=>`${String(s.type_snapshot?.name||'')} ${formatTime(s.start,zone)}`).join(', ')}));
   return {tabs:[
     {key:'overview',label:'Clinics',build:clinics},
-    {key:'people',label:'On duty',count:on.size,build:()=>el('div',{class:'det'},peopleList(people,['hour','hours'],'Nobody is on duty'))},
-    ...(src.revisions?[{key:'away',label:'Away',build:away}]:[]),
+    {key:'people',label:'On duty',count:on.size,build:()=>el('div',{class:'det'},peopleList(people,['hour','hours'],'Nobody is on duty',true,'h'))},
+    ...(src.revisions?[{key:'away',label:'Away',count:leave().then(rows=>unique(rows.map(a=>a.person_id)).length),build:away}]:[]),
   ],foot:[button('Open the day',()=>host.day(day),'secondary small')]};
 }
 const DAY=/^\d{4}-\d{2}-\d{2}$/;

@@ -4,6 +4,8 @@
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
 import {alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,historyDialog,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {SETTINGS} from './settings_defs.js';
+import {sayChanges,settingDiff} from './settings_changes.js';
 import {TERMS} from './terms.js';
 import {get,background,command,newest,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -363,7 +365,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       events:Object.fromEntries(ids.map(id=>[id,{alert:alertOf(id),email:pol.events[id].email==='on'}]))};
     const save=button('Save…',()=>review(),'primary',{disabled:true,why:TERMS.nothingChanged});
     const paintFooter=()=>{footText.textContent=notificationsFooterText(draft.push_enabled,draft.events,email);};
-    const changed=()=>{save.disabled=!changes().length;paintFooter();};
+    const changed=()=>{sayChanges(save,changes().map(([label,was,now])=>({label,was,now})));paintFooter();};
     const onOff=el('input',{type:'checkbox',class:'switch',role:'switch',checked:draft.push_enabled,'aria-labelledby':'dn-switch'});
     onOff.addEventListener('change',()=>{draft.push_enabled=onOff.checked;if(!missing)ready.lastChild!.textContent=readyWord();changed();});
     // What is missing stays visible: it changes whether anything is sent.
@@ -371,12 +373,12 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
     // SX-E2: ready beside a switch that is off reads as "ready to turn on", never as on.
     const readyWord=()=>draft.push_enabled?'Ready':'Ready to turn on';
     const ready=missing?badge(`Not ready · ${missing}`,'warn','',{icon:'alert'}):badge(readyWord(),'ok');
-    const head=el('section',{class:'panel dn-switch'},el('label',{id:'dn-switch',class:'dn-switch-label'},'Alerts on phones and computers'),onOff,el('span',{class:'grow'}),ready);
+    const head=el('section',{class:'panel dn-switch'},el('label',{id:'dn-switch',class:'dn-switch-label'},SETTINGS.notifications.push_enabled.label),onOff,el('span',{class:'grow'}),ready);
     const bounds=pol.duty_reminder_range;
     const rangeField=(label:string,value:number)=>field(label,'number',value,{
       min:DUTY_REMINDER_LIMITS.minimum,max:DUTY_REMINDER_LIMITS.maximum,step:1,required:true});
-    const low=bounds&&rangeField('Minimum minutes before duty',bounds.minimum);
-    const high=bounds&&rangeField('Maximum minutes before duty',bounds.maximum);
+    const low=bounds&&rangeField(SETTINGS.notifications.reminder_minimum.label,bounds.minimum);
+    const high=bounds&&rangeField(SETTINGS.notifications.reminder_maximum.label,bounds.maximum);
     const range=()=>low&&high?{minimum:Number(low.input.value),maximum:Number(high.input.value)}:undefined;
     if(low&&high){
       const check=inlineCheck(high,()=>Number(low.input.value)>Number(high.input.value)?'Enter at least the minimum minutes.':'');
@@ -411,7 +413,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
       return out;}
     function review(){
       if(low&&high&&(!low.input.reportValidity()||!high.input.reportValidity()))return;
-      const list=el('ul',{class:'dn-diff'},...changes().map(([what,was,now])=>el('li',{},`${what}: `,el('del',{},was),' → ',el('ins',{},now))));
+      const list=settingDiff(changes().map(([label,was,now])=>({label,was,now})));
       const defaults=Object.fromEntries(ids.map(id=>{const d=draft.events[id];
         return [id,{...pol.event_defaults[id],push:d.alert==='off'?'off':'on',email:email?(d.email?'on':'off'):(pol.event_defaults[id]?.email||'inherit'),
           urgency:d.alert==='urgent'?'high':'normal'}];}));
@@ -439,7 +441,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
         el('div',{class:'form-grid'},low.wrap,high.wrap)):'',
       el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{},'Events'),help('Who hears it follows who an event involves and who may act on it; this page can narrow it, never widen it. Urgent sends at once with a short lifetime; it does not break through Focus or Do Not Disturb.')),
         table(['Event','Who hears it','Alert',...(email?['Email']:[])],rows,'No events.')),
-      el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},'On the lock screen'),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),
+      el('section',{class:'panel dn-panel'},el('div',{class:'np-head'},el('h3',{id:'dn-lock'},SETTINGS.notifications.lock_screen_detail.label),help('The most an alert may show before the device is unlocked. People may choose less. No level shows a colleague’s name, a clinic note, a reason or patient data.')),cards),
       saveBar(save,()=>draw(st)),
       ...(keepFoot?[foot]:[]));
     const eventsTable=target.querySelector('table');

@@ -137,7 +137,7 @@ def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, 
     also sends a click of its own, to whatever lies there: that is no second press, and none of another rota's button."""
     context, page = sign_in(browser, live_server, 'admin', has_touch=pointer == 'touch')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.evaluate("""async () => {const {keepPresses} = await importBundle('dom.js'); window.ran = []; window.taps = 0;
             addEventListener('click', e => {if (e.isTrusted) window.taps++;}, true);
             window.draw = (key, run) => {const bar = document.createElement('div'), b = document.createElement('button');
@@ -172,7 +172,7 @@ def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server,
     finger, and its letting go still counts, once."""
     context, page = sign_in(browser, live_server, 'admin', has_touch=True)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;
             notify('Newest saved.', 'info', {label: 'Undo', run: () => {window.ran++;}});}""")
         undo = page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)

@@ -1,13 +1,7 @@
-"""Client unit tests for inline contextual help icons in Department settings and shared form helpers:
-1. In Department settings General, both "Working days for prorated targets" and "Leave on planning issues"
-   (and every sibling help-icon field across all Department settings tabs) place their help button inline
-   inside .field-head beside the label text — never as a standalone sibling between the label and control —
-   and wire aria-describedby to the screen-reader explanation.
-2. "Allow searches across departments" uses check()'s hint inside .check-text with clean aria-label and
-   aria-describedby rather than dropping a help button on a checkbox label.
-3. attachHelp() pairs labels into .field-head and legends into .help-tail, and markFields() still marks
+"""Client unit tests for inline contextual help icons in shared form helpers:
+1. attachHelp() pairs labels into .field-head and legends into .help-tail, and markFields() still marks
    optional/required cues on fields using .field-head while keeping label and help button adjacent.
-4. Duty types form controls ("Session ends", "Colour", "If nobody volunteers") use attachHelp() rather
+2. Duty types form controls ("Session ends", "Colour", "If nobody volunteers") use attachHelp() rather
    than naked label.after(...) or legend.append(...), and app.css keeps .field-head horizontal inline.
 """
 import json
@@ -15,7 +9,7 @@ import pathlib
 import re
 import subprocess
 
-from tests.test_client_department_general_save import DEPT_DOM, _run_department_page
+from tests.test_client_settings_sections import DEPT_DOM
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WEB_SRC = ROOT / 'apps/web/src'
@@ -66,122 +60,6 @@ N.prototype.matches = function (s) {
   });
 };
 """
-
-
-def test_department_settings_general_and_sibling_tabs_render_inline_help_icons(client_modules):
-    out = _run_department_page(client_modules, r"""
-const inspectField = labelText => {
-  const label = target.querySelectorAll('label').find(l => l.textContent.trim() === labelText);
-  if (!label) throw new Error('missing label: ' + labelText);
-  const head = label.parentElement;
-  const fieldWrap = label.closest('.field');
-  const headKids = head ? head.children : [];
-  const fieldKids = fieldWrap ? fieldWrap.children : [];
-  const btn = headKids.find(k => k.tagName === 'BUTTON' && k.hasAttribute('data-help'));
-  const control = fieldKids.find(k => k.tagName === 'SELECT' || k.tagName === 'INPUT' || k.tagName === 'TEXTAREA');
-  const descIds = (control?.getAttribute('aria-describedby') || '').split(/\s+/).filter(Boolean);
-  const descText = descIds.map(id => fieldWrap?.querySelector('#' + id)?.textContent || '').join(' ').trim();
-  return {
-    headClass: head?.className || '',
-    headChildTags: headKids.map(k => k.tagName),
-    fieldDirectChildTags: fieldKids.map(k => k.tagName),
-    fieldDirectHelpButtons: fieldKids.filter(k => k.tagName === 'BUTTON' && k.hasAttribute('data-help')).length,
-    buttonImmediatelyAfterLabel: !!btn && headKids.indexOf(btn) === headKids.indexOf(label) + 1,
-    buttonAriaLabel: btn?.getAttribute('aria-label') || '',
-    buttonTip: btn?.getAttribute('data-tip') || '',
-    headBeforeControl: !!head && !!control && fieldKids.indexOf(head) < fieldKids.indexOf(control),
-    hasDescribedBy: descIds.length > 0 && descText.length > 0,
-  };
-};
-
-out.workCalendar = inspectField('Working days for prorated targets');
-out.leave = inspectField('Leave on planning issues');
-out.printMinScale = inspectField('Minimum print scale (%)');
-
-// Open every remaining lazy-mounted tab so all sibling Department settings panels are audited.
-const tabButtons = target.querySelectorAll('button').filter(b => b.getAttribute('role') === 'tab');
-out.tabNames = tabButtons.map(b => b.textContent.trim());
-const seenHelpLabels = new Set();
-out.nakedFieldHelpButtons = [];
-out.badLegendHelpButtons = [];
-
-const auditVisibleHelpButtons = () => {
-  for (const btn of target.querySelectorAll('button').filter(b => b.hasAttribute('data-help'))) {
-    seenHelpLabels.add(btn.getAttribute('aria-label') || '');
-    const parent = btn.parentElement;
-    if (!parent) {
-      out.nakedFieldHelpButtons.push(btn.getAttribute('aria-label') || '');
-      continue;
-    }
-    if (parent.matches('.field') || parent.matches('.pick-field')) {
-      out.nakedFieldHelpButtons.push(btn.getAttribute('aria-label') || '');
-    }
-    if (parent.tagName === 'LEGEND') {
-      out.badLegendHelpButtons.push(btn.getAttribute('aria-label') || '');
-    }
-    if (parent.matches('.field-head')) {
-      const kids = parent.children;
-      const idx = kids.indexOf(btn);
-      const prev = idx > 0 ? kids[idx - 1] : null;
-      if (!prev || !(prev.tagName === 'LABEL' || prev.classList.contains('field-label') || prev.classList.contains('pick-label'))) {
-        out.nakedFieldHelpButtons.push('bad-head:' + (btn.getAttribute('aria-label') || ''));
-      }
-    } else if (parent.matches('.help-tail')) {
-      if (parent.parentElement?.tagName !== 'LEGEND') {
-        out.badLegendHelpButtons.push('bad-tail:' + (btn.getAttribute('aria-label') || ''));
-      }
-    } else {
-      out.nakedFieldHelpButtons.push('unexpected-parent:' + parent.tagName + ':' + parent.className);
-    }
-  }
-};
-
-auditVisibleHelpButtons();
-for (const tabBtn of tabButtons) {
-  tabBtn.click();
-  auditVisibleHelpButtons();
-}
-// Return to General tab and verify Allow searches across departments checkbox switch uses check()'s hint cleanly.
-tabButtons[0].click();
-out.totalHelpButtons = seenHelpLabels.size;
-
-const shareInput = target.querySelectorAll('input').find(i => i.getAttribute('name') === 'Allow searches across departments');
-const shareWrap = shareInput?.closest('label');
-const shareDescId = shareInput?.getAttribute('aria-describedby') || '';
-const shareHint = shareDescId ? shareWrap?.querySelector('#' + shareDescId) : null;
-out.sharePeople = {
-  found: !!shareInput && !!shareWrap,
-  ariaLabel: shareInput?.getAttribute('aria-label') || '',
-  hasVisibleHint: !!shareHint && shareHint.classList.contains('hint'),
-  hasSrOnlyChild: !!shareWrap?.querySelector('.sr-only'),
-};
-""")
-
-    for key, expected_btn_label in (
-        ('workCalendar', 'How prorating works'),
-        ('leave', 'About Leave on planning issues'),
-        ('printMinScale', 'About Minimum print scale (%)'),
-    ):
-        info = out[key]
-        assert info['headClass'] == 'field-head', (key, info)
-        assert info['headChildTags'] == ['LABEL', 'BUTTON'], (key, info)
-        assert info['fieldDirectHelpButtons'] == 0, (key, info)
-        assert info['buttonImmediatelyAfterLabel'] is True, (key, info)
-        assert info['buttonAriaLabel'] == expected_btn_label, (key, info)
-        assert info['buttonTip'], (key, info)
-        assert info['headBeforeControl'] is True, (key, info)
-        assert info['hasDescribedBy'] is True, (key, info)
-
-    assert len(out['tabNames']) == 6
-    assert out['totalHelpButtons'] >= 10
-    assert out['nakedFieldHelpButtons'] == []
-    assert out['badLegendHelpButtons'] == []
-    assert out['sharePeople'] == {
-        'found': True,
-        'ariaLabel': 'Allow searches across departments',
-        'hasVisibleHint': True,
-        'hasSrOnlyChild': False,
-    }
 
 
 def test_attach_help_and_mark_fields_keep_inline_head_and_optional_cues(client_modules):

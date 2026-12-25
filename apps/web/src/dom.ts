@@ -761,6 +761,8 @@ export type NoticeTone='info'|'warning'|'error'|'success';
 /** Contextual help: a plain explanation behind an ⓘ beside what it explains, read on hover,
  *  focus or press (the shared tooltip, `data-help`). Never for what changes what happens: that stays on screen. */
 export const helpButton = (label: string, text: string, cls = '') => el('button', {type: 'button', class: `icon-button bare ${cls}`.trim(), 'aria-label': label, 'data-help': '', 'data-tip': text}, icon('help'));
+/** A heading with its explanation behind "?" beside it, outside the heading's own name. */
+export const helpHeading = (heading: HTMLElement, text: string) => el('div', {class: 'field-head'}, heading, helpButton(`About ${heading.textContent}`, text));
 /** Pairs a contextual help button inline with its label or legend so it never drops onto a separate line below it. */
 export function attachHelp(label: Element | null, help: HTMLButtonElement): HTMLButtonElement {
   if (!label) return help;

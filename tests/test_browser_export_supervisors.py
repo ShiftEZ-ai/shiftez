@@ -594,3 +594,35 @@ def test_paper_and_data_say_which_trainee_has_no_supervisor(browser, live_server
         assert [p for p in people if 'Needs supervisor' in p] == [p for p in people if T5 in p] != [], people
     finally:
         context.close()
+
+
+def test_a_published_sheet_counts_who_fills_no_place_and_marks_nobody(browser, live_server, h):
+    """Both people of a published duty lose the clinic's eligibility after it is issued. The Schedule marks them; paper, which
+    may hang on a wall, says so beside the count alone, and so do its data."""
+    from .test_browser_published_changes import published
+    day, _ = published(h)
+    pair = h.seed['people'][:2]
+    for person in pair:
+        with transaction(h.app.state.engine) as db:
+            row = db.query(m.Eligibility).filter_by(department_id=h.seed['department_id'], person_id=person, service_id=h.seed['services'][0]).one()
+            target, revision = row.id, row.revision
+        h.command('credentialer', 'eligibility.end', {'ends_on': day.isoformat(), 'reason': 'Authorisation ends before the duty'}, target, revision)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f'schedule/week/{day.isoformat()}?edit=none')
+    try:
+        settled(page)
+        expect(page.locator('#schedule-view .pchip .iss-mark').first).to_be_visible()
+        dialog, preview = open_export(page)
+        body = preview.locator('.export-body')
+        for layout in ('As on screen', 'Services by day', 'People by day'):
+            dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name=layout, exact=True).click()
+            expect(body.get_by_text('2 not counted', exact=True).first).to_be_visible()
+            expect(body.locator('abbr', has_text='NC')).to_have_count(0)
+            expect(preview.locator('.export-key').first).to_contain_text('On duty without filling a place')
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='List', exact=True).click()
+        format_as(dialog, 'Data (CSV)')
+        with page.expect_download() as got:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        people = [r['People'] for r in csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'), newline=''))]
+        assert [p for p in people if p.endswith('; 2 not counted')] == [p for p in people if 'not counted' in p] != [], people
+    finally:
+        context.close()

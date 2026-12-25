@@ -1,7 +1,7 @@
 /** Configuration › AI provider (Developers, CAPABILITIES['ai.providers']; PROPOSAL.md §2 and §4): whether rota files may be
  *  read with AI, and the provider profiles that read them. The API key is write-only: the server keeps it encrypted and
  *  answers only whether one is saved. Connection tests are queued, audited jobs. Every call goes through scoreCheckApi.ts. */
-import {el,button,icon,iconButton,duration,field,select,check,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,plural,notYet} from './dom.js';
+import {formButton,opensForm,el,button,icon,iconButton,duration,field,select,check,notify,badge,formDialog,table,formatDate,formatTime,empty,withIcon,unavailableNote,plural,notYet} from './dom.js';
 import {pageReadSignal,sessionKey,readOutcome,sessionChanged,outcomeData,type ReadOutcome} from './api.js';
 import * as api from './scoreCheckApi.js';
 import {drawnBase} from './settings_base.js';
@@ -15,7 +15,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string,host:Setting
   let callsUpdatedAt:string|null=callsOutcome.status==='unavailable'?null:new Date().toISOString();
   if(!current())return;
   const body=el('div',{class:'ai-provider'}),footText=el('span',{class:'muted'});
-  const add=withIcon(button('Add provider',()=>edit(null),'primary'),'plus');
+  const add=withIcon(formButton('Add provider',()=>edit(null),'primary'),'plus');
   // Recent calls read again after a change or a finished Test (its call is recorded); only the newest read draws.
   let callsRead=0;
   const reloadCalls=()=>{const mine=++callsRead,last=outcomeData(callsOutcome);
@@ -45,7 +45,7 @@ export async function aiProviderPage(target:HTMLElement,zone:string,host:Setting
           if(body.isConnected)reloadCalls();
           notify(r.ok?`${p.name} answered.`:`${p.name} did not answer${r.message?': '+r.message:'.'}`,r.ok?'success':'warning');
         },'small'),held(p)),
-        iconButton('Edit','edit',()=>edit(p),{class:'bare'}),
+        opensForm(iconButton('Edit','edit',()=>edit(p),{class:'bare'})),
         iconButton('Delete','trash',async()=>{apply(await api.deleteProfile(p));notify(p.name+' deleted.');},{class:'bare',once:true}))]);
     const calls=outcomeData(callsOutcome)||[];
     const freshness=callsUpdatedAt?`${formatDate(callsUpdatedAt,zone)} ${formatTime(callsUpdatedAt,zone)}`:'';

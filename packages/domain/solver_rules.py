@@ -44,7 +44,8 @@ from .rule_serialization import stored_definition
 # 73: count prior turns from fairness_history in DutyAlternation (#4211); 71 and 72 are reserved for #4134 and #4204.
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
-COMPILER_VERSION = 'cp-sat-75'
+# 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
+COMPILER_VERSION = 'cp-sat-90'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

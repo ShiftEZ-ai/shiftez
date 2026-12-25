@@ -63,6 +63,8 @@ def test_an_incomplete_proposal_shows_the_footer_score_and_its_blocking_issues(
 
 def test_the_open_more_button_in_the_selection_bar_stays_visible(browser, live_server, h):
     w = h.shift(h.shift(h.workspace('Selection more'), people=[])['workspace'], people=[])['workspace']  # two sessions
+    # One of them locked: Lock and Unlock both apply, so they share the menu (a single entry stands in the bar).
+    h.command('coordinator', 'shift.action', {'workspace_id': w['id'], 'shift_ids': [h.detail(w)['shifts'][0]['id']], 'action': 'lock', 'reason': 'Keep it'}, revision=w['revision'])
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, f"schedule/week/2026-10-04?edit={w['id']}")

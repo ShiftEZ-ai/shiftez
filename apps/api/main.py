@@ -574,8 +574,10 @@ def create_app(settings: Settings | None = None, engine=None):
         from .services import branding
         with transaction(engine) as db:
             row = branding.published_image(db, image_id)
+            # A published image is public and its id never gets another picture; a refusal stays uncached (no-store).
             return Response(row.content, media_type='image/png', headers={
-                'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff'})
+                'ETag': '"' + row.sha256 + '"', 'X-Content-Type-Options': 'nosniff',
+                'Cache-Control': 'public, max-age=31536000, immutable'})
 
     def current_pwa_response(respond):
         from .services import pwa
@@ -1789,7 +1791,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v4", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v5", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -1986,6 +1988,14 @@ def create_app(settings: Settings | None = None, engine=None):
             body = {"people": [{key: value for key, value in person.items() if key in allowed} for person in people]}
         return JSONResponse(jsonable_encoder(body))
 
+    @app.get('/api/settings/history', response_model=s.SettingsHistory, response_model_exclude_unset=True)
+    def settings_history(request: Request, response: Response, section: str | None = Query(None, max_length=40),
+                         cursor: s.HistoryCursor | None = None, limit: int = Query(30, ge=1, le=100)):
+        from .services import settings_history as history
+        response.headers['Cache-Control'] = 'no-store'
+        with transaction(engine) as db:
+            return history.read(db, actor_for(request, db), section, cursor=cursor, limit=limit)
+
     @app.get('/api/department/display/versions')
     def display_versions(request: Request, response: Response, limit: int = Query(50, ge=1, le=200),
                          cursor: int | None = Query(None, ge=1)):
@@ -2002,18 +2012,18 @@ def create_app(settings: Settings | None = None, engine=None):
             return read(db, actor_for(request, db), body)
 
     @app.get('/api/people/{person_id}/card', response_model=s.PersonCard, response_model_exclude_none=True)
-    def person_card(request: Request, person_id: str, response: Response, upcoming: int = Query(3, ge=0, le=50)):
+    def person_card(request: Request, person_id: str, response: Response, upcoming: int = Query(3, ge=0, le=50), partial: bool = False):
         from .services.conditional_reads import conditional_response
         from .services.person_card import card_etag, read
         from .services.person_record import require_person
         with transaction(engine) as db:
             actor = actor_for(request, db)
             person = require_person(db, actor, person_id, s.ROLE_NAMES)
-            headers = conditional_response(request, card_etag(db, actor, person, upcoming))
+            headers = conditional_response(request, card_etag(db, actor, person, upcoming, partial=partial))
             if isinstance(headers, Response):
                 return headers
             response.headers.update(headers)
-            return read(db, actor, person_id, upcoming, person=person)
+            return read(db, actor, person_id, upcoming, person=person, partial=partial)
 
     @app.get('/api/contact-types')
     def contact_types(request: Request):
@@ -2789,70 +2799,16 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/history")
     def shift_history(workspace_id: str, shift_id: str, request: Request):
         """What changed on one session, newest first, from the rota's own change sets (last 60 edits)."""
-        from .snapshots import workspace_content
+        from .services import session_history
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            sets = list(db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == workspace.id)
-                                   .order_by(m.ChangeSet.created_at.desc(), m.ChangeSet.seq.desc()).limit(60)))
-            after = next((s for s in workspace_content(db, workspace)["shifts"] if s["id"] == shift_id), None)
-            names = {}
+            return session_history.of_session(db, actor_for(request, db), workspace_id, shift_id)
 
-            def who(identity_id):
-                if identity_id not in names:
-                    row = db.get(m.Identity, identity_id)
-                    names[identity_id] = row.display_name if row else "Unknown"
-                return names[identity_id]
-            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
-                department_person(actor.organisation_id, actor.department_id))).all())
-
-            def view(shift):
-                if shift is None:
-                    return None
-                return {"start": shift["start"], "end": shift["end"], "cancelled": bool(shift.get("cancelled")), "locked": bool(shift.get("locked")),
-                        "location_id": shift.get("location_id"), "people": {p["person_id"]: {
-                            "start": p.get("start", shift["start"]), "end": p.get("end", shift["end"]),
-                            "participation": p.get("participation", "staff"), "fixed": bool(p.get("fixed")),
-                            "overtime": bool(p.get("overtime")), "team_lead": bool(p.get("team_lead")),
-                            "supervisor_person_id": p.get("supervisor_person_id"), "segments": p.get("segments") or []}
-                            for p in shift.get("participants", [])}}
-            entries = []
-            for cs in sets:
-                before = next((s for s in cs.before_snapshot.get("shifts", []) if s["id"] == shift_id), None)
-                a, b = view(before), view(after)
-                if a != b:
-                    changes = []
-                    if a is None:
-                        changes.append("Session created")
-                    elif b is None:
-                        changes.append("Session removed")
-                    else:
-                        added = [people.get(p, "Unknown") for p in sorted(b["people"]) if p not in a["people"]]
-                        removed = [people.get(p, "Unknown") for p in sorted(a["people"]) if p not in b["people"]]
-                        if added:
-                            changes.append("Added " + ", ".join(added))
-                        if removed:
-                            changes.append("Removed " + ", ".join(removed))
-                        for person_id in sorted(a["people"].keys() & b["people"].keys()):
-                            for field, label in (("start", "Assignment start"), ("end", "Assignment end"),
-                                    ("participation", "Participation"), ("fixed", "Fixed assignment"),
-                                    ("overtime", "Overtime"), ("team_lead", "Team lead"),
-                                    ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments")):
-                                if a["people"][person_id][field] != b["people"][person_id][field]:
-                                    changes.append(f"{label} changed for {people.get(person_id, 'Unknown')}")
-                        if (a["start"], a["end"]) != (b["start"], b["end"]):
-                            changes.append("Time changed")
-                        if a["location_id"] != b["location_id"]:
-                            changes.append("Location changed")
-                        if a["cancelled"] != b["cancelled"]:
-                            changes.append("Closed" if b["cancelled"] else "Reopened")
-                        if a["locked"] != b["locked"]:
-                            changes.append("Locked" if b["locked"] else "Unlocked")
-                    entries.append({"at": cs.created_at.isoformat(), "by": who(cs.actor_id), "reason": cs.reason,
-                                    "undone": cs.undone, "changes": changes or ["Details changed"]})
-                after = before
-            return {"shift_id": shift_id, "entries": entries, "partial": len(sets) == 60}
+    @app.get("/api/workspaces/{workspace_id}/days/{day}/history")
+    def day_history(workspace_id: str, day: date, request: Request):
+        """What changed on one day's sessions, newest first, from the rota's own change sets (last 60 edits)."""
+        from .services import session_history
+        with transaction(engine) as db:
+            return session_history.of_day(db, actor_for(request, db), workspace_id, day)
 
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/rules")
     def shift_rules(workspace_id: str, shift_id: str, request: Request):
@@ -4174,13 +4130,14 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       workspace_id, starts_on, ends_on))
 
     @app.get("/api/policies/applies")
-    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None):
-        """Which rule applies to a person on a day, the number they get, and why."""
+    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False):
+        """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
+        that could not be worked out by name, than a refusal."""
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id))
+            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id), partial=partial)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

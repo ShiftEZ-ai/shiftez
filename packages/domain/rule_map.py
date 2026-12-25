@@ -1145,14 +1145,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     Condition matching and bucket ownership remain in conditions.py; the map only projects those answers onto
     records and asks the existing workload/quota calculators for their numbers.
     """
-    from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, matched_paths, rule_holds
+    from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, path_reader, rule_holds
     from .quotas import evaluate_quotas
     from .validation import exception_for, workload_actual, workload_selected, workload_windows
     from .time import overlaps
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
     counted = counting_views(data, copies)
-    view = {**data, '_person_rows': index_person_rows(data), '_staffing_selection_cache': {}, '_scope_interval_cache': {}}
+    view = {**data, '_person_rows': index_person_rows(data), '_staffing_selection_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
     active_ends = {pid: end for pid, person in data['people'].items()
                    if (end := person_active_end(person, b, zone)) is not None and a < end}
     memberships = {}
@@ -1177,12 +1177,45 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                                  ancestor_ids, exception_for, policy_ids={c['id'] for c in copies}, line_id=line_id)
     scope_people, session_cache, path_cache, count_cache, goal_cache, out = {}, {}, {}, {}, {}, {}
     clinic_grants = {department_id: _clinic_grants(view, department_id) for department_id in {copy['department_id'] for copy in counted}}
-    comparison_groups, area_cache = None, {}
+    comparison_groups, area_cache, area_index = None, {}, {}
+    # A line "for each" of many clinics is as many copies. What a person, session or place matches of the whole line is
+    # worked out once; a copy looks up its own part. `sessions` keeps one object for each session, also for the virtual ones.
+    trees, readers, sessions = {}, {}, {id(shift): shift for shift in data.get('shifts') or []}
+
+    def one_session(duty):
+        return duty if duty is None or id(duty) in sessions else sessions.setdefault(json.dumps(duty, sort_keys=True, default=str), duty)
+
+    def paths_of(display_key, bucket, *context, holds):
+        if (display_key, *context) not in readers:
+            readers[display_key, *context] = path_reader(trees[display_key], holds())
+        return readers[display_key, *context](bucket)
 
     def copy_span(copy):
         first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
         last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
         return first, last
+
+    def areas_of(tree, tree_key, shown, field, records):
+        """{bucket: [(clinic or place, what holds there)]} of a whole line, for the rule editor without a loaded rota."""
+        unfiltered = not next(_lines(tree, {field}), None) and not next(_lines(shown, {field}), None)
+        if (tree_key, field, unfiltered) not in area_index:
+            found = area_index[tree_key, field, unfiltered] = {}
+
+            def held_at(rid):
+                held = None if unfiltered else set(ancestor_ids(data, rid)) if field == 'location_ids' else {rid}
+                holds = lambda f, values=(): held if held is not None and f == field else None  # noqa: E731
+                holds.locations, holds.place = data.get('locations', {}), rid  # None: the same everywhere
+                return holds
+            everywhere = held_at(None) if unfiltered else None
+            shared = bucket_keys(tree, everywhere) if unfiltered else ()
+            for rid in sorted(records):
+                holds = everywhere or held_at(rid)
+                for bucket in shared or bucket_keys(tree, holds):
+                    chosen = bucket_atoms(bucket, 'location_ids')
+                    if field != 'location_ids' or not chosen or rid in chosen:
+                        found.setdefault(bucket, []).append((rid, holds))
+        return area_index[tree_key, field, unfiltered]
+
     # A line may give way to another rule's line, so its context is every rule in force, not only the ones asked about.
     pool = view.get('policies') or copies
     segment_cuts, segment_people = {}, {}
@@ -1207,6 +1240,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         display_tree, display_bucket, sides = _reach_filters(source, tree, bucket) if source else (tree, bucket, None)
         display_nodes = _reach_nodes(display_tree)
         display_key = json.dumps(display_tree, sort_keys=True)
+        display_tree = trees.setdefault(display_key, display_tree)
         key = (json.dumps(scope, sort_keys=True), copy.get('starts_on'), copy.get('ends_on'), copy['department_id'], display_key)
         if key not in scope_people:
             listed = _listed(scope)
@@ -1234,9 +1268,11 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                             contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
                                         if dated or pid in clinic_people else [(lo, hi, None)])
                             for start, end, duty in contexts:
+                                duty = one_session(duty)
                                 if scope_matches_throughout(view, scope, pid, duty, start, end):
                                     if display_tree:
-                                        paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
+                                        paths.update(paths_of(display_key, display_bucket, pid, id(duty), start, end,
+                                                              holds=lambda: rule_holds(view, pid, duty, start, end)))
                                     found.setdefault(pid, set()).update(paths)
                 return found
             first, last = copy_span(copy)
@@ -1352,7 +1388,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             for shift in session_cache[session_key]:
                 lo, hi = max(a, aware(shift['start'])), min(b, aware(shift['end']))
                 if session_paths or shared_paths is None:
-                    paths = matched_paths(display_tree, rule_holds(view, None, shift, lo, hi), display_bucket)
+                    paths = paths_of(display_key, display_bucket, None, id(shift), lo, hi, holds=lambda: rule_holds(view, None, shift, lo, hi))
                     if not session_paths:
                         shared_paths = paths
                 else:
@@ -1371,26 +1407,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             if not loaded:
                 key = (area_key, field)
                 if key not in area_cache:
-                    areas = area_cache[key] = {}
-                    unfiltered = not next(_lines(projected_tree, {field}), None) and not next(_lines(display_tree, {field}), None)
-                    if unfiltered:
-                        def unknown(field, values=()):
-                            return None
-                        unknown.locations = data.get('locations', {})
-                        matches = bucket in bucket_keys(projected_tree, unknown)
-                        paths = set(matched_paths(display_tree, unknown, display_bucket)) if matches else set()
-                    for rid in sorted(records):
-                        selected_places = bucket_atoms(bucket, 'location_ids')
-                        if field == 'location_ids' and selected_places and rid not in selected_places:
-                            continue
-                        held = set(ancestor_ids(data, rid)) if field == 'location_ids' else {rid}
-                        holds = lambda f, values=(), held=held, field=field: held if f == field else None
-                        holds.locations = data.get('locations', {})
-                        if unfiltered:
-                            if matches:
-                                areas[rid] = paths
-                        elif bucket in bucket_keys(projected_tree, holds):
-                            areas[rid] = set(matched_paths(display_tree, holds, display_bucket))
+                    area_cache[key] = {rid: set(paths_of(display_key, display_bucket, field, holds.place, holds=lambda: holds))
+                                       for rid, holds in areas_of(projected_tree, area_key[0], display_tree, field, records).get(bucket, ())}
                 target.update(area_cache[key])
             destination = row['clinics'] if field == 'service_ids' else row['places']
             for rid, paths in sorted(target.items()):

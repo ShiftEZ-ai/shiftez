@@ -1,5 +1,6 @@
-import {el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
+import {formButton,shownName,el,legend,icon,button,iconButton,empty,badge,statusBadge,formatDate,formDialog,field,area,select,check,multi,notify,labelOf,plural,phoneQuery,departmentToday,reportError,menuItem,tabs,popover,awaitAdoption,closeOrphanPopover,keepFocus,confirmAction,ruleFacts,footerStatus,type Child,emptyLine,CAPABILITY} from './dom.js';
 import {coverConfirmation} from './configuration_impact.js';
+import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
 import {get,command,instant,request,sessionChanged} from './api.js';
@@ -194,7 +195,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     const heading=deps.mine?'':groupOf(p),others=(names:string[])=>names.filter(n=>n!==heading).join(', ');
     const sub=view.props.map(k=>k==='programme'?others(membershipsOf(p.id).map(m=>named('programmes',m.programme_id))):k==='cohort'?others([...new Set(rots.map(r=>named('cohorts',r.cohort_id)))]):'').filter(Boolean).join(' · ');
     const home=membershipsOf(p.id).find(m=>m.external);
-    return {id:p.id,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
+    return {id:p.id,person:true,name:String(p.display_name),label:personName(p.id,String(p.display_name)),sub,bars,zones,tags:[...(home?[{text:'EXT',tip:'External rotator · '+(home.home_programme||'another programme'),key:{key:'tag:ext',mark:'wk-tag ext',code:'EXT',words:'External rotator',order:2}}]:[]),
       ...(p.notes?[{text:String(p.notes),tip:plural(p.notes,'note'),icon:'edit' as const,class:'rb-notes'}]:[])],flag:zones.length?'Two rotations overlap':undefined,open:deps.mine?undefined:()=>traineePanel(p)};
   };
   /** Stretches of four weeks or more in a membership, within the days shown, with no rotation planned. */
@@ -214,7 +215,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       sync=()=>{};
       foot.replaceChildren();
       box.append(empty('No programmes yet','Create a programme, add its trainees, then plan their rotations.',
-        board.can_plan?button('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
+        board.can_plan?formButton('New programme',()=>catalogueForm(ctx,'programmes'),'primary'):null,'calendar'));
       return;
     }
     const toolbar=collectionToolbar({key:'rotation-board',label:'Rotation board',
@@ -245,7 +246,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
     // No dead ends (P-17): once a programme exists, prompt for programme members before planning rotations.
     if(!board.people.length){box.append(empty(deps.mine?'No rotations in these months':`No trainees in ${win.label}`,
       deps.mine?'Your programme lead plans your rotations; they show here once saved.':'Add people to a programme, then plan their rotations.',
-      !deps.mine&&board.can_plan?button('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
+      !deps.mine&&board.can_plan?formButton('Add programme members',()=>catalogueForm(ctx,'programme_memberships'),'primary'):null,'calendar'));return;}
     // Show all is the toolbar's filtered strip, just above.
     if(!shown.length){box.append(empty('No one matches',`None of ${plural(board.people.length,'trainee')} match${search?` “${search}” and`:''} these filters.`,null,'filter'));return;}
     // The key, always below the view (DL-063, D-147: no Legend toggle): only what this view draws, on a phone too.
@@ -319,8 +320,8 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   function palette(){
     if(!view.palette)return el('div',{class:'rb-palette closed'},iconButton('Show the rotations palette','chevronRight',()=>{view.palette=true;keep();redraw();}),el('span',{'aria-hidden':'true'},'Rotations'));
     const chip=(drop:Drop,extra:Node|null=null)=>el('button',{type:'button',class:`rb-chip${drop.hue?' duty-'+drop.hue:''}`,'data-drop':JSON.stringify(drop),'aria-roledescription':'draggable',
-      'aria-label':`${drop.label}, ${lengthWords_(drop.length)}: drag onto a row, or press Enter to place it on the row last focused`},
-      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
+      'aria-label':shownName([drop.label,lengthWords_(drop.length)],'drag onto a row, or press Enter to place it on the row last focused')},
+      icon('grip'),drop.kind==='type'?el('span',{class:'tl-dot'}):null,el('span',{class:'rb-chip-name'},drop.label),' ',el('span',{class:'rb-chip-len'},lengthWords_(drop.length)),extra);
     const types=Object.entries(board.choices.rotation_types).map(([id,label])=>chip({kind:'type',id,label,length:lengthOf(id),hue:hueOfType(id)}));
     const plans=templates().map(t=>{const blocks=(t.blocks||[]) as RotationBlock[],stripe=el('span',{class:'rb-stripe','aria-hidden':'true'},...blocks.map(b=>{
         const i=el('i',{class:'duty-'+hueOfType(b.rotation_type_id||b.service_id||'')});i.style.setProperty('--n',String(b.unit==='months'?b.length*4.345:b.length));return i;}));
@@ -377,7 +378,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
           el('p',{},'This historical rotation was recorded for reference with an existing leave conflict.'))]:[]),
         ...clashes.map(o=>el('section',{class:'rb-card err'},el('h3',{},icon('alert'),`Overlaps ${rotationName(o.other)} · ${plural(dayNumber(o.end)-dayNumber(o.start),'day')}`),
         el('p',{},`${span(o.start,o.end)} are in both. A trainee is on one rotation at a time: change the dates of one of them.`),
-        board.can_plan?el('div',{class:'actions'},withStar(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
+        board.can_plan?el('div',{class:'actions'},withStar(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary small'))):null))];
       // Dates: the months around the rotation (one before, one after), it and the days it shares with another.
       const from=plusMonths(r.starts_on,-1),until=plusMonths(lastIncludedDate(r.ends_on),2);
       const overview=()=>el('div',{class:'rb-overview'},el('h3',{},'Dates'),
@@ -390,7 +391,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
         change?(()=>{const v=change.proposed||{};
           return el('section',{class:'rb-card wait'},el('h3',{},icon('clock'),'Change waiting'),
             el('p',{},[named('rotation_types',v.rotation_type_id),named('services',v.service_id)].filter(Boolean).join(' · ')||rotationName(r),' · ',span(v.starts_on,v.ends_on)),
-            decides(change)?el('div',{class:'actions'},button('Approve',()=>decide(change,true,close),'primary small'),button('Decline',()=>decide(change,false,close),'secondary small'))
+            decides(change)?el('div',{class:'actions'},formButton('Approve',()=>decide(change,true,close),'primary small'),formButton('Decline',()=>decide(change,false,close),'secondary small'))
               :el('p',{class:'muted'},own?'Waiting for your programme lead.':'A programme lead decides it in Requests.'));})():null);
       const count=(text:string,n:number)=>el('span',{},text,' ',el('span',{class:'tab-count'},String(n)));
       const tabList:[string,Child,()=>Node][]=[['overview','Overview',overview],
@@ -399,10 +400,10 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       if(!deps.mine)tabList.push(['history','History',()=>historyOf(r)]);
       body.append(tabs('Rotation',tabList));
       const acts:HTMLElement[]=[];
-      if(own&&!change)acts.push(button('Request a change',()=>{close();changeDialog(r);},'primary'));
+      if(own&&!change)acts.push(formButton('Request a change',()=>{close();changeDialog(r);},'primary'));
       if(board.can_plan){
-        acts.push(button('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
-        const remove=button('Remove',()=>coverConfirmation('Remove rotation','','Remove',
+        acts.push(formButton('Change dates',()=>{close();catalogueForm(ctx,'rotations',r);},'secondary'));
+        const remove=formButton('Remove',()=>coverConfirmation('Remove rotation','','Remove',
           reason=>({kind:'rotation.remove',payload:{items:[{id:r.id,revision:r.revision}],reason}}),
           async result=>{notify(result.message,result.removed?'success':'warning');close();await ctx.refresh();}),'ghost danger');
         if(!change)acts.push(remove);
@@ -457,7 +458,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       const leave=leaveOf(p.id);
       if(leave.length)body.append(el('h3',{},'Leave and protected time'),el('ul',{class:'rb-list'},...leave.map(x=>el('li',{},x.label,' · ',span(x.starts_on,x.ends_on),x.stage==='waiting'?statusBadge('waiting','Waiting'):null))));
       if(!memberships.length&&!list.length&&!leave.length)body.append(emptyLine('Nothing in these months.'));
-      if(board.can_plan)body.append(el('div',{class:'actions'},button('Plan rotations',()=>planDialog([p.id]),'secondary'),button('Record protected time',()=>protectedDialog(p),'secondary')));
+      if(board.can_plan)body.append(el('div',{class:'actions'},formButton('Plan rotations',()=>planDialog([p.id]),'secondary'),formButton('Record protected time',()=>protectedDialog(p),'secondary')));
       if(board.can_note){const notes=el('section',{class:'rb-notes-list','data-private':''});  // never in a feedback screenshot
         body.append(notes);drawNotes(p,notes);}
     }});
@@ -483,7 +484,7 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
       try{({notes}=await get<{notes:Row[]}>(`/api/people/${p.id}/trainee-notes`));}
       catch(e){if(!sessionChanged(e)&&host.isConnected)list.replaceChildren(readFailed('the notes',e,()=>void drawList()));return;}
       list.replaceChildren(...notes.map(n=>el('article',{class:'rb-note'},el('p',{},n.body),el('small',{class:'muted'},`${n.author_name} · ${formatDate(n.updated_at||n.created_at,deps.zone)}`),
-        n.mine?el('div',{class:'actions'},button('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
+        n.mine?el('div',{class:'actions'},formButton('Edit',()=>formDialog('Edit note','',form=>{const t=area('Note',n.body,4);t.wrap.classList.add('span-2');form.append(t.wrap);
           return async()=>{await command('trainee_note.update',{body:t.input.value},n.id,n.revision);notify('Note saved.');await refresh();};}),'ghost small'),
           button('Delete',async()=>{await command('trainee_note.delete',{},n.id,n.revision);notify('Note deleted.');await refresh();},'ghost small danger')):null)));
     }
@@ -544,14 +545,11 @@ export async function rotationBoard(target:HTMLElement,deps:BoardDeps,releasePop
   }
   function referenceImportDialog(){
     formDialog('Import reference rotations','Choose a JSON file with a rotations list. Each row needs person_id, cohort_id, starts_on, ends_on, and a rotation_type_id or service_id. The end date is exclusive.',form=>{
-      const file=field('Reference file','file','',{required:true,accept:'.json,application/json'});
+      const file=textFile('Reference file',{accept:'.json,application/json',limit:REFERENCE_ROTATION_FILE_LIMIT,tooLarge:'Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.'});
       const reason=area('Reason','');reason.input.required=true;
       form.append(file.wrap,reason.wrap);
       return async()=>{
-        const picked=file.input.files?.[0];
-        if(!picked)throw new Error('Choose a reference file.');
-        if(picked.size>REFERENCE_ROTATION_FILE_LIMIT)throw new Error('Choose a file up to '+REFERENCE_ROTATION_FILE_LIMIT/1000+' KB.');
-        const payload:ReferenceRotationImport={file_text:await picked.text(),reason:reason.input.value};
+        const payload:ReferenceRotationImport={file_text:await file.text(),reason:reason.input.value};
         const review=await request<ReferenceRotationReview>('/api/rotation-board/reference-preview',{
           method:'POST',body:JSON.stringify(payload)});
         formDialog('Review reference rotations',plural(review.count,'rotation')+' to record for reference.',confirmation=>{

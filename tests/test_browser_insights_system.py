@@ -325,7 +325,7 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
     try:
         navigate(page, 'access/people')
         tabs = page.get_by_role('tablist', name='Access & approvals')
-        before = int(tabs.get_by_role('tab', name='Role history', exact=True).locator('.tab-count').inner_text())
+        before = int(tabs.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count').inner_text())
         # Header actions belong to People & roles only.
         expect(page.locator('.topbar .page-actions').get_by_role('button', name='Add institutional sign-in', exact=True)).to_be_visible()
         page.get_by_role('button', name=f"More actions for {target['display_name']}", exact=True).first.click()
@@ -344,10 +344,10 @@ def test_admin_gives_a_role_and_role_history_shows_it(browser, live_server, h, g
         form.get_by_label('Role', exact=True).select_option(role)
         form.get_by_label('Reason', exact=True).fill('Fictional cover')
         save_dialog(form, 'Give role')
-        tabs.get_by_role('tab', name='Role history', exact=True).click()
+        tabs.get_by_role('tab', name=re.compile('^Role history')).click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'history')
         expect(page.locator('.topbar .page-actions .button')).to_have_count(0)
-        expect(tabs.get_by_role('tab', name='Role history', exact=True).locator('.tab-count')).to_have_text(str(before + 1))
+        expect(tabs.get_by_role('tab', name=re.compile('^Role history')).locator('.tab-count')).to_have_text(str(before + 1))
         # Grouped by person: the name is the group heading, not repeated in each row (AC-02).
         def grant():
             page.get_by_label('Search access history', exact=True).fill(target['display_name'])

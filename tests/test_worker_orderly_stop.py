@@ -897,15 +897,14 @@ def before(place, function, name):
     setattr(place, function, slow)
 before(main, 'prepare_deferred_generation', 'preparing')
 before(SolverControl, 'solve', 'searching')
-class Computed(logging.Handler):
-    def createLock(self):
-        self.lock = None  # it waits in here, and the stop has something to log meanwhile
-    def emit(self, record):
-        if record.getMessage() == 'job_computation_finished' and record.kind == 'generation':
-            here('storing')
+def computed(record):
+    # A filter, not a handler: it waits in here without the handler's lock, and the stop has something to log meanwhile.
+    if record.getMessage() == 'job_computation_finished' and record.kind == 'generation':
+        here('storing')
+    return True
 def configure_logging():
     configure()
-    logging.getLogger('rota.worker').addHandler(Computed())
+    logging.getLogger('rota.worker').addFilter(computed)
 main.configure_logging = configure_logging
 main.main()
 """

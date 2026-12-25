@@ -4198,7 +4198,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if defer_limit and kind != 'travel_buffer':
                 return
 
-            def violation(code, message, a, b, chosen=None, detail=None):
+            def violation(code, message, a, b, chosen=None, detail=None, unsupervised=frozenset()):
                 exc = exception_for(data, policy, pid, a, b)
                 overridden = False
                 if not exc and severity == 'error' and not safety_rule(policy['definition']):
@@ -4219,10 +4219,9 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
                             elif kind == 'max_duties':
                                 if code == 'SUPERVISOR_REQUIRED':
-                                    # The limit's own count says nothing about a missing supervisor: only a reason on
-                                    # each unsupervised duty in this window answers for it.
-                                    overridden = not any(a <= c < b and not p.get('supervisor_person_id')
-                                                         for _, p, c, _ in unoverridden)
+                                    # The limit's own count says nothing about a missing supervisor: only the
+                                    # unsupervised duty's own reason answers for it.
+                                    overridden = unsupervised.isdisjoint(s['id'] for s, _, _, _ in unoverridden)
                                 elif rule.get('group_by') == 'weekday' and detail and 'weekday' in detail:
                                     overridden = dict(workload_actual(rule, unoverridden, a, b, zone)).get(detail['weekday'], 0) <= rule['maximum'] + 1e-9
                                 elif rule.get('group_by') == 'supervisor' and detail and 'supervisor_person_id' in detail:
@@ -4308,8 +4307,14 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                             'weekday': weekday, 'group_by': 'weekday'})
                         continue
                     if per_supervisor:
-                        if any(a <= c < b and not p.get('supervisor_person_id') for _, p, c, _ in window_selected):
-                            violation('SUPERVISOR_REQUIRED', 'Select a supervisor for matching duties to check this limit', a, b)
+                        missing = {s['id']: s for s, p, c, _ in window_selected
+                                   if a <= c < b and not p.get('supervisor_person_id')}
+                        # Each finding names its duty. One outside this check shows on the person's first duty here.
+                        for chosen, ids in ((None, missing.keys() - targets),
+                                            *((s, {sid}) for sid, s in missing.items() if sid in targets)):
+                            if ids:
+                                violation('SUPERVISOR_REQUIRED', 'Select a supervisor for matching duties to check this limit',
+                                          a, b, chosen, unsupervised=ids)
                         for supervisor, actual in workload_actual(rule, window_selected, a, b, zone):
                             if actual > rule['maximum'] and any(s['id'] in targets and a <= c < b
                                     and p.get('supervisor_person_id') == supervisor for s, p, c, _ in window_selected):

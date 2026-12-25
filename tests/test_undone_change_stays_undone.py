@@ -398,6 +398,80 @@ def test_an_absence_taken_back_before_the_draft_was_sent_is_not_stored_or_told(r
     assert told(h) == ONE_ABSENCE
 
 
+@both_databases
+def test_an_archived_draft_of_the_earlier_list_that_was_restored_does_not_bring_the_change_back(rota, monkeypatch):
+    h, publication_id = rota
+    configure_urgent(h)
+    undone, kept = change(h, publication_id, 'sick'), keep(h, publication_id)
+    draft = send(h, publication_id)
+    step(h, draft, 'reopen')
+    undo(h, publication_id, undone)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        for action in ('submit', 'archive'):
+            step(h, draft, action)
+        following = finish(h, send(h, publication_id, change_ids=[kept], urgency='urgent'))
+        step(h, draft, 'restore')
+    assert statuses(h, following) == ['draft']
+    send_refused(h, following)
+    undo(h, following, undone)
+    change(h, following, 'add', day=1, person=0)
+    assert schedule(h, finish(h, send(h, following))) == [('P0',), ('P0', 'P1'), ('P0',)]
+    assert told(h) == ONE_ABSENCE
+
+
+def two_taken_back_and_unsent_again(h, publication_id, monkeypatch, *again):
+    """Two changes to the first duty, both taken back and both unsent again; the older version may have undone some once more."""
+    both = change(h, publication_id, 'sick', person=1), change(h, publication_id, 'cancel')
+    keep(h, publication_id)
+    step(h, send(h, publication_id), 'reopen', 'approver')
+    for change_id in reversed(both):
+        undo(h, publication_id, change_id)
+    with monkeypatch.context() as older:
+        older.setattr(published_changes, 'taken_back', lambda *_: {})
+        older.setattr(published_changes, 'active_change', lambda _: True)
+        listed(h, publication_id, 'publication.changes.withdraw', {})
+        assert statuses(h, publication_id) == ['draft'] * 3
+        for index in again:
+            undo(h, publication_id, both[index])
+    return both
+
+
+@both_databases
+@pytest.mark.parametrize('again', [None, 1, 0], ids=['none', 'the later one', 'the earlier one'])
+def test_two_changes_taken_back_on_one_duty_both_stay_out_when_one_is_undone_again(rota, monkeypatch, again):
+    h, publication_id = rota
+    both = two_taken_back_and_unsent_again(h, publication_id, monkeypatch)
+    if again is not None:
+        undo(h, publication_id, both[again])
+        assert statuses(h, publication_id) == ['withdrawn', 'withdrawn', 'draft']
+    change(h, publication_id, 'add')
+    assert schedule(h, finish(h, send(h, publication_id))) == [('P0', 'P2'), ('P1',), ('P0',)]
+    assert statuses(h, publication_id) == ['withdrawn', 'withdrawn', 'published', 'published']
+    assert told(h) == ONE_ABSENCE
+
+
+@both_databases
+@pytest.mark.parametrize('sent', ['from the list', 'by the older version'])
+def test_a_change_the_older_version_put_back_into_the_list_does_not_go_out_under_a_new_one(rota, monkeypatch, sent):
+    h, publication_id = rota
+    first, _ = two_taken_back_and_unsent_again(h, publication_id, monkeypatch, 1)
+    later = change(h, publication_id, 'add')
+    if sent == 'by the older version':
+        with monkeypatch.context() as older:
+            older.setattr(published_changes, 'taken_back', lambda *_: {})
+            draft = send(h, publication_id)
+        assert 'Return it.' in refused(h, draft, 'approve', 'approver')
+        step(h, draft, 'reopen', 'approver')
+        listed(h, publication_id, 'publication.changes.withdraw', {})
+    send_refused(h, publication_id)
+    undo(h, publication_id, later)
+    undo(h, publication_id, first)
+    change(h, publication_id, 'add')
+    assert schedule(h, finish(h, send(h, publication_id))) == [('P0', 'P2'), ('P1',), ('P0',)]
+    assert told(h) == ONE_ABSENCE
+
+
 def test_alone_in_the_list_a_change_made_unsent_again_only_asks_for_undo(rota, monkeypatch):
     h, publication_id = rota
     undone, kept = unsent_again_by_the_older_version(h, publication_id, monkeypatch, 'add')

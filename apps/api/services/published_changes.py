@@ -768,7 +768,7 @@ def command(db, actor, command, settings):
         db.flush()
     else:
         workspace = planning.draft(db, actor, row.workspace_id, command.expected_revision)
-    if command.kind in {'publication.changes.submit', 'publication.changes.withdraw'}:
+    if command.kind in {'publication.changes.submit', 'publication.changes.withdraw', 'publication.change.undo'}:
         undone = taken_back(db, row)
         leave_out(row, {ident for ident, where in undone.items() if where == row.id})
     if command.kind == 'publication.changes.prepare':
@@ -796,7 +796,7 @@ def command(db, actor, command, settings):
     if command.kind == 'publication.changes.submit':
         return submit(db, actor, row, workspace, command, undone)
     if command.kind == 'publication.change.undo':
-        return undo(db, actor, row, workspace, command)
+        return undo(db, actor, row, workspace, command, undone)
     value = s.PublicationChangeInput.model_validate(command.payload)
     issued = next((r for r in schedule.in_force_snapshot(db, publication)['shifts'] if r['id'] == value.shift_id), None)
     require(issued is not None and aware(issued['end']) > m.now(), 'NOT_FOUND', 'Choose a current published session', 404)
@@ -887,22 +887,25 @@ def command(db, actor, command, settings):
             'urgent_route': urgent_route(db, workspace), **review_payload(db, workspace, actor)}
 
 
-def undo(db, actor, row, workspace, command):
+def undo(db, actor, row, workspace, command, undone):
     value = s.PublicationChangeUndo.model_validate(command.payload)
     changes = copy.deepcopy(row.changes)
     change = next((c for c in changes if c['id'] == value.change_id), None)
-    require(change is not None and change['status'] == 'draft', 'CHANGE_IN_REVIEW', 'Only an unsent change can be undone', 409)
-    ids = {r['id'] for r in change['after']}
-    index = changes.index(change)
-    require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
-            'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
+    # `command` has already taken it off the list; what it replaced may hold another change that was taken back since.
+    left_out = undone.get(value.change_id) == row.id
+    require(left_out or change is not None and change['status'] == 'draft', 'CHANGE_IN_REVIEW', 'Only an unsent change can be undone', 409)
     before = workspace_content(db, workspace)
-    restore_rows(db, actor, workspace, change['before'])
-    for aid in change['availability_ids']:
-        absence = db.get(m.Availability, aid)
-        absence.retracted, absence.revision = True, absence.revision + 1
-        history(db, actor, 'availability', absence, value.reason)
-        bump_inputs(db, actor, availability=True)
+    if not left_out:
+        ids = {r['id'] for r in change['after']}
+        index = changes.index(change)
+        require(not any(active_change(c) and ids & {r['id'] for r in c['after']} for c in changes[index + 1:]),
+                'CHANGE_HAS_DEPENDENTS', 'Undo the later change to this session first', 409)
+        restore_rows(db, actor, workspace, change['before'])
+        for aid in change['availability_ids']:
+            absence = db.get(m.Availability, aid)
+            absence.retracted, absence.revision = True, absence.revision + 1
+            history(db, actor, 'availability', absence, value.reason)
+            bump_inputs(db, actor, availability=True)
     change['status'] = 'withdrawn'
     change.pop('return_note', None)
     row.changes, row.revision = changes, row.revision + 1
@@ -915,7 +918,7 @@ def submit(db, actor, row, workspace, command, undone):
     value = s.PublicationChangesSubmit.model_validate(command.payload)
     draft = [c for c in row.changes if c['status'] == 'draft']
     selected = [c for c in draft if value.change_ids is None or c['id'] in value.change_ids]
-    # One that came from an earlier list is in this list's own draft, and a later change may rest on it: only Undo takes it out.
+    # One that is still in this list's own draft may have a later change on top of it: only Undo takes it out.
     named = {c['id'] for c in selected} | set(value.change_ids or ())
     held = [c for c in row.changes if c['id'] in undone and (c['id'] in named or not selected)]
     if held:
@@ -1006,7 +1009,8 @@ def absences_by_person(row, workspace, status=None):
 
 
 def taken_back(db, row, draft=None):
-    """The one answer to "did Undo take this change back": change id -> the list where it did, this list first.
+    """The one answer to "did Undo take this change back": change id -> the list where it did, this list first, or None
+    where it did here and the list's own draft holds the change again (`back_in_draft`).
 
     Asked for the changes a `draft` was sent with, else for the unsent ones of the list, by everything that sends, approves,
     publishes, restores or carries on a change. A change keeps its id in the next publication's list, so the lists it came
@@ -1018,16 +1022,39 @@ def taken_back(db, row, draft=None):
     else:
         listed = list_history(db, row)
         ids = {c['id'] for c in listed if c['workspace_id'] == draft.id}
-    undone = {}
+    undone, own = {}, row
     while ids:
         for change in listed:
             if change['id'] in ids and change['status'] == 'withdrawn':
                 undone[change['id']] = row.id
         row = change_list(db, select(m.Publication.supersedes_id).where(m.Publication.id == row.publication_id).scalar_subquery())
-        ids = {c['id'] for c in row.changes if c['id'] in ids - undone.keys() and c['status'] == 'moved'
-               and c.get('submitted_session_ids')} if row else set()
+        # Not only the ones it shows as moved: an older draft of that list, once restored, gave them its own state again.
+        ids = {c['id'] for c in row.changes if c['id'] in ids - undone.keys() and c.get('submitted_session_ids')} if row else set()
         listed = list_history(db, row) if ids else []
-    return undone
+    here = {ident for ident, where in undone.items() if where == own.id}
+    return undone | dict.fromkeys(back_in_draft(db, own, here)) if here else undone
+
+
+def back_in_draft(db, row, undone):
+    """Which of these changes, taken back in this list, its own draft holds all the same.
+
+    An older version that took back one of two such changes to a duty a second time put back what that one had replaced,
+    the other change with it. So each duty is followed through the list: what it was before the next change that counts
+    (or is now) must be what the last one that counts left."""
+    now = {sh['id']: sh for sh in workspace_shifts(db, row.workspace_id)}
+    left, found = {}, set()
+    for index, change in enumerate(row.changes):
+        for sh in change['before']:
+            left.setdefault(sh['id'], sh)
+        if change['id'] in undone:
+            later = [c for c in row.changes[index + 1:] if active_change(c) and c['id'] not in undone]
+            for ident in (sh['id'] for sh in change['after']):
+                held = next((sh for c in later for sh in c['before'] if sh['id'] == ident), now[ident])
+                if swaps.semantic_content([held]) != swaps.semantic_content([left[ident]]):
+                    found.add(change['id'])
+        if active_change(change) and (change['id'] not in undone or change['id'] in found):
+            left.update((sh['id'], sh) for sh in change['after'])
+    return found
 
 
 def list_history(db, row):
@@ -1094,7 +1121,7 @@ def materialize_absences(db, actor, workspace, row, reason):
 
 
 def rested_on(row, ident, undone):
-    """Whether a later change was made on top of one that came, taken back, from an earlier list. Both then go on together,
+    """Whether a later change was made on top of one that was taken back and is still in the draft. Both then go on together,
     and `submit` refuses them until Undo has taken both out."""
     unsent = draft_changes(row)
     index = next(i for i, c in enumerate(unsent) if c['id'] == ident)

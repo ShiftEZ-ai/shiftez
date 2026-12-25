@@ -1,6 +1,9 @@
 """Public audit wording and filter groups, shared by the API and generated client contracts."""
 AUDIT_GROUPS = {'rotas': 'Rotas & sessions', 'config': 'Configuration', 'rules': 'Rules',
-    'people': 'Requests & swaps', 'access': 'Access', 'system': 'System'}
+    'people': 'Requests & swaps', 'access': 'Access', 'organisation': 'Organisation', 'system': 'System'}
+# Events of this group change the whole organisation, whichever department they were made from: every audit reader in
+# the organisation finds them (GET /api/audit?group=organisation). Every other event stays in its own department.
+ORGANISATION_AUDIT_GROUP = 'organisation'
 
 SYSTEM_ROLE_GRANT_LABELS = {'migration': 'The upgrade', 'setup': 'Installation setup', 'demo': 'Demo setup'}
 
@@ -20,7 +23,7 @@ _KINDS = {
     'catalogue': ('setting', 'settings', 'config', 'warn', 'create update bulk_update undo_create'),
     'department': ('department setting', 'department settings', 'config', 'warn', 'create settings display display.restore bulk_settings sessions leave_balance_settings'),
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
-    'feature_flag': ('feature flag', 'feature flags', 'config', 'warn', 'update'),
+    'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
     'branding': ('application branding', 'application branding', 'config', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
@@ -169,6 +172,9 @@ NON_CHANGE_AUDIT_ACTIONS = tuple(sorted(
     {action for action, meta in AUDIT_ACTION_CATALOGUE.items() if meta['verb'] in NON_CHANGE_AUDIT_VERBS}
     | _EXTRA_NON_CHANGE_AUDIT_ACTIONS
 ))
+
+AUDIT_GROUP_ACTIONS = {group: tuple(sorted(action for action, meta in AUDIT_ACTION_CATALOGUE.items()
+                                           if meta['group'] == group)) for group in AUDIT_GROUPS}
 
 
 def audit_summary(action, count=1, subject=None):

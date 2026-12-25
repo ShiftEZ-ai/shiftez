@@ -910,11 +910,12 @@ def test_invalid_filters_are_refused(h):
         assert query == 'offset=-1' or h.client('auditor').get('/api/audit.csv?' + query).status_code == 422, query
 
 
-def test_only_auditors_and_developers_read_or_export(h):
-    for role in ('staff', 'coordinator', 'approver', 'admin'):
+def test_only_admins_auditors_and_developers_read_or_export(h):
+    for role in ('staff', 'coordinator', 'approver'):
         export(h, role=role, status=403)
         h.get(role, '/api/audit', status=403)
     export(h, role='operator')
+    export(h, role='admin')
 
 
 @pytest.mark.parametrize('role,auth_visible', [

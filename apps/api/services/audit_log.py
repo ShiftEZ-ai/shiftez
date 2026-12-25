@@ -19,7 +19,8 @@ from apps.api.auth import SESSION_EVENT_REASONS, can_read_rules, department_pers
 from apps.api.data_crypto import configured_data_key
 from apps.api.errors import require
 from apps.api.serialization import bulk_result_rows, json_array_rows, json_value, record
-from packages.contracts.audit import AUDIT_ACTION_CATALOGUE, SYSTEM_ROLE_GRANT_LABELS, audit_summary
+from packages.contracts.audit import (AUDIT_ACTION_CATALOGUE, AUDIT_GROUP_ACTIONS, ORGANISATION_AUDIT_GROUP,
+                                      SYSTEM_ROLE_GRANT_LABELS, audit_summary)
 from packages.contracts import schemas as s
 from packages.domain.time import aware
 
@@ -1331,6 +1332,62 @@ def subject_detail(db, kind, result, *, department_id=None):
     ids = {value[key] for key in ('identity_id', 'delegator_id', 'delegate_id') if value.get(key)}
     names = dict(db.execute(select(m.Identity.id, m.Identity.display_name).where(m.Identity.id.in_(ids))).all()) if ids else {}
     return {'target_label': _subject(head, value, names)}
+
+
+_SECRET_FIELD = re.compile(r"(^|_)(password|secret|token|api_key|private_key|credential)s?($|_(hash|ciphertext|value)$)")
+
+
+def change_list(changes):
+    """`{field: (before, after)}` as an event stores it: only what differs, in the order given."""
+    if secrets := sorted(field for field in changes if _SECRET_FIELD.search(field)):
+        raise ValueError(f"Audit events never hold secret values; say only that they changed: {secrets}")
+    rows = [{'field': field, 'before': json_value(before), 'after': json_value(after)}
+            for field, (before, after) in changes.items()]
+    return [row for row in rows if row['before'] != row['after']]
+
+
+def note_changes(db, changes):
+    """For a command handler: the before and after values of the one event the command bus writes for this command."""
+    db.info['audit_changes'] = change_list(changes)
+
+
+def record_event(db, actor, action, *, reason, target_id=None, target_label=None, changes=None, detail=None,
+                 correlation_id=None):
+    """Record one audit event for a change made outside the command bus, in the caller's transaction.
+
+    Register the action in packages/contracts/audit.py first: its wording, filter group and reach come from there.
+    `changes` is `{field: (before, after)}`; unchanged fields are left out. An event can never be edited or erased, so
+    `changes`, `target_label` and `detail` hold settings and record names, never a secret or private request text; name
+    a person by id (`target_id`, or `person_id` in `detail`) so that removing their details also hides them here.
+    """
+    if action not in AUDIT_ACTION_CATALOGUE:
+        raise ValueError(f"Register {action!r} in packages/contracts/audit.py before recording it")
+    rows = change_list(changes or {})
+    event = m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id, action=action,
+        target_id=target_id, reason=reason, correlation_id=correlation_id or db.info.get('correlation_id') or m.uid(),
+        detail={**(detail or {}), **({'target_label': target_label} if target_label else {}),
+                **({'changes': rows} if rows else {})})
+    db.add(event)
+    return event
+
+
+def event_scope(actor, group=None):
+    """The events a reader's page starts from: their department's, or the organisation-wide ones from any department."""
+    e = m.AuditEvent
+    here = e.department_id == actor.department_id
+    if group == ORGANISATION_AUDIT_GROUP:
+        here = e.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id))
+    return here if group is None else and_(here, e.action.in_(AUDIT_GROUP_ACTIONS[group]))
+
+
+def name_departments(db, actor, events):
+    """Say which other department an organisation-wide change was made from."""
+    if elsewhere := {event['department_id'] for event in events} - {actor.department_id}:
+        names = dict(db.execute(select(m.Department.id, m.Department.name).where(
+            m.Department.id.in_(elsewhere), m.Department.organisation_id == actor.organisation_id)).all())
+        for event in events:
+            event['department'] = names.get(event['department_id'])
+    return events
 
 
 def command_event(db, kind, result, *, department_id, actor_id, target_id, reason, correlation_id, detail):

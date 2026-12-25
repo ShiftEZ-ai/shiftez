@@ -288,7 +288,6 @@ def test_admin_signs_out_one_device_then_everywhere_and_it_is_recorded(browser, 
         context.close()
         staff.close()
         phone.close()
-    assert h.client('admin').get('/api/audit?limit=100').status_code == 403
     actions = [e['action'] for e in h.get('auditor', '/api/audit?limit=100')['events']]
     assert 'session.revoke' in actions and 'account.end_sessions' in actions, actions
 

@@ -3516,7 +3516,7 @@ function focusFirst(dialog:HTMLDialogElement,body:HTMLElement){
   const visible=(n:HTMLElement)=>!!n.offsetParent||n.getClientRects().length>0;
   const shown=(n:HTMLElement)=>visible(n)&&!n.closest('[inert],[hidden]');
   const pick=(any:boolean)=>[...dialog.querySelectorAll<HTMLElement>('[autofocus]')].find(visible)
-    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(shown)
+    ||[...body.querySelectorAll<HTMLElement>(FIRST_FIELD)].find(n=>shown(n)&&!n.closest('[data-list-filters]'))  // a list's filters are no form to fill in
     ||[...body.querySelectorAll<HTMLElement>('button.primary:not([disabled])')].find(visible)
     ||(any?[...body.querySelectorAll<HTMLElement>(OTHER_CONTROL)].find(shown):undefined);
   const close=dialog.querySelector<HTMLElement>('.dialog-head .icon-button');

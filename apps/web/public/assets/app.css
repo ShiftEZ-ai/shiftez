@@ -2766,7 +2766,7 @@ button.pg-more{min-width:var(--target-min)}
 .dt-pop-foot{display:flex;justify-content:flex-end;border-top:1px solid var(--line);margin:var(--space-2) calc(-1 * var(--space-2)) calc(-1 * var(--space-2));padding:var(--space-1-5) var(--space-2)}
 .dt-direction,.dt-layouts{margin:0 var(--space-2) var(--space-1-5)}
 .dt-toolbar .field{margin:0}
-.dt-toolbar .field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.dt-toolbar .field>label,.check-issues-tools .field>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 /* A scope date keeps its label in view (From, Until, Effective on); other scope inputs explain themselves. */
 .dt-toolbar .field.labelled{display:flex;align-items:center;gap:var(--space-1-5)}
 .dt-toolbar .field.labelled>label{position:static;width:auto;height:auto;overflow:visible;clip:auto;font-size:var(--text-xs);font-weight:500;color:var(--muted);margin:0}
@@ -2898,6 +2898,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 .dt-pager{display:flex;align-items:center;gap:var(--space-2);justify-content:flex-end;margin-top:var(--space-2)}
 .dt>.dt-pager{margin-top:0}
 .dt-pager:empty,.dt-pager[hidden]{display:none}
+/* A check's issues (check_issues.ts): its filters above the table, one line where there is room. */
+.check-issues{display:grid;gap:var(--space-2);min-width:0}
+.notice+.check-issues{margin-top:var(--space-2)}
+.check-issues>*{min-width:0}  /* a wide table scrolls inside its frame on a phone */
+.check-issues-tools{display:flex;flex-wrap:wrap;align-items:end;gap:var(--space-2) var(--space-3)}
+.check-issues-tools>.segmented{flex:0 1 auto}
 .dt-pop{min-width:240px;max-height:min(420px,calc(100vh - var(--status-footer-height,0px) - 16px));overflow:auto;padding:var(--space-2)}
 .dt-active{border-bottom:1px solid var(--line);margin:calc(-1 * var(--space-2)) calc(-1 * var(--space-2)) var(--space-2);padding:var(--space-1) var(--space-2) var(--space-1-5)}
 .dt-active[hidden]{display:none}

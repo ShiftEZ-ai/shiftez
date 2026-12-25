@@ -1373,7 +1373,7 @@ and a desktop window narrowed below it gets the same rule at once.
   the approver's "Closes the session". Someone already away (approved leave or Can't make it) gets Replace first
   in the footer and no Mark absent; a staged change shows in the panel in words with its Undo, and a staged closing
   reads "This session is closed". There is no month-wide amendment form for these.
-- Replacing the team lead, or somebody a trainee is named to, is the same one step, in a draft and on a published rota:
+- Replacing the team lead, or somebody a trainee is named to, is the same one step on a published rota:
   the person's card says who leads and who supervises each trainee afterwards. The new person does where they may;
   otherwise somebody already on the session, and several who may are a choice before Assign appears. Nothing is handed
   over without a word; the review step, the change list and the approver's "What changes" repeat it.

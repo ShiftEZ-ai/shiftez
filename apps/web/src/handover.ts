@@ -1,5 +1,6 @@
-/** Replacing somebody others depend on: who takes the lead, and who supervises each trainee of the person who leaves. The
- *  server says who may (fill options: `handover`); here it is shown, chosen where it has to be, and sent with the change. */
+/** Replacing somebody others depend on, on a published rota: who takes the lead, and who supervises each trainee of the
+ *  person who leaves. The server says who may (fill options: `handover`); here it is shown, chosen where it has to be, and
+ *  sent with the change. */
 import {el,select} from './dom.js';
 import type {DutyHandover} from './generated.js';
 import type {Row} from './types.js';
@@ -16,14 +17,6 @@ export const handoverOpen=(c:Row)=>{const h=of(c);
 export const handoverCommand=(c:Row):DutyHandover|undefined=>{const h=of(c);
   return h&&{team_lead_person_id:h.team_lead?.person_id??null,
     supervisors:(h.supervision||[]).map(t=>({trainee_person_id:t.person_id,supervisor_person_id:t.supervisor_person_id}))};};
-/** The seats of a draft session once `c` is on it: the lead and the trainees go where they were given, the rest stays. */
-export const handedOver=(seats:Row[],c:Row):Row[]=>{const h=handoverCommand(c);if(!h)return seats;
-  const taken=new Map(h.supervisors!.map(t=>[t.trainee_person_id,t.supervisor_person_id]));
-  return seats.map(p=>({...p,...(of(c)!.team_lead&&p.person_id===h.team_lead_person_id?{team_lead:true}:{}),
-    ...(taken.has(String(p.person_id))?{supervisor_person_id:taken.get(String(p.person_id))}:{})}));};
-/** Whether a fresh answer still offers the same people for the same roles (what was chosen is the reader's, not compared). */
-export const sameHandover=(a:Row,b:Row)=>{const roles=(c:Row)=>{const h=of(c);return JSON.stringify(h?[h.team_lead?.choices.map(x=>x.person_id)??null,
-  (h.supervision||[]).map(t=>[t.person_id,t.choices.map(x=>x.person_id)])]:null);};return roles(a)===roles(b);};
 /** "Team lead: Name", "Trainee: supervised by Name": the same words in the check, the list of changes and the approval. */
 export const handoverWords=(h:DutyHandover|null|undefined,name:(id:string)=>string,led:boolean)=>!h?[]:[
   ...(led?[`Team lead: ${h.team_lead_person_id?name(h.team_lead_person_id):'nobody'}`]:[]),

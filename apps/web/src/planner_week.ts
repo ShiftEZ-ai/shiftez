@@ -3,7 +3,7 @@ import type {LiveHost} from './autoschedule_live.js';
 import {onlyRotaCoordinator} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
-import {handedOver,handoverFields,handoverOpen,sameHandover} from './handover.js';
+import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
@@ -1817,7 +1817,6 @@ const sameStringList=(a:string[],b:string[])=>a.length===b.length&&a.every((v,i)
 export function checkCandidateStillAdmissible(original:Row,fresh:Row|undefined,overrideReason=''):{ok:true}|{ok:false;message:string}{
   const who=nameOf(original)||'this person';
   if(!fresh)return {ok:false,message:`Who can work this session changed while you were working. Review the updated options for ${who}.`};
-  if(!sameHandover(original,fresh))return {ok:false,message:`Who can take over the lead or a trainee changed while you were working. Review the updated options for ${who}.`};
   const oldPlan=original.supervision as StaffingSupervisionPlan|null|undefined;
   const newPlan=fresh.supervision as StaffingSupervisionPlan|null|undefined;
   const hadProposal=Boolean(oldPlan?.proposal),hasProposal=Boolean(newPlan?.proposal);
@@ -1893,12 +1892,10 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
   const fingerprint=assignFingerprint(candidate,result);
   if(plan&&!fingerprint)throw new Error('Open the session again to check the named supervisor before assigning.');
   const leaving=(shift.participants as Row[]).find(p=>p.id===result.replace_assignment_id);
-  const joining=(row:Row,duty:Row,slot:Row,proposal:object|null|undefined)=>handedOver([proposal?{...proposal}:{...slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:!candidate.handover?.team_lead&&joinsAsLead(row,duty.id,candidate)}] as Row[],candidate)[0]!;
-  if(handoverOpen(candidate))throw new Error(`Choose who takes over the roles on this session first.`);
-  const added=joining(w,shift,result.slot,plan?.proposal);
+  const added=plan?.proposal?{...plan.proposal}:{...result.slot,person_id:candidate.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(w,shift.id,candidate)};
   const initialParticipants=result.replace_assignment_id
-    ?handedOver((shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x)) as Row[],candidate)
-    :[...(shift.participants as Row[]).map(keep),added] as Row[];
+    ?(shift.participants as Row[]).map(x=>x.id===result.replace_assignment_id?added:keep(x))
+    :[...(shift.participants as Row[]).map(keep),added];
   const finish=onGrid(shift,[...(leaving?[leaving.person_id]:[])],nameOf(candidate));
   return finish((async()=>{
     try{
@@ -1951,14 +1948,14 @@ export async function assignCandidate(w:Row,shift:Row,candidate:Row,result:Row,o
             throw new ReconcileRefusal('The rota changed again while retrying. Review the updated session and try again.');
           freshW={...freshW,validation:{...(freshW.validation||{}),findings:freshFindings}};
         }
-        const next=joining(freshW,freshShift,freshResult.slot,freshPlan?.proposal);
+        const next=freshPlan?.proposal?{...freshPlan.proposal}:{...freshResult.slot,person_id:freshCandidate!.person_id,fixed:false,supervisor_person_id:null,team_lead:joinsAsLead(freshW,freshShift.id,freshCandidate!)};
         if(Boolean(added.team_lead)!==Boolean(next.team_lead))
           throw new ReconcileRefusal(`The team lead role for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
         if(canonicalJson(added)!==canonicalJson(next))
           throw new ReconcileRefusal(`The assignment details for ${nameOf(candidate)} on this session changed while you were working. Review the updated session before assigning.`);
         const nextParticipants=freshResult.replace_assignment_id
-          ?handedOver(freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x)) as Row[],candidate)
-          :[...freshParticipants.map(keep),next] as Row[];
+          ?freshParticipants.map(x=>x.id===freshResult.replace_assignment_id?next:keep(x))
+          :[...freshParticipants.map(keep),next];
         return await ownErrors(()=>saveParticipants(freshW,freshShift,nextParticipants,overrideReason,freshFingerprint));
       }catch(reconcileError){
         if(reconcileError instanceof ReconcileRefusal)throw reconcileError;

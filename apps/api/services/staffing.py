@@ -1328,8 +1328,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     live, times, duties, rows_of = index['live'], index['times'], index['duties'], index['rows_of']
     kept = [p for p in shift['participants'] if not replaced or p['id'] != replaced['id']]
     slot = fill_slot(shift, replaced, own_role=own_role)
-    # Why compares the seat as it is, and Resolve issues hands over no role: neither asks who takes one.
-    led, trainees = depends_on(shift['participants'], replaced) if replaced and not best and not retain_assignment else (False, [])
+    # Only a published duty asks who takes over a role. A draft keeps its own way, the lead and the pairs are edited there;
+    # Why compares the seat as it is, and Resolve issues hands over no role.
+    asks = own_role and replaced and not best and not retain_assignment
+    led, trainees = depends_on(shift['participants'], replaced) if asks else (False, [])
     start, end = aware(shift['start']), aware(shift['end'])
     lead_data = dict(index['fast'])
     leadership.prepare(lead_data)

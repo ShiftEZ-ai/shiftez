@@ -1,6 +1,7 @@
 """Who takes over the lead and the trainees of a person who is replaced: the compiled handover.ts in Node."""
 import json
 import subprocess
+from pathlib import Path
 
 
 def run(client_modules, body, *values):
@@ -20,22 +21,9 @@ def candidate(lead='new', supervisor='new'):
         'supervision': [{**person('trainee'), 'choices': [person('new'), person('here')], 'supervisor_person_id': supervisor}]}}
 
 
-SEATS = [{'person_id': 'new', 'team_lead': False, 'supervisor_person_id': None},
-         {'person_id': 'here', 'team_lead': False, 'supervisor_person_id': None},
-         {'person_id': 'trainee', 'team_lead': False, 'supervisor_person_id': 'old'},
-         {'person_id': 'other', 'team_lead': False, 'supervisor_person_id': 'here'}]
-
-
 def test_nothing_is_open_once_every_role_has_somebody(client_modules):
     assert run(client_modules, 'v.map(m.handoverOpen)', candidate(), candidate(lead=None), candidate(supervisor=None),
                {'person_id': 'new'}, {'handover': {'team_lead': {'choices': [], 'person_id': None}}}) == [False, True, True, False, False]
-
-
-def test_the_roles_go_where_they_were_given_and_nobody_else_changes(client_modules):
-    after = run(client_modules, 'm.handedOver(v[0],v[1])', SEATS, candidate(lead='here'))
-    assert {p['person_id']: (p['team_lead'], p['supervisor_person_id']) for p in after} == {
-        'new': (False, None), 'here': (True, None), 'trainee': (False, 'new'), 'other': (False, 'here')}
-    assert run(client_modules, 'm.handedOver(v[0],v[1])', SEATS, {'person_id': 'new'}) == SEATS
 
 
 def test_the_change_names_every_role_and_says_it_in_words(client_modules):
@@ -49,8 +37,8 @@ def test_the_change_names_every_role_and_says_it_in_words(client_modules):
     assert run(client_modules, words, None, True) == []
 
 
-def test_another_choice_is_not_another_answer_but_other_people_are(client_modules):
-    fewer = candidate()
-    fewer['handover']['team_lead']['choices'].pop()
-    assert run(client_modules, '[m.sameHandover(v[0],v[1]),m.sameHandover(v[0],v[2]),m.sameHandover(v[0],v[3])]',
-               candidate(), candidate(lead='here'), fewer, {'person_id': 'new'}) == [True, False, False]
+def test_a_draft_session_is_saved_without_a_word_about_a_handover():
+    """The list of people is shared with the drafts; only a change to a published rota sends who takes over a role."""
+    source = (Path(__file__).resolve().parents[1] / 'apps/web/src/planner_week.ts').read_text(encoding='utf-8')
+    body = source[source.index('export async function assignCandidate'):source.index('export function removeAssignment')]
+    assert 'handover' not in body and 'handedOver' not in body

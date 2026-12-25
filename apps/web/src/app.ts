@@ -2909,6 +2909,7 @@ function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,t
   if(quietRenderSerial===serial)return false;
   const stale=document.querySelector<HTMLElement>('#main .planner-body'),staleKey=stale?.querySelector<HTMLElement>('#schedule-view')?.dataset.viewKey;
   if(!stale||target.contains(stale)||staleKey===undefined||staleKey===nextKey)return false;
+  const held=document.activeElement as HTMLElement|null;if(held&&stale.contains(held)&&held.matches(FOCUS_CONTROLS))lostFocus=controlKey(held);
   stale.replaceChildren(skeleton(shape,`Loading ${title}…`,{fill:true}));
   return true;
 }
@@ -3023,7 +3024,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   const planningLink=view==='schedule'&&((routeQuery.get('edit')||'none')!=='none'||schedSubPage(routeParts))&&!permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR,CAPABILITY.ADMIN);
   const refusal=routeRefusal({page:view,part:routeParts[0]||'',pageAllowed:allowed(view),planningBlocked:planningLink,
     allowedTabs:tabsFor(view).map(t=>t.key),configSection:view==='configuration'&&routeParts[0]?configSectionState(routeParts[0]):undefined});
-  const onDesktop=phoneLite()&&!fitsPhone(view,routeParts,routeQuery);  // "Best on a desktop"
+  const onDesktop=phoneLite()&&!fitsPhone(view,routeParts,routeQuery);
   // A planner redraw (view, filter, live update, save) keeps the shell and the current grid on screen until the new
   // one is ready: no "Loading…" flash, and the grid keeps its scroll position. Other pages rebuild the shell.
   // A page refused or left to a desktop stands in the grid's place, never under it.

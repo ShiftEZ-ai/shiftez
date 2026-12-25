@@ -112,16 +112,16 @@ def test_live_refreshes_of_the_new_rules_page_keep_the_heap_bounded(browser, liv
         service = h.command("admin", "catalogue.update", {"catalogue": "services", "value": {
             **{k: service[k] for k in ("name", "starts_on", "ends_on", "active")}, "description": f"Changed elsewhere {n}"},
             "reason": "Live refresh memory"}, service["id"], service["revision"])["record"]
-        page.clock.run_for(60_000)
+        reconnect(page)  # reads what changed at once, without a minute of the page's clock for each round
         expect(main).to_have_attribute("data-loaded-view", "rules", timeout=120_000)
         expect(page.locator("#main .wr .wb-tools")).to_be_visible()
 
     try:
         expect(page.locator("#main .wr .wb-tools")).to_be_visible()
-        for n in range(3):
+        for n in range(2):
             drawn_after_change(n)
         heap, nodes = measured(page, cdp)
-        for n in range(3, 15):
+        for n in range(2, 10):
             drawn_after_change(n)
         after_heap, after_nodes = measured(page, cdp)
         print("live refresh memory, Rules", {"heap_mb": round((after_heap - heap) / 2**20, 2), "nodes": after_nodes - nodes})

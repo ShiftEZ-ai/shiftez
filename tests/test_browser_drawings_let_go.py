@@ -3,6 +3,7 @@ collection, as the drawn parts that are off the page and still in memory. Synthe
 import pytest
 from playwright.sync_api import expect
 
+from .heap_paths import detached_paths, snapshot
 from .test_browser import browser, live_server, navigate, reads_settled, reconnect, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -57,17 +58,17 @@ def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h
         page.evaluate(WATCH)
         navigate(page, address)
         expect(page.locator('.wb-tools')).to_be_visible()
-        refresh(page)
-        first = kept(page, cdp)
-        print(route, 'first', first)
-        # At most the last drawing beside the one on the page: its three parts.
-        assert first['listeners'] == 4 and first['off'] <= 3, first
+        held = []  # every way that kept a drawing, the first two with what holds it
 
         def still(what, listeners=4):
             now = kept(page, cdp)
             print(route, what, now)
-            assert now['listeners'] == listeners and now['off'] <= 3, (what, now)
+            # At most the last drawing beside the one on the page: its three parts.
+            if now['listeners'] != listeners or now['off'] > 3:
+                held.append((what, now, detached_paths(snapshot(cdp)) if len(held) < 2 else ''))
 
+        refresh(page)
+        still('first')
         for view in SCHEDULE if route == 'schedule' else RULES:
             if page.evaluate('drawings.store.meta.id') != view:
                 page.evaluate('id => drawings.store.open(id)', view)
@@ -98,6 +99,7 @@ def test_an_earlier_drawing_is_let_go_however_it_is_left(browser, live_server, h
             expect(shade).to_have_count(0)
             refresh(page)
         still('signed in again')
+        assert not held, held
     finally:
         cdp.detach()
         context.close()

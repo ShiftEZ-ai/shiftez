@@ -124,3 +124,17 @@ def test_an_advice_from_a_day_never_takes_a_mandatory_limit_away(h):
     for day in (date(2026, 10, 4), date(2026, 10, 5), date(2026, 10, 12)):
         [row] = [row for row in view(h, a, day)['lines'] if row['line_id'] == everyone['id']]
         assert (row['state'], row['severity']) == ('holds', 'mandatory'), day
+
+
+def test_a_line_that_lifts_a_tighter_one_is_never_without_effect(h):
+    """Everyone at most 1 at a clinic, a person at most 4 there, everyone at most 3 everywhere: the 4 decides nothing itself, but it
+    is what lifts the 1."""
+    a, b = h.seed['people'][:2]
+    clinic = tree(among('service_ids', h.seed['services'][0]))
+    here, lifted, everywhere = lines = [limit(1, where=clinic), limit(4, who=tree(among('person_ids', a)), where=clinic), limit(3)]
+    approve(h, propose(h, 'workload_limit', lines, catalogue_version=2, acknowledged=[row['id'] for row in lines])['record'])
+    found = states(view(h, a, MONDAY))
+    assert found[everywhere['id']][0] == 'holds' and found[here['id']] == ('replaced', [lifted['id']])
+    assert found[lifted['id']][0] == 'holds'
+    other = states(view(h, b, MONDAY))
+    assert other[here['id']][0] == other[everywhere['id']][0] == 'holds' and lifted['id'] not in other

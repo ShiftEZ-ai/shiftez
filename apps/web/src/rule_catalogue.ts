@@ -3499,6 +3499,8 @@ export function bulkNumberLevel(e:Pick<RuleCatalogueEntry,'levels'|'numbers'>,k:
   if(choice==='medium')return advisory();
   return mandatoryNumber(e as RuleCatalogueEntry,k)?'mandatory':advisory();
 }
+/** Said after Numbers… asked for a strength that a safety limit cannot have. */
+const stayMandatory=(pinned:Map<string,Set<string>>)=>`${[...pinned].map(([name,ids])=>`${name}: ${plural(ids.size,'line')}`).join(', ')} still Mandatory. Safety limits are always Mandatory.`;
 /** Numbers… for the selected lines: Min, Max, Target (blank keeps each line's own; None removes it; Inherit leaves it
  *  blank, taken from a broader line), Keep / Mandatory / Advisory / Inherit, checked before it is applied. */
 export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
@@ -3515,16 +3517,19 @@ export function numbersPopover(anchor:HTMLElement,groups:Chosen,done:()=>void){
     const said=el('p',{class:'muted rc-numbers-said',role:'status'},`${chosenWords(groups)} · checked before applying`);
     const apply=button('Apply',async()=>{
       apply.disabled=true;said.textContent='Checking…';
+      const pinned=new Map<string,Set<string>>();  // rule name: its lines that hold a safety limit, whatever was asked
       try{
         const why=await checkedChange(groups,g=>g.draft.lines.map(l=>{if(!g.ids.has(l.id))return l;const c=clone(l);
           for(const x of inputs){if(!(x.k in g.e.numbers))continue;const was=c.numbers[x.k];
             if(x.mode()==='None')c.numbers[x.k]={value:null,level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};
             else if(x.mode()==='Inherit')delete c.numbers[x.k];
             else if(x.f.input.value!=='')c.numbers[x.k]={value:Number(x.f.input.value),level:(was?was.level:defaultNumberLevel(g.e,x.k)) as LineNumber['level']};}
-          if(level)for(const [k,n] of Object.entries(c.numbers))n.level=bulkNumberLevel(g.e,k,n.level,level,c);
+          if(level)for(const [k,n] of Object.entries(c.numbers)){n.level=bulkNumberLevel(g.e,k,n.level,level,c);
+            if(level!=='mandatory'&&hardSafetyNumber(g.e,k,c))pinned.set(g.e.name,(pinned.get(g.e.name)||new Set()).add(l.id));}
           return c;}));
         if(why){said.textContent='⚠ '+why;said.classList.add('warn-text');return;}
         close();done();
+        if(pinned.size)notify(stayMandatory(pinned),'info');
       }catch(err){said.textContent='⚠ '+(err as Error).message;}finally{apply.disabled=false;}
     },'primary small');
     panel.append(el('div',{class:'dt-pop-label'},`Numbers · ${plural(groups.reduce((a,g)=>a+g.ids.size,0),'line')}`),el('p',{class:'muted'},'Blank keeps each line’s own · Inherit takes it from the broader line'),

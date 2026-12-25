@@ -6,7 +6,7 @@
 import {mayDecide} from './independence.js';
 import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
-import {command,sessionKey,sessionChanged,type Undone} from './api.js';
+import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
@@ -309,6 +309,9 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     return 'No editable lines to select.';
   };
   if(!captured&&all.some(e=>ruleProposing(ruleKey(e))))redrawWhenSettled(target,refresh);
+  // A search or filter hides a tick without losing it: what it hides is neither counted nor changed until it shows again.
+  let visible=new Set<string>();
+  const isPicked=(k:string)=>selected.has(k)&&visible.has(k);
   const lines=(e:Entry)=>ruleView(e).lines;
   const leaves=(e:Entry)=>{const l=lines(e);return l.length?l.map(x=>'l:'+x.id):['r:'+e.id];};
   const totalChanges=()=>all.reduce((n,e)=>n+ruleChanges(e),0);
@@ -541,10 +544,26 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A tri-state box over some leaves (lines, or a rule without lines). */
   // Every box drawn, with the leaves it stands for: a tick updates them in place (a redraw of the whole table per tick
   // cost a second at department scale).
-  let boxes:[HTMLInputElement,string[]][]=[],picks:[HTMLElement,Entry][]=[];
+  let boxes:[HTMLInputElement,string[]][]=[],picks:[HTMLElement,Entry][]=[],lastTicked='';
+  /** The row a box belongs to: its line, else its rule ('' for a group's box or select-all). */
+  const rowOfBox=(b:HTMLElement)=>{const line=b.closest<HTMLElement>('[data-line]'),rule=b.closest<HTMLElement>('[data-rule]');
+    return line?'l:'+line.dataset.line:rule?'r:'+rule.dataset.rule:'';};
+  /** Shift-click: every line between the last box ticked and this one takes this one's state. A closed rule in between
+   *  counts whole, an open one by its own lines; a box that cannot be ticked is passed over. */
+  function tickRange(to:HTMLInputElement){
+    const all=[...body.querySelectorAll<HTMLInputElement>('input.bulk-check')],a=all.findIndex(b=>!!lastTicked&&rowOfBox(b)===lastTicked),z=all.indexOf(to);
+    if(a<0||z<0)return;
+    const keysOf=new Map(boxes),ends=[all[a],to];
+    for(const b of all.slice(Math.min(a,z),Math.max(a,z)+1)){
+      const row=rowOfBox(b);
+      if(b.disabled||!row||row.startsWith('r:')&&!ends.includes(b)&&b.closest('[data-rule]')!.querySelector('[data-line]'))continue;
+      for(const k of keysOf.get(b)||[])to.checked?selected.add(k):selected.delete(k);
+    }
+  }
   function box(label:string,keys:string[],why=''){
     const b=el('input',{type:'checkbox',class:'bulk-check','aria-label':label}) as HTMLInputElement;
     setTriState(b,triStateOf(keys.filter(k=>selected.has(k)).length,keys.length));
+    b.addEventListener('click',ev=>{if(ev.shiftKey)tickRange(b);lastTicked=rowOfBox(b);});
     b.addEventListener('change',()=>{for(const k of keys)b.checked?selected.add(k):selected.delete(k);syncSelection();});
     boxes.push([b,keys]);
     const wrap=checkTarget(b);
@@ -555,7 +574,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function syncSelection(){
     boxes=boxes.filter(([b])=>b.isConnected);picks=picks.filter(([n])=>n.isConnected);
     for(const [b,keys] of boxes)setTriState(b,triStateOf(keys.filter(k=>selected.has(k)).length,keys.length));
-    for(const [n,e] of picks){const all=lines(e).length,mine=leaves(e).filter(k=>selected.has(k)).length;n.textContent=mine&&all?`${mine} of ${all} selected`:'';}
+    for(const [n,e] of picks){const all=lines(e).length,mine=leaves(e).filter(isPicked).length;n.textContent=mine&&all?`${mine} of ${all} selected`:'';}
     selectionShown();
   }
   function setOpen(ids:string[],on:boolean){s.open=on?[...new Set([...s.open,...ids])]:s.open.filter(id=>!ids.includes(id));
@@ -565,6 +584,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const old=body.querySelector<HTMLElement>(`li.rt-item[data-rule="${CSS.escape(id)}"]`);
     const rows=shown(),x=rows.find(r=>r.e.id===id);
     if(!old||!x||s.mode!=='rules'){draw();return;}
+    visible=new Set(rows.flatMap(shownLeaves));
     const focused=document.activeElement as HTMLElement|null,key=focused&&old.contains(focused)?focused.dataset.key||focused.getAttribute('aria-label'):null;
     const next=ruleItem(x,rows);old.replaceWith(next);
     body.querySelector('.rt-lhead')?.replaceWith(header(rows));
@@ -590,7 +610,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
    *  attention), over one count line; its lines only when it is opened. Never a sentence about one of its lines. */
   function ruleItem(x:Shown,rows:Shown[]):HTMLElement{
     const e=x.e,d=ruleView(e),ls=d.lines,openNow=isOpen(x),region=`rt-lines-${e.id}`;
-    const mine=leaves(e).filter(k=>selected.has(k)).length;
+    const mine=leaves(e).filter(isPicked).length;
     const toggle=el('button',{type:'button',class:'icon-button bare rt-toggle','data-key':'toggle:'+e.id,'aria-expanded':String(openNow),'aria-controls':region,'aria-label':`${e.name} lines`,'data-tip':'Alt+click: all rules'},icon(openNow?'chevronDown':'chevronRight'));
     toggle.addEventListener('click',ev=>setOpen(ev.altKey?rows.map(r=>r.e.id):[e.id],!openNow));
     const on=d.on&&(!!e.rule||ls.length>0);
@@ -745,7 +765,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   function drawRules(){
     boxes=[];picks=[];
-    const rows=shown();
+    const rows=shown();visible=new Set(rows.flatMap(shownLeaves));
     const groups=groupsOf(rows);
     // A conflict shows once, under the first of its two rules drawn (CONTRACT §6): the server's sentence and line numbers.
     const told=new Set<string>();
@@ -801,12 +821,13 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   }
   /** The rules and lines picked, per rule (only rules that can change). */
   function chosen():Chosen{
-    return all.filter(e=>editable(e)).flatMap(e=>{const ids=new Set(lines(e).filter(l=>selected.has('l:'+l.id)).map(l=>l.id));return ids.size?[{e,draft:draftOf(e),ids}]:[];});
+    return all.filter(e=>editable(e)).flatMap(e=>{const ids=new Set(lines(e).filter(l=>isPicked('l:'+l.id)).map(l=>l.id));return ids.size?[{e,draft:draftOf(e),ids}]:[];});
   }
-  const pickedRules=()=>all.filter(e=>editable(e)&&leaves(e).some(k=>selected.has(k)));
+  const pickedRules=()=>all.filter(e=>editable(e)&&leaves(e).some(isPicked));
   function selectionShown(){
     if(s.mode!=='rules')return;
-    const rules=pickedRules(),lineCount=chosen().reduce((a,g)=>a+g.ids.size,0),count=selected.size;
+    const rules=pickedRules(),lineCount=chosen().reduce((a,g)=>a+g.ids.size,0),count=[...selected].filter(isPicked).length;
+    const hidden=count<selected.size?all.filter(editable).flatMap(leaves).filter(k=>selected.has(k)&&!visible.has(k)).length:0;
     const after=()=>{for(const g of chosen())keepDraft(g.e,g.draft);redraw();};
     const actions:SelectionAction[]=[
       {label:'Rule on',icon:'check',tip:'Turn the selected rules on',run:()=>{for(const e of rules)turn(e,true);}},
@@ -814,8 +835,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(lineCount?[{label:'Numbers…',icon:'edit' as const,primary:true,run:()=>numbersPopover(barButton('Numbers…'),chosen(),after)},
         {label:'Valid dates…',icon:'calendar' as const,run:()=>datesDialog(chosen(),after)},
         {label:'Duplicate…',icon:'copy' as const,more:true,run:()=>datesDialog(chosen(),after,true)},
-        {label:'Remove lines',icon:'trash' as const,danger:true,armed:true,run:()=>{for(const g of chosen()){g.draft.lines=g.draft.lines.filter(l=>!g.ids.has(l.id));keepDraft(g.e,g.draft);}selected.clear();redraw();}}]:[])];
-    bar.show(count?{count,noun:['item','items'],detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
+        {label:'Remove lines',icon:'trash' as const,danger:true,armed:true,run:()=>{for(const g of chosen()){g.draft.lines=g.draft.lines.filter(l=>!g.ids.has(l.id));keepDraft(g.e,g.draft);for(const id of g.ids)selected.delete('l:'+id);}redraw();}}]:[])];
+    bar.show(count?{count,noun:['item','items'],detail:[plural(rules.length,'rule'),lineCount?plural(lineCount,'line'):'',hidden?`${hidden} more hidden, left out`:''].filter(Boolean).join(' · '),actions,clear:()=>{selected.clear();syncSelection();}}:null);
   }
 
   // ---- Needs attention ----
@@ -990,13 +1011,24 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
       (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{
-      let n=0,proposedId='';
-      for(const [i,e] of rules.entries()){
+      let n=0,proposedId='';const refused:string[]=[];
+      // One Undo for all that was sent, however slow one of them is.
+      await holdUndo(async()=>{for(const e of rules){
         try{const d=draftOf(e),record=await propose(e,d,reason);proposedId=String(record.id||'');rememberProposed(proposedId,e,d);discardDraft(e.id);n++;}
-        catch(err){await orHeld(refresh());throw new Error(`${n} of ${rules.length} proposed. Stopped at ${e.name}: ${(err as Error).message}`);}
-      }
+        catch(err){
+          if(sessionChanged(err))throw err;
+          const why=`${e.name}: ${(err as Error).message}`;
+          // A refusal is about this rule alone: its change stays unsent and the others are still sent. Without a clear
+          // answer (the connection, a server fault) nothing more is sent.
+          if(err instanceof ApiError&&err.status>=400&&err.status<500&&!maybeSavedKind(err)){refused.push(why);continue;}
+          await orHeld(refresh());
+          throw new Error([`${n} of ${rules.length} proposed.`,...(refused.length?[`Not sent: ${refused.join(' ')}`]:[]),`Stopped at ${why}`].join(' '));
+        }
+      }});
+      if(!n){await orHeld(refresh());throw new Error(`Nothing was proposed. ${refused.join(' ')}`);}
       applied.clear();o.setLeave?.(null);
-      notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
+      if(refused.length)notify(`${n} of ${rules.length} proposed. Not sent, and kept as unsent changes: ${refused.join(' ')}`,'warning',undefined,undefined,undefined,{undoOnWarning:true,stay:true});
+      else notify(n===1?`Proposed 1 rule (${rules[0].name}); it applies once another authorised person approves it.`:`Proposed ${plural(n,'rule')}; each applies once another authorised person approves it.`,
         'success',undefined,undefined,n===1&&proposedId?{label:'Open proposal',run:()=>go(ruleNotice(proposedId,()=>rules[0],rules[0].name).hash)}:undefined);
       await refresh();},'Propose',intro);
   }

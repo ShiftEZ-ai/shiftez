@@ -2,6 +2,7 @@
 
 from packages.domain.recurrence import inactive
 from sqlalchemy import select
+from sqlalchemy.orm import defer
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -67,7 +68,9 @@ def contributions(db, actor, person_id, workspace_id=None, open_limit=20, open_o
     from .schedule import current_publications
     publication = db.scalar(current_publications(db, [actor.department_id], as_query=True).order_by(None)
         .order_by(m.Publication.starts_on.desc(), m.Publication.sequence.desc(), m.Publication.id).limit(1))
-    published = db.get(m.Workspace, publication.workspace_id) if publication else None
+    # An issued score is read from its publication, never from the check its rota still stores.
+    published = db.get(m.Workspace, publication.workspace_id, options=(
+        defer(m.Workspace.validation), defer(m.Workspace.review_snapshot))) if publication else None
     return {'person_id': person_id,
             'draft': _record(db, actor, person, draft, None, open_limit, open_offset) if draft else None,
             'published': _record(db, actor, person, published, publication, open_limit, open_offset)

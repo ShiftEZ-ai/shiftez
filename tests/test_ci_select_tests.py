@@ -24,11 +24,12 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "legacy_prefix_guard")}
 SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
+ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
 FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"

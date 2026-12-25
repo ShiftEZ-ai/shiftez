@@ -25,16 +25,16 @@ PAGES = {
     'home': 'Home', 'schedule': 'Schedule',
     'requests': 'Requests', 'people': 'People', 'programmes': 'Programmes', 'insights': 'Insights',
     'rules': 'Rules', 'configuration': 'Configuration', 'access': 'Access & approvals', 'system': 'System',
-    'inbox': 'Inbox', 'feedback': 'My feedback',
+    'console': 'Console', 'inbox': 'Inbox', 'feedback': 'My feedback',
 }
 # Pages each role may open (the route boundary). The sidebar shows the same pages except NAV_HIDDEN.
 ROLE_PAGES = {
-    'admin': set(PAGES),
+    'admin': set(PAGES) - {'console'},
     'coordinator': set('home schedule requests people programmes insights rules configuration access system inbox'.split()),
     'approver': set('home schedule requests people insights rules access system inbox'.split()),
     'credentialer': set('home people system inbox'.split()),
     'staff': set('home schedule requests people insights inbox'.split()),
-    'operator': set('home inbox configuration access system'.split()),
+    'operator': set('home inbox configuration access system console'.split()),
     'installation_admin': set('home inbox configuration access'.split()),
     # Auditors and programme leads read pending person facts in Requests (read-only; maintenance).
     'auditor': set('home schedule requests people insights access system inbox'.split()),
@@ -46,12 +46,12 @@ ROLE_PAGES = {role: pages | {'feedback'} for role, pages in ROLE_PAGES.items()}
 NAV_HIDDEN = {('staff', 'insights'), ('coordinator', 'configuration')} | {(role, 'feedback') for role in ROLE_NAMES}
 # Tabs of merged pages, in order; a page with one tab for a role shows no tab strip (empty list).
 ROLE_TABS = {
-    'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor']},
+    'admin': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': ['People & roles', 'Review routes', 'Role history'], 'system': ['Imports', 'Bulk editor', 'Audit log']},
     'coordinator': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Imports', 'Bulk editor']},
     'approver': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': []},
     'auditor': {'insights': ['Fairness', 'Workload', 'Exports'], 'access': [], 'system': ['Bulk editor', 'Operations', 'Audit log', 'Feedback']},
     'credentialer': {'system': ['Imports', 'Bulk editor']},
-    'operator': {'access': [], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
+    'operator': {'access': [], 'console': [], 'system': ['Operations', 'Delivery', 'Audit log', 'Feedback']},
     'programme_lead': {'insights': [], 'access': [], 'system': []},
 }
 

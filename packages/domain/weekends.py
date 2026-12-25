@@ -16,6 +16,15 @@ from .time import aware
 ONE = timedelta(days=1)
 
 
+def weekend_shape(days, minimum=1):
+    """The rule shape of a department's weekend days (Monday 0): its first day and its length, at least `minimum`.
+    Days that are not one run of up to three have no such shape and keep the contract's defaults."""
+    starts = [day for day in days or () if (day - 1) % 7 not in days]
+    if len(starts) != 1 or len(days) > 3:
+        return {'weekend_start': WEEKEND_START_DEFAULT, 'weekend_days': WEEKEND_DAYS_DEFAULT}
+    return {'weekend_start': starts[0], 'weekend_days': max(len(days), minimum)}
+
+
 def weekend_of(day, rule):
     """First day of the weekend `day` belongs to under the rule's configured shape, or None on a weekday."""
     offset = (day.weekday() - rule.get('weekend_start', WEEKEND_START_DEFAULT)) % 7

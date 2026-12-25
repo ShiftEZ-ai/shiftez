@@ -484,6 +484,7 @@ def test_schedule_toolbar_controls_do_not_vanish_between_views(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_uses_shared_view_settings(browser, live_server, h):
     """FD-02: Rules' View settings is the shared popover, not a checklist of its own. The Rules list is one row per
     rule with no columns, so it has no Shown properties; its one setting is the Layout (open all or collapsed)."""

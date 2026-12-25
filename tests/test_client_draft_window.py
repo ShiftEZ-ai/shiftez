@@ -758,7 +758,8 @@ def test_card_totals_and_rest_require_whole_data_but_other_same_day_duties_stay_
     from .test_client_planner_facts import A, B, OTHER_CLINIC
 
     source = (client_modules / 'planner_week.js').read_text(encoding='utf-8')
-    person_facts = cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n')
+    person_facts = (cut(source, r'\nexport (function workLines\(.*?\n\})\n') + '\n'
+                    + cut(source, r'\n    (function personFacts\(s, pid\) \{.*?\n    \})\n'))
     got = node(GLOBALS + f"const m=await import({json.dumps((client_modules / 'planner_week.js').as_uri())});" +
                f"const rota={json.dumps([A, B, OTHER_CLINIC])},hooks={{windowOnly:{json.dumps(not whole)}}};" + r"""
 const {attendance,workFacts}=m,facts=new Map(),dayOf=s=>s.start.slice(0,10),weekFrom=0,line=(...v)=>v,time=()=> '08:00';

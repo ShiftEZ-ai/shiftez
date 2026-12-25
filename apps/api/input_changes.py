@@ -1,5 +1,5 @@
 """Sanitized source references on the existing command audit, including bulk histories."""
-from sqlalchemy import event, select, delete, func, column, JSON, true, inspect, case, literal
+from sqlalchemy import and_, event, select, delete, func, column, JSON, true, inspect, case, literal
 from sqlalchemy.orm import Session
 from . import models as m
 from .errors import require
@@ -157,8 +157,16 @@ def collect(db, _context, _instances):
         _record_ref(refs, kind, ident, version)
 
 
+# An event is recorded a moment after its time, so the last one recorded is always among the newest by time.
+WATERMARK_EVENTS = 1_000
+
+
 def watermark(db, department_id):
-    return db.scalar(select(func.max(m.AuditEvent.seq)).where(m.AuditEvent.department_id == department_id)) or 0
+    """The insertion number of the department's last event, without looking up that of every event it ever had."""
+    E = m.AuditEvent
+    newest = select(E.id).where(E.department_id == department_id).order_by(E.created_at.desc()).limit(WATERMARK_EVENTS).subquery()
+    return db.scalar(select(func.max(m.RecordInsertion.seq)).where(
+        m.RecordInsertion.table_name == E.__tablename__, m.RecordInsertion.record_id.in_(select(newest.c.id)))) or 0
 
 
 def comparison_sources(manifest):
@@ -313,10 +321,14 @@ def changed_facts(db, frozen, current, department_id, since):
         source = case((func.json_typeof(source) == 'array', source), else_=literal([], JSON))
         entries = func.json_array_elements(source).table_valued(column('ref', JSON)).render_derived()
         kind, ident = entries.c.ref['kind'].as_string(), entries.c.ref['id'].as_string()
+    # Joined, not looked up for each event: the few insertions after `since` are found first, by their number.
+    inserted = m.RecordInsertion
     ranked = select(kind.label('kind'), ident.label('id'), m.AuditEvent.actor_id,
-        func.row_number().over(partition_by=(kind, ident), order_by=m.AuditEvent.seq.desc()).label('position')).select_from(
-            m.AuditEvent).join(entries, true()).where(m.AuditEvent.department_id == department_id,
-                m.AuditEvent.seq > since, ident.in_({key[1] for key in keys})).subquery()
+        func.row_number().over(partition_by=(kind, ident), order_by=inserted.seq.desc()).label('position')).select_from(
+            m.AuditEvent).join(inserted, and_(inserted.table_name == m.AuditEvent.__tablename__,
+                inserted.record_id == m.AuditEvent.id)).join(entries, true()).where(
+                m.AuditEvent.department_id == department_id,
+                inserted.seq > since, ident.in_({key[1] for key in keys})).subquery()
     for kind, ident, actor in db.execute(select(ranked.c.kind, ranked.c.id, ranked.c.actor_id).where(ranked.c.position == 1)):
         if (kind, ident) in keys:
             actors[kind, ident] = actor

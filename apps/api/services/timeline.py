@@ -385,7 +385,9 @@ def _evaluate_rota_eligibility(data, person_ids):
 
 
 def _rota_eligibility(db, workspace, person_ids):
-    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False)
+    # Only the rota's own sessions are evaluated: neighbouring duties and the input manifest are never read.
+    data = domain_snapshot(db, workspace, include_fairness=False, include_objectives=False,
+                           include_external=False, include_manifest=False)
     eligible, sessions = _evaluate_rota_eligibility(data, person_ids)
     return eligible, {"workspace_id": workspace.id, "sessions": sessions, "basis": "qualified"}
 

@@ -52,10 +52,13 @@ def hash_within_password_budget(password):
         return identity_store.hash_password(password)
 
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
+ORGANISATION_PAUSED = "ORGANISATION_PAUSED"
+ORGANISATION_PAUSED_MESSAGE = "Access for your organisation is paused. Its data is kept. Contact your organisation's administrator"
 _PASSWORD_SESSION_REFUSALS = {
     "DEPARTMENT_REQUIRED": (409, "Select a department for this session"),
     "UNPROVISIONED_IDENTITY": (403, "Your identity needs an active departmental role binding"),
     "FORBIDDEN": (403, "No access to this department"),
+    ORGANISATION_PAUSED: (403, ORGANISATION_PAUSED_MESSAGE),
 }
 CATALOGUE_READ_ROLES = PERMISSIONS["catalogue.read"]
 log = logging.getLogger("rota.auth")
@@ -196,7 +199,10 @@ def current_roles(db, identity_id: str, department_id: str) -> frozenset[str]:
 def _session_roles(db, identity_id, department_id, moment):
     # Both reads use the identity index and share one database snapshot.
     department = _department_grants(department_id, identity_id).add_columns(null().label('timezone'))
-    installation = _installation_admin_grants().where(RoleBinding.identity_id == identity_id).with_only_columns(
+    # A grant counts in every department of its own organisation, never in another organisation.
+    own = select(Department.organisation_id).where(Department.id == department_id).scalar_subquery()
+    installation = _installation_admin_grants().where(
+        RoleBinding.identity_id == identity_id, Department.organisation_id == own).with_only_columns(
         RoleBinding, Organisation.timezone)
     grants = department.union_all(installation).subquery()
     rows = db.execute(select(aliased(RoleBinding, grants), grants.c.timezone)).all()
@@ -257,8 +263,10 @@ def roles_of(db, department_id: str, identity_ids, *, day=None) -> dict[str, fro
 
 def _session_lookup(db, token_hash):
     marks = session_activity.table(db.connection())
-    return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at)
+    return (select(Session, Department, Identity, marks.c.policy_revision, marks.c.last_active_at, marks.c.expires_at,
+                   Organisation.paused_at)
             .join(Department, Department.id == Session.department_id)
+            .join(Organisation, Organisation.id == Department.organisation_id)
             .outerjoin(Identity, Identity.id == Session.identity_id)
             .outerjoin(marks, marks.c.session_id == Session.id).where(Session.token_hash == token_hash)
             .execution_options(populate_existing=True))
@@ -287,7 +295,7 @@ def _check_deadline(session, state, limits, moment, message=SESSION_EXPIRED_MESS
     raise SessionExpired(message)
 
 
-def _authorize_session(db, token, csrf, write, settings):
+def _authorize_session(db, token, csrf, write, settings, *, paused_too=False):
     require(bool(token), "AUTH_REQUIRED", "Sign in to continue", 401)
     result = db.execute(_session_lookup(db, digest(token))).first()
     moment = now()
@@ -304,11 +312,23 @@ def _authorize_session(db, token, csrf, write, settings):
                 "CSRF_FAILED", "Refresh your session before saving", 403)
     roles = _session_roles(db, identity.id, session.department_id, moment)
     require(bool(roles), "FORBIDDEN", "No active access binding for this department", 403)
+    # 401 ends the page like any other lost access. The session itself stays, so it works again after the pause.
+    require(paused_too or result.paused_at is None, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 401)
     from .services.test_classification import is_test_identity
     actor = Actor(identity.id, department.id, department.organisation_id, identity.display_name,
                   roles, identity.person_id, session.id,
                   is_test=settings.publish_test_people_only and is_test_identity(identity, db))
     return actor, department, state, limits
+
+
+def ended_session(db, token, csrf, expected_session_id=None):
+    """A session something else already ended, for its own browser to sign out of. It gives no access to anything."""
+    result = db.execute(_session_lookup(db, digest(token))).first() if token else None
+    if result is None or not result.Session.revoked or expected_session_id not in (None, result.Session.id):
+        return None
+    require(bool(csrf) and secrets.compare_digest(result.Session.csrf_hash, digest(csrf)),
+            "CSRF_FAILED", "Refresh your session before saving", 403)
+    return result.Session
 
 
 def _lock_idle_check(connection, department_id, session_id):
@@ -318,24 +338,24 @@ def _lock_idle_check(connection, department_id, session_id):
     session_activity.lock_idle_check(connection, department_id, session_id)
 
 
-def _response_authority(db, token, csrf, write, settings):
+def _response_authority(db, token, csrf, write, settings, *, paused_too=False):
     try:
-        return _authorize_session(db, token, csrf, write, settings)
+        return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
     except _IdleExpired as expired:
         department_id, session_id = expired.department_id, expired.session_id
         if not db.info.get('_restart_auth_read'):
             _lock_idle_check(db.connection(), department_id, session_id)
-            return _authorize_session(db, token, csrf, write, settings)
+            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
 
         def confirm(connection):
             _lock_idle_check(connection, department_id, session_id)
             with DatabaseSession(bind=connection) as check:
-                _authorize_session(check, token, csrf, write, settings)
+                _authorize_session(check, token, csrf, write, settings, paused_too=paused_too)
 
         between_read_snapshots(db, confirm)
         db.expire_all()
         try:
-            return _authorize_session(db, token, csrf, write, settings)
+            return _authorize_session(db, token, csrf, write, settings, paused_too=paused_too)
         except _IdleExpired:
             raise DatabaseWriteTimeout() from None
 
@@ -356,12 +376,18 @@ def _admit_activity(connection, expected, token, csrf, write, settings, arrived)
         return None
 
 
+def session_actor(db, token, csrf, settings) -> Actor:
+    """Who a session belongs to, checked for a change, without binding the transaction to their organisation."""
+    return _response_authority(db, token, csrf, True, settings)[0]
+
+
 def authenticate(db, token: str | None, csrf: str | None = None, write: bool = False, *, settings=None,
-                 expected_session_id: str | None = None) -> Actor:
+                 expected_session_id: str | None = None, paused_too: bool = False) -> Actor:
+    """paused_too: only for signing out, which a paused organisation must not prevent."""
     if settings is None:
         from .settings import Settings
         settings = Settings.from_env()
-    actor, _, state, limits = _response_authority(db, token, csrf, write, settings)
+    actor, _, state, limits = _response_authority(db, token, csrf, write, settings, paused_too=paused_too)
     # A stale tab must not record activity for the session that replaced its own.
     require(expected_session_id is None or expected_session_id == actor.session_id,
             "SESSION_EXPIRED", "Your session has ended; sign in again", 401)
@@ -444,16 +470,21 @@ def allowed_departments(db, identity: Identity):
     # organisation and bindings on every successful sign-in.
     moment = now()
     grants = db.execute(select(RoleBinding.department_id, RoleBinding.role, RoleBinding.starts_on,
-                               RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone)
+                               RoleBinding.ends_on, RoleBinding.revoked, Organisation.timezone, Organisation.paused_at)
                         .join(Department, Department.id == RoleBinding.department_id)
                         .join(Organisation, Organisation.id == Department.organisation_id)
                         .where(RoleBinding.identity_id == identity.id)).all()
     held: dict[str, set[str]] = {}
-    for department_id, role, starts_on, ends_on, revoked, timezone in grants:
+    paused = False
+    for department_id, role, starts_on, ends_on, revoked, timezone, paused_at in grants:
         day = moment.astimezone(ZoneInfo(timezone)).date()
         if not revoked and starts_on <= day and (ends_on is None or day < ends_on):
+            if paused_at is not None:
+                paused = True
+                continue
             held.setdefault(department_id, set()).add(role)
     allowed = sorted(department_id for department_id, roles in held.items() if _effective(roles))
+    require(bool(allowed) or not paused, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     require(bool(allowed), "UNPROVISIONED_IDENTITY", "Your identity needs an active departmental role binding", 403)
     return allowed
 
@@ -751,6 +782,10 @@ def login_digest(value: str, settings) -> str:
     return hmac.new(_signin_key(settings, b"signin-event-and-limit-keys:v1"), value.encode(), "sha256").hexdigest()
 
 
+# Long enough to stop guessing, short enough that a stranger's guesses cannot shut the owner out for a day.
+MAX_ACCOUNT_WAIT_SECONDS = 900
+
+
 def login_keys(username, peer, settings):
     account = username.strip().casefold()
     return (login_digest("account:" + account, settings), login_digest("peer:" + peer, settings),
@@ -762,6 +797,17 @@ def login_account_bucket_keys(identifier, settings):
     key = _signin_key(settings, b"fmuc:signin-account-buckets")
     bucket = int.from_bytes(hmac.digest(key, identifier.casefold().encode(), "sha256"), "big") % LOGIN_ACCOUNT_BUCKET_COUNT
     return digest(f"login-account-consecutive-bucket:{bucket}"), digest(f"login-account-delay-bucket:{bucket}")
+
+
+def clear_account_delay(db, username, settings):
+    """A new password ends the wait that wrong guesses at the old one built up; each connection keeps its own."""
+    if not (settings.password_login_progressive_delay and password_login_enabled(settings)):
+        return
+    failures, delay = login_account_bucket_keys(username, settings)
+    _lock_login(db, (failures, delay))
+    # The failure row keeps its stamp: an attempt still in flight may clear only its own reservation.
+    db.execute(update(RateLimit).where(RateLimit.key_hash == failures).values(hits=0))
+    db.execute(delete(RateLimit).where(RateLimit.key_hash == delay))
 
 
 def _login_deadline(moment, duration):
@@ -939,7 +985,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     key, deadline = delay_key, reserved_pair_deadline
                 else:
                     key = account_delay_key
-                    wait = min(86400, 60 * 2 ** min(failures - 100, 11)) if failures >= 100 else 0
+                    wait = min(MAX_ACCOUNT_WAIT_SECONDS, 60 * 2 ** min(failures - 100, 11)) if failures >= 100 else 0
                     wait = max(wait, 1 if count >= settings.password_login_account_limit else 0)
                     reserved_account_deadline = deadline = _login_deadline(moment, timedelta(seconds=wait))
                 db.execute(insert(RateLimit).values(key_hash=key, hits=0, expires_at=deadline)

@@ -372,7 +372,7 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
                 shifts = [s for s in shifts if s['id'] in active]
         checked_at = validation.get('evaluated_at')
     else:
-        from .read_projections import cached
+        from .read_projections import FINGERPRINT_VERSION, cached
         from packages.domain.input_manifest import digest
         # Scoped checks also compare against the base's mutable in-force window, outside the draft manifest.
         base_until = db.scalar(select(m.Publication.effective_until).where(
@@ -400,8 +400,8 @@ def summary_check(db, workspace, *, include_shifts=True, current_fingerprint=Non
             return {'validation': check, 'shifts': [s for s in data['shifts'] if s['id'] in focus]}
         # Invalidate amendment projections when their check scope changes.
         from apps.api.publication_rules import SUPPORTED
-        stamp = [SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults, workspace.validation,
-                 workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
+        stamp = [FINGERPRINT_VERSION, SUPPORTED, shown_names_stamp(db, organisation.id), current_fingerprint, defaults,
+                 workspace.validation, workspace.status, workspace.submitted_fingerprint, workspace.base_publication_id,
                  base_until.isoformat() if base_until else None]
         if workspace.base_publication_id:
             stamp.extend((display_contract(), organisation.input_revision, organisation.availability_revision))

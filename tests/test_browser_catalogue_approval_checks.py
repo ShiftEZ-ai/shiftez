@@ -164,6 +164,7 @@ def check_and_approve_in_panel(page, h, workspace, proposal, title):
     assert h.detail(workspace)['shifts'] == before
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('origin', ['new', 'revision', 'off'])
 def test_catalogue_approval_checks_an_overlapping_rota_before_activation(browser, live_server, h, origin):
     flag(h)
@@ -199,6 +200,7 @@ def test_catalogue_approval_checks_an_overlapping_rota_before_activation(browser
             context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', [(1440, 'light'), (390, 'dark')])
 def test_catalogue_approval_shows_and_acknowledges_added_problems(browser, live_server, h, width, scheme):
     workspace, proposal = rest_line_proposal(h)
@@ -254,6 +256,7 @@ def test_catalogue_approval_shows_and_acknowledges_added_problems(browser, live_
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('blocker,words', [('RULE_INTRODUCES_CONFLICT', 'Makes this rota impossible'),
                                            ('RULE_CHECK_FAILED', 'Check failed')])
 def test_catalogue_approval_says_why_a_finished_check_refuses_activation(browser, live_server, h, blocker, words):
@@ -299,6 +302,7 @@ def test_catalogue_approval_says_why_a_finished_check_refuses_activation(browser
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('scope', ['person', 'rota'])
 def test_standalone_proposal_stays_discoverable_and_can_be_checked_in_catalogue_mode(browser, live_server, h, scope):
     flag(h)
@@ -356,6 +360,7 @@ def row_menu(page, panel, title):
     return page.get_by_role('menu', name='Row actions')
 
 
+@pytest.mark.todays_rules
 def test_pending_rules_preserve_read_only_independence_withdraw_and_decline(browser, live_server, h):
     flag(h)
     records = [h.command(role, 'policy.create', {'name': title, 'owner': 'Synthetic department',
@@ -411,6 +416,7 @@ def test_pending_rules_preserve_read_only_independence_withdraw_and_decline(brow
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('role,width,scheme', [('approver', 1440, 'light'), ('approver', 390, 'dark'),
                                                 ('coordinator', 1440, 'dark'), ('auditor', 390, 'light')])
 def test_older_kind_proposal_is_a_row_of_waiting_for_approval_and_opens_its_review(browser, live_server, h, role, width, scheme):
@@ -464,6 +470,7 @@ def test_older_kind_proposal_is_a_row_of_waiting_for_approval_and_opens_its_revi
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_pending_rules_decline_together_with_one_reason_and_one_undo(browser, live_server, h):
     """U-16: many waiting proposals (a Simplify blocker) are declined together, one reason and one Undo."""
     flag(h)

@@ -263,6 +263,7 @@ def close_panels(page):
             b.click()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width', [1440, 390], ids=['desktop', 'phone'])
 def test_every_side_panel_has_the_resize_handle_on_desktop_only(browser, live_server, h, width):
     from .test_browser import open_config, open_rota, pick_view, planner_tool

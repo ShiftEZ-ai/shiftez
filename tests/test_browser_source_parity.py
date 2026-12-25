@@ -253,6 +253,7 @@ def test_team_lead_groups_save_on_the_line_and_reload(browser, live_server, h, w
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_line_settings_same_as_rule_none_or_own_round_trip(browser, live_server, h, theme):
     """Each line setting says "Same as rule" (absent), "None for this line" (null / []) or "Own value", and that is what
@@ -384,6 +385,7 @@ def test_days_in_a_row_overtime_extension_saves_and_validates(browser, live_serv
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attention(browser, live_server, h, theme):
     first = _seed_counting_period(h)
@@ -430,6 +432,7 @@ def test_counting_period_is_apart_from_validity_and_its_early_end_needs_attentio
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('theme', THEMES)
 def test_workload_line_saves_the_proration_basis(browser, live_server, h, theme):
     line_id = _seed_proration_basis(h)

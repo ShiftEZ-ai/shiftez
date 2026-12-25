@@ -135,11 +135,18 @@ python scripts/manage.py init-institution \
 ```
 
 - `ROTA_IDENTITY_USERS_FILE` must be the absolute path of an existing, writable users file. A new one holds `{"users": {}}`.
+- `ROTA_SMTP_SENDER_ALLOWLIST` (optional) lists the addresses or domains, separated by commas, that departments may send as through the installation's own mail account or a private relay. Empty allows any.
 - `--output` must be a new file in an existing directory that only the user running the command can access. The setup link is written there, not emailed, and is valid for 72 hours.
 - `--timezone` (IANA name) and `--week-start` (`0` Monday to `6` Sunday, default `6`) are optional.
 - The command applies pending migrations first, so it then needs the database role that owns the schema. It refuses an installation that already has an organisation.
 
 If the link expires before it is used, `python scripts/manage.py reissue-first-admin --reason "…" --output <new file>` writes a new one ([limits](DELIVERY.md#data-safety--backups)).
+
+### More Organisations
+
+One deployment holds any number of organisations. Someone with the Developer role adds the next one at **Console › Organisations** and gives its first administrator the one-time link. The same page pauses an organisation (nobody there can sign in or work, and nothing is deleted) and reactivates it. The Developer role therefore reaches every organisation on the deployment, whichever organisation it was given in: keep it to the people who run the platform.
+
+If no Developer can sign in to reactivate an organisation, `python scripts/manage.py reactivate-organisation --organisation "<id or name>" --reason "…"` does it on the host, and records it in that organisation's audit log.
 
 ## Documentation & Contributing
 

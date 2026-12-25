@@ -1,6 +1,6 @@
 import {sessionChanged} from './api.js';
 import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
-import type {DutyTurnaround} from './generated.js';
+import {TIGHT_TURNAROUND_DEFAULT_HOURS,type DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
@@ -8,7 +8,6 @@ import type {Row} from './types.js';
 export type DutyCalendar={events:Row[];pair_names?:Record<string,string>;input_revision:number;availability_revision:number};
 export type Upcoming={duties:Row[];pairs:Record<string,string>};
 export type DutySpan={id?:string;assignment_id?:string;source_id?:string;start?:string;end?:string;[key:string]:unknown};
-export const TIGHT_TURNAROUND_HOURS=12;
 
 const byStart=(a:Row,b:Row)=>Date.parse(a.start)-Date.parse(b.start);
 const roundHours=(hours:number)=>Math.round(Math.max(0,hours)*100)/100;
@@ -24,7 +23,7 @@ export function formatRestHours(hours:number):string{
 export function computeDutyTurnarounds<T extends DutySpan>(
   duties:readonly T[],
   zone:string,
-  tightThresholdHours=TIGHT_TURNAROUND_HOURS,
+  tightThresholdHours=TIGHT_TURNAROUND_DEFAULT_HOURS,
   keyOf:(duty:T,index:number)=>string=defaultKey,
 ):Map<string,DutyTurnaround>{
   const rows=duties.map((duty,index)=>({
@@ -137,7 +136,7 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
   }
   const selected=[...duties.values()].sort(byStart).slice(0,limit);
   const needsClient=selected.some(d=>!d.turnaround);
-  const fallback=needsClient?computeDutyTurnarounds([...allOwn.values()],zone,TIGHT_TURNAROUND_HOURS,key):null;
+  const fallback=needsClient?computeDutyTurnarounds([...allOwn.values()],zone,TIGHT_TURNAROUND_DEFAULT_HOURS,key):null;
   return {
     duties:selected.map(duty=>duty.turnaround?{...duty}:{...duty,turnaround:fallback?.get(key(duty))??null}),
     pairs,

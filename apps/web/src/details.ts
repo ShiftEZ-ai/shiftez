@@ -5,7 +5,7 @@
  *  This file is the frame and the way in; what each kind shows is registered by details_records.ts, and a kind with a
  *  panel of its own (a person, a session, a rule) by app.ts. A screen needs only openDetails, detailsChip and
  *  setDetailsSource, so it never imports what the panel draws. */
-import {alive,keepFocus,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
+import {alive,keepFocus,keepSections,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
 import {dockPanel,dockItem,dockKey,type PanelPosition} from './side_panel.js';
 import {describePerson,personName} from './person_label.js';
 import {skeleton} from './loading.js';
@@ -33,6 +33,7 @@ export type DetailsOptions={
 export type DetailsSource={ctx:Context;shifts:readonly Row[];/** First and last day covered. */from:string;to:string;
   /** The whole draft (kept by the page, or read when asked): a record's own counts and calendar are about all of it, a day's about that day. */
   whole?:(()=>Promise<Pick<DetailsSource,'shifts'|'from'|'to'|'checks'>>)|null;
+  /** The rota being planned, for what was asked for and edited on its days. */draft?:{id:string;wishes:readonly Row[]}|null;
   /** The rota's last check, where this reader may see it. */checks?:Row|{coverage?:readonly object[];findings?:readonly object[]}|null;
   /** The lists behind the availability read (scheduleLeave). */revisions?:{current_input_revision:number;current_availability_revision:number}};
 let source:DetailsSource|null=null;
@@ -112,7 +113,7 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
         if(!(content instanceof Promise)){draw(content);return;}
         // A live update keeps what was there until the new read is in, and the focus on the same control.
         if(o.refresh&&last?.key===keyOf(ref))draw(last.content);else body.replaceChildren(skeleton('lines',`Loading ${view.title}…`));
-        content.then(c=>{if(alive(body))keepFocus(body,()=>draw(c));},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
+        content.then(c=>{if(alive(body))keepFocus(body,()=>{const sections=keepSections(body);draw(c);sections(body);});},e=>{if(alive(body))body.replaceChildren(failed(e,run));});
       };
       run();
     }});

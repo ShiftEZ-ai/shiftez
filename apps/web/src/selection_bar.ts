@@ -10,9 +10,11 @@ export interface SelectionAction{label:string;icon:IconName;run:()=>unknown;tip?
 export interface SelectionState{count:number;noun:[string,string];
   /** The line under "selected" (e.g. "lines in Duties per week", "issues · On leave or away"); the noun when not given. */
   detail?:string;
-  /** What is selected (e.g. its ids). Drawn again for the same key, an armed action stays armed; for a page that draws
-   *  a new bar on every redraw (the Schedule), with the bar's `id`, an open ⋯ More moves to the new bar (D-057). */
-  key?:string;actions:SelectionAction[];clear:()=>void}
+  /** What is selected (e.g. its ids), always given: an answer that arrives draws the bar again, and only the key tells
+   *  that it is still the same selection. An action's open window then moves to its new button with what was typed, and
+   *  an armed action stays armed. For a page that draws a new bar on every redraw (the Schedule), with the bar's `id`,
+   *  an open ⋯ More moves to the new bar (D-057). */
+  key:string;actions:SelectionAction[];clear:()=>void}
 
 const run=(a:SelectionAction)=>{try{const r=a.run();if(r instanceof Promise)r.catch(reportError);}catch(e){reportError(e);}};
 const live=new Set<{root:HTMLElement;clear:()=>void;place:()=>void}>();

@@ -3,7 +3,7 @@ import logging
 from sqlalchemy import and_, or_, select
 from packages.contracts import schemas as s
 from apps.api import models as m
-from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_role, person_access
+from apps.api.auth import _live, current_roles, department_person, has_installation_admin, require_permission, require_role, person_access
 from apps.api.errors import require
 from apps.api.serialization import record, generation_defaults_record, offline_duties_ttl_hours
 from .common import scoped, expected, history, range_overlaps, bump_inputs
@@ -53,15 +53,34 @@ def require_unlinked_person(db, person_id, *, identity_id=None):
             "PERSON_LINKED", "This person is already linked to another sign-in. Remove that link first", 409)
 
 
+def in_department_only(bindings, department_id):
+    """Whether a sign-in is one department's to manage. A role revoked elsewhere does not take it away from the department
+    where a role still stands."""
+    elsewhere = [row for row in bindings if row.department_id != department_id]
+    return not elsewhere or (all(row.revoked for row in elsewhere)
+                             and any(row.department_id == department_id and not row.revoked for row in bindings))
+
+
+def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True):
+    """The sign-in's grants, for its department's admin or an admin of the whole organisation it lies in."""
+    bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id)))
+    # A role in another organisation, a revoked one included, leaves the sign-in to the institutional operator.
+    departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+    allowed = all(row.department_id in departments for row in bindings) and (
+        in_department_only(bindings, actor.department_id)
+        or organisation_wide and can_edit_organisation_settings(db, actor))
+    require(allowed, "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    return bindings
+
+
 def identity_for_change(db, actor, target_id):
     """The shared sign-in change boundary, before exposing a target's revision or values."""
     require_role(actor, "admin")
-    row = db.get(m.Identity, target_id)
+    # Another organisation's sign-in is unknown here, exactly like an id that exists nowhere.
+    row = db.scalar(select(m.Identity).where(m.Identity.id == target_id, organisation_identities(actor)))
     require(row is not None, "NOT_FOUND", "Identity not found", 404)
     require_sign_in(row)
-    bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id)))
-    require(bindings and all(b.department_id == actor.department_id for b in bindings),
-            "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    require(require_sign_in_manager(db, actor, target_id), "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
     return row
 
 
@@ -139,8 +158,7 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
     from apps.api.commands import command_roles
     from .independence import today as local_today
 
-    if any(dept_id != department_id for dept_id in db.scalars(
-            select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id == target_id))):
+    if not in_department_only(list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == target_id))), department_id):
         return False
     today = local_today(db, department_id)
     resend_roles = tuple(command_roles(s.Command(kind="account.resend", payload={"reason": "Recovery eligibility check"})))
@@ -162,7 +180,8 @@ def other_invite_resenders(db, department_id, target_id, *, lock_accounts=False)
         if not live_role_holder(db, binding, today, lock_account=lock_accounts):
             continue
         roles = effective_roles(held_roles(db, binding.identity_id, department_id, day=today))
-        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(db, binding.identity_id):
+        if s.INSTALLATION_ADMIN_ROLE in system_roles and has_installation_admin(
+                db, binding.identity_id, organisation_id=db.get(m.Department, department_id).organisation_id):
             roles = roles | {s.INSTALLATION_ADMIN_ROLE}
         if roles.intersection(resend_roles) and (not protected or roles.intersection(system_roles)):
             return True
@@ -240,6 +259,22 @@ def can_edit_organisation_settings(db, actor):
             and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))
 
 
+def shared_settings_role(db):
+    """Who changes what the whole deployment shares (name and logo, sign-in settings): its installation admins while it
+    holds one organisation, and only the platform operator once it holds more, so no customer changes another's."""
+    return s.SYSTEM_ROLES[0] if len(db.scalars(select(m.Organisation.id).limit(2)).all()) > 1 else s.INSTALLATION_ADMIN_ROLE
+
+
+def may_change_shared_settings(db, actor):
+    return actor.permits(shared_settings_role(db), *s.SYSTEM_ROLES)
+
+
+def require_shared_settings(db, actor):
+    require_permission(actor, 'access.installation_admin')
+    require(may_change_shared_settings(db, actor), 'FORBIDDEN',
+            f"Every organisation here shares this setting. Ask {s.ROLE_WITH_ARTICLE[s.SYSTEM_ROLES[0]]} to change it", 403)
+
+
 def display_settings(db, actor, command):
     from .display_settings import change
     return change(db, actor, command)
@@ -265,10 +300,10 @@ def department_settings(db, actor, command, settings):
     org_values = {'name': value.organisation_name, 'timezone': value.timezone, 'week_start': value.week_start}
     if value.share_people_between_departments is not None:
         org_values['share_people_between_departments'] = value.share_people_between_departments
+    from . import organisation_settings
     changed_org = any(getattr(organisation, key) != val for key, val in org_values.items())
     if changed_org:
-        require(can_edit_organisation_settings(db, actor), 'ORGANISATION_ADMIN_REQUIRED',
-                f"Changing organisation-wide settings requires the {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} role", 403)
+        organisation_settings.require_editor(db, actor)
     stored_defaults = s.GenerationOptions.model_validate(generation_defaults_record(department.generation_defaults) or {})
     from . import score_settings
     previous_score_definition = score_settings.definition_from_options(stored_defaults.model_dump(mode='json'))
@@ -404,6 +439,10 @@ def department_settings(db, actor, command, settings):
     if value.share_people_between_departments is not None:
         previous['share_people_between_departments'] = organisation.share_people_between_departments
     if changed_org:
+        from .audit_log import record_event
+        # Every department shares these, so they have an entry of their own that all of them can find.
+        record_event(db, actor, 'organisation.settings', reason=value.reason, target_id=organisation.id,
+                     changes={key: (getattr(organisation, key), val) for key, val in org_values.items()})
         for key, val in org_values.items():
             setattr(organisation, key, val)
         organisation.revision += 1
@@ -437,10 +476,10 @@ def department_settings(db, actor, command, settings):
     if changed_org or changed_inputs:
         bump_inputs(db, actor)
     if changed_org:
-        history(db, actor, 'organisation_settings', organisation, value.reason)
+        organisation_settings.keep(db, actor, organisation, value.reason)
     if changed_events or changed_org:
         department.events_checked_on = None
-    return {'organisation': record(organisation), 'department': record(department),
+    return {'organisation': record(organisation), 'department': record(department, exclude=('email_settings',)),
             'previous': {**previous, 'department_revision': department.revision}}
 
 
@@ -455,7 +494,8 @@ def require_role_change(db, actor, role, *, grant=False):
             db.flush()
             identity = db.get(m.Identity, actor.identity_id)
             held = current_roles(db, actor.identity_id, actor.department_id) - {role}
-            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(db, actor.identity_id)
+            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(
+                db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",
                     f"Ask an {s.ROLE_LABELS[role]} to change this role", 403)
@@ -469,6 +509,15 @@ def require_role_change(db, actor, role, *, grant=False):
     require(False, "SYSTEM_ROLE_" + action.upper(),
             f"Only a Developer can {action} {s.ROLE_LABELS[role]} access"
             + "; ask the system owner to recover missing Developer access", 403)
+
+
+def role_target(db, actor, binding_id):
+    """The grant to change and who changes it: an organisation-wide admin acts as that department's admin."""
+    from . import organisation_settings
+    row = db.get(m.RoleBinding, binding_id) if binding_id else None
+    if row is not None:
+        actor = organisation_settings.acting_in(db, actor, row.department_id)
+    return actor, scoped(db, m.RoleBinding, binding_id, actor)
 
 
 def access_command(db, actor, command, settings):
@@ -493,20 +542,23 @@ def access_command(db, actor, command, settings):
             write_classification(db, row, True)
         return {"record": {**record(row, exclude=("password_hash",)), "is_test": value.is_test}}
     if command.kind in {"role.grant", "role.restore"}:
-        restoring = command.kind == "role.restore"
+        from . import organisation_settings
+        home, restoring = actor, command.kind == "role.restore"
         if restoring:
             decision = s.Decision.model_validate(command.payload)
-            row = scoped(db, m.RoleBinding, command.target_id, actor)
+            actor, row = role_target(db, actor, command.target_id)
             require_role_change(db, actor, row.role, grant=True)
             expected(row, command.expected_revision)
             require(row.revoked, "WORKFLOW_STATE", "Only a revoked access binding can be restored", 409)
         value = s.RoleInput.model_validate({**{key: getattr(row, key) for key in s.RoleInput.model_fields if key != "reason"},
                                            "reason": decision.reason} if restoring else command.payload)
+        actor = organisation_settings.acting_in(db, actor, value.department_id)
         require_role_change(db, actor, value.role, grant=True)
         identity = db.scalar(select(m.Identity).where(m.Identity.id == value.identity_id, organisation_identities(actor)))
         require(identity is not None, "NOT_FOUND", "Identity not found", 404)
         require_sign_in(identity)
-        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity.id, department_identities(actor))),
+        reach = department_identities(actor) if actor.department_id == home.department_id else organisation_settings.member_identities(actor)
+        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity.id, reach)),
                 "NOT_FOUND", "Identity not found", 404)
         require(not identity.disabled, "NOT_FOUND", "Identity not found", 404)
         existing = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity.id,
@@ -516,23 +568,20 @@ def access_command(db, actor, command, settings):
                 continue
             require(not range_overlaps(old.starts_on, old.ends_on, value.starts_on, value.ends_on),
                     "DUPLICATE_ROLE", "An overlapping access binding already exists", 409)
-        if value.role in s.EXPLICIT_ROLES:
-            from .accounts import lock_link_account, open_links
-            lock_link_account(db, identity.id)
-            for link in open_links(db, identity.id):
-                link.revoked_at, link.revision = m.now(), link.revision + 1
+        from .accounts import revoke_links_on_grant
+        revoke_links_on_grant(db, identity.id, actor.department_id, value.role)
         if restoring:
             row.revoked = False
             row.revision += 1
         else:
-            row = m.RoleBinding(department_id=actor.department_id, **value.model_dump(exclude={"reason"}))
+            row = m.RoleBinding(department_id=actor.department_id, **value.model_dump(exclude={"reason", "department_id"}))
             db.add(row)
             db.flush()
         history(db, actor, "access", row, value.reason)
         return {"record": record(row)}
     if command.kind == "role.revoke":
         value = s.Decision.model_validate(command.payload)
-        row = scoped(db, m.RoleBinding, command.target_id, actor)
+        actor, row = role_target(db, actor, command.target_id)
         require_role_change(db, actor, row.role)
         expected(row, command.expected_revision)
         require(not row.revoked, "WORKFLOW_STATE", "This access binding has already been revoked", 409)
@@ -556,8 +605,13 @@ def access_command(db, actor, command, settings):
         row = identity_for_change(db, actor, command.target_id)
         enable = command.kind == "identity.enable"
         if not enable:
-            require(other_admins(db, actor.department_id, command.target_id), "LAST_ADMIN",
-                    "Keep at least one admin: give someone else the Admin role first", 409)
+            from .independence import today as local_today
+            administers = {held.department_id for held in db.scalars(select(m.RoleBinding).where(
+                m.RoleBinding.identity_id == row.id, m.RoleBinding.role == "admin"))
+                if live_role_holder(db, held, local_today(db, held.department_id))}
+            for department_id in (actor.department_id, *sorted(administers - {actor.department_id})):
+                require(other_admins(db, department_id, command.target_id), "LAST_ADMIN",
+                        "Keep at least one admin: give someone else the Admin role first", 409)
         expected(row, command.expected_revision)
         from .accounts import lock_link_account
         if not enable and row.disabled and finish_store_disable(db, row, lock_link_account(db, row.id), settings):

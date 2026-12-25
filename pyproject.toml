@@ -62,6 +62,7 @@ markers = [
   "postgres: requires a disposable PostgreSQL database via TEST_POSTGRES_URL",
   "postgresql: alias of postgres for database-free local selection",
   "browser: real browser and real running API/database",
+  "todays_rules: opens Rules in today's look, which phones and ?look=today keep (tests/test_browser.py TODAYS_RULES)",
   "quarantine: legacy separate non-blocking selection; reviewed tests/quarantine.json entries execute as expected failures",
 ]
 

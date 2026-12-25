@@ -35,7 +35,7 @@ def test_permission_contract_and_generated_values_are_identical():
         "feedback.triage": ("operator",),
         "feedback.export_github": ("operator",),
         "integrations.github": ("operator",),
-        "audit.read": ("operator", "auditor"),
+        "audit.read": ("admin", "operator", "auditor"),
         "system.operations": ("operator", "auditor"),
     }
     assert {name: s.PERMISSIONS[name] for name in system_permissions} == system_permissions

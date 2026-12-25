@@ -280,6 +280,7 @@ def test_two_rules_that_cant_both_hold_come_first_with_their_line_numbers_and_op
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rules_list_groups_by_question_with_one_sentence_per_rule(browser, live_server, h):
     """Why panel v2, slices 4 and 5 (CONTRACT §5, §10): the Rules list groups by the server's questions in its order, with its
     letters and labels as sent; each rule leads with the server's one sentence (a lock for safety, the name kept as its
@@ -395,6 +396,7 @@ def test_rules_conflict_open_both_fits_inside_list_at_phone_width(browser, live_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rules_list_moves_a_kept_family_default_to_question_once(browser, live_server, h):
     """Why panel v2 slice 4: a device that kept the old default grouping (Family) moves to Question once, keeping its
     other settings; Family chosen after that stays (LEAD-UIUX: no store reset)."""
@@ -418,6 +420,7 @@ def test_the_rules_list_moves_a_kept_family_default_to_question_once(browser, li
     finally:
         context.close()
 
+@pytest.mark.todays_rules
 def test_the_rules_questions_read_that_fails_once_says_so_and_retry_reads_them_again(browser, live_server, h):
     """QA-133: the Rules page asks for its questions on open; a failed read (500) shows the shared failure note (its
     reference, Report this problem) over the family list, and its Retry sends exactly one new request (never the app refresh, never a held read) and draws the groups in place."""
@@ -458,6 +461,7 @@ def test_the_rules_questions_read_that_fails_once_says_so_and_retry_reads_them_a
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rules_questions_refusal_has_no_error_or_retry(browser, live_server, h):
     """B128: a refusal is the role's, never an error with a pointless Retry."""
     from .test_browser_rule_catalogue import catalogue_rule, flag, line
@@ -556,6 +560,7 @@ def test_who_is_available_reads_its_weeks_on_the_timelines_axis(browser, live_se
 
 
 
+@pytest.mark.todays_rules
 def test_a_people_table_cell_never_hides_its_limits_behind_a_bare_number(browser, live_server, h):
     """Owner P1 (8 Nov): the UCC overtime cap read "at most 2 duties" in Workload per person, though it is overtime only,
     at two UCC services, until 1 Jan 2027. A cell renders the server's `cell` words (every qualifier) as sent, never its
@@ -651,6 +656,7 @@ def test_schedule_rules_panel_marks_an_unexplained_safety_rule(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_list_marks_an_unexplained_rule_in_each_grouping(browser, live_server, h):
     """DL-037: question and family groupings both surface the same warning and saved-view count."""
     from .test_browser_rule_catalogue import catalogue_rule, flag, line
@@ -690,6 +696,7 @@ def test_rules_list_marks_an_unexplained_rule_in_each_grouping(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_list_shows_one_safety_lock_and_none_for_a_preference_in_each_grouping(browser, live_server, h):
     """G7: a safety and a non-safety rule keep their own lock state in Family, Question and ungrouped views."""
     from .test_browser_rule_catalogue import catalogue_rule, flag, line
@@ -726,6 +733,7 @@ def test_rules_list_shows_one_safety_lock_and_none_for_a_preference_in_each_grou
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_key_hides_safety_lock_when_a_family_filter_shows_only_preferences(browser, live_server, h):
     """G7: the shared Rules key follows the filtered rows and drops its safety entry when none are shown."""
     from .test_browser_rule_catalogue import catalogue_rule, flag, line

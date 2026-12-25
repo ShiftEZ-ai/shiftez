@@ -469,7 +469,7 @@ function screenshotView(r:FeedbackRow){
   if(r.mark){const m=el('span',{class:'fb-area mark static','aria-hidden':'true'});for(const [k,v] of [['left',r.mark.x],['top',r.mark.y],['width',r.mark.w],['height',r.mark.h]] as const)m.style.setProperty(k,`${v*100}%`);frame.append(m);}
   const open=el('button',{type:'button',class:'fb-shot-open','aria-label':'Show the screenshot full size'},frame);
   open.addEventListener('click',()=>{const d=showDialog('Screenshot','',body=>body.append(frame.cloneNode(true)));d.dialog.classList.add('fb-full');});
-  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},'The screenshot is no longer kept (screenshots are deleted after 180 days).')));
+  img.addEventListener('error',()=>open.replaceWith(el('p',{class:'muted fb-no-shot'},`The screenshot is no longer kept (screenshots are deleted after ${FEEDBACK_LIMITS.screenshot_days} days).`)));
   return el('figure',{class:'fb-shot'},open,r.mark?el('figcaption',{class:'hint'},'The box shows the spot the reporter marked.'):null);
 }
 

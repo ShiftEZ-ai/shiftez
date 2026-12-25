@@ -94,8 +94,12 @@ def still_short(db, event):
     return bool(short_duties(db, duty.workspace, [duty.shift])) and aware(duty.shift.start) > m.now()
 
 
-def describe(duty):
+def describe(duty, duties=1):
     start = aware(duty.shift.start).astimezone(ZoneInfo(duty.zone))
+    if duties > 1:
+        return f'{duties} duties need cover', (
+            f'{duties} published duties are below their mandatory minimum cover. The first starts '
+            f'{start:%a %d %b %Y at %H:%M}. Open Schedule to arrange cover.')
     return f'{duty.shift.type_snapshot["name"]} needs cover', (
         f'The duty starting {start:%a %d %b %Y at %H:%M} is below its mandatory minimum cover. '
         'Open Schedule to arrange cover.')

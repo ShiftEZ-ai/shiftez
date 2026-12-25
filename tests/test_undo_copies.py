@@ -153,14 +153,16 @@ def test_a_stored_copy_gives_the_same_answers_after_it_changed_its_form(request,
 
 
 @BOTH
-def test_an_unknown_form_is_refused_and_nothing_moves(request, database):
+@pytest.mark.parametrize('mark', [{'_form': 'from-a-newer-version'}, {'_form': undo_copies.FORM}, {'_shared': {}}],
+                         ids=['newer form', 'our form without its parts', 'parts without a form'])
+def test_a_whole_copy_with_a_mark_of_another_form_is_refused_and_nothing_moves(request, database, mark):
     h = request.getfixturevalue(database)
     edited = move_to(h, rota(h), h.seed['people'][1])
     shift = h.detail(edited)['shifts'][0]['id']
     with transaction(h.app.state.engine, write=True) as db:
         for change in db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == edited['id'])):
             db.execute(update(m.ChangeSet).where(m.ChangeSet.id == change.id).values(
-                before_snapshot={**change.before_snapshot, '_form': 'from-a-newer-version'}))
+                before_snapshot={**change.before_snapshot, **mark}))
     held = saved(h, edited)
     refused = undo(h, edited, status=409)['error']
     assert refused['code'] == 'UNDO_COPY_UNKNOWN' and 'Nothing was changed' in refused['message']

@@ -303,7 +303,9 @@ def test_paste_from_excel_matches_reports_and_stages(browser, live_server, h):
     context, page = sign_in(browser, live_server, CRED, route=ROUTE)
     try:
         main, grid = open_sheet(page)
-        main.get_by_role('button', name='Paste from Excel').click()
+        paste = main.get_by_role('button', name='Paste from Excel')
+        expect(paste).to_have_attribute('aria-haspopup', 'dialog')  # Said before it is pressed.
+        paste.click()
         dialog = page.get_by_role('dialog', name='Paste from Excel')
         dialog.get_by_label('Pasted').fill('Staff number\tClinic\tLast day\n10423\tWalk-in North\t31/12/2026\n'
                                            '10431\tWalk-in North\t31/12/2026\n10999\tWalk-in North\t31/12/2026\n'

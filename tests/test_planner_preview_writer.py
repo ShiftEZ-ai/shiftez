@@ -302,22 +302,22 @@ def test_preview_returns_a_retriable_response_when_serialization_retries_are_exh
     assert reference.status_code == 200, reference.text
 
     engine = pg.app.state.engine
-    workspace_content = planner_tools.workspace_content
+    trial_evidence = planner_tools.trial_evidence
     conflicts = []
 
-    def change_row_version(db, workspace):
-        content = workspace_content(db, workspace)
+    def change_row_version(db, actor, workspace):
+        evidence = trial_evidence(db, actor, workspace)
         if len(conflicts) < attempts_in_conflict:
-            # The backend replaces the row version after the preview has read its snapshot.
+            # The backend replaces the row version after the trial has read its snapshot, before it writes.
             with engine.begin() as other:
                 other.execute(update(m.Shift).where(m.Shift.id == shift_id).values(revision=m.Shift.revision))
-        return content
+        return evidence
 
     def capture_conflict(context):
         if getattr(context.original_exception, 'sqlstate', None) == '40001':
             conflicts.append(True)
 
-    monkeypatch.setattr(planner_tools, 'workspace_content', change_row_version)
+    monkeypatch.setattr(planner_tools, 'trial_evidence', change_row_version)
     event.listen(engine, 'handle_error', capture_conflict)
     try:
         response = client.post('/api/planner/preview', json=preview)

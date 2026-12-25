@@ -5,6 +5,7 @@ import {brand} from './brand.js';
 import {el,button,field,sectionHead,note,notify,armed,badge,ruleFacts,formatDate,formatTime,type Child} from './dom.js';
 import {get,background,command,ownErrors} from './api.js';
 import {watchChangedWhileEditing,type ChangedWhileEditingWatcher} from './changed_while_editing.js';
+import {SETTINGS} from './settings_defs.js';
 import type {GithubIntegrationStatus} from './generated.js';
 
 const NEW_TOKEN='https://github.com/settings/personal-access-tokens/new',TOKENS='https://github.com/settings/personal-access-tokens';
@@ -63,7 +64,7 @@ export async function integrationsPage(target:HTMLElement,zone:string,setLeave:(
       actions.append(test,replace,disconnect);
     }
     panel.replaceChildren(
-      el('div',{class:'integration-head'},el('h3',{id:'integration-github'},'GitHub issues'),state),
+      el('div',{class:'integration-head'},el('h3',{id:'integration-github'},SETTINGS.integrations.github.label),state),
       conflict,
       el('p',{class:'muted'},'Developers create a GitHub issue from a feedback report; its text is shown first, without screenshots or names.'),
       ...notices,...(facts.length?[ruleFacts(facts)]:[]),

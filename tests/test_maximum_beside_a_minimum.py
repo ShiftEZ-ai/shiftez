@@ -542,6 +542,85 @@ def test_the_totals_and_the_check_agree_on_random_rotas(days, week, measure):
     assert broken > 5
 
 
+def changing(first, later, day, week, measure='scheduled_hours', days=7):
+    """Everyone at most `first` until this day and at most `later` from it on (None: no line after it), both at least 0; one
+    person has only a minimum of their own, so their row shows the limit that everyone has."""
+    policy = weekly(maximum(first, days, {'min': 0}, measure), week)
+    rule, on = policy['definition']['rule'], str(date.fromisoformat(WINTER) + timedelta(days=day))
+    [until] = rule['lines']
+    own = {**copy.deepcopy(until), 'id': uid('own minimum'), 'who': PERSON, 'numbers': {'min': {'value': 1, 'level': MUST}}}
+    after = {**copy.deepcopy(until), 'id': uid('later'), 'starts_on': on}
+    after['numbers']['max']['value'] = later
+    rule['lines'] = [{**until, 'ends_on': on}, *([after] if later is not None else []), own]
+    return policy
+
+
+@pytest.mark.parametrize('week', [True, False], ids=['calendar weeks', 'any 7 days'])
+def test_the_totals_show_the_limit_that_is_in_force(week):
+    """48 until the second Monday, 40 from it on. 40 hours in the first week are 40 of 48, never 0 of the 40 that comes later."""
+    data = known(rota(WINTER, *((day, '08:00', '16:00') for day in (0, 1, 2, 3, 4, 7, 8, 9, 10, 11))))
+    rows, said = shown_maximum(data, changing(48, 40, 7, week))
+    assert not said
+    assert [(rows[day]['actual'], rows[day]['amount'], rows[day]['status']) for day in (WINTER, '2027-01-18')] == [(40, 48, 'met'), (40, 40, 'met')]
+    rows, said = shown_maximum(data, changing(48, None, 7, week))
+    assert rows[WINTER]['amount'] == 48 and '2027-01-18' not in rows and not said  # it ends and nothing follows: no maximum
+
+
+@pytest.mark.parametrize('week', [True, False], ids=['a calendar week', 'any 7 days'])
+@pytest.mark.parametrize('days,clock,shown,found', [
+    (range(5), '16:00', (40, 40, 'met'), set()),
+    (range(3), '22:00', (42, 48, 'met'), set()),  # nothing from Thursday on: the 40 asks nothing
+    ((3, 4, 5), '22:00', (42, 40, 'above_maximum'), {(42, 40)}),
+    (range(6), '15:40', (46, 40, 'above_maximum'), {(46, 40)}),
+    (range(6), '16:30', (51, 40, 'above_maximum'), {(51, 40), (51, 48)}),
+], ids=['40 hours', 'all before the change', 'all after it', '46 hours', '51 hours'])
+def test_the_week_in_which_the_limit_changes_shows_the_number_the_check_uses(week, days, clock, shown, found):
+    """48 until Thursday, 40 from it on. Each limit counts the whole week if it has a duty under it; the broken one is shown, then the stricter."""
+    rows, said = shown_maximum(known(rota(WINTER, *((day, '08:00', clock) for day in days))), changing(48, 40, 3, week))
+    assert (rows[WINTER]['actual'], rows[WINTER]['amount'], rows[WINTER]['status']) == shown
+    told = {(x['detail']['actual'], x['detail']['maximum']) for x in said if x['start'][:10] == WINTER or not week}
+    assert told == found if week else found <= told and bool(found) == bool(told)  # any 7 days: also the windows of other days
+
+
+def test_a_rolling_window_that_reaches_a_later_limit_shows_it():
+    """From Monday 14:00 to Monday 14:00: the last duty is under the limit that begins on that second Monday."""
+    data = known(rota(WINTER, *((day, '14:00', '22:00') for day in range(5)), (7, '06:00', '14:00')))
+    rows, said = shown_maximum(data, changing(60, 40, 7, False))
+    assert (48, 40) in {(x['detail']['actual'], x['detail']['maximum']) for x in said if x['start'][:10] == WINTER}
+    assert (rows[WINTER]['actual'], rows[WINTER]['amount'], rows[WINTER]['status']) == (48, 40, 'above_maximum')
+
+
+@MEASURES
+@pytest.mark.parametrize('week', [True, False], ids=['calendar weeks', 'any 7 days'])
+def test_the_totals_and_the_check_agree_where_the_limit_changes_on_a_date(week, measure):
+    """Random rotas with work elsewhere, judged by hand for calendar weeks: a limit asks something of a week if a duty here is on
+    one of its days in it, and then it counts the whole week, work elsewhere too."""
+    broken, worth = 0, 8 if measure == 'scheduled_hours' else 1
+    for seed in range(40):
+        rnd = Random(f'change:{week}{measure}{seed}')
+        here, away = [sorted(rnd.sample(range(21), rnd.randint(size, size + 6))) for size in (4, 0)]
+        away = [day for day in away if day not in here]
+        data = known(rota(WINTER, *((day, '08:00', '16:00') for day in here)))
+        for day in away:
+            work_elsewhere(data, day, '08:00', '16:00', rnd.choice(['recorded', 'another department']))
+        change, first, later = rnd.randint(1, 20), rnd.randint(2, 6), rnd.choice([None, 1, 2, 3, 4, 5])
+        rows, said = shown_maximum(data, changing(first * worth, later if later is None else later * worth, change, week, measure))
+        for monday in (0, 7, 14) if week else ():
+            inside, count = range(monday, monday + 7), sum(monday <= day < monday + 7 for day in (*here, *away))
+            limits = [(most, days) for most, days in ((first, range(-99, change)), (later, range(change, 99))) if most and any(day in days for day in inside)]
+            asked = sorted(most for most, days in limits if any(day in days and day in inside for day in here))
+            above, row = [most for most in asked if count > most], rows.get(str(date.fromisoformat(WINTER) + timedelta(days=monday)))
+            want = (count, (above or asked)[0], bool(above)) if asked else (0, min(most for most, _ in limits), False) if limits else None
+            assert (row and (row['actual'], row['amount'], row['status'] == 'above_maximum')) == (want and (want[0] * worth, want[1] * worth, want[2])), (seed, monday)
+        for begins, row in rows.items():
+            told = {(x['detail']['actual'], x['detail']['maximum']) for x in said if str(aware(x['start']).astimezone(ZoneInfo(ZONE)).date()) == begins}
+            assert not told or row['status'] == 'above_maximum' and row['actual'] >= max(told)[0], (seed, begins)
+            assert (row['status'] == 'above_maximum') == (row['actual'] > row['amount']), (seed, begins)
+        assert said or all(row['status'] == 'met' for row in rows.values()), seed
+        broken += bool(said)
+    assert broken > 8
+
+
 def test_a_limit_for_each_clinic_shows_that_clinics_own_count():
     data = known(rota(WINTER, *((day, '08:00', '16:00') for day in range(5))))
     second = uid('second clinic')

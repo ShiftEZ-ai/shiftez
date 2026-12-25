@@ -312,8 +312,8 @@ def _limits_beside(active, quotas):
 
 
 def _limit_counts(data, person_shifts=None):
-    """(limit, person, a, b) → (amount, its window, its part elsewhere): what the check counts for a limit in one period of the
-    report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
+    """(limit, person, a, b) → (amount, its window, its part elsewhere, whether a duty here is under it): what the check counts
+    for a limit in one period of the report. These are the check's own functions over the check's own list of a person's duties, so the page never names a
     second amount. A rolling window belongs to the period that begins on the day on which the window begins. Without a duty of
     this rota in the period the check says nothing of the person, so the page shows 0 and nothing of their work elsewhere."""
     from .validation import _focal_workload_windows, limit_context, policy_applies, workload_actual, workload_selected, workload_windows
@@ -348,24 +348,29 @@ def _limit_counts(data, person_shifts=None):
             near = workload_windows(a, b, rule, zone, week_start)
         near = [w for w in near if any(overlaps(*w, *duty) for duty in here)]
         if not near:
-            return 0, (a, b), None
+            return 0, (a, b), None, False
         amount, a, b = max((workload_actual(rule, selected, a, b, zone)[0][1], a, b) for a, b in near)
-        return amount, (a, b), limit_context(data, rule, selected, a, b, zone).get('elsewhere')
+        return amount, (a, b), limit_context(data, rule, selected, a, b, zone).get('elsewhere'), True
     return counted
 
 
 def _shown_limit(data, policy, pid, a, b, exception_for, budget, counted):
     """The maximum this person has beside a minimum or a target, for the page alone: one the check reports broken before one
-    that holds, then the strictest. The check, the score and the schedulers read the limit itself, never this field."""
-    shown = []
+    that holds, one with a duty here before one without, then the strictest. A limit that is not in force in the period is another
+    period's number, unless a rolling window that begins in this one breaks it after the last midnight. The check, the score and the
+    schedulers read the limit itself, never this field."""
+    from .validation import within_dates
+    shown, zone = [], data['organisation']['timezone']
     for limit in policy['_limits_beside']:
         if not duty_witness(data, limit['definition']['scope'], pid, a, b, limit['department_id'], budget=budget):
             continue
         rule = limit['definition']['rule']
         most, severity = rule[LIMIT_FIELDS[rule['kind']]], limit['definition']['severity']
-        actual, window, elsewhere = counted(limit, pid, a, b)
+        actual, window, elsewhere, here = counted(limit, pid, a, b)
         over = actual > most + 1e-9
-        shown.append(((not over, severity != 'mandatory', most), {
+        if not over and not within_dates(limit, a, b, zone):
+            continue
+        shown.append(((not over, not here, severity != 'mandatory', most), {
             'amount': most, 'actual': round(actual, 4), **({'elsewhere': elsewhere} if elsewhere else {}),
             'severity': severity, 'strength': limit['definition'].get('strength', 'medium'),
             'status': 'met' if not over else 'excepted' if exception_for(data, limit, pid, *window) else 'above_maximum'}))

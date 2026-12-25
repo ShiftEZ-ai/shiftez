@@ -11,6 +11,7 @@
  *   choice keeps rank sections, in that order. The chips follow that order in both.
  * - Multiple choice stays open, offers "Select all N shown" (the filtered rows only) and "Clear", and lists what
  *   was already chosen first (fixed while open, so rows never jump under the pointer).
+ * - One highlight, moved by the pointer and the arrow keys.
  * - Keyboard (WAI-ARIA combobox/listbox): arrows move the highlight only, Enter picks, Page keys jump 10, Esc clears
  *   the search then closes, Tab leaves; a key typed on the closed field starts the search. A polite status announces counts.
  * - At most 200 rows are drawn ("type to narrow" beyond that); phones get a bottom sheet with 16 px text.
@@ -271,6 +272,14 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if (scroll) row.scrollIntoView({block: 'nearest'});
   };
 
+  // The one highlight follows the pointer too: the row under it is the row that Enter and a click take. Only a pointer
+  // that moves: the arrow keys may scroll a list under one that rests.
+  list.addEventListener('pointermove', e => {
+    if (e.pointerType === 'touch') return;
+    const at = rows.findIndex(row => row.contains(e.target as Node));
+    if (at >= 0 && at !== active) setActive(at, false);
+  });
+
   function rowFor(it: Item, words: string[], withGroup: boolean, stripGroup = false): HTMLElement {
     const chosen = cfg.selected.has(it.c.value);
     const displayLabel = stripGroup && it.c.group && it.c.label.endsWith(' · ' + it.c.group)
@@ -456,7 +465,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   const onDown = (e: Event) => { const t = e.target as Node; if (!panel.isConnected || (!panel.contains(t) && !anchor.contains(t) && !inAnchorLabel(t)) || onBackdrop(e)) close(false); };
   let dialog = host.closest('dialog');
   const keepDialog = (e: Event) => e.preventDefault();
-  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall, below while 260px
+  // The one placement engine (dom.ts placeNear): at least 300px or the field's width, 180–420px tall (560 with actions under the list), below while 260px
   // fit there; a phone sheet is laid out by CSS. Started once the panel is shown.
   let placer: {place: () => void; dispose: () => void} | null = null;
   const place = () => placer?.place();
@@ -561,7 +570,7 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
   host.append(panel);
   if ('showPopover' in panel) { panel.setAttribute('popover', 'manual'); (panel as HTMLElement & {showPopover: () => void}).showPopover(); }
   if (cfg.query) lookUp();
-  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, 420], enough: 260}, () => {
+  placer = placeNear(panel, () => anchor, {gap: 8, width: {min: 300}, room: [180, cfg.extra ? 560 : 420], enough: 260}, () => {
     if (current !== state) return false;
     if (!panel.isConnected || (opened && !anchor.isConnected)) {
       if (cfg.key && pendingAdopt?.key === cfg.key && pendingAdopt.anchor.isConnected) {

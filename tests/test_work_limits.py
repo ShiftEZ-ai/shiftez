@@ -362,12 +362,16 @@ def test_who_is_limited_when_the_work_goes_on(case):
     assert judged_at_work(data) == (real or words)
 
 
-def test_days_in_a_row_with_a_clinics_own_number_can_go_on_from_clinic_to_clinic():
-    """Each clinic's days are counted for themselves: a day here and a day there never reach either number."""
+def test_a_clinics_own_number_leaves_the_general_one_in_place_unless_its_rule_replaces_it():
+    """A line for one clinic comes beside the general line, which goes on counting every clinic. A rule that replaces
+    the general one there leaves each with its own days: a day here and a day there never reach either number."""
     lines = {**rule('days_in_a_row', line(numbers={'max': {'value': 3, 'level': 'mandatory'}}),
                     line(numbers={'max': {'value': 3, 'level': 'mandatory'}}, where=who('service_ids', NORTH))), 'starts_on': '2020-01-01'}
-    data = month([lines])
-    assert judged_at_work(data) == said_at_work(data) == SOMETIMES
+    beside = month([lines])
+    assert judged_at_work(beside) == said_at_work(beside) == EVERY
+    general = policy({'rule': DAYS_IN_A_ROW})
+    instead = month([general, policy({'rule': DAYS_IN_A_ROW, 'overrides': [general['id']], 'scope': {'conditions': who('service_ids', NORTH)}})])
+    assert judged_at_work(instead) == said_at_work(instead) == SOMETIMES
 
 
 def test_a_draft_is_counted_by_the_dates_its_safety_rules_read_today():

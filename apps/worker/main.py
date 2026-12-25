@@ -463,13 +463,29 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     db.flush()
 
 
+_cover_checked = WeakKeyDictionary()  # engine -> the clock minute in which nothing was due
+
+
+def due_cover_checks(engine, db, now, limit):
+    """Cover alerts that are due, looked for once in each clock minute, because looking reads every department's rotas.
+    Sessions start on whole minutes, so an alert is still found on the first pass of the minute it is due. While
+    something is found every pass looks again: a large backlog, or a write that was put off, never waits."""
+    from . import cover_alerts
+    minute = now.replace(second=0, microsecond=0)
+    if _cover_checked.get(engine) == minute:
+        return []
+    checks = cover_alerts.due_checks(db, now, limit)
+    if not checks:
+        _cover_checked[engine] = minute
+    return checks
+
+
 def dispatch_pending(engine):
     from apps.api.services import announcements, events
-    from . import cover_alerts
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     with transaction(engine) as db:
         now = m.now()
-        checks = cover_alerts.due_checks(db, now, limit)
+        checks = due_cover_checks(engine, db, now, limit)
         reminders = duty_reminders.due_checks(db, now, limit)
         due = db.scalar(select(m.Outbox.id).where(
             m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),

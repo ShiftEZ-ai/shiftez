@@ -27,6 +27,31 @@ from .conditional_reads import EMPTY_ROW_REVISION_STAMP, row_revision_stamp
 from apps.api.settings import Settings
 from packages.domain.input_manifest import digest
 
+def _recent_change_groups(db, scope, limit):
+    """{newest event id: number of events} for the latest changes, reading back only until there are enough of them."""
+    E = m.AuditEvent
+    group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
+    size = 500
+    while True:
+        rows = db.execute(select(E.id, E.detail["batch_id"].as_string(), *group).where(*scope)
+                          .order_by(E.created_at.desc(), E.seq.desc()).limit(size)).all()
+        found = {}
+        for ident, batch, *key in rows:
+            found.setdefault(tuple(key), (ident, batch))
+        if len(found) >= limit or len(rows) < size:
+            break
+        size *= 8
+    found = dict(list(found.items())[:limit])
+    batches = {key: ident for key, (ident, batch) in found.items() if batch is not None}
+    counts = {}
+    if batches:
+        # A batch can reach further back than the events read above, so its events are counted, not assumed.
+        columns = [set(values) for values in zip(*batches)]
+        counts = {tuple(key): count for *key, count in db.execute(select(*group, func.count()).where(
+            *scope, *(column.in_(values) for column, values in zip(group, columns))).group_by(*group))}
+    return {ident: counts.get(key, 1) for key, (ident, _) in found.items()}
+
+
 _HOME_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _HOME_CACHE_LOCK = Lock()
 _HOME_CACHE_LIMIT = 128
@@ -422,25 +447,20 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
     if can(*PERMISSIONS["audit.read"]):
         # Each command is one change, even when a batch writes one event per request. Separate later Undos of the
         # same batch by correlation; single-record events keep their own row. Count before taking the latest 40.
-        group = (func.coalesce(E.detail["batch_id"].as_string(), E.id), E.correlation_id, E.actor_id)
-        grouped = select(E.id,
-            func.count().over(partition_by=group).label("count"),
-            func.row_number().over(partition_by=group, order_by=(E.created_at.desc(), E.seq.desc())).label("position"))\
-            .where(E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
-                   audit_log.authentication_read_scope(actor),
-                   or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))).subquery()
+        newest = _recent_change_groups(db, (E.department_id == dept, E.action.not_in(NON_CHANGE_AUDIT_ACTIONS),
+            audit_log.authentication_read_scope(actor),
+            or_(E.detail["batch_id"].as_string().is_(None), E.detail["count"].as_integer().is_(None))), 40)
         actor_person = aliased(m.Person)
-        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": count,
+        recent = [{**record(e, exclude=("detail", "reason")), "actor_display_name": name, "actor_person_id": pid, "count": newest[e.id],
                    "action": ('request.undo' if e.action.endswith('.undo') else 'request.decide')
-                             if e.detail.get('batch_id') else e.action} for e, name, pid, count in db.execute(
-            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person), grouped.c.count)
-            .join(grouped, grouped.c.id == E.id)
+                             if e.detail.get('batch_id') else e.action} for e, name, pid in db.execute(
+            select(E, audit_log.actor_display_name(E, actor_person), audit_log.actor_person_id(E, actor_person))
             .outerjoin(m.Identity, m.Identity.id == E.actor_id)
             .outerjoin(actor_person, and_(
                 actor_person.id == m.Identity.person_id,
                 department_person(actor.organisation_id, actor.department_id, person=actor_person)))
-            .where(grouped.c.position == 1)
-            .order_by(E.created_at.desc(), E.seq.desc()).limit(40))]
+            .where(E.id.in_(newest))
+            .order_by(E.created_at.desc(), E.seq.desc()))]
 
     mine = []
     if actor.person_id and can("staff", "coordinator", "approver"):

@@ -3964,6 +3964,8 @@ def main():
                         stop.sleeping = False
                 delay = settings.worker_poll_seconds if worked else min(delay * 2, settings.worker_idle_max_seconds)
     finally:
+        if short_lanes:
+            stop.ask()  # also when an error ends this loop: the lanes hand over the jobs they are still working on
         notification_stopped.set()
         if notification_thread is not None:
             notification_thread.join(timeout=2)

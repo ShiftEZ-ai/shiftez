@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select, text
@@ -194,12 +195,12 @@ def test_a_hand_over_that_waits_for_the_worker_taking_the_run_changes_nothing(h,
         recover(db, job)
         db.flush()
         late.start()
-        until, waits = soon(4), False
-        while not waits and time.monotonic() < until:
+
+        def waits():
             with engine.connect() as other:
-                waits = other.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
-                                          "AND wait_event_type = 'Lock')"))
-        assert waits, 'The hand-over did not wait for the row'
+                return other.scalar(text("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() "
+                                         "AND wait_event_type = 'Lock')"))
+        assert reached(waits, 4), 'The hand-over did not wait for the row'
 
     monkeypatch.setattr(worker, 'recover_job', recover_job)
     taken = worker.claim_pending(engine)
@@ -286,11 +287,18 @@ def stopped_in_the_search(h, monkeypatch, solving):
     return stop
 
 
+def reached(state, seconds=10):
+    """Whether `state` comes true in that time, asked again every few hundredths of a second."""
+    until, pause = soon(seconds), threading.Event()
+    while not state():
+        if time.monotonic() >= until:
+            return False
+        pause.wait(.03)
+    return True
+
+
 def cancelled_search(cancelled):
-    until = soon(10)
-    while not cancelled():
-        assert time.monotonic() < until, 'The search was not ended'
-        time.sleep(.01)
+    assert reached(cancelled), 'The search was not ended'
     raise Cancelled()
 
 
@@ -355,9 +363,18 @@ def test_without_time_for_the_best_schedule_the_run_is_handed_over_with_the_one_
 
 
 def test_the_end_of_the_search_is_never_stored_as_the_result(h, two, monkeypatch):
-    """The write takes its time; the search ends at once and the pass wants to store its failure."""
+    """The hand-over is still being written when the search ends and the pass wants to store its failure."""
     job_id, engine = generation_job(h), two('old')
-    stop = OrderlyStop(lambda *args, **kwargs: time.sleep(.5))
+    over = threading.Event()
+    stop = OrderlyStop(lambda *args, **kwargs: over.wait(10))
+    drop = stop.drop
+
+    def pass_is_over(held):
+        assert not held.handed.is_set()
+        over.set()
+        drop(held)
+
+    monkeypatch.setattr(stop, 'drop', pass_is_over)
 
     def solving(snapshot, *, cancelled, **kwargs):
         stop.ask()
@@ -434,7 +451,7 @@ def test_a_damaged_entry_only_costs_a_try(h, two, entry):
 
 
 WORKER = """
-import os, sys, time
+import os, sys, threading
 from packages.domain.time import pin_clock
 name, mode, now = sys.argv[1:]
 sys.argv[1:] = []
@@ -445,8 +462,9 @@ def held(*args, progress, cancelled, **kwargs):
     progress({'stage': 'finding', 'elapsed_seconds': 1})
     if mode == 'deaf':
         endless()
+    pause = threading.Event()
     while not cancelled():
-        time.sleep(.05)
+        pause.wait(.05)
     raise Cancelled()
 def endless():
     '''Inside the native solver, where Python runs no signal handler: 14 people, 13 places, and no short cut allowed.'''
@@ -489,12 +507,9 @@ def real_worker(h, tmp_path, mode, job_id):
         process = subprocess.Popen([sys.executable, '-c', WORKER, 'old', mode, clock_now().isoformat()], env=env, stdout=log,
                                    stderr=log, cwd=Path(__file__).resolve().parents[1])
         try:
-            until = soon(90)
-            stage = None
-            while stage != 'finding' and process.poll() is None and time.monotonic() < until:
-                time.sleep(.1)
-                stage = (columns(h, job_id)['progress'] or {}).get('stage')
-            assert stage == 'finding', said()[-3000:]
+            def searching():
+                return (columns(h, job_id)['progress'] or {}).get('stage') == 'finding'
+            assert reached(lambda: searching() or process.poll() is not None, 90) and searching(), said()[-3000:]
             yield process, said
         finally:
             process.kill()
@@ -529,13 +544,10 @@ def test_a_second_sigterm_while_the_hand_over_waits_for_the_database(h, two, tmp
         try:
             busy.execute('BEGIN IMMEDIATE')
             process.send_signal(signal.SIGTERM)
-            until = soon(10)
-            while 'worker_stop_requested' not in said() and time.monotonic() < until:
-                time.sleep(.05)
-            time.sleep(.5)
+            assert reached(lambda: 'worker_stop_requested' in said()), said()[-3000:]
             process.send_signal(signal.SIGTERM)
-            time.sleep(.5)
-            assert process.poll() is None, said()[-3000:]  # it still tries
+            with pytest.raises(subprocess.TimeoutExpired):  # it still tries
+                process.wait(1)
             if mode == 'away':
                 process.wait(30)
         finally:
@@ -567,3 +579,203 @@ def test_a_signal_ends_the_sleep_between_two_passes_only_once():
     finally:
         unlisten()
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+def main_in_process(monkeypatch, engine, one_pass):
+    """The worker's own main() on this database, with these passes; the error that ends it is the one it raises."""
+    monkeypatch.setenv('ROTA_ENV', 'test')
+    monkeypatch.setenv('ROTA_SOLVER_WORKERS', '1')
+    monkeypatch.setattr('sys.argv', ['worker'])
+    monkeypatch.setattr(worker, 'configure_logging', lambda: None)
+    monkeypatch.setattr(worker, 'make_engine', lambda *args, **kwargs: engine)
+    monkeypatch.setattr(worker, 'notification_loop', lambda *args, **kwargs: None)
+    monkeypatch.setattr('apps.worker.score_check.run_loop', lambda *args: None)
+    monkeypatch.setattr(worker, 'process_one', one_pass)
+    with pytest.raises(RuntimeError, match='Synthetic fault of the main lane'):
+        worker.main()
+
+
+@BOTH
+def test_an_error_that_ends_the_worker_hands_over_the_job_of_another_lane(h, two, monkeypatch):
+    """Nobody has sent a signal here. The lane would otherwise be left with its job, which then waits for its lease."""
+    job_id, engine = generation_job(h), two('old')
+    working = threading.Event()
+
+    def one_pass(engine, *, stop, kinds=None, recovered=None, **kwargs):
+        if kinds is None:
+            recovered()  # starts the lanes
+            assert working.wait(10)
+            raise RuntimeError('Synthetic fault of the main lane')
+        claim = worker.claim_pending(engine) if kinds == worker.INTERACTIVE_KINDS else None
+        if claim is None:
+            return False
+        held = stop.hold(claim['id'], claim['attempt'])
+        working.set()
+        held.stopped.wait(5)
+        stop.drop(held)
+        return True
+
+    main_in_process(monkeypatch, engine, one_pass)
+    row = columns(h, job_id)
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None)
+    assert worker.claim_pending(two('new'))['attempt'] == 2 and columns(h, job_id)['error_code'] is None
+
+
+@BOTH
+def test_an_error_while_another_lane_stores_its_result_leaves_the_result(h, two, monkeypatch):
+    """The lane's last write is on its way when the main lane fails: the hand-over waits for it and then changes nothing."""
+    w = h.workspace()
+    job_id = h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'validation'},
+                       revision=w['revision'])['job']['id']
+    engine = two('old')
+    storing, stops, real_pass, finish = threading.Event(), [], worker.process_one, worker.finish_job
+
+    def one_pass(engine, *, stop, kinds=None, recovered=None, **kwargs):
+        stops.append(stop)
+        if kinds is None:
+            recovered()
+            assert storing.wait(20)
+            raise RuntimeError('Synthetic fault of the main lane')
+        return real_pass(engine, stop=stop, kinds=kinds, **kwargs)
+
+    def finish_job(db, claim, *args, **kwargs):
+        stored = finish(db, claim, *args, **kwargs)
+        db.flush()
+        storing.set()
+        assert stops[0].asked.wait(10)  # the hand-over begins while this is not committed
+        return stored
+
+    monkeypatch.setattr(worker, 'finish_job', finish_job)
+    main_in_process(monkeypatch, engine, one_pass)
+    row = columns(h, job_id)
+    assert (row['status'], row['attempts'], row['error_code']) == ('succeeded', 1, None) and row['result']
+    assert hand_over.KEY not in row['read_metadata']
+    assert worker.claim_pending(two('new')) is None
+
+
+LOST_DATABASE = """
+import sys, threading
+from packages.domain.time import pin_clock
+mode, now = sys.argv[1:]
+sys.argv[1:] = []
+pin_clock(now)
+from sqlalchemy.exc import SQLAlchemyError
+from apps.worker import main, orderly_stop
+orderly_stop.HAND_OVER_SECONDS = 2
+working = threading.Event()
+def away(*args, **kwargs):
+    if mode == 'silent':
+        threading.Event().wait()
+    raise SQLAlchemyError('Synthetic: the database refuses')
+def one_pass(engine, *, stop, kinds=None, recovered=None, **kwargs):
+    if kinds is None:
+        recovered()
+        assert working.wait(30)
+        main.retry_write = away
+        raise SQLAlchemyError('Synthetic: the database is lost')
+    claim = main.claim_pending(engine) if kinds == main.INTERACTIVE_KINDS else None
+    if claim is None:
+        return False
+    held = stop.hold(claim['id'], claim['attempt'])
+    working.set()
+    held.stopped.wait(20)
+    stop.drop(held)
+    return True
+main.process_one = one_pass
+main.main()
+"""
+
+
+@pytest.mark.parametrize('mode', ['refuses', 'silent'])
+def test_a_lost_database_ends_the_worker_and_leaves_the_run_to_its_lease(h, two, mode):
+    from packages.domain.time import now as clock_now
+    job_id = generation_job(h)
+    env = {**os.environ, 'ROTA_SOLVER_WORKERS': '1', 'ROTA_WORKER_ID': 'old', 'DATABASE_URL': h.settings.database_url}
+    ended = subprocess.run([sys.executable, '-c', LOST_DATABASE, mode, clock_now().isoformat()], env=env, text=True,
+                           capture_output=True, timeout=60, cwd=Path(__file__).resolve().parents[1])
+    said = ended.stdout + ended.stderr
+    assert ended.returncode == 1 and 'Synthetic: the database is lost' in said, said[-3000:]
+    assert 'worker_stop_requested' in said and 'job_handed_over' not in said
+    assert ('job_hand_over_failed' in said) == (mode == 'refuses')
+    row, new = columns(h, job_id), two('new')
+    assert (row['status'], row['attempts'], row['worker_id']) == ('running', 1, 'old')
+    assert worker.claim_pending(new) is None
+    lease_over(h, job_id)
+    assert worker.claim_pending(new)['attempt'] == 2
+    assert columns(h, job_id)['error_code'] == 'WORKER_LEASE_EXPIRED'
+
+
+@ON_POSIX
+def test_a_signal_in_the_moment_the_handler_is_set_is_not_lost(monkeypatch):
+    """Python has just taken over SIGTERM when it comes: the worker has to act on it like on any later one."""
+    ended, sent, set_handler = threading.Event(), [], signal.signal
+    monkeypatch.setattr(orderly_stop, 'END_SECONDS', 0)
+    monkeypatch.setattr(orderly_stop, 'os', SimpleNamespace(_exit=lambda code: ended.set()))
+
+    def and_at_once(number, handler):
+        previous = set_handler(number, handler)
+        if not sent:
+            sent.append(number)
+            signal.raise_signal(number)
+        return previous
+
+    stop, woken = OrderlyStop(), threading.Event()
+    monkeypatch.setattr(signal, 'signal', and_at_once)
+    unlisten = stop.listen(woken.set)
+    try:
+        assert ended.wait(5) and sent == [signal.SIGTERM] and stop.asked.is_set() and woken.is_set()
+    finally:
+        unlisten()
+
+
+@pytest.mark.parametrize('moment', ['being prepared', 'searching', 'storing the result'])
+def test_the_schedule_is_as_good_as_without_the_stop(h, two, monkeypatch, moment):
+    """The same rota twice: once in one go, once with the worker stopped and another one going on. Real solver."""
+    from packages.domain.solver_control import SolverControl
+    settings = replace(h.settings, generation_engine='cp_sat')
+    typ = h.configure('assignment_types', {'name': 'Synthetic duty for two', 'starts_on': '2020-01-01',
+                                           'definition': {'requirements': [{'minimum': 2, 'maximum': 2}]}})['record']['id']
+
+    def job(name):
+        w = h.workspace(name)
+        for day in (5, 6, 7):
+            w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=[], typ=typ)['workspace']
+        return h.command('coordinator', 'job.create', {'workspace_id': w['id'], 'kind': 'generation'},
+                         revision=w['revision'])['job']['id']
+
+    def finish(job_id, **kwargs):
+        engine = h.app.state.engine
+        for _ in range(4):
+            if columns(h, job_id)['status'] not in ('queued', 'running'):
+                break
+            worker.process_one(engine, settings=settings, **kwargs)
+        row = columns(h, job_id)
+        result = row['result']
+        assert row['status'] == 'succeeded', (row['status'], row['error_code'])
+        days = sorted(addition['participant']['start'][:10] for addition in result['additions'])
+        return row, (result['status'], result['optimality_proven'], days,
+                     {goal['name']: goal['value'] for goal in result['objectives']})
+
+    _, whole = finish(job('In one go'))
+    assert whole[0] == 'candidate_feasible' and whole[1] and len(whole[2]) == 6
+    job_id, engine = job('With a stop'), two('old')
+    stop = OrderlyStop(lambda job_id, attempt, deadline: worker.hand_over_job(engine, job_id, attempt, deadline=deadline))
+    place, name = {'being prepared': (worker, 'prepare_deferred_generation'), 'searching': (SolverControl, 'solve'),
+                   'storing the result': (worker, 'prepare_generation_finish')}[moment]
+    real, calls = getattr(place, name), []
+
+    def stopped_here(*args, **kwargs):
+        calls.append(name)
+        if len(calls) == (2 if moment == 'searching' else 1):
+            stop.ask()
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as at:
+        at.setattr(place, name, stopped_here)
+        worker.process_one(engine, settings=settings, stop=stop)
+        stop.wait()
+    row = columns(h, job_id)
+    assert stop.asked.is_set() and (row['status'], row['attempts'], row['worker_id']) == ('running', 1, None)
+    two('new')
+    row, stopped = finish(job_id)
+    assert stopped == whole and row['attempts'] == 2 and row['error_code'] is None

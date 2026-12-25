@@ -121,12 +121,13 @@ class OrderlyStop:
                 self.ask()
                 raise SystemExit(0)
 
-        previous = signal.signal(signal.SIGTERM, in_the_main_thread)
+        # The wake-up first: with the handler alone, a signal would be taken and wake nobody.
         earlier = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        previous = signal.signal(signal.SIGTERM, in_the_main_thread)
         threading.Thread(target=watch, name='orderly-stop', daemon=True).start()
 
         def end():
-            signal.set_wakeup_fd(earlier)
             signal.signal(signal.SIGTERM, previous)
+            signal.set_wakeup_fd(earlier)
             writer.close()
         return end

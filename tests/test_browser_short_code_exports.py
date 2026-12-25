@@ -27,7 +27,7 @@ PROPS = [{'key': 'code', 'on': True, 'form': 'chip'}, {'key': 'time', 'on': Fals
 # Per page: the place and service words its body draws, and its key's entries as [symbol, words].
 PAGES = '''ps=>ps.map(p=>[[...p.querySelectorAll('.export-body :is([data-part=service],[data-part=location])')].map(n=>n.textContent),
   [...p.querySelectorAll('.export-key li[data-lg-entry]')].map(l=>[l.firstElementChild?.textContent||'',l.querySelector('.lg-words')?.textContent||''])])'''
-# Every page each saved image is drawn from (pagePng's offscreen copy of the document), as PAGES reads them.
+# The page each saved image is drawn from (pagePng's offscreen copy of it), as PAGES reads it.
 SAVED = '''()=>{window.saved=[];new MutationObserver(ms=>{for(const m of ms)for(const n of m.addedNodes)
   if(n instanceof HTMLElement&&n.isConnected&&n.matches('.export-offscreen.export-png')&&n.querySelector('.export-doc'))
     window.saved.push((PAGES)([...n.querySelectorAll('.export-doc>.export-page')]));}).observe(document.body,{childList:true});}'''.replace('PAGES', PAGES)
@@ -120,9 +120,7 @@ def test_each_printed_page_and_image_keys_only_the_codes_it_draws(browser, live_
             images = [n for n in bundle.namelist() if n.endswith('.png')]
             assert len(images) == 2 and all(bundle.read(n)[:8] == b'\x89PNG\r\n\x1a\n' for n in images), images
         saved = page.evaluate('window.saved')
-        assert len(saved) == 2, saved
-        for drawn in saved:
-            assert keyed(drawn) == {'ZA1', 'ZA2'}
+        assert [keyed(drawn) for drawn in saved] == [{'ZA1'}, {'ZA2'}], saved  # each image, from its own page alone
     finally:
         context.close()
 

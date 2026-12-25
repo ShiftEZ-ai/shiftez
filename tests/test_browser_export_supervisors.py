@@ -185,7 +185,7 @@ def the_team_continues(preview, pages):
         drawn, paper = p.evaluate(PAPER)
         assert drawn <= paper + 1, f'page {k + 1} runs off its paper: {drawn} > {paper}'
     # The rows only: the key repeated below them on every page draws a sample team box of its own.
-    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
+    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_text_contents()]
     assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
     held = [p for p in pages if p.locator('.export-body .team-box').count()]
     assert len(held) >= 2, 'the team fits one page: nothing is continued'
@@ -511,12 +511,11 @@ def test_group_images_keep_the_supervisor_line_of_the_people_image(browser, live
             images = [n for n in bundle.namelist() if n.endswith('.png')]
         saved = page.evaluate('window.saved')
         assert len(images) == len(saved) == 2, (images, saved)
-        for drawn in saved:  # each image is a page of this document
-            assert len(drawn) == 2, drawn
-            for chips, day in zip(drawn, ('2026-10-04', '2026-10-11')):
-                assert sorted((d, line) for d, _, line in chips) == [(day, ''), (day, '↳ ' + SUPERVISOR)], chips
-                label = next(a for _, a, line in chips if line)
-                assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
+        for drawn, day in zip(saved, ('2026-10-04', '2026-10-11')):  # each image is drawn from its own page alone
+            assert len(drawn) == 1, drawn
+            assert sorted((d, line) for d, _, line in drawn[0]) == [(day, ''), (day, '↳ ' + SUPERVISOR)], drawn
+            label = next(a for _, a, line in drawn[0] if line)
+            assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
         expect(dialog).to_have_count(0)
         # Supervision teams off: the People image draws no line, so neither does the group image, nor its key.
         panel = view_settings(page.locator('.planner-toolbar'), 'Properties')

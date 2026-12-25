@@ -2,12 +2,13 @@
  *  groups (Group by → Then by), collapsible and saved with the view; cells as items or counts. One renderer for the
  *  Timeline and every Counts layout; its items are the one item renderer's (schedule_item.ts), as every layout's are.
  *  Dimensions: schedule_dimensions.ts. */
-import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,WEEKDAYS,departmentToday} from './dom.js';
+import {el,legend,LEGEND_ORDER,popover,formatDate,formatTime,toLocal,plural,hoverCard,labelOf,icon,departmentToday} from './dom.js';
 import {coverOf,dutyColour,weekView,collapsed,placeRow,groupWay,scheduleWidths,shownGroups,colourRule,type WeekHooks,markWeekend,markToday,roving} from './planner_week.js';
 import {propertiesOf,sessionCode,shiftPlace,itemParts,itemNodes,itemWords,itemHead,itemSaysWords,ITEM_DRAWS} from './schedule_item.js';
 import {leaveLayer} from './planner_people.js';
-import {addDays,isClosed,isWeekend,staffingTally,staffingWords} from './planner_logic.js';
-import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column,type TimeAxis} from './schedule_dimensions.js';
+import {isClosed,staffingTally,staffingWords} from './planner_logic.js';
+import {dimOf,personDim,isTime,dimensionReader,byValue,type Dim,type Column} from './schedule_dimensions.js';
+import {bucketsOf,type Bucket} from './schedule_axes.js';
 import {scheduleEmpty} from './schedule.js';
 import {distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import type {Context} from './forms.js';
@@ -19,27 +20,6 @@ import {overflowMore} from './dom.js';  // the one "+N" (DESIGN D8)
 
 export type Cells='codes'|'counts';
 export type Axes={rows:Dim;columns:Column;group:Dim|'none';subgroup:Dim|'none';cells:Cells};
-type Bucket={key:string;head:string;sub:string;label:string;weekend:boolean;today?:boolean};
-
-/** Time columns: each day; each week (from the view's week start); each weekday shown, all weeks folded; each month. */
-export function bucketsOf(days:string[],columns:TimeAxis,weekStart:number,zone:string,today=''):{list:Bucket[];of:(day:string)=>string}{
-  const dow=(d:string)=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7;  // Monday 0 … Sunday 6
-  const fmt=(d:string,o:Intl.DateTimeFormatOptions)=>new Intl.DateTimeFormat('en-GB',{...o,timeZone:'UTC'}).format(new Date(d+'T12:00:00Z'));
-  if(columns==='week'){
-    const first=(d:string)=>addDays(d,-((dow(d)-weekStart+7)%7)),keys=[...new Set(days.map(first))];
-    return {of:first,list:keys.map(k=>({key:k,head:'Week of',sub:fmt(k,{day:'numeric',month:'short'}),label:`Week of ${formatDate(k,zone)}`,weekend:false}))};
-  }
-  if(columns==='weekday'){
-    const keys=[...new Set(days.map(dow))].sort((a,b)=>(a-weekStart+7)%7-(b-weekStart+7)%7);
-    return {of:d=>String(dow(d)),list:keys.map(k=>({key:String(k),head:WEEKDAYS[k].slice(0,3),sub:'',label:`Every ${WEEKDAYS[k]}`,weekend:false}))};
-  }
-  if(columns==='month'){
-    const keys=[...new Set(days.map(d=>d.slice(0,7)))];
-    return {of:d=>d.slice(0,7),list:keys.map(k=>({key:k,head:fmt(k+'-15',{month:'short'}),sub:k.slice(0,4),label:fmt(k+'-15',{month:'long',year:'numeric'}),weekend:false}))};
-  }
-  return {of:d=>d,list:days.map(d=>({key:d,head:fmt(d,{weekday:days.length>10?'narrow':'short'}),sub:String(Number(d.slice(8))),label:formatDate(d,zone),weekend:isWeekend(d),today:d===today}))};
-}
-
 /** One unit of the grid: a session, or one person's duty on it when any axis is a person's (rows, columns or groups). */
 type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};

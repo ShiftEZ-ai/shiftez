@@ -3,10 +3,12 @@
  *  place that resolves them; table_view.ts reads and saves them, schedule_export.ts draws the dialog and the pages. */
 import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
 import {ownDefault} from './dom.js';
+import {normaliseLayout,sameLayout,type Layout} from './export_layout.js';
 
 /** `wrap` (the retired Long names choice, DL-014) may still be stored: it is read and ignored, and never written.
- *  `groups`, when set, always has both fields (groupsOf fills what the API lets a stored preset omit). */
-export type Print=Required<Omit<PrintSettings,'wrap'|'groups'>>&{groups:Required<PrintGroups>|null};
+ *  `groups`, when set, always has both fields (groupsOf fills what the API lets a stored preset omit).
+ *  `layout`: what the export draws; null is the view as on screen, as every preset saved before it reads. */
+export type Print=Required<Omit<PrintSettings,'wrap'|'groups'|'layout'>>&{groups:Required<PrintGroups>|null;layout:Layout|null};
 export type Include=Print['include'][number];
 export const PRINT_KEY='schedule_print';
 /** A saved preset as the saved-views API returns it. */
@@ -17,7 +19,7 @@ export const INCLUDES:[Include,string][]=[['title','Title'],['period','Period'],
 
 export const STANDARD:Print={schema_version:1,paper:'a4',orientation:'landscape',scale:'fit_width',scale_percent:null,margins:'normal',colour:'colour',
   text_size:'normal',include:['title','period','status','key','page_numbers','printed_by'],repeat_headers:true,page_break:'none',range:'view',view_id:null,format:'print',
-  image_dpi:null,groups:null};
+  image_dpi:null,groups:null,layout:null};
 /** The image quality a setting means: absent or null is the generated default. */
 export const dpiOf=(s:Pick<PrintSettings,'image_dpi'>):number=>s.image_dpi??PRINT_IMAGE_DPI_DEFAULT;
 /** Built-in presets. The first is the built-in default (the one a `null` default chooses). */
@@ -34,7 +36,7 @@ const one=<T extends string>(value:unknown,allowed:readonly T[],fallback:T):T=>a
 export function normalise(p?:PrintSettings|null):Print{
   const s=p||{},scale=one(s.scale,['fit_width','fit_page','actual','custom'],STANDARD.scale);
   const pct=Math.round(Number(s.scale_percent));
-  const known=INCLUDES.map(i=>i[0]),dpi=Number(s.image_dpi),format=one(s.format,['print','png','csv'],STANDARD.format);
+  const known=INCLUDES.map(i=>i[0]),dpi=Number(s.image_dpi),format=one(s.format,['print','png','html','csv'],STANDARD.format);
   return {schema_version:1,paper:one(s.paper,['a4','a3','letter','legal'],STANDARD.paper),orientation:one(s.orientation,['landscape','portrait'],STANDARD.orientation),
     scale,scale_percent:scale==='custom'?(Number.isFinite(pct)?Math.min(200,Math.max(25,pct)):100):null,margins:one(s.margins,['narrow','normal','wide'],STANDARD.margins),
     colour:one(s.colour,['colour','greyscale'],STANDARD.colour),text_size:one(s.text_size,['small','normal','large'],STANDARD.text_size),
@@ -44,7 +46,7 @@ export function normalise(p?:PrintSettings|null):Print{
     format,
     // The default is stored as absent (null), so older presets and an explicit default read and compare the same.
     image_dpi:Object.hasOwn(PRINT_IMAGE_DPI,String(dpi))&&dpi!==PRINT_IMAGE_DPI_DEFAULT?dpi as Print['image_dpi']:null,
-    groups:format==='png'?groupsOf(s.groups):null};
+    groups:format==='png'?groupsOf(s.groups):null,layout:normaliseLayout(s.layout)};
 }
 /** Stored groups as the API accepts them (images only): unique view ids in order, within the set limit; else none. */
 function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
@@ -54,7 +56,7 @@ function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
 }
 /** Two settings print the same (key order and include order aside). */
 export const samePrint=(a:PrintSettings,b:PrintSettings)=>{const x=normalise(a),y=normalise(b);
-  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):x[k]===y[k]);};
+  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):k==='layout'?sameLayout(x.layout,y.layout):x[k]===y[k]);};
 /** Apply a preset's page, layout and appearance settings while preserving the user's current What, Range and Format. */
 export const applyPreset=(current:Print,preset:PrintSettings):Print=>normalise({
   ...normalise(preset),
@@ -89,5 +91,6 @@ export const session:{last:{id:string;print:Print}|null}={last:null};
 export function openingPrint(kept:PrintSettings|null|undefined,last:typeof session.last):{id:string;print:Print}|null{
   if(!kept)return last;
   const print=normalise(kept);
-  return {id:BUILT_INS.find(b=>samePrint(b.print,print))?.id||last?.id||BUILT_INS[0].id,print};
+  // A built-in is a paper choice: it says nothing about the layout.
+  return {id:BUILT_INS.find(b=>samePrint({...b.print,layout:print.layout},print))?.id||last?.id||BUILT_INS[0].id,print};
 }

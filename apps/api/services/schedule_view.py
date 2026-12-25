@@ -23,6 +23,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
@@ -1164,8 +1165,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             person.pop(field, None)
     # The Schedule grid and its print views use people; only the duty panel resolves these additional names.
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
-    locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
-    services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
+    services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,

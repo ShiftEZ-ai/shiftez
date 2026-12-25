@@ -3,6 +3,7 @@
  *  high-contrast pill headers, vertical start-time stacking separated by dashed rules, hierarchical `├`/`└`
  *  supervision trees, collision-aware `paperLabels`, and enforces `sessionsRendered === sessionsInView`. */
 import {colourOf,el,labelOf,legend,LEGEND_ORDER,legendMark,markOf,markOrder,plural,rankColour,toLocal,WEEKEND_DAYS,type Legend,type LegendItem,type MarkKey,type MarkMode} from './dom.js';
+import {breakable} from './export_render.js';
 import type {Context} from './forms.js';
 import type {PersonLabel,ViewProperty} from './generated.js';
 import {fullNameOf,paperLabels} from './person_label.js';
@@ -10,7 +11,7 @@ import {personPill} from './person_pill.js';
 import {absentFrom,addDays,isClosed,staffingTally} from './planner_logic.js';
 import {teamGroups} from './planner_teams.js';
 import {coverOf,dutyColour,drawnPeople,openBeside,roleGap,showPairs as pairsShown,teamLayout,weekView} from './planner_week.js';
-import {byValue,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
+import {byValue,dimensionReader,dutyTime,personTags,priorityTag,type Dim} from './schedule_dimensions.js';
 import {propertiesOf,sessionCode,sessionPlace} from './schedule_item.js';
 import type {SortKey} from './table_view.js';
 import {BOX_CODES,statesShortfall,teamProblem,type TeamLayout} from './team_view.js';
@@ -47,6 +48,8 @@ export interface PrintParticipant{
   external?:boolean;
   absent?:boolean;
   proposed_remove?:boolean;
+  /** Their ranks, programmes and tags on the day (export_layout.ts rows, columns and groups). */
+  dims?:Record<'rank'|'programme'|'tag',string[]>;
   rank?:string;
   hue?:string;
   colour_key?:PrintColourKey;
@@ -84,7 +87,16 @@ export interface PrintSession{
   required?:number;
   /** Everyone who counts towards `required`, also past it, as the check says and the screen counts. */
   available?:number;
+  /** The checked coverage of this session as recorded; null or absent: not known, never read as none needed. */
+  cover?:{required:number;available:number;open:number}|null;
+  /** Open places as the check says, whether or not the view on screen shows them. */
+  open_known?:number;
+  /** Its colour and short code by each thing an export may colour by, and the time of day it starts in. */
+  hues?:Record<PrintColourBy,string>;
+  codes?:Record<PrintColourBy,string>;
+  part?:{key:string;name:string;start:string};
 }
+export type PrintColourBy='type'|'service'|'location'|'time_of_day';
 
 export interface PrintData{
   mode:'week'|'month';
@@ -116,6 +128,12 @@ export interface PrintData{
   empty_title?:string;
   empty_line?:string;
   self_keyed_duties?:boolean;
+  /** Whether this reader's Schedule shows places filled and needed. */
+  tallies?:boolean;
+  /** The server kept some participants from this reader: a session without names is never said to have no one. */
+  people_partial?:boolean;
+  /** Sessions of the day before the first that run on into it: they belong to that day, so an export counts them. */
+  earlier?:number;
 }
 
 export interface PrintRenderResult{
@@ -172,16 +190,11 @@ function markBadge(item:LegendItem,mode:Exclude<MarkMode,'off'>):HTMLElement{
 }
 
 /** Build the compact paper representation of a Week or Month schedule directly from `PrintData`. */
-const LONG=22,PIECE=11;
-/** Lets a run of letters longer than any day column wants break, so one name neither prints over the next day nor
- *  shrinks the whole sheet to make room. Shorter words stay whole and may widen their day; nothing is added to the text. */
+/** Lets a run of letters longer than any day column wants break (export_render.ts breakable), so one name neither prints
+ *  over the next day nor shrinks the whole sheet to make room. Nothing is added to the text. */
 function breakLong(n:Element){
-  if(!(n.textContent||'').split(/[\s-]+/).some(w=>w.length>LONG))return;
-  n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:c.textContent!.split(/([\s-]+)/).flatMap(w=>{
-    if(w.length<=LONG)return [w];
-    const chars=[...new Intl.Segmenter(undefined,{granularity:'grapheme'}).segment(w)].map(s=>s.segment),out:(Node|string)[]=[];
-    for(let i=0;i<chars.length;i+=PIECE)out.push(...(i?[el('wbr')]:[]),chars.slice(i,i+PIECE).join(''));
-    return out;})));
+  if(breakable(n.textContent||'').length<2)return;  // nearly every name: left as it is
+  n.replaceChildren(...[...n.childNodes].flatMap((c):(Node|string)[]=>c.nodeType!==3?[c]:breakable(c.textContent!) as (Node|string)[]));
 }
 export function renderSchedulePrint(data:PrintData):PrintRenderResult{
   const key=legend('Key');
@@ -204,7 +217,7 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     let row=personRows.get(id);
     if(!row){
       const p=data.people[id];
-      row=p?asRow(p):{id,revision:0,display_name:id};
+      row=p?asRow(p):{id,revision:0,display_name:fullNameOf(undefined)};
       personRows.set(id,row);
     }
     return row;
@@ -214,8 +227,10 @@ export function renderSchedulePrint(data:PrintData):PrintRenderResult{
     for(const a of s.proposed_additions||[])printedRows.set(a.person_id,rowFor(a.person_id));
   }
   const labelFor=paperLabels(printedRows.values(),data.label);
-  const shownName=(id:string)=>labelFor(rowFor(id));
-  const fullName=(id:string)=>data.people[id]?.display_name||id;
+  // Someone on a draft whose record is gone has the screen's words for one, two of them told apart, and never an id.
+  const gone=[...printedRows.keys()].filter(id=>!data.people[id]).sort(),noRecord=(id:string)=>fullNameOf(undefined)+(gone.length>1&&gone.includes(id)?` (${gone.indexOf(id)+1})`:'');
+  const shownName=(id:string)=>data.people[id]?labelFor(rowFor(id)):noRecord(id);
+  const fullName=(id:string)=>data.people[id]?.display_name||noRecord(id);
 
   // Legend stamping helpers (every mark drawn registers itself for per-page filtering).
   const stampWeekend=<T extends Element>(n:T)=>key.mark(n,'weekend','lg-weekend','Weekend',LEGEND_ORDER.day);
@@ -665,8 +680,11 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
   const service_hues:Record<string,string>={};
   for(const [id,s] of services)service_hues[id]=colourOf(s,id);
 
+  // A place's or service's short form comes finished from the server (whereabouts.short_label), the one rule for it.
+  const placeCode=(r:Row|undefined)=>String(r?.code||'');
+  const read=dimensionReader(ctx.catalogues,fullNameOf);
   const sessions:PrintSession[]=inPeriod.map(s=>{
-    const c=cover.get(s.id),base=sessionColour(s);
+    const c=cover.get(s.id),base=sessionColour(s),day=dayOf(s),time=partOf(s),first=services.get(String(s.service_ids?.[0]||''));
     const drawn=drawnPeople(s),removed=new Set((o.proposal?.removals||[]).filter(r=>r.shift_id===s.id).map(r=>r.assignment_id));
     const adds=(o.proposal?.additions||[]).filter(a=>a.shift_id===s.id);
     const absent=absentFrom(s,data.workspace.status,byShift.get(s.id)||[]);
@@ -685,7 +703,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     const sName=sIds.map(id=>labelOf(services.get(id))).sort().join(' + ')||'No service';
     return {
       id:String(s.id),
-      day:dayOf(s),
+      day,
       start:String(s.start),
       end:String(s.end),
       time:dutyTime(s,zone),
@@ -715,6 +733,7 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
           external:!!p.external,
           absent:absent.has(String(p.person_id)),
           proposed_remove:removed.has(String(p.id)),
+          dims:{rank:read('rank',s,String(p.person_id),day),programme:read('programme',s,String(p.person_id),day),tag:read('tag',s,String(p.person_id),day)},
           rank:typeof p.rank==='string'?p.rank:undefined,
           hue:pc.hue,
           colour_key:pc.colour_key,
@@ -730,6 +749,11 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
       proposed_additions:adds.map(a=>({person_id:String(a.participant.person_id)})),
       required:c?.required||0,
       available:c&&Number.isFinite(c.available)?c.available:0,
+      cover:c?{required:c.required,available:c.available,open:c.open}:null,
+      open_known:Math.max(0,openBeside(c,false)-adds.length+removed.size),
+      hues:{type:dutyColour(s),service:first?colourOf(first,first.id):'slate',location:locations.has(s.location_id)?colourOf(locations.get(s.location_id),String(s.location_id)):'slate',time_of_day:time.colour},
+      codes:{type:sessionCode(ctx,s),service:sIds.map(id=>placeCode(services.get(id))).join('+'),location:placeCode(locations.get(s.location_id)),time_of_day:time.code},
+      part:{key:time.code,name:time.name,start:time.start},
     };
   });
 
@@ -768,5 +792,8 @@ export function buildPrintData(ctx:Context,data:WorkspaceData,o:{
     service_hues,
     own_person_id:o.ownPersonId||null,
     empty_title:o.emptyTitle,
+    tallies:o.tallies!==false,
+    people_partial:!!data.participantsFiltered,
+    earlier:(data.shifts as Row[]).filter(s=>dayOf(s)<firstDay&&!isClosed(s)&&toLocal(new Date(Date.parse(s.end)-1).toISOString(),zone).slice(0,10)>=firstDay).length,
   };
 }

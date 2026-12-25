@@ -70723,6 +70723,202 @@
         "title": "PrintGroups",
         "type": "object"
       },
+      "PrintLayout": {
+        "additionalProperties": false,
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "properties": {
+          "kind": {
+            "default": "grid",
+            "enum": [
+              "grid",
+              "bars",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day",
+                  "day",
+                  "week",
+                  "weekday",
+                  "month"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Rows"
+          },
+          "columns": {
+            "default": "day",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "time_of_day",
+              "day",
+              "week",
+              "weekday",
+              "month"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Group By"
+          },
+          "cells": {
+            "default": "cards",
+            "enum": [
+              "cards",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "sort": {
+            "default": "name",
+            "enum": [
+              "time",
+              "name",
+              "name_desc",
+              "hours_desc",
+              "hours_asc"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "colour_by": {
+            "default": "type",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time_of_day"
+            ],
+            "title": "Colour By",
+            "type": "string"
+          },
+          "properties": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ViewProperty"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Properties"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PersonLabel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "default": true,
+            "title": "Coverage",
+            "type": "boolean"
+          },
+          "closed": {
+            "default": true,
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "totals": {
+            "default": true,
+            "title": "Totals",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintLayout",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -70870,6 +71066,7 @@
             "enum": [
               "print",
               "png",
+              "html",
               "csv",
               "text"
             ],
@@ -70910,6 +71107,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintLayout"
               },
               {
                 "type": "null"
@@ -73074,6 +73282,202 @@
         "title": "PrintGroups",
         "type": "object"
       },
+      "PrintLayout": {
+        "additionalProperties": false,
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "properties": {
+          "kind": {
+            "default": "grid",
+            "enum": [
+              "grid",
+              "bars",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day",
+                  "day",
+                  "week",
+                  "weekday",
+                  "month"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Rows"
+          },
+          "columns": {
+            "default": "day",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "time_of_day",
+              "day",
+              "week",
+              "weekday",
+              "month"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Group By"
+          },
+          "cells": {
+            "default": "cards",
+            "enum": [
+              "cards",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "sort": {
+            "default": "name",
+            "enum": [
+              "time",
+              "name",
+              "name_desc",
+              "hours_desc",
+              "hours_asc"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "colour_by": {
+            "default": "type",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time_of_day"
+            ],
+            "title": "Colour By",
+            "type": "string"
+          },
+          "properties": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ViewProperty"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Properties"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PersonLabel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "default": true,
+            "title": "Coverage",
+            "type": "boolean"
+          },
+          "closed": {
+            "default": true,
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "totals": {
+            "default": true,
+            "title": "Totals",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintLayout",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -73221,6 +73625,7 @@
             "enum": [
               "print",
               "png",
+              "html",
               "csv",
               "text"
             ],
@@ -73261,6 +73666,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintLayout"
               },
               {
                 "type": "null"
@@ -112567,6 +112983,11 @@
           },
           "name": {
             "title": "Name",
+            "type": "string"
+          },
+          "code": {
+            "default": "",
+            "title": "Code",
             "type": "string"
           }
         },

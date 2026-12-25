@@ -164,6 +164,18 @@ def test_a_current_valid_candidate_says_ready_with_its_own_proof(client_modules,
     assert 'Best schedule' not in out['text'] and 'ok' in out['tone'].split()
 
 
+def test_the_proof_is_said_once(client_modules):
+    """F27: OPTIMAL, or a stage's "A better one may exist", says it; only a result that says neither keeps the line."""
+    stage = {'name': 'coverage', 'value': 0}
+    cases = [{'generation_outcome': {'status': 'OPTIMAL', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': False, 'search_status': 'FEASIBLE'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}}]
+    said = run(client_modules, "console.log(JSON.stringify(a.cases.map(r=>{const h=m.resultHead(a.facts,{changes:1,scoreDelta:null,optimality:'the proof',proofSaid:m.proofSaid(r)});"
+               "return [h.nodes[0].textContent.includes('Ready to submit once applied.'),h.nodes.some(n=>n.textContent==='the proof')];})));", {'cases': cases, 'facts': FACTS})
+    assert said == [[True, False], [True, False], [True, True], [True, True]]
+
+
 CANDIDATE = {'status': 'candidate_feasible', 'validation': {'valid': True}, 'optimality_proven': False}
 CURRENCY = {  # what the server sends for each state (apps/api/main.py: currency from result_stale)
     'current': ({'input_fingerprint': 'f', 'result_stale': False, 'currency': 'current'}, True),
@@ -555,12 +567,12 @@ def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeou
 
 
 @pytest.mark.parametrize(('status', 'proven', 'words'), [
-    ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
+    ('OPTIMAL', True, ['badge neutral', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
     ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])
 def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, status, proven, words):
     got = stages(client_modules, {'status': 'candidate_with_gaps', 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps'},
                                   'objectives': [row('weighted', status, proven=proven)]})
-    assert got['rows'][0][4:] == words
+    assert got['rows'][0][4:] == words  # never green for a proposal that is not valid
     assert ('A better one may exist' in got['text']) is (status == 'FEASIBLE')
 
 

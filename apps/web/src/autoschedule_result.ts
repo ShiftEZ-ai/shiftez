@@ -165,9 +165,10 @@ function stageStop(row:Row,last:boolean,run:string):string{
 }
 /** A stage's proof, from the CP-SAT status the engine recorded on its row (issue 2469): "Best proven" only for a proven
  *  stage, "A better one may exist" only where its search found a schedule (OPTIMAL within a shortlist is no proof); an
- *  INFEASIBLE, UNKNOWN or not-run stage claims neither. */
+ *  INFEASIBLE, UNKNOWN or not-run stage claims neither. A proven stage of a proposal that is not valid is no good news:
+ *  its badge is neutral, never green above "These rules can’t all be met". */
 const FOUND=new Set<Outcome['status']>(['OPTIMAL','FEASIBLE']);
-const stageProof=(row:Row)=>row.proven_optimal===true?badge('Best proven','ok','',{icon:'check'})
+const stageProof=(row:Row,valid:boolean)=>row.proven_optimal===true?badge('Best proven',valid?'ok':'neutral','',valid?{icon:'check'}:{})
   :FOUND.has(row.search_status)?badge('A better one may exist','warn','',{icon:'clock'}):'';
 /** Each priority stage in the order the engine searched it (result.objectives), with the proof it recorded (stageProof).
  *  A stage with no value had no schedule to measure (nothing was found), so it has no row. A proven stage's badge says
@@ -175,11 +176,12 @@ const stageProof=(row:Row)=>row.proven_optimal===true?badge('Best proven','ok','
 export function stageReceipt(r:Row):HTMLElement|null{
   const rows=Array.isArray(r.objectives)?(r.objectives as Row[]).filter(x=>x.value!=null):[];
   if(!rows.length)return null;
+  const valid=r.generation_outcome?.candidate?r.generation_outcome.candidate==='valid':r.validation?.valid!==false;
   const run=String(r.search_stop?.reason||''),last=rows.map(x=>x.search_status!=='NOT_RUN').lastIndexOf(true);
   return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=row.proven_optimal===true?'':stageStop(row,i===last,run);
     return el('li',{},el('span',{class:'stage-n','aria-hidden':'true'},String(i+1)),
       el('span',{class:'stage-name'},stageName(String(row.name||'')),stop?el('small',{},stop):''),
-      stageProof(row));}));
+      stageProof(row,valid));}));
 }
 
 /** D16 "Relax for this rota" reviewed:
@@ -264,6 +266,9 @@ export const strictlyCurrent=(job:Row,fingerprint:string|undefined)=>!currency(j
  *  stay distinct, and nothing else is ever called the best. */
 export const candidateOptimality=(job:Row,current:boolean)=>current&&job.result?.status==='candidate_feasible'&&job.result.validation?.valid===true&&!job.diagnostic_proposal&&
   !job.result.diagnostic_proposal?(job.result.optimality_proven===true?'Best proposal for these priorities':job.result.optimality_proven===false?['Proposal ready · a better one may exist',searchEnded(job.result)].filter(Boolean).join(' · '):''):'';
+/** The proof is on the page already (Quiet screens): the status says OPTIMAL, or a stage says a better one may exist. */
+export const proofSaid=(r:Row)=>r.generation_outcome?.status==='OPTIMAL'
+  ||((r.objectives||[]) as Row[]).some(x=>x.value!=null&&x.proven_optimal!==true&&FOUND.has(x.search_status));
 /** The panel header's readiness words for a run that still applies: "Current rota is ready for review" (a valid candidate
  *  with no change) and the proof words only when strictly current; otherwise '' and the caller says its A4 label
  *  ("Ready for review"), which is about review, not the rota or submitting. */
@@ -397,7 +402,7 @@ const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}$
  *  `worse`: a new must-fix cause, so Discard becomes the primary. `optimality`: the run's proven-or-not words
  *  (candidateOptimality), given only for a strictly current, valid, non-diagnostic candidate: without them a run never
  *  says it is ready to submit, whatever its Must fix count; with them they are the third node, after the numbers. */
-export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;stale?:boolean;optimality?:string;nextIssue?:string;/** Not strictly current: no number that compares the run with the rota now. */strict?:boolean;/** Run kept existing assignments fixed. */kept?:boolean;
+export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;stale?:boolean;optimality?:string;/** The receipt says the proof (proofSaid): no line repeats it. */proofSaid?:boolean;nextIssue?:string;/** Not strictly current: no number that compares the run with the rota now. */strict?:boolean;/** Run kept existing assignments fixed. */kept?:boolean;
   /** "from 3" as the way to the causes behind it (run_findings.ts). */from?:(k:Measure,words:string)=>Child}):{nodes:HTMLElement[];worse:boolean}|null{
   const a=f.after,b=f.before;if(!a)return null;
   const clash=isClash(f),open=a.places_open,first=o.nextIssue||f.afterCauses.find(c=>c.level==='must')?.sentence;
@@ -426,7 +431,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
     number('places','Open places',open,b?.places_open),
     // A7: the standalone score stays hidden while anything must be fixed; a change between two versions is always valid.
     clash||o.strict===false||(f.scoreDelta??o.scoreDelta)==null?tile('Changes',String(o.changes),''):tile('Score',scoreChangeWords((f.scoreDelta??o.scoreDelta)!),el('span',{class:'muted'},' vs now')));
-  return {nodes:[box,stats,...(o.optimality?[el('p',{class:'hint',role:'status'},o.optimality)]:[])],worse};
+  return {nodes:[box,stats,...(o.optimality&&!o.proofSaid?[el('p',{class:'hint',role:'status'},o.optimality)]:[])],worse};
 }
 
 export interface RuleSourceTarget{personId?:string;lineId?:string|null;line?:number|null;sourceKind?:'policy'|'fact';revision?:number|null}

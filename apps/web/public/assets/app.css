@@ -621,6 +621,9 @@ dialog #toast-tray{bottom:20px}
 .publish-issues{display:flex;flex-direction:column;gap:var(--space-2);max-height:40vh;overflow:auto}
 .issue-spot{animation:issue-spot 1.6s var(--ease) 2}
 @keyframes issue-spot{0%,100%{box-shadow:none}50%{box-shadow:0 0 0 3px var(--accent)}}
+/* Its whole cell answers too: a ring on one small pill in view reads as nothing happened. */
+.wk-cell:has(.issue-spot){animation:issue-cell 1.6s var(--ease) 2}
+@keyframes issue-cell{0%,100%{box-shadow:none}50%{box-shadow:inset 0 0 0 3px var(--accent);background-color:var(--accent-soft)}}
 .card-status{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-xs);line-height:1.4;color:var(--muted)}
 .card-status.success{color:var(--ok-text)}
 .card-status.error{color:var(--err-text)}

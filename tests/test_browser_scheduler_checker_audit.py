@@ -512,7 +512,7 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
     ('candidate_with_gaps', True, False, True, False, ''),
     ('candidate_feasible', True, False, False, False, ''),
     ('candidate_feasible', True, True, False, False, 'Proposal ready · a better one may exist'),
-    ('candidate_feasible', True, True, False, True, 'Best proposal for these priorities'),
+    ('candidate_feasible', True, True, False, True, 'OPTIMAL'),  # the status says it, no line repeats it
 ])
 def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(browser, cp_server, h, status, validated, valid, diagnostic, proven, wording):
     """Synthetic stored outcome shapes isolate wording; this is not solver qualification."""
@@ -539,6 +539,8 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
             job = body['job']
             result = job['result']
             result.update(status=status, optimality_proven=proven, diagnostic_proposal=diagnostic)
+            if wording:
+                result['generation_outcome'].update(status='OPTIMAL' if proven else 'FEASIBLE', optimality_proven=proven)
             job['diagnostic_proposal'] = diagnostic
             if not validated:
                 result.pop('validation', None)
@@ -564,7 +566,8 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
         expect(dialog).to_be_visible()
         # The words may end with why the search stopped ("… · search time used up": autoschedule_result.ts searchEnded).
         expect(dialog.get_by_text(re.compile(r'^Proposal ready · a better one may exist( · .+)?$'))).to_have_count(int(wording == 'Proposal ready · a better one may exist'))
-        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(int(wording == 'Best proposal for these priorities'))
+        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(0)
+        expect(dialog.locator('.solver-receipt .badge').first).to_have_count(int(bool(wording)))
         expect(dialog).not_to_contain_text('Best schedule')
         if not wording:
             expect(dialog.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)

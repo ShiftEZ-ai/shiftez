@@ -13,7 +13,7 @@ from .test_browser import (
     open_scheduling, pick, save_dialog, sign_in, wait_run_created,
 )
 from .test_browser_cp_sat import cp_server
-from .test_browser_fairness_dashboard import october, section
+from .test_browser_fairness_dashboard import against_guide, october
 from .test_browser_operator_governance_actions import command_response
 from .test_browser_requests import new_request
 from .test_browser_rule_filter_builder import pick as pick_condition
@@ -197,7 +197,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
 
         navigate(coordinator, 'insights/fairness')
         october(coordinator)
-        distribution = section(coordinator, 'distribution')
+        distribution = against_guide(coordinator)
         before = re.compile(rf'^{re.escape(available)}, .*: 1 duty\b')
         expect(distribution.get_by_role('button', name=before)).to_be_visible()
 
@@ -227,7 +227,7 @@ def test_release_chain_from_new_people_to_audit(browser, cp_server, h):
 
         navigate(coordinator, 'insights/fairness')
         october(coordinator)
-        distribution = section(coordinator, 'distribution')
+        distribution = against_guide(coordinator)
         expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(replacement)}, .*: 1 duty\b'))).to_be_visible()
         expect(distribution.get_by_role('button', name=re.compile(rf'^{re.escape(available)}, .*: 0 duties\b'))).to_be_visible()
 

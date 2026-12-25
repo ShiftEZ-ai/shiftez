@@ -15,7 +15,7 @@ from apps.api.db import transaction
 from .test_browser import browser, live_server, navigate  # noqa: F401
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import reason, themed
-from .test_browser_fairness_dashboard import october, section
+from .test_browser_fairness_dashboard import against_guide, october, section
 from .test_browser_fair_share_dials import fair_share_rule
 
 pytestmark = pytest.mark.browser
@@ -158,8 +158,8 @@ def test_supervision_fair_share_line_saves_edits_and_shows_in_fairness(browser, 
         october(page)
         page.get_by_label('Measure', exact=True).select_option(label='Trainee sessions supervised')
         dist = section(page, 'distribution')
-        dist.get_by_label('Compare with', exact=True).select_option(label='General guide (not a goal)')
-        dist = section(page, 'distribution')
+        expect(dist.get_by_label('Compare with', exact=True).locator('option:checked')).to_contain_text('Trainee sessions supervised')  # the goal that counts it
+        dist = against_guide(page)
         expect(dist).to_contain_text('Trainee sessions supervised per person')
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', 'Shared by days each person is available')
         expect(dist).to_contain_text('General guide (not a goal’s)')
@@ -229,7 +229,11 @@ def test_a_supervision_goals_distribution_shows_its_goal_card_numbers(browser, l
         assert said == {name: f"{p['actual']:g}" for name, p in shares.items() if p['status'] != 'within'}
         dist = section(page, 'distribution')
         pick = dist.get_by_label('Compare with', exact=True)
-        expect(pick.locator('option:checked')).to_contain_text('Trainee sessions supervised')  # the goal above, without asking
+        # Nobody chose: the goal the page leads with. A press on the supervision goal's name compares with that one.
+        expect(pick.locator('option:checked')).to_have_text(page.locator('.fx-goal.lead').get_attribute('aria-label'))
+        card.locator('h3').get_by_role('button').click()
+        dist = section(page, 'distribution')
+        expect(pick.locator('option:checked')).to_contain_text('Trainee sessions supervised')
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Shared by sessions each person can supervise'))
         expect(dist.locator('.fx-basis')).to_have_attribute('data-tip', re.compile('Each group on its own'))
         expect(dist).to_contain_text('Expected band (the goal’s leeway)')

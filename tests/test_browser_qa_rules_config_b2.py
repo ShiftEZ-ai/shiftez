@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from .governance_support import identity, retirement_vote
 from .test_browser import PAGE_LOAD_MS, route_fetch, browser, live_server, sign_in, navigate, open_config, save_dialog, open_rule  # noqa: F401
-from .test_browser_fairness_dashboard import october, group_by, section, published_month
+from .test_browser_fairness_dashboard import against_guide, group_by, october, published_month, section
 from .test_browser_live_scopes import RECORD_PULSES, command
 from .test_rule_templates import activate, propose
 
@@ -267,7 +267,7 @@ def test_staff_read_their_own_wording_and_a_perfect_score_has_no_empty_breakdown
     try:
         navigate(page,'insights/fairness')
         october(page)
-        expect(section(page, 'distribution').get_by_role('heading', name='Your duties', exact=True)).to_be_visible()
+        expect(against_guide(page).get_by_role('heading', name='Your duties', exact=True)).to_be_visible()
         expect(section(page, 'people').get_by_role('heading', name='Your duties by month', exact=True)).to_be_visible()
     finally:
         context.close()

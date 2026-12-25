@@ -49,8 +49,7 @@ const SHARED_BY:Record<string,string>={available_days:'Shared by days each perso
   supervisable_sessions:'Shared by sessions each person can supervise',equal:'Shared equally'};
 const GROUP_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.comparison||{};
 const AIM_WORDS=RULE_CATALOGUE_V2.find(e=>e.id==='fair_share')?.setting_option_labels?.aim||{};
-const basisWords=(d:Row,zone:string)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'',GROUP_WORDS[d.comparison]||'',
-    d.period_start&&d.period_end?`${formatDate(d.period_start,zone)} – ${formatDate(lastIncludedDate(d.period_end),zone)}`:''].filter(Boolean).join(' · ')
+const basisWords=(d:Row)=>d.basis==='goal'?[SHARED_BY[d.share_by]||'',GROUP_WORDS[d.comparison]||''].filter(Boolean).join(' · ')
   :`Shared by ${d.basis==='reference_offered'?'overtime each person offered':'days each person is available'}`;
 /** The figure each person's goal share is worked out from, as a table column (equal shares have none). */
 const BASIS_COLUMN:Record<string,[string,string,number]>={available_days:['Days available','available_days',0],offered:['Overtime offered (h)','overtime_offered_hours',1],
@@ -275,13 +274,14 @@ const readsOf=(path:string)=>FOLLOWS_DRAFTS.test(path)?DRAFT_READS:PUBLISHED_REA
 export const fairnessRead=(path:string):Promise<Row>=>keptRead<Row>(path,signal=>request<Row>(path,{signal}),readsOf(path)).p;
 // `find`: the people search over the Distribution list (not part of a saved view).
 // `goalPick`: the goal the Distribution shows (its own figures), '' for the reference, null while nobody chose: then the
-// goal that counts what the Measure says, so the page never holds two standards for one figure. This visit only.
-let view:View={...DEFAULT},viewId='',preset='',saved:SavedView<Saved>[]|null=null,find='',findOptions:SearchOptions|undefined,goalPick:string|null=null;
+// goal the page leads with, or the one that counts the Measure once somebody chose it (`measureChosen`), so the page
+// never holds two standards. This visit only.
+let view:View={...DEFAULT},viewId='',preset='',saved:SavedView<Saved>[]|null=null,find='',findOptions:SearchOptions|undefined,goalPick:string|null=null,measureChosen=false;
 /** R-3: the month whose rota the score and Balance goals show ('YYYY-MM'; '' = the rota in focus, else this month). */
 let rotaMonth='';
 let periodChosen=false;
 /** Sign-out: forget the chosen view and the saved views (they belong to the account). */
-export function resetFairness(){view={...DEFAULT};viewId='';preset='';saved=null;find='';findOptions=undefined;goalPick=null;rotaMonth='';periodChosen=false;}
+export function resetFairness(){view={...DEFAULT};viewId='';preset='';saved=null;find='';findOptions=undefined;goalPick=null;measureChosen=false;rotaMonth='';periodChosen=false;}
 /** Shared Insights period snapshot read by Workload and Exports so all three Insights tabs open on the same period. */
 export interface InsightsPeriodState{month:string;explicitMonth:boolean;period:[string,string];explicitPeriod:boolean;}
 export function insightsPeriod(today=departmentToday(),focusStartsOn?:string|null):InsightsPeriodState{
@@ -705,7 +705,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // Looking for somebody, or ordering or grouping people, opens the list they are in; only a press on a part is remembered.
   const reveal=(k:Section)=>{if(open.has(k))return;open.add(k);root.querySelector<HTMLButtonElement>(`[data-section=${k}].folded .fx-fold`)?.dispatchEvent(new Event('unfold'));};
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
-  let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false;
+  let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false,bring=false;
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
   // One deduplicated list of visible Balance goal cards, shared by the section and the footer count.
   const visibleGoals=(goals:Row[])=>{
@@ -822,11 +822,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const spreadUrl=(who:string|null,group:string)=>'/api/fairness/distribution?'+query({...common,who,...filters,metric:view.metric,group_by:group});
     const chosen=planner?tree(view.trend_who):null,who=tree(audience()),grouped=spreadUrl(who,groupNote?'':view.group_by),plain=spreadUrl(who,'');
     // A chosen goal reads its own figures with the goal cards' exact query, so the two can never differ.
-    // Nobody chose: the goal that counts this measure, in the rota the cards show. A filter or a grouping asks for figures no
-    // goal has, so those keep the general guide; so does a goals read that failed.
-    const auto=goalPick===null&&!kinds.length&&!view.group_by;
-    const compared:Promise<[string,string?]>=!auto&&!goalPick?Promise.resolve(['']):goalsRead.then(g=>[
-      auto?String(leadGoal(visibleGoals(((g.goals||[]) as Row[]).filter(x=>x.metric===view.metric)).shown)?.goal_id||''):goalPick||'',g.workspace?.id],()=>[goalPick||'']);
+    // Nobody chose: the goal the page leads with; a chosen Measure (or a saved view, which has one) asks for a goal that counts
+    // it. A filter or a grouping asks for figures no goal has, so those keep the general guide; so does a goals read that failed.
+    const auto=goalPick===null&&!kinds.length&&!view.group_by,measured=measureChosen||!!viewId||!!preset||view.metric!==DEFAULT.metric;
+    const compared:Promise<[string,string?]>=!auto&&!goalPick?Promise.resolve(['']):goalsRead.then(g=>{
+      const lead=auto&&leadGoal(visibleGoals((g.goals||[]) as Row[]).shown.filter(x=>!measured||x.metric===view.metric));
+      // Only planners may name a rota; everybody else gets the published one the cards show, asked for the same way.
+      return [auto?String(lead&&lead.goal_id||''):goalPick||'',planner?g.workspace?.id:undefined];},()=>[goalPick||'']);
     if(need('distribution'))compared.then(async([goal,workspace])=>{
       if(!live())return;
       let d:Row;
@@ -834,12 +836,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       catch(error){if(!goal||(error as ApiError).status!==404)throw error;if(live()){goalPick='';draw(true);}return;}  // the goal is gone: back to the general guide
       done('distribution',()=>distributionSection(d,first,last,groupNote,goalsRead.then(g=>(g.goals||[]) as Row[])),
         ()=>{const a=fairnessAnswer(d,planner);return a&&answerLine(a);});
+      if(bring&&live()){bring=false;slots.distribution.scrollIntoView({block:'start'});slots.distribution.querySelector<HTMLElement>('.fx-fold')?.focus({preventScroll:true});}
     }).catch(fail('distribution'));
     if(need('people')){const answers=keptAnswers(PUBLISHED_READS),url=chosen?spreadUrl(chosen,''):answers.has(plain)||!need('distribution')?plain:grouped;
       read(url).then(d=>done('people',()=>peopleSection(d,first,last),()=>topMonth((d.people||[]) as Row[],d.unit))).catch(fail('people'));
       if(url===grouped&&grouped!==plain){answers.set(plain,answers.get(grouped)!);wanted.add(plain);}}
     if(need('trends'))Promise.all(['overtime_duties','lead_turns'].map(metric=>read('/api/fairness/distribution?'+query({...common,...work,metric}))))
-      .then(([o,l])=>done('trends',()=>trendsSection(o,l,first,last),()=>[o,l].map(d=>[inAll(d),d]).filter(([n])=>n).map(([n,d])=>`${num(n as number)} ${measureLabel((d as Row).metric).toLowerCase()}`).join(' · '))).catch(fail('trends'));
+      .then(([o,l])=>done('trends',()=>trendsSection(o,l,first,last),()=>[o,l].map(d=>[inAll(d),d]).filter(([n])=>n).map(([n,d])=>countUnit(n as number,(d as Row).unit)).join(' · '))).catch(fail('trends'));
     if(need('exposure'))read('/api/fairness/exposure?'+query({rows:tree(view.rows),cols:tree(view.cols),pairing:view.pairing,...work,starts_on:first,ends_on:last}))
       .then(x=>done('exposure',()=>exposureSection(x,first,last),()=>{const most=Math.max(0,...((x.cells||[]) as number[][]).flat());return most?`Most together: ${plural(most,'session')}`:'';})).catch(fail('exposure'));
     for(const answers of [keptAnswers(DRAFT_READS),keptAnswers(PUBLISHED_READS)]){const kept=new Set([...wanted].map(p=>answers.get(p)));
@@ -879,7 +882,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(a&&b&&a>=b){showInvalidRange(a);return;}
       if(a&&b&&a<b&&(invalidDates||a!==view.starts_on||b!==view.ends_on)){invalidDates=false;periodChosen=true;rotaMonth='';links.onPeriodChange?.();view={...view,starts_on:a,ends_on:b};draw(true);}};
     for(const f of [from,until]){for(const e of ['input','change'])f.input.addEventListener(e,()=>{if(f===from)checkDates();clearTimeout(timer);timer=window.setTimeout(apply,400);});f.input.addEventListener('blur',apply);}
-    const measure=select('Measure',MEASURES,view.metric);measure.input.addEventListener('change',()=>change({metric:measure.input.value}));
+    const measure=select('Measure',MEASURES,view.metric);measure.input.addEventListener('change',()=>{goalPick=null;measureChosen=true;change({metric:measure.input.value});});
     const shownMonth=monthInView();
     const rotaNav=planner?periodNav(new Date(shownMonth+'-01T12:00:00Z').toLocaleString('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}),'month',
       {days:[],page:0,has_previous:true,has_next:true,unit:'month',label:''},p=>{rotaMonth=addMonthsTo(shownMonth,p);links.onPeriodChange?.();draw();},'The rota whose score and Balance goals are shown'):null;
@@ -1002,7 +1005,12 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       return trend.length>1?sparkline(trend,`${title(goal)} score by publication: ${trend.map((v:number)=>num(v,0)).join(', ')}`):null;};
     const score=(goal:Row)=>goal.score!=null&&rowsOf(goal).length?el('span',{class:'fx-goal-mark'},el('strong',{class:'fx-goal-score'},num(goal.score,0)),el('small',{class:'muted'},'/ 100')):null;
     const side=(goal:Row)=>el('span',{class:'fx-goal-side'},trendOf(goal),score(goal));
-    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},el('h3',{class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`},title(goal)),el('span',{class:'sr-only'},levelWords(goal.strength||'medium')),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
+    // A goal's name shows everyone against it, in the list below (a goal of pairs has no such list).
+    const heading=(goal:Row)=>{const words={class:'clamp-2','data-ctip':`${title(goal)} · ${levelWords(goal.strength||'medium')}`};
+      if(goal.pairs?.length||!goal.people?.length||view.hidden.includes('distribution'))return el('h3',words,title(goal));
+      const b=el('button',{type:'button',class:'fx-goal-open','aria-label':shownName([title(goal)],'Compare everyone with this goal')},el('span',words,title(goal)));
+      b.addEventListener('click',()=>{goalPick=String(goal.goal_id);bring=true;open.add('distribution');draw(true);});return el('h3',{},b);};
+    const top=(goal:Row)=>el('div',{class:'fx-goal-top'},el('div',{class:'fx-goal-name'},heading(goal),el('span',{class:'sr-only'},levelWords(goal.strength||'medium')),hasLabelPart(title(goal),counts(goal))?null:el('small',{class:'muted'},counts(goal))),side(goal));
 
     const main=leadGoal(shown);
     const lead=(goal:Row)=>{
@@ -1065,10 +1073,13 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       pick.input.value=goal?String(d.goal_id):'';pick.wrap.hidden=false;},()=>{});  // no goals (or none read): the reference alone, no picker
     pick.input.addEventListener('change',()=>{goalPick=pick.input.value;draw(true);});
     const basis=goal?rows.some(r=>r[BASIS_COLUMN[d.share_by]?.[1]]!=null)?BASIS_COLUMN[d.share_by]:undefined:BASIS_COLUMN[d.share_by==='offered'?'offered':'available_days'];
-    // A goal's figure opens the sessions of its own period, so the two agree.
-    const drillOf=(r:Row)=>goal?drillFor(r,{metric:d.metric,...(d.metric==='workload'?{workspace_id:d.workspace?.id,goal_id:d.goal_id}:{})},d.period_start,d.period_end):drillFor(r);
+    // A goal's figures count its own period (Workload: the rota): it is named when it is not the toolbar's, and a figure opens
+    // the sessions of that period, so the two agree.
+    const rota=d.metric==='workload'&&d.workspace,[from,to]=(rota?[rota.starts_on,rota.ends_on]:[d.period_start,d.period_end]).map(x=>String(x||'').slice(0,10));
+    const when=goal&&from&&to&&(from!==first||to!==last)?el('small',{class:'muted'},`${formatDate(from,zone)} – ${formatDate(lastIncludedDate(to),zone)}`):null;
+    const drillOf=(r:Row)=>goal?drillFor(r,{metric:d.metric,...(rota?{workspace_id:rota.id,goal_id:d.goal_id}:{})},from,to):drillFor(r);
     const own=(m:string)=>planner?`${measureLabel(m)} per person`:`Your ${measureLabel(m).toLowerCase()}`;
-    const h=el('div',{class:'fx-head'},titled(own(d.metric),'How this is shared',basisWords(d,zone),'fx-basis'),pick.wrap);
+    const h=el('div',{class:'fx-head'},titled(own(d.metric),'How this is shared',basisWords(d),'fx-basis'),when,pick.wrap);
     const key=legend();
     if(!rows.length){bar?.shown(0,undefined,['person','people']);
       return [h,activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')

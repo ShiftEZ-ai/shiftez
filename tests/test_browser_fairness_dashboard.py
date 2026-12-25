@@ -123,6 +123,18 @@ def section(page, key):
     return s
 
 
+def against_guide(page):
+    """The people's list, opened, against the general guide: every published session in the toolbar's dates. Until somebody
+    chooses, it compares with the goal the page leads with, which counts its own period."""
+    dist = section(page, 'distribution')
+    pick = dist.get_by_label('Compare with', exact=True)
+    if pick.is_visible():  # without a goal there is nothing to choose: the guide stands
+        pick.select_option(label='General guide (not a goal)')
+        dist = section(page, 'distribution')
+        expect(pick).to_have_value('')
+    return dist
+
+
 def test_dashboard_draws_every_section_and_drills_down(browser, published_server):
     context, page = sign_in(browser, published_server, 'coordinator')
     errors = []
@@ -136,7 +148,7 @@ def test_dashboard_draws_every_section_and_drills_down(browser, published_server
         expect(page.locator('.app-footer .page-status')).to_contain_text('Schedule score')  # the headline number, in the footer
         goals = section(page, 'goals')
         expect(goals.locator('.fx-goal')).to_have_count(2)  # authored duties goal plus seeded workload goal
-        dist = section(page, 'distribution')
+        dist = against_guide(page)
         alex = dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties'))
         expect(alex).to_be_visible()
         # Sort (the toolbar's) orders the list at once, without reloading the dashboard.
@@ -376,7 +388,29 @@ def test_staff_see_only_their_own_numbers_and_phone_fits(browser, live_server, h
         navigate(page,'insights/fairness')
         october(page)
         expect(page.locator('[data-section=score]')).to_have_count(0)
+        # Folded, each part answers with this person's own figures only: never how many others, never a name.
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
+        others = [p['name'] for p in h.get('coordinator', '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01')['people'] if p['name'] != long_name]
+        assert len(others) == 2
+        answers = page.locator('.fx-section.folded .fx-answer')
+        expect(answers).to_have_count(4)
+        said = answers.all_inner_texts()
+        assert not [t for t in said if re.search(r'\d+ of \d+|[Ee]veryone|people|person', t) or any(n in t for n in others)], said
+        # The first is their own row of the goal above it, as the server answers them.
+        own_goals = h.get('staff', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')['goals']
+        assert all([p['name'] for p in g['people']] == [long_name] for g in own_goals)
+        lead = max(own_goals, key=lambda g: g['people'][0]['status'] != 'within')
+        mine = lead['people'][0]
+        assert said[0].startswith(f"{mine['actual']:g} ") and said[0].endswith(f"{mine['status']} the goal’s range"), (said, mine)
+        assert said[2] == '1 overtime duty', said
         dist = section(page, 'distribution')
+        expect(dist.locator('.fx-drow')).to_have_count(1)
+        expect(dist).to_contain_text(long_name)
+        expect(dist.locator('.fx-val')).to_have_text(f"{mine['actual']:g}")
+        for name in others:
+            expect(dist).not_to_contain_text(name)
+            expect(section(page, 'goals')).not_to_contain_text(name)
+        dist = against_guide(page)
         expect(dist.locator('.fx-drow')).to_have_count(1)
         expect(dist).to_contain_text(long_name)
         expect(section(page, 'exposure').locator('tbody tr')).to_have_count(1)
@@ -473,7 +507,7 @@ def test_checked_draft_and_modern_fair_share_appear_only_after_publication(brows
         october(page)
         expect(dashboard.get_by_role('heading', name='Nothing published yet', exact=True)).to_have_count(0)
         expect(section(page, 'goals').locator('.fx-goal')).to_have_count(1)
-        expect(section(page, 'distribution').get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 1 dut'))).to_be_visible()
+        expect(against_guide(page).get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 1 dut'))).to_be_visible()
         if role == 'coordinator':
             # One published rota: no one-dot chart and no key for it (QA-043): its score, and in words whether it can be published.
             score = section(page, 'score')
@@ -511,13 +545,16 @@ def test_hidden_goals_still_wait_for_the_publication_source_and_offer_retry(brow
                 route.fulfill(status=500, content_type='application/json', body='{"error":{"code":"INTERNAL","message":"Superseded."}}')
         held[:] = [period[-1]]
         # Other sections settle, but this required source still owns the final report state.
-        expect(page.locator('.fx-section[aria-busy=true]')).to_have_count(0 if role == 'coordinator' else 1)  # staff: the goals section waits
+        # Besides them only the people's list waits, since it compares with a goal; staff also see the goals section wait.
+        expect(page.locator('.fx-section[aria-busy=true]')).to_have_count(1 if role == 'coordinator' else 2)
+        expect(page.locator('[data-section=distribution]')).to_have_attribute('aria-busy', 'true')
         expect(page.locator('.fx-section')).to_have_count(4 if role == 'coordinator' else 5)
         expect(page.locator('.fx-page')).not_to_have_attribute('data-ready', 'true')
         held.pop().fulfill(status=500, content_type='application/json',
                            body='{"error":{"code":"INTERNAL","message":"The server is busy."}}')
         expect(page.locator('.fx-page').get_by_role('alert')).to_contain_text(('Couldn’t load the fairness report.' if role == 'coordinator' else 'Couldn’t load balance goals.') + ' The server is busy.')
         expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
+        expect(page.locator('.fx-section[aria-busy=true]')).to_have_count(0)  # nothing goes on waiting for what failed
         page.unroute(pattern, hold)
         page.locator('.fx-page').get_by_role('button', name='Retry' if role == 'coordinator' else 'Retry loading balance goals', exact=True).click()
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()
@@ -673,7 +710,7 @@ def test_auditors_and_programme_leads_read_everyone_and_the_wishes(browser, live
         october(page)
         expect(section(page, 'score')).to_contain_text('Schedule score')
         expect(section(page, 'goals').locator('.fx-goal')).to_have_count(2)  # authored duties goal plus seeded workload goal
-        dist = section(page, 'distribution')
+        dist = against_guide(page)
         expect(dist.locator('.fx-drow')).to_have_count(3)
         dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
@@ -734,7 +771,7 @@ def test_charts_and_rows_stay_legible_beside_the_drill_panel(browser, published_
     context, page = sign_in(browser, published_server, 'coordinator', route='insights/fairness')
     try:
         october(page)
-        dist = section(page, 'distribution')
+        dist = against_guide(page)
         dist.get_by_role('button', name=re.compile('^Staff 01\\(test\\), .*: 3 duties')).click()
         drill = page.get_by_role('region', name='Duties · Staff 01(test)')
         expect(drill.locator('tbody tr')).to_have_count(3)
@@ -999,8 +1036,10 @@ def test_look_closer_is_folded_with_its_answers_and_holds_one_standard(browser, 
     with the goal above it, not with a second standard; the general guide is a choice."""
     published_month(h)
     report = h.get('coordinator', '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01')
+    out = lambda g: sum(p['status'] != 'within' for p in g['people'])
+    lead = max(report['goals'], key=out)  # the page leads with the goal most people are outside of
     [duties] = [g for g in report['goals'] if g['metric'] == 'duties']
-    outside = sum(p['status'] != 'within' for p in duties['people'])
+    assert lead['metric'] == 'workload' and out(lead)
     context, page = sign_in(browser, live_server, 'coordinator', route='insights/fairness', viewport={'width': 1440, 'height': 900})
     try:
         october(page)
@@ -1014,18 +1053,32 @@ def test_look_closer_is_folded_with_its_answers_and_holds_one_standard(browser, 
             assert part.bounding_box()['height'] < 64
         expect(page.locator('.fx-dist')).to_be_hidden()
         expect(page.locator('[data-section=distribution] .fx-answer')).to_contain_text(
-            f"{outside} of {len(duties['people'])} outside" if outside else 'Everyone is within')
-        opener = page.get_by_role('button', name='Duties per person', exact=True)
+            f"{out(lead)} of {len(lead['people'])} outside")
+        opener = page.locator('[data-section=distribution] .fx-fold')
+        expect(opener).to_have_text('Workload per person')
         opener.click()
-        dist = section(page, 'distribution')
-        for person in duties['people']:
-            row = dist.locator('.fx-drow').filter(has=page.locator('.fx-name', has_text=person['name']))
-            expect(row.locator('.fx-val')).to_have_text(f"{person['actual']:g}")
-            expect(row.locator('.fx-expv')).to_have_text(f"{round(person['expected'], 1):g}")
-        pick = dist.get_by_label('Compare with', exact=True)
-        expect(pick).to_have_value(duties['goal_id'])
-        pick.select_option(label='General guide (not a goal)')
-        expect(section(page, 'distribution').locator('.view-legend')).to_contain_text('General guide (not a goal’s)')
+
+        def compared(goal):
+            dist = section(page, 'distribution')
+            expect(dist.get_by_label('Compare with', exact=True)).to_have_value(goal['goal_id'])
+            expect(dist.locator('.fx-drow')).to_have_count(len(goal['people']))
+            for person in goal['people']:
+                row = dist.locator('.fx-drow').filter(has=page.locator('.fx-name', has_text=person['name']))
+                expect(row.locator('.fx-val')).to_have_text(f"{person['actual']:g}")
+                expect(row.locator('.fx-expv')).to_have_text(f"{round(person['expected'], 1):g}")
+
+        compared(lead)
+        # Another goal's name shows everyone against that goal; its part has the focus.
+        section(page, 'goals').locator('.fx-goal:not(.lead) h3').get_by_role('button').click()
+        compared(duties)
+        expect(opener).to_be_focused()
+        # A chosen measure asks for the goal that counts it; without one the general guide stands.
+        measure = page.get_by_label('Measure', exact=True)
+        measure.select_option('hours')
+        expect(section(page, 'distribution').get_by_label('Compare with', exact=True)).to_have_value('')
+        measure.select_option('duties')
+        compared(duties)
+        expect(against_guide(page).locator('.view-legend')).to_contain_text('General guide (not a goal’s)')
         page.reload()  # what was opened stays open, the rest stays folded
         october(page)
         drawn()
@@ -1174,7 +1227,7 @@ def test_january_chart_label_singular_counts_and_full_goal_subtitle_at_1440(brow
         page.get_by_label('Until (included)', exact=True).blur()
         expect(page.get_by_label('From', exact=True)).to_have_value('Fri 1 Jan 2027')
         # Singular count on person row ("1 duty", never "1 duties") and plural for 2 ("2 duties").
-        dist = section(page, 'distribution')
+        dist = against_guide(page)
         expect(dist.get_by_role('button', name=re.compile(r'^Staff 01\(test\), .*: 1 duty\b'))).to_be_visible()
         expect(dist.get_by_role('button', name=re.compile(r'^Staff 02\(test\), .*: 2 duties\b'))).to_be_visible()
         # January monthly bar: "Jan 2027: 1 overtime duty" (no duplicated year "Jan 27 2027", singular unit).

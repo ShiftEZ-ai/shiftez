@@ -461,11 +461,16 @@ def test_an_hours_quota_without_an_end_is_counted_and_a_failing_count_stops_neit
         assert job['status'] == 'succeeded', job
         return job['result']['summary'].get('work_limits')
     assert run() == {'mandatory': True, 'advised': False, 'people': 0, 'without': 0, 'partly': 0}  # one rule for everybody
+    works = work_limits.WorkLimits.__init__
     monkeypatch.setattr(work_limits.WorkLimits, '__init__', lambda *_, **__: 1 / 0)
     assert run() is None
     add_policy(h, {'kind': 'max_duties', 'maximum': 5})  # so the counts are made anew
-    counts = h.get('coordinator', '/api/catalogues?counts_only=true&include=policies')['counts']
-    assert counts['limit_uncounted'] == 1 and 'limit_people' not in counts
+    asked = h.client('coordinator').get('/api/catalogues?counts_only=true&include=policies')
+    assert asked.json()['counts']['limit_uncounted'] == 1 and 'limit_people' not in asked.json()['counts']
+    assert asked.headers['cache-control'] == 'no-store' and 'etag' not in asked.headers
+    # The cause is gone: the next read counts again, although no rule changed.
+    monkeypatch.setattr(work_limits.WorkLimits, '__init__', works)
+    assert limited(h) == [1, 0, 0, 0, 0]
 
 
 def test_the_built_in_fair_share_is_not_a_work_limit(h):

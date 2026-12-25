@@ -13,7 +13,7 @@ import logging
 from .conditions import (INHERITED_LEVEL, INTERNAL, OUTRANKED, OVERRIDDEN, SESSION_FIELDS, ScopeContextLimit, _line_values,
                          _source_points, absolute_values, active_rules, change_points, evaluate, has_session_lines, is_universal_scope,
                          outranking_source, rule_holds, safety_scope_inputs, scope_tree, selector_sources)
-from .time import local_midnight
+from .time import local_midnight, zone_info
 from packages.contracts.schemas import safety_rule
 
 logger = logging.getLogger(__name__)
@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 WORK_LIMIT_KINDS = frozenset({'min_rest', 'rest_after_duty_run', 'max_hours', 'max_consecutive_days',
                               'max_consecutive_duty_days'})
 ALWAYS = date(9999, 1, 1)  # An open end: "from today on".
+LOOK_BACK = timedelta(days=31)
 TYPES = 'assignment_type_ids'
 _NEGATIVE = frozenset({'none', 'is_not', 'empty'})
 
@@ -54,6 +55,51 @@ def _day(value):
     return date.fromisoformat(str(value))
 
 
+def _block(rule, first, week_start):
+    """The week, month or fixed block a day lies in, as a function of the day; None where a limit has none."""
+    alignment, days = rule.get('window_alignment', 'rolling'), rule.get('window_days')
+    if rule['kind'] == 'max_hours':
+        alignment = 'calendar_week' if rule['window'] == 'week' else 'rolling'
+    if alignment == 'rolling':
+        if rule['kind'] == 'max_hours' or days:
+            return None
+        whole = _day(rule['starts_on']), _day(rule['ends_on'])
+        return lambda day: whole
+    if alignment == 'calendar_month':
+        return lambda day: (day.replace(day=1), date(day.year + day.month // 12, day.month % 12 + 1, 1))
+    size = 7 if alignment == 'calendar_week' else days
+    anchor = None if alignment == 'calendar_week' else _day(rule.get('window_anchor_on') or (first if rule.get('repeat') else rule['starts_on']))
+
+    def block(day):
+        start = day - timedelta(days=(day.weekday() - week_start if anchor is None else (day - anchor).days) % size)
+        return start, start + timedelta(days=size)
+    return block
+
+
+def _within(rule, first, week_start):
+    """Whether somebody can pass a limit that counts their work only on [begin, stop), each None for "all along": asked for
+    the days [lo, hi). None for a rest or a day's hours, which every single day decides. It is asked where a person comes
+    under a limit or leaves it while they go on working, as with a change of rank: the work before and after is not in it."""
+    kind = rule['kind']
+    if kind in RUNS - {'rest_after_duty_run'}:
+        return lambda begin, stop, lo, hi: begin is None or stop is None or (stop - begin).days > rule['maximum']
+    if kind not in ('max_hours', 'block_quota') or rule.get('window') == 'day':
+        return None
+    amount, block = rule['hours' if kind == 'max_hours' else 'amount'], _block(rule, first, week_start)
+
+    def passes(begin, stop, lo, hi):
+        if block is None:
+            return begin is None or stop is None or amount < 24 * min(rule.get('window_days', 7), (stop - begin).days)
+        for edge in (begin, stop and stop - timedelta(days=1)):
+            if edge is not None:
+                a, b = block(edge)
+                a, b = max(a, begin or a), min(b, stop or b)
+                if a < hi and lo < b and amount >= 24 * (b - a).days:
+                    return False
+        return True
+    return passes
+
+
 def _pieces(copy, first, last, week_start):
     """The days a limit is in force, [first, last), as (from, to, its share there; None where it may never be met). Hours,
     rest and days in a row count the work before and after those days too. A quota counts only what lies in force, so the
@@ -67,18 +113,10 @@ def _pieces(copy, first, last, week_start):
         share = None
     if rule['kind'] != 'block_quota':
         return [(first, last, share)]
-    alignment, days = rule.get('window_alignment', 'rolling'), rule.get('window_days')
-    if alignment == 'rolling':
-        needed = days or (_day(rule['ends_on']) - _day(rule['starts_on'])).days
+    if rule.get('window_alignment', 'rolling') == 'rolling':
+        needed = rule.get('window_days') or (_day(rule['ends_on']) - _day(rule['starts_on'])).days
         return [(first, last, share if length is None or length >= needed else None)]
-    anchor = _day(rule.get('window_anchor_on') or (first if rule.get('repeat') else rule['starts_on']))
-
-    def block(day):
-        if alignment == 'calendar_month':
-            return day.replace(day=1), date(day.year + day.month // 12, day.month % 12 + 1, 1)
-        size = 7 if alignment == 'calendar_week' else days
-        start = day - timedelta(days=(day.weekday() - week_start if alignment == 'calendar_week' else (day - anchor).days) % size)
-        return start, start + timedelta(days=size)
+    block = _block(rule, first, week_start)
 
     def part(a, b):
         cut = rule['amount'] / (24 * (b - a).days)
@@ -121,7 +159,7 @@ def _looks_at_duty(scope):
 class _Limit:
     """One copy of a rule, with what it leaves open read once."""
 
-    def __init__(self, copy, first, last, share, zone, policies, cache):
+    def __init__(self, copy, first, last, share, week_start, zone, policies, cache):
         from .validation import named_people
         rule, scope = copy['definition']['rule'], copy['definition']['scope']
         self.starts, self.ends = (local_midnight(str(day), zone) if day else None for day in (first, last))
@@ -134,6 +172,7 @@ class _Limit:
         self.whole = (counts_all and not _chooses_duties(scope) and rule['kind'] != 'rest_after_duty_run'
                       and share is not None)
         self.share = 1 if share is None else share
+        self.within = _within(rule, first, week_start)
         types = [set(values) for values in (rule.get(TYPES), [scope.get('assignment_type_id')]) if values and values != [None]]
         self.types = set.intersection(*types) if types else None
         self.typed = self.types is not None or has_session_lines(self.tree, {TYPES})
@@ -182,7 +221,7 @@ class WorkLimits:
         self.policies, self.department_id, self.zone = data['policies'], department_id, data['organisation']['timezone']
         self.a, self.b = (local_midnight(str(day), self.zone) for day in (first, last))
         cache, week_start = {}, data['organisation'].get('week_start', 0)
-        found = [_Limit(copy, *piece, self.zone, self.policies, cache) for copy in self.policies
+        found = [_Limit(copy, *piece, week_start, self.zone, self.policies, cache) for copy in self.policies
                  if copy['department_id'] == department_id and copy['status'] == 'active' and copy.get('active', True)
                  and limits_work(copy['definition']['rule'])
                  and (copy['definition']['rule']['kind'] in RUNS or _share(copy['definition']['rule']) < 1)
@@ -237,26 +276,56 @@ class WorkLimits:
     def _person(self, person_id, end, rule_points, type_ids):
         from .validation import department_memberships
         mine = [limit for limit in self.limits if limit.named is None or person_id in limit.named]
-        points = {*change_points(self.data, person_id, self.a, end), *(p for p in rule_points if self.a < p < end)}
+        before = self.a - LOOK_BACK  # a change shortly before these days leaves the first of them a shorter period
+        points = {self.a, *change_points(self.data, person_id, before, end), *(p for p in rule_points if before < p < end)}
         if self.data.get('_current_safety_scope_inputs'):
             # A safety rule reads today's dates of a cohort, programme or rotation, not those the draft was made with.
             live = safety_scope_inputs(self.data, {'_current_safety_scope': True})
-            points.update(change_points(live, person_id, self.a, end))
+            points.update(change_points(live, person_id, before, end))
         points.update(p for limit in mine for span in limit.waived.get(person_id, ()) for p in span if self.a < p < end)
         points = sorted(points)
+        # Without a current rank here every duty is already a must-fix.
+        spans = [(lo, hi, bool(department_memberships(self.data, person_id, self.department_id, lo, hi)), {})
+                 for lo, hi in zip(points, [*points[1:], end])]
+        under, zone = {}, zone_info(self.zone)
+
+        def is_under(limit, type_id, at):
+            """Whether the limit counts this person's work there; None where they do not work here or it is not in force."""
+            lo, hi, ranked, held = spans[at]
+            if not ranked or not limit.on(lo, hi):
+                return None
+            key = id(limit), type_id, at
+            if key not in under:
+                under[key] = self._holds(limit, person_id, type_id, lo, hi, True, held)
+            return under[key]
+
+        def lasts(limit, type_id, at):
+            """Whether the limit counts long enough around these days to be passed on them."""
+            if limit.within is None:
+                return True
+            first, last = at, at
+            while first and is_under(limit, type_id, first - 1):
+                first -= 1
+            while last + 1 < len(spans) and is_under(limit, type_id, last + 1):
+                last += 1
+            begin = spans[first][0] if first and is_under(limit, type_id, first - 1) is False else None
+            stop = spans[last][1] if last + 1 < len(spans) and is_under(limit, type_id, last + 1) is False else None
+            if begin is None and stop is None:
+                return True
+            return limit.within(*(moment and moment.astimezone(zone).date() for moment in (begin, stop, *spans[at][:2])))
         seen = some = missed = False
-        for lo, hi in zip(points, [*points[1:], end]):
-            # Without a current rank here every duty is already a must-fix.
-            if not department_memberships(self.data, person_id, self.department_id, lo, hi):
+        for at, (lo, hi, ranked, held) in enumerate(spans):
+            if lo < self.a or not ranked:
                 continue
-            seen, held = True, {}
+            seen = True
             now = [limit for limit in mine if limit.on(lo, hi)]
             plain, typed = ([limit for limit in now if limit.typed == by_type] for by_type in (False, True))
 
             def holding(limits, type_id, surely):
                 return (limit for limit in limits if (limit.whole or not surely)
                         and not (limit.lifted(person_id, lo, hi) and (surely or limit.each_day))
-                        and self._holds(limit, person_id, type_id, lo, hi, surely, held))
+                        and self._holds(limit, person_id, type_id, lo, hi, surely, held)
+                        and (not surely or lasts(limit, type_id, at)))
 
             def holds(limits, type_id, surely):
                 return next(holding(limits, type_id, surely), None) is not None

@@ -1920,9 +1920,10 @@ def create_app(settings: Settings | None = None, engine=None):
                         f'limit_{key}': int(value) for key, value in limits.items()}
                 elif 'policies' in counts:
                     counts['policies'] = projection['catalogue_counts']['in_force']
+                # A count that failed is not kept by the browser either: the next read asks again.
                 return JSONResponse({'counts': counts,
                                      'rules_in_force': projection['catalogue_counts']['in_force']},
-                                    headers=cached)
+                                    headers={'Cache-Control': 'no-store'} if 'limit_uncounted' in counts else cached)
             have = set((known or "").split(",")) if known is not None else set()
             sent = [kind for kind in lists if versions[kind] not in have]
             body = ("{" + ",".join(f'"{kind}":{fragments[kind]}' for kind in sent)

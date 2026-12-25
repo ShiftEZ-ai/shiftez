@@ -405,6 +405,54 @@ def test_the_part_of_a_period_a_quota_cuts_off_is_measured_by_its_own_length():
     assert from_the_28th(run, starts_on='2026-10-28', ends_on='2026-11-01') == ('partly', False)
 
 
+def of_a_rank_until(changes, rules, first, last):
+    """JUN changes rank on a day while everybody goes on working from `first` to `last`; SEN keeps their rank. For both:
+    what is said, and the days on which the check stops them."""
+    days = [first + timedelta(days=n) for n in range((last - first).days)]
+    data = {**month(rules), 'workspace': {**month([])['workspace'], 'starts_on': str(first), 'ends_on': str(last)},
+            'memberships': [member(SEN, SENIOR), member(JUN, JUNIOR, last=str(changes)), member(JUN, SENIOR, str(changes))]}
+    limits = WorkLimits({**data, 'policies': active_rules(data['policies'], context=data)}, 'd', first, last)
+    findings = [f for way in ('ward', 'types by day') for f in evaluate(worked(data, days, way))['findings']
+                if f['severity'] == 'error' and f['code'] in TOO_MUCH]
+    def told(person):
+        got = limits.read(data, people=[person])
+        return 'without' if got['without'] else 'partly' if got['partly'] else 'covered'
+    return {person: (told(person), any(f['person_id'] == person for f in findings)) for person in (SEN, JUN)}
+
+
+def for_each_rank(rule):
+    return [policy({'rule': rule, 'scope': {'category_ids': [rank]}}) for rank in (SENIOR, JUNIOR)]
+
+
+END_OF_OCTOBER = date(2026, 10, 28), date(2026, 11, 1)  # 38 hours at work in four days
+
+
+@pytest.mark.parametrize('rule, says, stops', [
+    # A month's hours of the new rank count four days of October only: 160 do not fit in, 30 do.
+    ({'amount': 160, 'window_alignment': 'calendar_month'}, 'partly', False),
+    ({'amount': 30, 'window_alignment': 'calendar_month'}, 'covered', True),
+    # The 28th is a Wednesday and the week begins on Monday: five days are left of it, 120 hours.
+    ({'amount': 130, 'window_alignment': 'calendar_week'}, 'partly', False),
+    ({'amount': 30, 'window_alignment': 'calendar_week'}, 'covered', True),
+])
+def test_a_change_of_rank_leaves_the_new_ranks_period_only_its_own_days(rule, says, stops):
+    rules = for_each_rank({'kind': 'block_quota', 'metric': 'scheduled_hours', 'comparison': 'maximum', 'starts_on': '2026-10-01', 'repeat': True, **rule})
+    got = of_a_rank_until(END_OF_OCTOBER[0], rules, *END_OF_OCTOBER)
+    assert got[JUN] == (says, stops) and got[SEN][0] == 'covered'  # who keeps their rank has the whole period
+
+
+def test_a_short_time_in_a_rank_is_too_short_for_its_days_in_a_row_and_its_week():
+    first, last = date(2026, 10, 5), date(2026, 10, 17)
+    in_a_row, week = for_each_rank({'kind': 'max_consecutive_days', 'maximum': 4}), for_each_rank({'kind': 'max_hours', 'hours': 60, 'window': 'week'})
+    assert of_a_rank_until(date(2026, 10, 11), in_a_row, first, last) == {SEN: ('covered', True), JUN: ('covered', True)}
+    # Four days before the change and any number after it: the first four pass no number of four.
+    data = {**month(in_a_row), 'memberships': [member(JUN, SENIOR, last='2026-10-05'), member(JUN, JUNIOR, '2026-10-05', '2026-10-09'), member(JUN, SENIOR, '2026-10-09')]}
+    limits = WorkLimits({**data, 'policies': active_rules(data['policies'], context=data)}, 'd', first, last)
+    assert limits.read(data, people=[JUN])['partly'] == 1
+    assert of_a_rank_until(date(2026, 10, 10), week, first, last)[JUN][0] == 'partly'  # Saturday and Sunday hold 48 hours
+    assert of_a_rank_until(date(2026, 10, 9), week, first, last)[JUN][0] == 'covered'
+
+
 def test_a_count_that_fails_stops_nothing_and_says_so(caplog, monkeypatch):
     from packages.domain.solver_control import Cancelled, StopGraceExpired
     data = {**worked(month([policy({'rule': REST})]), MONTH[:1], 'ward')}

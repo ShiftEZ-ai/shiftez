@@ -363,6 +363,17 @@ def _check_active_short_code(db, actor, kind, value, row):
     require(not clash, error, f"{label} short code {code} is already used by an active {noun} in this department", 422)
 
 
+# Who may work a duty type. Its form has no field for these, so a save there leaves them out: that never lifts them.
+PROGRAMME_LIMITS_OFF = {'programme_required': False, 'required_programme_ids': []}
+
+
+def with_programme_limits(definition, limits, supervised):
+    """A duty type's definition; the programme limits it leaves out are taken from `limits` and `supervised`."""
+    supervision = definition.get('supervision')
+    return {**limits, **definition, **({'supervision': {'programme_required': supervised, **supervision}}
+                                       if isinstance(supervision, dict) else {})}
+
+
 def write_catalogue(db, actor, command, update=False, *, preview_only=False, resolved_occurrence=None,
                     series_context=None, permission=None, staffing_proposal=None, proposal_only=False):
     payload = CatalogueWrite.model_validate(command.payload)
@@ -393,6 +404,10 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
     if kind == 'recurring_series' and row and isinstance(payload.value.get('definition'), dict):
         definition = payload.value['definition']
         payload.value = {**payload.value, 'definition': {**series_edit_defaults(row.definition), **definition}}
+    if kind == 'assignment_types' and row and isinstance(payload.value.get('definition'), dict):
+        payload.value = {**payload.value, 'definition': with_programme_limits(
+            payload.value['definition'], {key: row.definition.get(key, off) for key, off in PROGRAMME_LIMITS_OFF.items()},
+            (row.definition.get('supervision') or {}).get('programme_required', False))}
     value = s.CATALOGUE_SCHEMAS[kind].model_validate(payload.value)
     if kind == 'recurring_series':
         from .series_conflicts import complete_series_timezone
@@ -429,6 +444,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                 db, actor, row, value.active, inactive_from)})
     if kind == 'event_types' and row and 'also_email' not in payload.value:
         value = value.model_copy(update={'also_email': row.also_email})
+    if kind == 'contact_types' and row and 'action_off' not in payload.value:
+        value = value.model_copy(update={'action_off': row.action_off})
     if kind == 'rotation_types' and row and 'leave_policy' not in payload.value:
         value = value.model_copy(update={'leave_policy': row.leave_policy})
     if kind == 'department_content':
@@ -458,6 +475,9 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             previous['definition'] = {'usual_assignees_fixed': False, **previous['definition']}
             if value.definition.time_overrides:
                 previous['definition'].setdefault('time_overrides', {})
+        if kind == 'assignment_types':
+            # Undo must say "no limit": left out, it would keep the limit it takes back.
+            previous['definition'] = with_programme_limits(previous['definition'], PROGRAMME_LIMITS_OFF, False)
         if kind == 'date_sets':
             # Undo must distinguish clearing metadata from an older client omitting it.
             previous['entries'] = [{'start_year': None, 'fixed_duration': False, **entry}

@@ -17,7 +17,7 @@ KINDS = {
     'timeline-item', 'report-duties', 'fix-list', 'close-away', 'draft-config', 'details',
     # lists and drill-downs moved out of modal dialogs (C26)
     'published-versions', 'archived-rotas', 'new-issues', 'fairness-month', 'fairness-goal', 'duty-people', 'publication-changes', 'affected-duties',
-    'left-out', 'matched-automatically', 'self-approved', 'baseline-review', 'baseline-evidence', 'reconciliation-receipt',
+    'left-out', 'matched-automatically', 'self-approved', 'settings-history', 'baseline-review', 'baseline-evidence', 'reconciliation-receipt',
     # page panels (sidePanel)
     'auto-schedule', 'rules-in-context', 'schedule', 'day-summary', 'merge', 'notifications', 'published-changes',
     'rule-proposal',

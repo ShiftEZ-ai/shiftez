@@ -122,14 +122,16 @@ def test_a_cancelled_second_lead_is_never_one_too_many(h, first):
 
 
 def two_rotas(h, first):
-    """Case C: a night of the published previous rota runs into the first morning of this one."""
+    """Case C: this rota replaces a published one from 5 October. The night that began before stays in force and runs
+    into the first morning of this rota."""
     lead, other, third = h.seed['people']
     typ = duty_type(h)
-    before = h.shift(h.workspace('Previous rota', '2026-10-04', '2026-10-05'), '2026-10-04T22:00:00+02:00',
-                     '2026-10-05T09:00:00+02:00', typ=typ, people=[third])
-    h.publish(before['workspace'])
-    after = h.shift(h.workspace('This rota', '2026-10-05', '2026-10-12'), '2026-10-05T06:00:00+02:00',
-                    '2026-10-05T08:00:00+02:00', typ=typ, people=[other])
+    before = h.shift(h.workspace('Previous rota'), '2026-10-04T22:00:00+02:00', '2026-10-05T09:00:00+02:00',
+                     typ=typ, people=[third])
+    publication = h.publish(before['workspace'])['publication_id']
+    replacement = h.command('coordinator', 'workspace.create', {'name': 'This rota', 'starts_on': '2026-10-05',
+        'ends_on': '2026-10-11', 'replaces_publication_id': publication})['workspace']
+    after = h.shift(replacement, '2026-10-05T06:00:00+02:00', '2026-10-05T08:00:00+02:00', typ=typ, people=[other])
     data = h.snapshot(after['workspace'])
     night, day = before['shift_id'], after['shift_id']
     assert {row['id'] for row in data['shifts']} >= {night, day} and data['focus_ids'] == [day]

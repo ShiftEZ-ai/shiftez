@@ -511,16 +511,26 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
     page.add_init_script("""const later = setTimeout; window.setTimeout = (run, ms, ...rest) => {
       if (ms !== 300 || window.__first) return later(run, ms, ...rest);
       window.__waits = true; return later(function due() {window.__first ? run() : later(due, 10);}, ms);};""")
-    # The first look: the page's own reading as its body is parsed.
-    page.add_init_script("new MutationObserver((_, o) => {const m=document.querySelector('#main.boot h1');if(m){window.__first=(" + START + ")();o.disconnect();}}).observe(document, {childList: true, subtree: true})")
-    for name in lost:
-        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?' + re.escape(name) + '$'), lambda route: route.abort())
+    # The first look: once its body and its styles are there, the earliest it can be painted (the head's styles hold the
+    # painting, not the parsing).
+    page.add_init_script("""const look = () => {const styles = [...document.querySelectorAll('link[rel=stylesheet]')];
+      if (!window.__first && document.querySelector('#main.boot h1') && styles.length && styles.every(l => l.sheet)) window.__first = (""" + START + """)();};
+      new MutationObserver(look).observe(document, {childList: true, subtree: true}); document.addEventListener('load', look, true);""")
+    if 'startup.js' in lost:
+        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?startup\.js$'), lambda route: route.abort())
+    # The app's own code waits for that look: running or failing sooner, it would have changed the screen.
+    waiting, looked = [], []
+    settle = lambda route: route.abort() if 'app.js' in lost else route.continue_()
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: settle(route) if looked else waiting.append(route))
     page.route('**/api/me*', lambda route: None)  # never answers: the screen stays
     page.route('**/auth/config*', lambda route: None)
     try:
         page.goto(live_server, wait_until='commit')
         page.wait_for_function('() => window.__first')
         first = page.evaluate('() => window.__first')
+        looked.append(True)
+        for route in waiting:
+            settle(route)
         assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0 and first['logo'] == '1', first
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)

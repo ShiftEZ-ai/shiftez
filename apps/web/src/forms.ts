@@ -1,7 +1,6 @@
 import {skeleton,working} from './loading.js';
 import {sessionChanges} from './session_tabs.js';
 import {fullNameOf} from './person_label.js';
-import {ruleReview} from './rule_review.js';
 import {draftImpact,refreshAfterSave} from './draft_impact.js';
 import type {HeldIssues} from './change_effect.js';
 import {choiceBox,compareSessions,typedText} from './duty_choice.js';
@@ -14,7 +13,7 @@ import {fillOptions} from './candidates.js';
 import {overlapChoice,type OverlapValue,type Overlaps} from './schedule.js';
 import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
-import {pendingDutyStaffing} from './duty_staffing.js';
+import {later,partNode,PARTS} from './lazy_part.js';
 import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
@@ -47,6 +46,7 @@ import {leadContext,leadFailureText,leadState,leadNeed,type LeadState} from './p
 import {menu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
+const ruleReview=later(PARTS.ruleReview,m=>m.ruleReview);
 
 /** `ready` resolves once the deferred catalogue lists are loaded (app.ts ensureCatalogues): await it before reading them. */
 export interface Context {me:Me;catalogues:Catalogues;ready:()=>Promise<void>;refresh:()=>Promise<void>;navigate:(view:string)=>void;setWorkspace:(id:string)=>void;permits:(...keys:string[])=>boolean;
@@ -562,7 +562,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const training=field('Educational credits per scheduled hour','number',d.training_credit_per_hour??0,{step:'any',min:0,max:10,required:true});
         const sessionLength=()=>{const a=defaultStart.input.value,b=defaultEnd.input.value;if(a&&b){const [ah,am]=a.split(':').map(Number),[bh,bm]=b.split(':').map(Number);let m=bh*60+bm-(ah*60+am);if(m<=0)m+=1440;return m;}return Number(maximumDuration.input.value)||480;};
         const requirements=requirementsBuilder(ctx,d.requirements||[],sessionLength);
-        if(row)form.append(pendingDutyStaffing(row.id));
+        if(row)form.append(partNode(PARTS.dutyStaffing,'what waits for approval',m=>m.pendingDutyStaffing(row.id)));
         const resources=resourceRequirementsBuilder(ctx,d.resources||[]);
         const supervise=check('Require continuous supervision for selected trainee groups',Boolean(d.supervision));
         const traineeCategories=multi('Trainee ranks · labels never imply seniority',rankOptions(ctx),d.supervision?.trainee_category_ids||[]);
@@ -2797,3 +2797,5 @@ function audienceFields(ctx:Context,given?:Row){
       return {everyone:false,where};
     }};
 }
+/** Whether this person may ask for something (or, as a coordinator, record it). */
+export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF));

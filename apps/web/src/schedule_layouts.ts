@@ -3,18 +3,15 @@
 import {el,labelOf,toLocal} from './dom.js';
 import {addDays,isWeekend} from './planner_logic.js';
 import {coverOf} from './planner_week.js';
-import {bucketsOf} from './schedule_grid.js';
-import {isTime} from './schedule_dimensions.js';
+import {bucketsOf,isTime} from './schedule_dimensions.js';
+import {PARTS} from './lazy_part.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {wbIcon} from './wb_icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
-import {dayNumbers,factsOf,planned,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
-import {monthLayout} from './schedule_month.js';
-import {hoursLayout} from './schedule_hours.js';
-import {yearLayout,type YearDays} from './schedule_year.js';
-import {coverageLayout,dayColumns,type CoverColumn} from './schedule_coverage.js';
-import {boardLayout} from './schedule_board.js';
-import {matrixLayout,type MatrixColumn} from './schedule_matrix.js';
+import {dayColumns,dayNumbers,factsOf,planned,type DayNumbers,weekdayOf,type LayoutBoard,type OpenKind,type Shown} from './schedule_layout.js';
+import type {YearDays} from './schedule_year.js';
+import type {CoverColumn} from './schedule_coverage.js';
+import type {MatrixColumn} from './schedule_matrix.js';
 import {ITEM_DRAWS,itemParts,itemWords,propertiesOf,type PropKey} from './schedule_item.js';
 import type {WeekHooks} from './planner_week.js';
 import type {Legend} from './dom.js';
@@ -84,16 +81,19 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 }
 /** What the page's footer says of the layout drawn. */
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
+const LAYOUT_PARTS={month:PARTS.scheduleMonth,hours:PARTS.scheduleHours,year:PARTS.scheduleYear,board:PARTS.scheduleBoard,grid:PARTS.scheduleMatrix};
+/** The part a layout is drawn with (any other is Coverage): drawLayout needs it here first, and it alone is read. */
+export const layoutReady=(layout:string):Promise<unknown>=>(LAYOUT_PARTS[layout as keyof typeof LAYOUT_PARTS]||PARTS.scheduleCoverage)();
 export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
   const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
   if(v.size.text)host.style.setProperty('--wl-text',v.size.text+'px');
-  if(v.layout==='year'){if(i.year)return yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
+  if(v.layout==='year'){if(i.year)return PARTS.scheduleYear.now()!.yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
   const none=i.empty&&!i.sessions.length?i.empty():null;
   if(none&&v.layout!=='hours'&&v.layout!=='month'){host.replaceChildren(none);return {};}
   if(v.layout==='month'){
     const around=f.byDay(planned(given,kept));
-    monthLayout(host,b,{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:day=>around.get(day)||[]});if(none)host.append(none);return {};}
+    PARTS.scheduleMonth.now()!.monthLayout(host,b,{show:v.monthShow==='rows'?'names':v.monthShow,cells:v.cells,whole:i.paper,props:v.props,usual:usualTimes(i.ctx),around:day=>around.get(day)||[]});if(none)host.append(none);return {};}
   if(v.layout==='hours'){
     // The day itself as drawn; the week's others from their summaries, which know nothing of a filter: then they say none.
     const own=factsOf(b).byDay(planned(b,i.sessions)),others=i.week;
@@ -103,7 +103,7 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       if(!e)return null;
       const have=e.people_on??e.places_filled??0,need=e.places_needed??0,short=(e.places_open??0)>0||have<need;
       return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions};};
-    const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers});if(none)host.append(none);return drawn;}
+    const drawn=PARTS.scheduleHours.now()!.hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
   const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));
   let columns:CoverColumn[],columnOf:(s:Row)=>string;
@@ -115,18 +115,18 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
     for(const s of i.sessions){const k=columnOf(s),l=put.get(k);if(l)l.push(s);else put.set(k,[s]);}
     const shown=(c:CoverColumn):Shown=>{const icon=dim&&dims.icon(dim,c.key);return {key:c.key,name:c.label,hue:dim?dims.hue(dim,c.key):'slate',icon:()=>icon?wbIcon(icon,12):null};};
     const props=v.props?.length?propertiesOf(v.props,'card'):null;
-    boardLayout(host,b,{still:i.paper,written:props?s=>itemWords(itemParts(b.ctx,s,'',b.zone,props,{only:CARD_WORDS})).join(' · '):undefined,compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
+    PARTS.scheduleBoard.now()!.boardLayout(host,b,{still:i.paper,written:props?s=>itemWords(itemParts(b.ctx,s,'',b.zone,props,{only:CARD_WORDS})).join(' · '):undefined,compare:v.sort.length?dims.compare:undefined,columns:by==='status'?undefined:columns.filter(c=>put.has(c.key)).map(c=>({shown:shown(c),sessions:put.get(c.key)!}))});return {};}
   // A group is kept by its name, as the Week and People grids keep it: closed in one, it can be opened in the other.
   const toggle=(k:string)=>i.change(x=>{const name=dims.name(v.group as WbDim,k),had=x.flipped.includes(k)||x.flipped.includes(name);x.flipped=had?x.flipped.filter(f=>f!==k&&f!==name):[...x.flipped,name];},{showing:true});
   if(v.layout==='grid'){
     const day=(d:string):MatrixColumn=>({key:d,day:d,head:'',label:d,weekend:isWeekend(d),today:d===i.today});
     const time=isTime(by as string)||by==='day',dim=time?null:by as WbDim;
-    matrixLayout(host,b,{still:i.paper,view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
+    PARTS.scheduleMatrix.now()!.matrixLayout(host,b,{still:i.paper,view:v,dims,columns:by==='day'?i.days.map(day):columns,columnsOf:(s,p)=>dim?dims.keys(dim,s,p):[columnOf(s)],
       toggle});return {};}
   // Rows of duties say their time and place too; any other rows are the view's own.
   const rows=v.rows,rowDim=rows!=='none'&&rows!=='duty'&&rows!=='type'&&!wbDim(rows).person?rows:null;
   const shut=new Set(dims.groups(i.sessions).filter(g=>!dims.isOpen(g)).map(g=>g.key));
-  coverageLayout(host,b,{still:i.paper,columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),lines:rowDim?list=>dims.groups(list,rowDim).filter(g=>g.sessions.length).map(g=>({key:g.key,duty:b.shown!(rowDim,g.key),time:'',start:0,place:'',sessions:g.sessions})):undefined,
+  PARTS.scheduleCoverage.now()!.coverageLayout(host,b,{still:i.paper,columns,columnOf,place:s=>places.get(String(s.location_id))||'',totals:v.totals?.length!==0,shut:k=>shut.has(k),lines:rowDim?list=>dims.groups(list,rowDim).filter(g=>g.sessions.length).map(g=>({key:g.key,duty:b.shown!(rowDim,g.key),time:'',start:0,place:'',sessions:g.sessions})):undefined,
     toggle});
   return {};
 }

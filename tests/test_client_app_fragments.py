@@ -280,7 +280,7 @@ const document={querySelector:()=>shown?{dataset:shown}:null};
 async function press(name,checkpoint,after){
   const w={id:'rota-1'},latest={id:'run-1',revision:1,result:{resume_available:checkpoint}},job=latest,sent=[];
   const settings={},st=()=>settings,editable=true,cpSat=true,dismissedJobs=new Set();
-  let shortfall=latest,proposal=null,jobsKey='',liveModule,drawn=null;
+  let shortfall=latest,proposal=null,jobsKey='',drawn=null;const liveView={now:()=>undefined};
   const command=async(kind,_,id)=>{sent.push([kind,id]);return {};},loadQueuedJob=async()=>{},renderPage=async()=>{};
   const queue=async(kind,diagnostic,extra)=>{sent.push(['job.create',w.id,extra?.on_conflict??null]);};
   const button=(_,action)=>{drawn=action;},el=()=>null,validate=null,foot={replaceChildren(){}},runnable=()=>true,runReason=()=>'';
@@ -2216,7 +2216,7 @@ const reloadToUpdate=()=>{reloaded++;};
 const waitToolbar=()=>{},waitDrafts=()=>{},buildingPage=()=>{},failedPageName=()=>'Configuration';
 let opening=false,listening=0;const updating=()=>{},openingPage=on=>{opening=on;},
   window={removeEventListener:(name,fn)=>{if(name==='projection-updating'&&fn===updating)listening--;}};
-const requestsWaiting=()=>undefined,restoreTableScroll=()=>{},restoreRulesScroll=()=>{},revealConfigNav=()=>{};
+const PARTS={requests:{now:()=>undefined},rulesTree:{now:()=>undefined}},restoreTableScroll=()=>{},revealConfigNav=()=>{};
 const staleShown=n=>n;
 const showStale=(on,e)=>staleCalls.push([on,e?.status??null]);
 const orient=()=>{orientCalls++;};

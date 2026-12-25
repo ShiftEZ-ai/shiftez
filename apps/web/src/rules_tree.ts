@@ -8,7 +8,7 @@ import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy
 import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
 import {savingMark,failedMark,conflict} from './loading.js';
-import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
+import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
@@ -24,8 +24,8 @@ import {RULE_ENDING_DAYS,TERMS} from './terms.js';
 import {normalSearch,recordMatcher,searchWords,serverCapability,type SearchOptions,type SearchRecord} from './search.js';
 import type {Context} from './forms.js';
 import {conditionsText} from './conditions.js';
-import {exportDialog} from './schedule_export.js';
-import {rulesPackHost,type RuleScope} from './rules_pack.js';
+import {openPart,PARTS} from './lazy_part.js';
+import type {RuleScope} from './rules_pack.js';
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
 import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
@@ -45,7 +45,7 @@ export type State={search_options?:SearchOptions;
 /** What a rule's row says of the rule as a whole, by the effect of its notice. */
 const RULE_FAULT:Record<string,string>={unreadable:'Cannot be read',damaged:'Damaged',no_number:'Limits nothing, number missing',advice_only:'Only recommends'};
 const DEFAULT:State={mode:'rules',q:'',search_options:undefined,filters:{},conditions:null,group:'question',sort:null,then_sort:[],open:[],wrap:[],hidden:[],order:[],widths:{}};
-type Saved=Omit<State,'mode'|'open'|'conditions'|'then_sort'|'widths'>&{conditions?:Conditions;then_sort?:SortKey[];widths?:Record<string,number>|null;rules:RulesViewSettings};
+export type Saved=Omit<State,'mode'|'open'|'conditions'|'then_sort'|'widths'>&{conditions?:Conditions;then_sort?:SortKey[];widths?:Record<string,number>|null;rules:RulesViewSettings};
 const savedWidths=(w:Record<string,number>)=>{const kept=Object.entries(w).filter(([k,n])=>n>0&&Object.hasOwn(TABLE_CONDITION_DEFINITIONS['rule-tree'],k));return kept.length?Object.fromEntries(kept):null;};
 const definitionOf=(s:State):Saved=>({q:s.q,...(normalSearch(s.search_options)?{search_options:normalSearch(s.search_options)}:{}),filters:s.filters,...(s.conditions?{conditions:s.conditions}:{}),group:s.group,sort:s.sort,...(s.then_sort.length?{then_sort:s.then_sort}:{}),
   wrap:s.wrap,hidden:s.hidden,order:s.order,...(savedWidths(s.widths)?{widths:savedWidths(s.widths)}:{}),rules:{mode:s.mode,open:s.open}});
@@ -194,8 +194,6 @@ export interface RuleBenchList{/** The open view as the list reads it; the page 
   /** The list is ready: the page's content. */place:(list:RuleList)=>HTMLElement;/** Opens a rule in place; false: the address is another page's. */go:(view:string)=>boolean;open:(mode:Mode,filters:Record<string,string[]>)=>void;
   /** The list, or a rule's draft, changed outside the open rule. */drawn:()=>void;/** Whether today's list or issue table is on screen. */listed:()=>boolean;/** How many findings these issues are on the page. */tally:(list:Issue[])=>number;/** What a rule has to settle, in words. */settle:(e:Entry)=>string;/** The view's own order and hidden groups. */arrange:(groups:RuleGroup[])=>RuleGroup[];/** Why the open rule's changes cannot be proposed yet; '' when they can. */held:()=>string;/** Beside the page's actions, and in its footer. */header:(waiting:number,/** Some of them wait for this person. */mine:boolean)=>(Node|string)[];footer:()=>(Node|string)[];/** The rules that changed, about to be proposed; the open rule proposes itself, or null. */propose:(changed:Entry[])=>Promise<void>|null}
 
-/** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
-export const ruleTreeViews=()=>fetchViews<Saved>('rule-tree');
 /** `byQuestion`: the server's department projection (GET /api/rules-explained?group_by=question): the questions A–F in
  *  its order, one sentence per rule and the conflicts; null while that route is not served. */
 export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Options,canEdit:boolean,refresh:()=>Promise<void>,byQuestion:DepartmentRules|null=null,
@@ -345,7 +343,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const setWrapped=(key:string,on:boolean)=>{s.wrap=s.wrap.filter(k=>k!==key);if(on)s.wrap.push(key);changed();};
   const setWrapAll=(on:boolean)=>{const keys=wrapKeys();s.wrap=s.wrap.filter(k=>!keys.includes(k));if(on)s.wrap.push(...keys);changed();};
   const simplify=captured?null:simplifyButton(ctx,refresh,o);
-  const print=(views:{id:string;name:string}[])=>exportDialog(rulesPackHost({ctx,data,names,byQuestion,views,scope,sourceLabel}));
+  const print=(views:{id:string;name:string}[])=>openPart(PARTS.rulesPack,m=>m.exportRules({ctx,data,names,byQuestion,views,scope,sourceLabel}));
   // Add, Discard and Propose stay buttons; the rest is one ⋯ menu that says what waits (RUL-02). Older department rules
   // and their pending proposals keep their own panels there (legacy compatibility until a governed conversion); the
   // proposals are rows of Waiting for approval too, counted from the same list.

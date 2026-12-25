@@ -56,6 +56,8 @@ export function afterSaves():Promise<boolean>{
       const well=!failureStands(failed);if(!well)failedSince=Math.min(failedSince,failed);done(well);};
     for(const t of ends)window.addEventListener(t,look);});
 }
+/** A file of this page is gone from the server with its release (lazy_part.ts): the update bar asks for the reload at once. */
+export const offerUpdate=(build:string)=>{noticeServerBuild(build);hooks.ask();};
 let reloadWaits=false;
 /** The one step after any failure: a page that didn't load, an error message or notice, an uncaught error. A newer
  *  bundle is known: reload onto it once, or with something unsaved open, show the update bar instead ('ask'). With an own

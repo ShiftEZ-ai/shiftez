@@ -9,6 +9,7 @@ import type {WeekHooks} from './planner_week.js';
 import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
+import type {CoverColumn} from './schedule_coverage.js';
 
 export type OpenKind='session'|'person'|'day'|'clinic'|'duty'|'place';
 /** How the view shows one value of a dimension (a clinic, a duty type, a time of day …). */
@@ -99,3 +100,5 @@ export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:bo
       o.narrow?null:dayCount(b.legend,'away',b.heads.away?b.away?.(day)||0:0),o.narrow?null:dayCount(b.legend,'wish',b.heads.wish?b.wishes?.(day)||0:0))];
 }
 export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:''].filter(Boolean).join(', ');
+/** Columns of days, as every view names them. */
+export const dayColumns=(b:Pick<LayoutBoard,'days'|'zone'>):CoverColumn[]=>b.days.map(day=>({key:day,day,head:day,label:formatDate(day,b.zone)}));

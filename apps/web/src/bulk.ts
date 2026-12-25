@@ -1,3 +1,4 @@
+import type {Context} from './forms.js';
 import {el,checkTarget,icon,notify,popover,menu,opens,menuItem,button,showDialog,plural,note,select,latestReading,whenPageMounts,type IconName,type Choice} from './dom.js';
 import {request,onSessionReset,sessionChanged} from './api.js';
 import {selectionBar} from './selection_bar.js';
@@ -125,7 +126,8 @@ export type BulkContext={conditionFields:(keys:string[])=>ConditionField[];choic
   /** The department's configured contact types, so bulk diffs label legacy contact fields consistently. */contactTypes?:()=>readonly ContactTypeLabelSource[];
   /** How many kept (staged) changes this person has, from the signed-in summary. */stagedCount?:()=>number;
   /** How many changes sent for independent review this person may review (someone else's), from the signed-in summary. */reviewCount?:()=>number;
-  /** The signed-in identity (a kept change of one's own is resolved, another's is reviewed). */identity?:()=>string};
+  /** The signed-in identity (a kept change of one's own is resolved, another's is reviewed). */identity?:()=>string;
+  /** The app's own context, for the Sheet (sheet.ts), which loads when a list first shows it. */app?:()=>Context};
 let context:BulkContext={conditionFields:()=>[],choices:()=>undefined,permits:()=>false,labelOf:(_,id)=>id};
 export const setBulkContext=(c:BulkContext)=>{context=c;};
 export const bulkContext=()=>context;

@@ -4190,3 +4190,24 @@ export function download(blob:Blob,name:string){
   const a=el('a',{href:URL.createObjectURL(blob),download:fileName(name)}) as HTMLAnchorElement;
   document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),10_000);
 }
+
+const HOME_PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero'];
+/** Which part of Home a node is: its card, or the place kept for one. */
+export const partOf=(n:Element)=>n.classList.contains('home-slot')?`slot ${(n as HTMLElement).dataset.part}`:HOME_PARTS.find(c=>n.classList.contains(c))
+  ||[...n.classList].find(c=>c.startsWith('home-')&&c!=='home-card')||n.className||n.tagName;
+const HELD_ROW='li,[data-row]';
+/** Run a change to a list of cards on screen (Home, the Inbox); what the person is reading (the first row or card in view)
+ *  stays where it is. At the top of the page nothing is above to hold against, so new cards simply show. */
+export function holdPlace(run:()=>void,root:HTMLElement|null){
+  if(!root?.isConnected||!(window.scrollY>0)){run();return;}
+  const top=document.querySelector('.topbar')?.getBoundingClientRect().bottom||0;
+  const all=()=>{const seen=new Map<string,number>();return [HELD_ROW,'.home-card,.home-hero,.setup-card'].flatMap(q=>[...root.querySelectorAll<HTMLElement>(q)]).map(node=>{
+    const part=node.closest('.home-card,.home-hero,.setup-card'),name=(part?partOf(part):'')+(node.matches(HELD_ROW)?`|${node.dataset.noticeId||node.dataset.row||node.textContent}`:'');
+    const nth=(seen.get(name)||0)+1;seen.set(name,nth);return {node,key:`${name}|${nth}`};});};
+  const rows=all().map(r=>({...r,box:r.node.getBoundingClientRect()})).filter(r=>r.box.height&&r.box.bottom>top&&r.box.top<innerHeight)
+    .sort((a,b)=>Number(b.node.matches(HELD_ROW))-Number(a.node.matches(HELD_ROW))||a.box.top-b.box.top);
+  run();
+  const now=new Map(all().map(r=>[r.key,r.node])),kept=rows.find(r=>now.get(r.key)?.getClientRects().length);if(!kept)return;
+  const moved=now.get(kept.key)!.getBoundingClientRect().top-kept.box.top;
+  if(Math.abs(moved)>=1)window.scrollBy({top:moved,behavior:'instant'});
+}

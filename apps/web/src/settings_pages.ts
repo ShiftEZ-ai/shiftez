@@ -7,10 +7,11 @@ import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_A
 import {watchChangedWhileEditing} from './changed_while_editing.js';
 import {kindLabel} from './config_kinds.js';
 import {LEAVE_DISPLAY_CHOICES} from './findings.js';
-import {SWAP_KIND_WORDS} from './governance.js';
+import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,same,savedSettings,settingsPayload,type Values} from './settings_defs.js';
+import {PARTS} from './lazy_part.js';
 import {historyButton} from './settings_history.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry} from './settings_rows.js';
 import {flow,hoursShort,timeline} from './settings_visuals.js';
@@ -180,7 +181,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
  *  sees the organisation's own values; only who may change them reads the rest. */
 export async function organisationSection(target:HTMLElement,host:SettingsHost,current:()=>boolean){
   const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
-  const panels=may?await import('./organisation_members.js'):null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
+  const panels=may?await PARTS.organisationMembers():null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
   const listed=(v:unknown)=>String(v).split(/[\s,]+/).filter(Boolean),limits=ORGANISATION_SETTING_LIMITS;
   const saved:Values={organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),share_people_between_departments:org.share_people_between_departments===true,

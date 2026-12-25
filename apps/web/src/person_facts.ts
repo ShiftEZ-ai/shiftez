@@ -9,7 +9,7 @@ import {QUOTA_AMOUNT_MAX,RULE_CATALOGUE,RULE_CATALOGUE_V2,type RuleCatalogueEntr
 import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
 import {ruleConditionFields,catalogueEntryOf} from './forms.js';
-import {ruleReview} from './rule_review.js';
+import {later,PARTS} from './lazy_part.js';
 import {GOAL_METRICS,GOAL_PERIODS} from './balance_goal.js';
 import {profileSection,profileRow} from './person_profile.js';
 import {levelWords} from './rule_view.js';
@@ -17,6 +17,7 @@ import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {ruleProblemDetails,type RuleNotice} from './rule_notices.js';
+const ruleReview=later(PARTS.ruleReview,m=>m.ruleReview);
 
 type Facts={active:Row[];proposed:Row[];history:Row[];effective:Row[];on:string;/** Records whose date does not do what it says. */rule_notices?:RuleNotice[]};
 const QUOTAS=['workload','target'],FAMILY:Record<string,string>={workload:'person.workload',target:'person.workload',overtime_offer:'person.overtime'};

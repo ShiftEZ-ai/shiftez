@@ -22,7 +22,8 @@ import {mustWords} from './fix_list.js';
 import {routeHash} from './routes.js';
 import {computeDutyTurnarounds,turnaroundNode} from './agenda.js';
 import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './generated.js';
-import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
+import type {WhyState,WhyRules} from './planner_why.js';
+import {partNode,PARTS} from './lazy_part.js';
 import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
@@ -602,7 +603,7 @@ const WHY_DWELL=700;
 export function whyHere(w:Row,s:Row,personId:string):HTMLElement{
   const list=el('ul',{class:'hc-lines','aria-label':'Why here'});list.hidden=true;
   window.setTimeout(()=>{if(!list.isConnected)return;
-    whyOne(w,s.id,personId).then(r=>{
+    PARTS.plannerWhy().then(async({whyOne,effectWords,signed})=>{const r=await whyOne(w,s.id,personId);
       const e=r?.effect as Row|undefined;
       if(!list.isConnected||!e)return;
       const parts=effectWords(e,false).join(' · ');
@@ -2191,7 +2192,7 @@ function sessionPanel(ctx:Context,data:WorkspaceData,shift:Row,state:Panel,hooks
     assign:async(s:Row,r:Row)=>panelSaved(hooks,state,await assignCandidate(w,s,r,{slot:{start:s.start,end:s.end,participation:'staff',overtime:false,segments:[]},replace_assignment_id:null} as unknown as Row)),
     chooseSupervisor:(s:Row)=>info.open({kind:'fill',shift:s.id}),
     remove:(s:Row,r:Row)=>removeFromPanel(hooks,w,s,r.assignment_id)};
-  panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks)],
+  panelBody.append(tabs('Session panel',[['session','Session',()=>body],['why','Why',()=>partNode(PARTS.plannerWhy,'why',m=>m.whyTab(ctx,data,shift,info.range,state.why||(state.why={}),whyHooks))],
     ['rules','Rules',()=>{drawRules();return rulesPane;}],
     ['days','Other days',()=>otherDays(ctx,data.shifts,shift,{name:id=>fullNameOf(people.get(id))||'Someone',open:s=>info.open({kind:'session',shift:s.id,tab:'session'})})],
     ...(ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR)?[['changes','Changes',()=>sessionChanges(ctx,w.id,shift.id)] as [string,string,()=>Node]]:[])],state.tab||'session',k=>{const was=state.tab||'session';state.tab=k as Panel['tab'];

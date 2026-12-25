@@ -10,7 +10,8 @@ import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
 import {baselineSourceLabel} from './draft_baseline.js';
 import {FACTS,DEFAULT_FILTER,rowFacts,matches,rowActions,emptyMessage,reviewNotice,type Fact,type ItemFacts} from './draft_config.js';
-
+import {DRAFT_CONFIG_TITLE} from './draft_baseline.js';
+export {DRAFT_CONFIG_TITLE};
 // ponytail: the read's shape (workspace.input.preview, issue 195) has no generated type yet. Limit: nothing checks it
 // against the server. Upgrade: take WorkspaceInputPreview from generated.ts once issue 195 adds its schema.
 export type Item=ItemFacts&{item:string;family:string;groups:string[];name:string;captured:unknown;draft:unknown;
@@ -22,7 +23,7 @@ export type DraftConfigHooks={read:()=>Promise<InputPreview>;
   command:(kind:string,payload:Record<string,unknown>,revision:number)=>Promise<unknown>;
   /** After a change or a stale refusal: forget the kept read and draw the page (and this panel) again. */
   changed:()=>Promise<unknown>;rules:()=>void};
-export const DRAFT_CONFIG_TITLE='This rota’s configuration';
+
 const RULES='rules';
 /** The groups listed item by item, in the panel's order; rules have one row that opens Rules (issue 199). */
 const LISTED=['duties','calendars','score','auto','display'];

@@ -5,7 +5,7 @@ import {leaveShown} from './findings.js';
 import {get,background,ApiError,sessionChanged,onSessionReset,keptRead,keptAnswers,type KeptReadOptions} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
-import {timelineView,timelineAgenda,timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineView,timelineAgenda,timelineSettings,timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
 import type {TableSpec,TimelineDraw} from './table_view.js';
 import {AWAY_KINDS,awayOf,type AwayKind} from './rota_availability.js';
 import type {TimelineConflict,TimelineItem,TimelineLayer,TimelinePerson,TimelineResponse,TimelineSegment} from './generated.js';
@@ -210,6 +210,7 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
     read(from,plusMonths(from,12),[],'month',true).then(d=>{if(!areas)takeAreas(d);},()=>{asked=false;});}
     return areas?.get(id)||[];};
   return {worksIn,
+    settings:timelineSettings,
     layers:settings=>settings.one_line?SHOW.map((x):Omit<Layer,'on'>=>({key:x.key,label:x.label,style:'block',swatches:x.swatches,fixed:x.fixed,
       parts:x.key==='leave'?(o.leaveTypes?.()||[]).filter(([id])=>typeKey(id).length<=40).map(([id,label])=>({key:typeKey(id),label,on:!settings.hidden.includes(typeKey(id))})):undefined}))
       :[...layers.map((l):Omit<Layer,'on'>=>{const s=STYLES[l.style_key]||{style:'block'};return {key:l.kind,label:l.label,style:s.style,hue:s.hue,count:l.count,fixed:s.style==='conflict'};})],

@@ -153,3 +153,5 @@ export function evidenceReader(read:(filter:EvidenceFilter,offset:number)=>Promi
     none(){turn++;rows=[];page=null;draw({status:'missing',rows,page});},
     stop(){turn++;}};
 }
+/** This rota's configuration (draft_config_panel.ts): the panel and the menu items that open it. */
+export const DRAFT_CONFIG_TITLE='This rota’s configuration';

@@ -12,9 +12,9 @@ import {checkTree} from './check_tree.js';
 import {REASON_LIMITS,type ScheduleSession} from './generated.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
+import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './terms.js';
+export {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED};
 
-export const CLOSE_AWAY_LABEL='Close sessions whose usual people are away';
-export const CLOSE_AWAY_PUBLISHED='Closing published sessions is an amendment: open a draft first.';
 
 type Line={kind:string;rule_id:string|null;name:string;line:number|null;minimum:number;pooled:boolean};
 type Proposed=Pick<ScheduleSession,'start'|'end'|'service_ids'|'assignment_type_id'|'location_id'>&{

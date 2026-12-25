@@ -3,7 +3,7 @@
  *  fingerprint, definitions generated from what the printed rules use, and a paper review block. Nothing about a
  *  review is stored in the app: the signed paper is the record, and the fingerprint ties it to the rules it covers. */
 import {el,icon,plural,formatDate} from './dom.js';
-import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.js';
+import {exportDialog,pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.js';
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
@@ -219,3 +219,5 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuesti
   return {views:o.views,days:[o.data.day,o.data.day],rota:false,draw:async()=>[],restore:()=>{},canShare:false,
     paged:{formats:FORMATS,presets:RULE_PRESETS,includes:RULE_INCLUDES,session:rulesSession,pages}};
 }
+/** Rules › Print or export. */
+export const exportRules=(o:Parameters<typeof rulesPackHost>[0])=>exportDialog(rulesPackHost(o));

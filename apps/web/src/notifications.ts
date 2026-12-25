@@ -18,6 +18,7 @@ import {pushStatus,pushInstallationPage,forgetPushStatus,deviceState,deviceNotes
   type Channels,type Prefs,type PrefEvent} from './pwa.js';
 import {DUTY_REMINDER_EVENT_ID,DUTY_REMINDER_LIMITS,type DutyReminderRange} from './generated.js';
 import {field,inlineCheck,segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
+import type {HomeData} from './home.js';
 
 export const DETAILS:{value:Detail;label:string}[]=LOCK_SCREEN_CHOICES;
 /** How a person hears of one event: alert and/or email. Email choices exist only where the department has email
@@ -542,3 +543,5 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
   }
   draw();
 }
+/** What Home and the Schedule's badge say of rotas waiting for a review. */
+export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');

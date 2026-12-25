@@ -1,9 +1,9 @@
 import {sessionChanged} from './api.js';
-import {departmentTimeZone,departmentToday,el,icon,toLocal} from './dom.js';
+import {CAPABILITY,departmentTimeZone,departmentToday,el,icon,notify,roleForCapability,roleLabel,toLocal} from './dom.js';
 import {TIGHT_TURNAROUND_DEFAULT_HOURS,type DutyTurnaround} from './generated.js';
 import {addDays} from './planner_logic.js';
 import type {Context} from './forms.js';
-import type {Row} from './types.js';
+import type {Row,WorkspaceData} from './types.js';
 
 export type DutyCalendar={events:Row[];pair_names?:Record<string,string>;input_revision:number;availability_revision:number};
 export type Upcoming={duties:Row[];pairs:Record<string,string>};
@@ -142,3 +142,10 @@ export async function upcoming(ctx:Context,limit:number,readCalendar:(path:strin
     pairs,
   };
 }
+
+/** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
+ *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
+export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
+/** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
+export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
+  notify(`This step is reviewed by ${roleLabel(String(pending?.role||roleForCapability(CAPABILITY.APPROVER)))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}

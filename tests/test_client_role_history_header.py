@@ -190,6 +190,8 @@ const activeOn = (b, day) => !b.revoked && b.starts_on <= day && (!b.ends_on || 
 const runBulk = async () => {{}};
 const confirmAction = () => {{}};
 const linkDialog = () => {{}};
+const PARTS = {{accounts: async () => ({{accessPeopleEmptyState, inviteDialog, linkDialog, onboardingPanel, orderSignInIdentities,
+  signInCell, signInDetailsText, signInPersonText, signInStatusRank}})}};
 
 {role_order}
 {access_fn}

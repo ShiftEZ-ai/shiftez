@@ -26,9 +26,10 @@ import {sessionPlace} from './schedule_item.js';
 import {unlinkedStaff} from './terms.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
-import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
+import {reviewAttention,freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
+import {holdPlace as holdIn,partOf} from './dom.js';
 import {whenPressEnds} from './dom.js';  // a button held down keeps its place
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
@@ -69,7 +70,7 @@ interface Item {key:string;count:number;classification?:string;rota_id?:string;r
   amendment?:{changes:number;reasons:string[]}}
 type ReviewRota=Omit<HomeRotaRow,'health'|'proposal'>;
 export interface HomeData {attention:Item[];rotas:number|null;review_rotas?:ReviewRota[];my_requests:Row[];recent_changes:Row[];review_refresh_in_ms?:number}
-export const reviewAttention=(data:HomeData)=>data.attention.find(i=>i.key==='reviews');
+export {reviewAttention};
 /** One row of Needs you: a count pill (tone and number), a title, one muted line of context and one action. */
 type Need={tone:BadgeTone;count:number;title:string;context:string;renderContext?:()=>Child[];action:string;go:()=>void;to?:string;/** Shown on a phone too (a person's own published duty, a draft's blocking tasks and open places). */phone?:boolean;/** The server's key (a test and agent hook: data-need) */key?:string;
   /** G-02: several duties under one title, each line with its own action (then the row has none of its own). */items?:NeedItem[]};
@@ -106,9 +107,6 @@ function slot(part:string,answer:Promise<HTMLElement|null>){
   waiting(node,answer.then(async card=>{if(card)await unpressed();holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);});},()=>{}));
   return node;
 }
-const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero'];
-const partOf=(n:Element)=>n.classList.contains('home-slot')?`slot ${(n as HTMLElement).dataset.part}`:PARTS.find(c=>n.classList.contains(c))
-  ||[...n.classList].find(c=>c.startsWith('home-')&&c!=='home-card')||n.className||n.tagName;
 /** Nothing to press in it and the same words: the card on screen stays (a selection in it too). One with controls is
  *  always the new one: its buttons act on the records just read. */
 const same=(old:Element,fresh:Element)=>!fresh.matches('[data-waiting],.home-needs,.home-rota')&&!fresh.querySelector('button,a')
@@ -125,6 +123,7 @@ function patch(old:Element,fresh:Element){
   }
   for(const n of was.values())if(!n.matches('.subscription'))n.remove();  // its own visit places it (restoreHomeSubscription)
 }
+const holdPlace=(run:()=>void)=>holdIn(run,homeRoot);
 /** Put the page just built (`fresh`) into the one on screen (`shown`), part by part, without moving the reader. */
 export function patchHome(shown:HTMLElement,fresh:HTMLElement){
   homeStays(shown);const focused=document.activeElement;
@@ -145,22 +144,6 @@ function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
 }
 /** The Home on screen is the page again (the redraw gave way to someone using it, or was patched into it). */
 export function homeStays(shown:HTMLElement){homeRoot=shown;}
-const ROW='li,[data-row]';
-/** Run a change to a list of cards on screen (Home, the Inbox); what the person is reading (the first row or card in view)
- *  stays where it is. At the top of the page nothing is above to hold against, so new cards simply show. */
-export function holdPlace(run:()=>void,root=homeRoot){
-  if(!root?.isConnected||!(window.scrollY>0)){run();return;}
-  const top=document.querySelector('.topbar')?.getBoundingClientRect().bottom||0;
-  const all=()=>{const seen=new Map<string,number>();return [ROW,'.home-card,.home-hero,.setup-card'].flatMap(q=>[...root.querySelectorAll<HTMLElement>(q)]).map(node=>{
-    const part=node.closest('.home-card,.home-hero,.setup-card'),name=(part?partOf(part):'')+(node.matches(ROW)?`|${node.dataset.noticeId||node.dataset.row||node.textContent}`:'');
-    const nth=(seen.get(name)||0)+1;seen.set(name,nth);return {node,key:`${name}|${nth}`};});};
-  const rows=all().map(r=>({...r,box:r.node.getBoundingClientRect()})).filter(r=>r.box.height&&r.box.bottom>top&&r.box.top<innerHeight)
-    .sort((a,b)=>Number(b.node.matches(ROW))-Number(a.node.matches(ROW))||a.box.top-b.box.top);
-  run();
-  const now=new Map(all().map(r=>[r.key,r.node])),kept=rows.find(r=>now.get(r.key)?.getClientRects().length);if(!kept)return;
-  const moved=now.get(kept.key)!.getBoundingClientRect().top-kept.box.top;
-  if(Math.abs(moved)>=1)window.scrollBy({top:moved,behavior:'instant'});
-}
 const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(label,go,'',{class:'link-button',...attrs});
 
 /** Home: what needs you, the rota months,

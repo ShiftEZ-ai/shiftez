@@ -267,6 +267,7 @@ let reportGrouping = '';
 const download = () => {{}};
 const couldntLoad = what => 'Couldn’t load ' + what + '.';
 const nothingPublished = () => el('div');
+const PARTS = {{fairness: async () => ({{exportDownloadRow, personalCalendarExportRow, EXPORTS_UNLINKED_LINE, nothingPublished}})}};
 const allowed = () => true;
 const tabsFor = () => [];
 const navigate = () => {{}};

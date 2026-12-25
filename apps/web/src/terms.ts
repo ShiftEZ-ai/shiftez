@@ -128,3 +128,8 @@ export function requestKindWord(r: RequestRowLike): string {
 export const RULE_ENDING_DAYS = 30, LINE_ENDING_DAYS = 60;
 /** Why a safety rule can never be retired by one person: said wherever retirement is set or done. */
 export const SAFETY_RETIREMENT_NOTICE='Retiring a safety rule needs approval from at least two different people because it can reduce protection.';
+
+// Said on the Schedule before the panel or page behind it is read (closure_proposal.ts, scheduling_groups.ts).
+export const CLOSE_AWAY_LABEL='Close sessions whose usual people are away';
+export const CLOSE_AWAY_PUBLISHED='Closing published sessions is an amendment: open a draft first.';
+export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';

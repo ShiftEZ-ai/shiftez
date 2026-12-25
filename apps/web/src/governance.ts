@@ -12,7 +12,7 @@ import type {Context} from './forms.js';
 import {dataTable,renderPager,type RowAction} from './table_view.js';
 import {pillList} from './table_menu.js';
 import type {Row,WorkspaceData} from './types.js';
-import {turnaroundNode,turnaroundWords} from './agenda.js';
+import {decidesStep,notDecider,turnaroundNode,turnaroundWords} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
@@ -348,12 +348,7 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
 /** `summary`: the rota as Submit showed it (app.ts rotaReviewSummary, SR-32), drawn into the form, for a whole rota and
  *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
  *  reason is required and Approve says how many and is pressed twice. */
-/** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
-export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
-/** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
-export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
-  notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
+export {decidesStep,notDecider};
 export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
   if(!decidesStep(data)){notDecider(data);return;}

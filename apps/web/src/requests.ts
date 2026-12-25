@@ -13,7 +13,7 @@ import {dataTable,renderMorePager,openFiltered,tableFilters,tableFiltered,tableA
 import {dockPanel,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {editRoles,type BulkAction} from './bulk.js';
 import {runBulk,openChange} from './bulk_change.js';
-import {availabilityFields,availabilityEditForm,calendarProtectionPanel,peopleChoices,catalogueEntryOf,REQUEST_FORM_KINDS,type Context} from './forms.js';
+import {canCreateRequest,availabilityFields,availabilityEditForm,calendarProtectionPanel,peopleChoices,catalogueEntryOf,REQUEST_FORM_KINDS,type Context} from './forms.js';
 import {daysText,overtimeCapWords,numbersText,numberLabel,noNumberText,amountWords} from './rule_catalogue.js';
 import {wishData,wishFields,wishesPanel,periodName,oneOffWish,wishKindLabel,wishWhenParts} from './wishes.js';
 import {turnaroundNode,turnaroundWords} from './agenda.js';
@@ -22,7 +22,7 @@ import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
 import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type BalanceGoalPeriod,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
-import {ruleReview} from './rule_review.js';
+import {later,PARTS} from './lazy_part.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
 import {approveWithBalance,loadLeaveBalances} from './leave_balances.js';
@@ -30,6 +30,7 @@ import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 import {absenceWords} from './published_changes_api.js';
 import {formButton,opensForm,moreWords,markFields,weekdayNames,dayRange,selfApprovedBadge,startsDay} from './dom.js';  // the one "+N" and its words (UX › controls S9)
+const ruleReview=later(PARTS.ruleReview,m=>m.ruleReview);
 
 /** What the page needs from the shell: the address query, a way to change it, the published rota at a day, and the nav badge. */
 export interface RequestHooks{query:URLSearchParams;setQuery:(q:URLSearchParams)=>void;showDay:(day:string,personId:string)=>void;onCount?:(toDecide:number)=>void}
@@ -426,8 +427,7 @@ export async function personRequests(ctx:Context,person:Row,hooks:RequestHooks):
 
 /** Whether this reader's server-contract capability lets them read requests or scheduling facts about other people. */
 export const canReadOthersRequests=(ctx:Context)=>ctx.permits(CAPABILITY.FAIRNESS_READ_TEAM);
-/** The kinds this person may ask for (or, as a coordinator, record). */
-export const canCreateRequest=(ctx:Context)=>ctx.permits(CAPABILITY.COORDINATOR)||!!(ctx.me.person_id&&ctx.permits(CAPABILITY.STAFF));
+export {canCreateRequest};
 /** Role-accurate empty state for All requests: reviewers see review copy, unlinked staff see the link guide,
  *  read-only auditors see neutral empty-requests copy (reserving "No person facts waiting" for Waiting for approval),
  *  and staff who can submit requests see the New request prompt. */

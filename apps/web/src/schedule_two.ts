@@ -43,3 +43,4 @@ export function drawTwo(host:HTMLElement,i:TwoInput):void{
     }});
   keepFocus(host,()=>host.replaceChildren(box,key.root));
 }
+export {layoutReady} from './schedule_layouts.js';

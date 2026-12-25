@@ -7,7 +7,7 @@ import {leaveShown} from './findings.js';
 import {collectionToolbar,builtinViewItems} from './table_view.js';
 import {working} from './loading.js';
 import {personLink} from './person_label.js';
-import {units,shortDay,plusDays} from './timeline.js';
+import {units,shortDay,plusDays} from './planner_logic.js';
 import type {TimelinePerson,TimelineResponse,TimelineSegment} from './generated.js';
 
 export type AwayKind='out'|'leave'|'protected'|'away';
@@ -107,7 +107,7 @@ function draw(root:HTMLElement,all:Availability[],days:string[],code:(rankId:str
     saved:{name:()=>keep.view===first?'':VIEW_WORDS[keep.view],defaultName:()=>VIEW_WORDS[first],dirty:()=>false,
       items:close=>builtinViewItems(views.map(k=>({label:VIEW_WORDS[k],count:count(k),on:keep.view===k,apply:()=>{keep.view=k;render();bar.sync();}})),close)}});
   bar.root.classList.add('rk-tools');
-  // The date axis is the timeline's (timeline.ts units): department weeks, the rota's first and last cut at its ends, each
+  // The date axis is the timeline's (planner_logic.ts units): department weeks, the rota's first and last cut at its ends, each
   // labelled with its first day ("4 Oct"); every strip carries the same week lines beneath its marks (CSS: --n days a
   // strip, the first line --o days in). A cut week under 4 days keeps its line but no label, which would not fit.
   const at=(d:string)=>{const i=days.indexOf(d);return i<0?days.length:i;};

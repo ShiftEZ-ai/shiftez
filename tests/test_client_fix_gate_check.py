@@ -1111,7 +1111,7 @@ let inPlace = false, refreshScopes, refreshSteady = '', refreshChanges = [], acc
 let refreshSkipped = false, plannerMemo = null, redrawOwed = false, foregroundRender = false;
 const savedKinds = new Set(), ME_SCOPES = ['settings', 'access', 'catalogue', 'people'], LIST_SCOPES = ['catalogue', 'people', 'rules', 'access'];
 const forgetReads = () => {}, readAfresh = () => {}, redraw = async () => {}, applyDisplay = () => {}, showConnection = () => {};
-const loadNavBadges = () => {}, pageStep = () => 'schedule/', refreshRelated = async () => true, refreshRequests = async () => true;
+const loadNavBadges = () => {}, pageStep = () => 'schedule/', PARTS = {bulkChildren: {now: () => ({refreshRelated: async () => true})}, requests: {now: () => ({refreshRequests: async () => true})}};
 const showStale = () => {}, sessionChanged = () => false;
 let accounts = [], busy = false, catalogues = null;
 const background = async () => accounts.shift();

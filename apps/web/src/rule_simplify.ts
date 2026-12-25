@@ -9,12 +9,12 @@ import {skeleton} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {dataTable} from './table_view.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2,RULE_FAMILIES} from './generated.js';
-import {catalogueVersion,type Options} from './rule_catalogue.js';
+import {catalogueVersion,conversion,conversions,readsSimplify,type Options} from './rule_catalogue.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';
 
-const PREVIEW=[CAPABILITY.COORDINATOR,CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.AUDITOR],READ=[...PREVIEW,CAPABILITY.PROGRAMME_LEAD];
+const PREVIEW=[CAPABILITY.COORDINATOR,CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.AUDITOR];
 const FACT_WORDS:Record<string,[string,string]>={workload:['personal quota','personal quotas'],target:['personal target','personal targets'],
   overtime_offer:['overtime offer','overtime offers'],protected_time:['protected time','protected times']};
 /** The comparisons the proof makes, in words (strict_proof's keys). */
@@ -32,17 +32,7 @@ const entryName=(id:string)=>(RULE_CATALOGUE_V2.find(e=>e.id===id)||RULE_CATALOG
 const familyOrder=(id:string,name:string)=>{const e=RULE_CATALOGUE_V2.find(x=>x.id===id)||RULE_CATALOGUE.find(x=>x.id===id);
   const f=RULE_FAMILIES.findIndex(([k])=>k===e?.family);return `${String(f<0?99:f).padStart(2,'0')}|${entryName(id)}|${name}`.toLowerCase();};
 
-// The simplifications and each one's record, kept across rebuilds of the Rules page (api.ts keptRead; maintenance): the
-// header button, its panel and a retired rule's source share one read until a rule, list, setting or access change.
-const CONVERSIONS:KeptReadOptions={scopes:['rules','catalogue','settings','access'],cap:8};
-const keptGet=<T>(url:string,read:typeof get=get)=>keptRead(url,()=>read<T>(url),CONVERSIONS).p;
-/** The department's simplifications (`history`: withdrawn and undone ones too). */
-export const conversions=(history=true,read:typeof get=get)=>keptGet<{records:Row[]}>('/api/rules/catalogue/conversions'+(history?'?include_history=true':''),read);
-/** Who reads them: the header button's readers. */
-export const readsSimplify=(ctx:Context)=>READ.some(key=>ctx.permits(key));
-/** One simplification with its plan and proof. */
-export const conversion=(id:string)=>keptGet<{record:Row}>('/api/rules/catalogue/conversions/'+encodeURIComponent(id));
-
+export {conversion,conversions,readsSimplify};
 /** The header button: in a department still on the old rules (for those who may read the preview), or while a
  *  simplification waits for approval or is in force (it carries the Undo). Hidden while rule changes are being drafted:
  *  propose or discard them first (and a phone header keeps room for Propose). */

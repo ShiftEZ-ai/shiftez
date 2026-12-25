@@ -197,7 +197,7 @@ const auditor={roles:['auditor']};let me={roles:['auditor','coordinator']},bootA
 const savedKinds=new Set(),routeParts=[],read=""" + json.dumps(read) + r""",view=read==='requests'?read:'people',log=[],ME_SCOPES=[],LIST_SCOPES=[],forgetReads=()=>{},readAfresh=()=>{},sessionKey=()=>1;
 const wait=()=>new Promise((yes,no)=>{done=yes;fail=status=>no(Object.assign(new Error('late'),{status}));});
 const background=()=>read==='account'?wait():Promise.resolve(me),loadCatalogues=()=>read==='lists'?wait():Promise.resolve(),followAccess=()=>false,manualAccessRead=()=>{},applyDisplay=()=>{},sessionChanged=()=>false;
-const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,refreshRelated=()=>wait(),refreshRequests=()=>wait(),showStale=on=>log.push('stale '+on);if(read==='related')routeParts.push('related','x');
+const refused=e=>e.status===403,pageStep=()=>'people/',failedPageName=()=>'People',readerBusy=()=>false,PARTS={bulkChildren:{now:()=>({refreshRelated:()=>wait()})},requests:{now:()=>({refreshRequests:()=>wait()})}},showStale=on=>log.push('stale '+on);if(read==='related')routeParts.push('related','x');
 const renderPage=async()=>log.push('drawn'),showConnection=ok=>log.push('connection '+ok),loadNavBadges=()=>log.push('badges'),notify=words=>log.push(words),document={querySelector:()=>null};
 """ + live_state(source) + NO_PRESS + cut(source, r'\n(async function refreshOnce\(.*?\n\})\n') + r"""
 const run=refreshOnce();await new Promise(r=>setImmediate(r));

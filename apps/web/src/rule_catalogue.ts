@@ -14,7 +14,7 @@ import {relationOf,lineEffect,effectRunning,waitingWord,CHECK_AGAIN,USE_CHECKS,p
 import {setRuleDraftCheck,ruleProposing,anyRuleProposing,ruleKey,redrawWhenSettled,lineSelection,type BulkAction} from './bulk.js';
 import {openChange,runBulk} from './bulk_change.js';
 import {get,background,command,request,readAfresh,keptRead,keptAnswers,forgetRead,forgetInflight,newest,sessionChanged,sessionKey,onSessionReset,ApiError,readOutcome,type KeptReadOptions,type ReadOutcome,type Undone} from './api.js';
-import {dataTable,optionMenu,type Column,type EditSpec} from './table_view.js';
+import {dataTable,fetchViews,optionMenu,type Column,type EditSpec} from './table_view.js';
 import {pillList,columnSizing,type PillItem} from './table_menu.js';
 import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
@@ -22,11 +22,10 @@ import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from 
 import {highlightRule} from './planner_rules.js';
 import {tagRef,membersOf} from './tags.js';
 import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
-import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
+import type {RuleBenchList,Saved as SavedRules} from './rules_tree.js';
+import {later,PARTS} from './lazy_part.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
-import {conversions,readsSimplify} from './rule_simplify.js';
 import {rangeParts,withUnitParts,isZeroMax,numbersEl,partsText,levelBadge,levelWords,setAdvisoryWeights,lineNumbers,lineSessions,ruleSentence,VARIES,UNRESOLVED,variesLevel,isVaries,type NumberPart} from './rule_view.js';
-import {ruleReview} from './rule_review.js';
 import {ATTENTION_LINK,damagedRule,ruleProblemDetails,type RuleNotice} from './rule_notices.js';
 import {RULE_FAMILIES,RULE_CATALOGUE,RULE_CATALOGUE_V2,MAX_SCORE_INPUT,NEVER_OVERRIDDEN,CONDITION_FIELD_DEFINITIONS,ROLE_NAMES,type Conditions,type Condition,type LineNumber,type RuleCatalogueEntry,type RuleLine,type WorkloadPeriod,type RuleLineValidity,type RuleLineReplacement,type RuleAttentionCounts,type RuleCatalogueInForceEntry,type RuleCatalogueCheckContext,type RuleFamilyConflicts} from './generated.js';
 import type {Row} from './types.js';
@@ -41,6 +40,7 @@ import {moreWords,overflowMore,selfApprovedBadge} from './dom.js';  // the one "
 import {routeHash,ruleNotice,writeAddress} from './routes.js';
 import {STAFFING_COMBINATION_KIND} from './generated.js';
 import {staffingCombinationChanges,staffingCombinationEditor} from './staffing_combinations.js';
+const ruleReview=later(PARTS.ruleReview,m=>m.ruleReview);
 
 export type Entry=RuleCatalogueEntry&{rule:Row|null;proposed:(Row&{diff:Row})|null;/** Older kinds in force beside its rule. */also_in_force?:{id:string}[];reach:Record<string,number>;people:number;overlaps:number;
   /** Line id → the lines it overlaps: who both hold today and which line applies. */line_overlaps?:Record<string,{line_id:string;people:number;winner:string|null}[]>;
@@ -615,6 +615,18 @@ const forgetCapturedCatalogue=(ctx:Context,version:number|undefined,workspace:st
   forgetRead(`${workspace}|${tenantScope(ctx)}|${url}`,CAPTURED_CATALOGUE);
   forgetInflight(url);
 };
+// The simplifications and each one's record, kept across rebuilds of the Rules page (api.ts keptRead; maintenance): the
+// header button, its panel and a retired rule's source share one read until a rule, list, setting or access change.
+const CONVERSIONS:KeptReadOptions={scopes:['rules','catalogue','settings','access'],cap:8};
+const keptConversion=<T>(url:string,read:typeof get=get)=>keptRead(url,()=>read<T>(url),CONVERSIONS).p;
+/** The department's simplifications (`history`: withdrawn and undone ones too). */
+export const conversions=(history=true,read:typeof get=get)=>keptConversion<{records:Row[]}>('/api/rules/catalogue/conversions'+(history?'?include_history=true':''),read);
+/** Who reads them: the header button's readers. */
+export const readsSimplify=(ctx:Context)=>[CAPABILITY.COORDINATOR,CAPABILITY.ADMIN,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD].some(key=>ctx.permits(key));
+/** One simplification with its plan and proof. */
+export const conversion=(id:string)=>keptConversion<{record:Row}>('/api/rules/catalogue/conversions/'+encodeURIComponent(id));
+/** The Rules list's saved views (one shared read per session, table_view.ts fetchViews). */
+export const ruleTreeViews=()=>fetchViews<SavedRules>('rule-tree');
 /** FE-PERF (scale): the Rules list's own reads, started together as soon as the account is known (app.ts boot), beside
  *  the lists. None of them needs the lists or another read's answer; before, they waited for the lists, then for each
  *  other (4–5 serial waves on a reload). App reads (`background`): the first page draw must not abort them. Each is
@@ -624,6 +636,7 @@ const forgetCapturedCatalogue=(ctx:Context,version:number|undefined,workspace:st
  *  as the page's own reads. */
 export function readRulesAhead(ctx:Context):Promise<Catalogue>{
   const quiet=<T,>(p:Promise<T>)=>{p.catch(()=>undefined);return p;};  // each is awaited (and its failure handled) where the page uses it
+  void quiet(PARTS.rulesTree());
   void quiet(capabilities(background));
   if(editsRules(ctx))void quiet(activeChoices(background));
   void quiet(departmentRules(departmentToday(),background));
@@ -741,11 +754,11 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       if(serial!==drawSerial)return;
     }
     let failed:unknown=null;
-    const byQuestion=await departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;});
+    const [tree,byQuestion]=await Promise.all([PARTS.rulesTree(),departmentRules(current.day,get,current.source).catch(err=>{if(sessionChanged(err))throw err;failed=err;return null;})]);
     if(serial!==drawSerial)return;
     const selected=data.source_options?.find(option=>option.workspace_id===workspace);
     target.replaceChildren();
-    rulesDatabase(ctx,target,current,o,canEdit&&!workspace,redraw,byQuestion,sourceControl,
+    tree.rulesDatabase(ctx,target,current,o,canEdit&&!workspace,redraw,byQuestion,sourceControl,
       selected&&sourceLabel({...selected,captured_at:current.source?.captured_at??selected.captured_at}));
     o.frame?.();
     // A refusal (403) is the role's, not a fault: the list by family is the whole answer, with nothing to retry (B128).

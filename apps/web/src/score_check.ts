@@ -14,6 +14,8 @@ import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
 import * as api from './scoreCheckApi.js';
+import {scoreCheckTitle} from './scoreCheckApi.js';
+export {scoreCheckTitle};
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 
 export type Step='upload'|'check'|'compare';
@@ -58,7 +60,7 @@ export function periodChoices(s:Pick<api.ImportSource,'period_start'|'period_end
   return out;
 }
 /** The page's name (its heading, the Schedule's action and command): the product named by its short name. */
-export const scoreCheckTitle=()=>`Compare your rota with ${brand().short_name}`;
+
 /** A side in words: the department's own rota and Rota's, never their draft names. */
 export const sideName=(s:Pick<api.BenchmarkSide,'origin'|'name'>)=>s.origin==='import'?'Your rota':s.origin==='auto'?brand().short_name:s.name;
 /** The answer first, without overclaiming: a winner only when both scores are known, they differ, and the higher one

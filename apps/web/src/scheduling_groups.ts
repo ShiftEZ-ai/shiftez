@@ -13,6 +13,7 @@ import {dataTable} from './table_view.js';
 import {kindLabel,emptyLineOf,helpOf,createLabel} from './config_kinds.js';
 import {GENERATION_SCOPE_CAPABILITY,type Conditions,type PlanningSettingsDefinition} from './generated.js';
 import type {Me} from './types.js';
+import {NO_ROTA_COORDINATORS} from './terms.js';
 
 export type GroupDefinition={name:string;owner_identity_ids:string[];co_editor_identity_ids:string[];membership:Conditions;primary_priority:number;
   starts_on:string;ends_on?:string|null;active?:boolean};
@@ -57,7 +58,7 @@ export function schedulingEditorChoices(access:SchedulingAccess,today:string,vie
 }
 
 /** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
-export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+export {NO_ROTA_COORDINATORS};
 export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
   const admin=grants(deps.me.roles,'planning.configure');
   const [{groups},settings,access]=await Promise.all([get<{groups:GroupVersion[]}>('/api/planning-groups?limit=100'),

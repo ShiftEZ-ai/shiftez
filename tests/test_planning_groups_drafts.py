@@ -77,7 +77,7 @@ def test_private_names_content_jobs_history_and_copy_are_creator_only_for_every_
         revision=workspace['revision'])['job']
     allowed = role == 'coordinator'
     planner = role in {'admin', 'coordinator', 'approver', 'auditor', 'programme_lead'}
-    for suffix in ('', '/summary', '/rule-map', '/shifts/' + shift['id'] + '/history'):
+    for suffix in ('', '/summary', '/rule-map', '/shifts/' + shift['id'] + '/history', '/days/' + shift['start'][:10] + '/history'):
         h.get(role, '/api/workspaces/' + workspace['id'] + suffix, status=200 if allowed else 404 if planner else 403)
     listing = h.get(role, '/api/workspaces?q=Secret', status=200 if planner else 403)
     if planner:

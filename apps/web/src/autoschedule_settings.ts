@@ -2,7 +2,7 @@
  *  decides, each with what it leads to in plain words: what matters most, what a run may change, how long it may take.
  *  The numbers behind them are on Fine tuning. Words are in settings_defs.ts, rows in settings_rows.ts; one run's own
  *  choices are the run card's (generation_options.ts holds what both use). */
-import {armed,button,confirmAction,duration,el,field,formatDate,historyDialog,icon,notify,probeValidity,tabs,whenPageMounts,type Choice} from './dom.js';
+import {armed,button,formButton,confirmAction,duration,el,field,formatDate,historyDialog,icon,notify,probeValidity,tabs,whenPageMounts,type Choice} from './dom.js';
 import {command,get} from './api.js';
 import {GENERATION_CONTROL_DEFAULTS,GENERATION_FILL_FIELDS,GENERATION_STOP_FIELDS,GENERATION_TIME_FIELDS,MAX_SCORE_INPUT,MAX_WISH_POINTS,SCORE_WEIGHT_HELP,SCORE_WEIGHT_LABELS,STRENGTH_LABELS,WISH_PRIORITY_FIELDS,type GenerationOptions} from './generated.js';
 import {CONFLICT_COST,DEFAULT_PRESET,GENERATION_CHOICES,PRESETS,animationFields,animationSettings,type TimeKey,type Weights} from './generation_options.js';
@@ -179,7 +179,7 @@ export async function autoscheduleSection(target:HTMLElement,host:AutoscheduleHo
     extra:{changes:()=>[...wishEdits(),...motionEdits()],valid:()=>{const wrong=wishes.panel.querySelector<HTMLInputElement>('input:invalid');
       if(wrong){show('preferences');return wrong.reportValidity();}
       if(motion.root.querySelector('input:invalid'))show('animation');return motion.valid();}},
-    actions:(rows,paint)=>{touched=paint;return [armed(button('Reset to recommended',()=>{rows.reset();paint();},'ghost small'),'Reset all?'),button('History',()=>scoreHistory(host,base.dept.id,host.zone),'ghost small')];},
+    actions:(rows,paint)=>{touched=paint;return [armed(button('Reset to recommended',()=>{rows.reset();paint();},'ghost small'),'Reset all?'),formButton('History',()=>scoreHistory(host,base.dept.id,host.zone),'ghost small')];},
     layout:rows=>{
       if(host.asked)shownTab=tabOf(host.asked);
       const panel=(tab:string,...after:Node[])=>()=>{const node=rows.panel(tab);node.append(...after);return node;};

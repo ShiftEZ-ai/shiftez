@@ -766,8 +766,7 @@ def _discard_build_tables(data):
         del data[key]  # by name, so a table added to the build later goes too
     if hasattr(data, '_fair_share_measurement_cache'):
         del data._fair_share_measurement_cache
-    for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions',
-                '_policy_applies_people'):
+    for key in ('_supervision_commitments', '_candidate_evidence_policy_source', '_policy_name_static', '_resource_sessions'):
         data.pop(key, None)
     _start_lookup_tables(data)
     data['_date_set_cache'] = prepare_date_sets(data)
@@ -821,7 +820,6 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     data = with_series_state(data, cache=True)
     data['generation_options'] = options.model_dump(mode='json')
     _start_lookup_tables(data)
-    data['_policy_applies_people'] = True
     for key in ('_scope_matches_cache', '_restriction_index_cache', '_restriction_interval_cache'):
         data[key] = {}
     data['_line_index_cache'] = {}

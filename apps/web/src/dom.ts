@@ -3053,8 +3053,10 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
+  // One of several radio buttons is not the field: what is missing is a choice of their group.
+  const group = c.type === 'radio' ? c.closest('[role=radiogroup]')?.getAttribute('aria-label') : '';
   const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
-  return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
+  return (group || c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };

@@ -1870,12 +1870,16 @@ def duty_relative_dates(node):
 
     Stored rules keep reading: each such line holds for every duty or for none. New ones are refused where rules are
     written, because saving one would look like a limit and select nothing."""
-    if hasattr(node, 'model_dump'):
+    if not isinstance(node, (dict, list, tuple)):
+        if not hasattr(node, 'model_dump'):
+            return False
         node = node.model_dump(mode='json')
     if isinstance(node, dict):
-        return node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS or any(
-            duty_relative_dates(value) for value in node.values())
-    return isinstance(node, (list, tuple)) and any(duty_relative_dates(value) for value in node)
+        if node.get('kind') == 'relative' and node.get('token') in DUTY_RELATIVE_TOKENS:
+            return True
+        node = node.values()
+    # Most of a stored rule is plain text and numbers, which are not visited one by one.
+    return any(duty_relative_dates(value) for value in node if not isinstance(value, (str, int, float, type(None))))
 
 
 WORKLOAD_COUNT_KINDS = frozenset({'max_hours', 'max_duties', 'block_quota', 'max_consecutive_days',

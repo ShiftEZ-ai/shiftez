@@ -30,9 +30,15 @@ def _verdict(record):
 
     What the app notes for itself (`_`) is no part of the rule. It goes before the judge looks, or it would hide a damage."""
     body = 'definition' if 'definition' in record else 'data'
+    facts = {key: record.get(key) for key in (
+        'kind', 'person_id', 'calendar_entry_id', 'event_occurrence_id', 'starts_on', 'ends_on')}
+    value = record.get(body)
     try:
-        return _judged(json.dumps([body, stored_definition(record.get(body)), {key: record.get(key) for key in (
-            'kind', 'person_id', 'calendar_entry_id', 'event_occurrence_id', 'starts_on', 'ends_on')}], default=str))
+        # Few rules hold such a note, and the text shows it: only those are copied without it first.
+        text = json.dumps([body, value, facts], default=str) if isinstance(value, dict) else None
+        if text is None or '"_' in text:
+            text = json.dumps([body, stored_definition(value), facts], default=str)
+        return _judged(text)
     except _UNREAD:
         return 'damaged'
 

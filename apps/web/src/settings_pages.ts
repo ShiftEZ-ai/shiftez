@@ -12,6 +12,7 @@ import {SWAP_KIND_WORDS} from './governance.js';
 import {drawnBase} from './settings_base.js';
 import {settingDiff,sayChanges,type Change} from './settings_changes.js';
 import {defOf,savedSettings,settingsPayload,type Values} from './settings_defs.js';
+import {historyButton} from './settings_history.js';
 import {leadTimesControl,numberControl,selectControl,setControl,settingRows,switchControl,textControl,type SettingEntry,type Typed} from './settings_rows.js';
 import {flow,hoursShort,timeline} from './settings_visuals.js';
 import {TERMS} from './terms.js';
@@ -80,7 +81,7 @@ export function draw(target:HTMLElement,host:SettingsHost,p:Page){
     for(const {result} of done){if(result.department)p.base.dept=drawnBase(result.department);if(result.organisation&&p.base.org)p.base.org=drawnBase(result.organisation);host.patched(result);}
     return true;});
   if(lost.length)announce(lost.join(' '));
-  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[])),conflict,asked,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
+  target.append(sectionHead(kindLabel(p.kind),'',...(p.actions?.(rows,touched)||[]),historyButton(p.kind,{done:host.saved,dirty:()=>!save.disabled})),conflict,asked,form,...(p.below||[]),saveBar(save,host.discard),footerStatus(p.count||null,foot));
 }
 
 /** Every route page: the swap route in use must stay choosable even when it is not on the first page; null when unread. */

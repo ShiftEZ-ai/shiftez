@@ -162,14 +162,14 @@ def test_catalogue_response_shape_change_invalidates_cached_body_and_etag(h, mon
 
 
 def test_a_list_stored_before_the_must_was_kept_is_read_anew(h, monkeypatch):
-    """v0.1.3 stored lists that offer to remove a mandatory line where it holds (#4577). They never survive the update."""
+    """Earlier builds stored lists that offer to remove a mandatory line where it holds (#4577). They never survive the update."""
     from apps.api.services import rule_catalogue
 
     stamp, build = rule_catalogue._catalogue_stamp, rule_catalogue._catalogue_uncached
     assert stamp.__module__ == rule_catalogue.__name__
     client = h.client('auditor')
     with monkeypatch.context() as earlier:
-        earlier.setattr(rule_catalogue, '_catalogue_stamp', lambda db, actor: ('rules-in-force-v14', *stamp(db, actor)[1:]))
+        earlier.setattr(rule_catalogue, '_catalogue_stamp', lambda db, actor: ('rules-in-force-v16', *stamp(db, actor)[1:]))
         earlier.setattr(rule_catalogue, '_catalogue_uncached', lambda *args, **kwargs: {**build(*args, **kwargs), 'attention': [{'kind': 'shadowed'}]})
         before = client.get('/api/rules/catalogue?version=2')
         assert before.json()['attention'] == [{'kind': 'shadowed'}], before.text[:300]

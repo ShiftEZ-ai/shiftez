@@ -52,7 +52,8 @@ export function personHover(ctx:Context,target:HTMLElement,id:string,full:string
   const line=(mark:IconName,word:string,when:string,what:string)=>el('li',{},icon(mark),el('span',{class:'sr-only'},word+': '),el('b',{class:'mono'},when),what?el('span',{},what):null);
   const lines=card?[...card.today.map(d=>line('clock','Today',formatDutySpan(d.start,d.end,zone,{omitSameDayDate:true}),dutyWords(d))),
     ...awayLines(card,zone).slice(0,1).map(a=>line('leave','Leave',a.dates,a.label))]:[];
-  return [el('strong',{class:'who-name'},bidi(full)),...[facts&&whoChips(facts,false),facts&&tagChips(facts.tags,true),lines.length?el('ul',{class:'who-lines'},...lines):null,
+  // The name it describes says the full name already: read out once, not again with the description.
+  return [el('strong',{class:'who-name','aria-hidden':'true'},bidi(full)),...[facts&&whoChips(facts,false),facts&&tagChips(facts.tags,true),lines.length?el('ul',{class:'who-lines'},...lines):null,
     !facts&&!card&&!gone?skeleton('line','Loading…'):null].filter((n):n is HTMLElement=>!!n)];
 }
 /** Registered once by app.ts: from then on every name the app draws (person_label.ts) shows this card. */

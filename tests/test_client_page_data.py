@@ -239,3 +239,19 @@ def test_who_fills_no_place_is_marked_on_a_draft_and_only_counted_on_published_p
     issued = schedule([session(1, period[0], ['p018', 'p019'], uncounted_people=1)], people(21), period)
     assert run(client_modules, code, {'data': issued, 'cases': [[['people', 'open'], {}, {'draft': False, 'check': 'Not checked'}], [['people'], {}, {'draft': False}]]}, pageData='page_data', pageHolds='page_data') == [
         [[['', '']] * 2, 1, ['', ''], ['Counts who fills no place, never who']], [[['', '']] * 2, 0, ['', ''], []]]
+
+
+def test_a_published_file_points_at_nobody_either(client_modules):
+    """Its number is the sheets' own (test_the_number_on_published_paper_never_points_at_anybody): none under one name of one."""
+    at = {'start': '2026-10-05T08:00:00Z', 'end': '2026-10-05T12:00:00Z'}
+    def duty(i, who):
+        return {'id': i, **at, 'assignment_type_id': 't', 'service_ids': [], 'location_id': '', 'type_snapshot': {'name': 'Clinic', 'definition': {}}, 'participants': [{'id': i + p, 'person_id': p, **at} for p in who]}
+    shifts = [duty('s1', ['a']), duty('s2', ['b', 'c'])]
+    check = {'findings': [{'code': 'NOT_ELIGIBLE', 'severity': 'error', 'shift_id': i, 'person_id': p, 'message': 'x'} for i, p in (('s1', 'a'), ('s2', 'b'))],
+             'coverage': [{'shift_id': i, 'status': 'gap', 'required': n, 'scheduled': n, 'available_eligible': n - 1, 'places_needed': n, 'places_filled': n - 1, 'places_open': 1} for i, n in (('s1', 1), ('s2', 2))]}
+    page = run(client_modules, """
+        const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: ['a', 'b', 'c'].map(id => ({id, display_name: 'Person ' + id})), services: [], locations: [], assignment_types: [], categories: [], memberships: [], tags: [], tag_members: []}};
+        const schedule = buildPrintData(ctx, {workspace: {id: 'w', status: 'published', validation: input.check, validation_current: true}, shifts: input.shifts}, {mode: 'week', days: ['2026-10-05'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
+        return pageData({schedule, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', filters: [], made: 'now', revision: null}, ['people', 'open', 'places'], true).page.sessions;""",
+        {'shifts': shifts, 'check': check}, pageData='page_data', buildPrintData='schedule_print')
+    assert [s.get('u', 0) for s in page] == [0, 1] and not any('N' in w.get('m', '') for s in page for w in s['w'])

@@ -1424,7 +1424,8 @@ and a desktop window narrowed below it gets the same rule at once.
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
   again. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
   why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
-  beside the count on published paper, which may hang on a wall, and nobody's name. A part of the dates lists who works in it and counts the rest, and a
+  beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
+  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
   picture of one page of several says so at its top. A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
   left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It

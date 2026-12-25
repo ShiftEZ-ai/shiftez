@@ -54,8 +54,9 @@ PERSON_UNAVAILABLE = "One of the two people can no longer take part in swaps."
 ONE_NOT_FREE = "One of the two people is not free at that time."
 NOT_A_PAIR = "The trainee and the supervisor on one of its duties may not be paired."
 NO_SUPERVISOR = "The trainee on one of its duties would have no supervisor."
-# The findings a swap can end with that need their own words here: neither says which of the two is the trainee.
-ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, **dict.fromkeys(("SUPERVISION_RANK", "ATTACHMENT_PAIRING"), NOT_A_PAIR),
+TOO_MANY_HOURS = "One of the two people would exceed the limit on working hours."
+# The findings a swap can end with that need their own words here. None says who it is about.
+ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **dict.fromkeys(("SUPERVISION_RANK", "ATTACHMENT_PAIRING"), NOT_A_PAIR),
                **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 NOT_DECIDED = "It was not approved and published before its first duty began."

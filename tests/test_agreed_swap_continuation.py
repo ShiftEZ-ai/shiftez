@@ -1,4 +1,7 @@
 """A swap two people agreed goes on when another change of the rota is published, or ends and says why, once."""
+import threading
+import uuid
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
 import pytest
@@ -713,3 +716,114 @@ def test_a_trainees_swap_never_goes_on_without_a_supervisor(h):  # noqa: F811
     for role in ('staff_three', 'staff_four', 'approver'):
         notice, = ended_notices(h, role)
         assert swaps.NO_SUPERVISOR in notice['message']
+
+
+BROKEN_BY = {
+    # The first person gets 5 Oct in the swap and 6 Oct by the other change: 20 hours between them.
+    'rest': ({'kind': 'min_rest', 'hours': 24}, 'exchange', 0, 'too little rest'),
+    # The second person has 5 Oct, gets 6 Oct by the other change and 4 Oct in the swap: 12 hours in seven days.
+    'hours': ({'kind': 'max_hours', 'hours': 8, 'window': 'rolling', 'window_days': 7}, 'give', 1, swaps.TOO_MANY_HOURS)}
+
+
+@pytest.mark.parametrize('limit', list(BROKEN_BY))
+def test_a_swap_that_would_now_break_a_mandatory_limit_is_refused_and_ends_with_the_reason(both, limit):  # noqa: F811
+    """Each change keeps the limit by itself, the swap on top of the other one does not."""
+    h = both  # noqa: F811
+    rule, kind, gets_it, words = BROKEN_BY[limit]
+    publication, first, second, _ = _base_source_pair(h)
+    h.policy(rule)
+    row = agree(h, publication, first, second, kind)
+    assert row['status'] == 'reviewing'
+    audience_ready(h)
+    latest = change_published_by_a_person(h, publication, third_duty(h, publication), person_id=h.seed['people'][gets_it])
+    issued = published_shifts(h, latest)
+    # It goes on, and its next step is refused already before the worker has looked: the old check counts for nothing.
+    swap = newest(h, row['id'])
+    assert swap['id'] != row['id'] and swap['status'] == 'accepted' and ended_notices(h, 'staff') == []
+    old = h.detail(row['workspace_id'])['workspace']
+    assert h.lifecycle(old, 'approve', 'approver', status=409)['error']['code']
+    assert transition(h, swap, 'prepare', 'coordinator', status=422)['error']['code'] == 'SWAP_INVALID'
+    audience_ready(h)
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert words in notice['message']
+    assert published_shifts(h, latest) == issued
+    versions = h.get('coordinator', '/api/publications')['publications']
+    assert max(versions, key=lambda item: item['sequence'])['id'] == latest
+
+
+def test_a_limit_added_after_the_recheck_still_stops_the_publication(h):  # noqa: F811
+    """The swap went on and waits for its approver. What is checked then are the rules of that moment."""
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    latest = unrelated_change(h, publication)
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    assert swap['status'] == 'reviewing'
+    h.policy({'kind': 'min_rest', 'hours': 24})
+    refused = h.lifecycle(h.detail(swap['workspace_id'])['workspace'], 'approve', 'approver', status=(409, 422))
+    assert refused['error']['code'] in {'STALE_INPUTS', 'VALIDATION_FAILED'}
+    versions = h.get('coordinator', '/api/publications')['publications']
+    assert max(versions, key=lambda item: item['sequence'])['id'] == latest
+
+
+def two_agreed_swaps(h):  # noqa: F811
+    """Two swaps in review on one rota, without a duty in common: 4 and 5 Oct are exchanged, 6 Oct is given to the first person."""
+    publication, first, second, _ = _base_source_pair(h)
+    one = agree(h, publication, first, second)
+    row = give(h, publication, third_duty(h, publication), 'staff_three', h.seed['people'][0])
+    two = transition(h, transition(h, row, 'accept')['swap'], 'confirm', 'staff_three')['swap']
+    assert one['status'] == two['status'] == 'reviewing'
+    audience_ready(h)
+    return one, two
+
+
+def both_are_published(h, one, two):  # noqa: F811
+    done = [newest(h, row['id']) for row in (one, two)]
+    assert [swap['status'] for swap in done] == ['published', 'published']
+    versions = h.get('coordinator', '/api/publications')['publications']
+    latest = max(versions, key=lambda item: item['sequence'])
+    assert latest['id'] in {swap['result_publication_id'] for swap in done} and len(versions) == 3
+    people = h.seed['people']
+    owners = [shift['participants'][0]['person_id'] for shift in sorted(published_shifts(h, latest['id']), key=lambda s: s['start'])]
+    assert owners == [people[1], people[0], people[0]]
+    assert [ended_notices(h, role) for role in (*READERS, 'staff_three')] == [[], [], [], []]
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)], ids=['first then second', 'second then first'])
+def test_two_agreed_swaps_are_published_one_after_the_other(both, order):  # noqa: F811
+    h = both  # noqa: F811
+    swaps_agreed = two_agreed_swaps(h)
+    for index in order:
+        approve(h, newest(h, swaps_agreed[index]['id']))
+        audience_ready(h)
+    both_are_published(h, *swaps_agreed)
+
+
+@pytest.mark.postgres
+def test_two_agreed_swaps_approved_at_the_same_moment_are_both_published_in_the_end(pg):  # noqa: F811
+    h = pg  # noqa: F811
+    identity(h, 'approver_two', ['approver'])
+    agreed = two_agreed_swaps(h)
+    candidates = [h.detail(row['workspace_id'])['workspace'] for row in agreed]
+    clients = [h.client('approver'), h.client('approver_two')]
+    barrier = threading.Barrier(2)
+
+    def press(index):
+        barrier.wait()
+        return clients[index].post('/api/commands', headers={'idempotency-key': str(uuid.uuid4())}, json={
+            'kind': 'workspace.approve', 'payload': {'reason': 'Independent test review decision'},
+            'target_id': candidates[index]['id'], 'expected_revision': candidates[index]['revision']}).status_code
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(press, range(2)))
+    # One is published. The other approver is refused, as the rota they looked at is no longer the current one.
+    assert sorted(answers) == [200, 409]
+    assert len(h.get('coordinator', '/api/publications')['publications']) == 2
+    late = agreed[answers.index(409)]
+    audience_ready(h)
+    swap = newest(h, late['id'])
+    assert swap['id'] != late['id'] and swap['status'] == 'reviewing'
+    approve(h, swap)
+    audience_ready(h)
+    both_are_published(h, *agreed)

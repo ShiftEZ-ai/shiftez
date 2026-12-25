@@ -58,7 +58,7 @@ def test_missing_recursive_dependency_fails_without_rewriting_index(tmp_path):
 def test_current_local_artifact_preloads_the_complete_reachable_graph():
     dist = ROOT / 'apps/web/dist'
     html = (dist / 'index.html').read_text(encoding='utf-8')
-    actual = re.findall(r'<link rel="modulepreload" href="/assets/([^"]+)">', html)
+    actual = re.findall(r'<link rel="modulepreload" fetchpriority="low" href="/assets/([^"]+)">', html)
     assert actual and [Path(name).name for name in actual] == module_names(dist)
 
 

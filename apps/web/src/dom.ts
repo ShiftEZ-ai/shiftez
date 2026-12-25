@@ -11,7 +11,7 @@ import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
 import {BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
 import {staleFault} from './stale_bundle.js';
-import {brand,brandKnown,brandImage,paintWordmark} from './brand.js';
+import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
   // Something deviates from the general rule here (an exception, an override, a rota-only change).
   fork:'M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9',
@@ -654,6 +654,8 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
 /** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
  *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
+/** "a duty", "an offer", and by its sound "a username", "a unit". */
+export const aOrAn=(w:string)=>(/^(?!u(?:se|ni))[aeiou]/i.test(w)?'an ':'a ')+w;
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;
@@ -927,7 +929,8 @@ export const unlinkedEmpty = (cls = '') => el('section', {class:'panel unlinked-
  *  the page's way on (Back to Home, Continue anyway) when it has one. The only builder of this notice. */
 export const desktopNotice=(page:string,actions?:Node|null)=>el('section',{class:'desktop-only','aria-labelledby':'desktop-only-title'},
   el('span',{class:'desktop-only-icon','aria-hidden':'true'},icon('monitor')),el('h2',{id:'desktop-only-title'},'Best on a desktop'),
-  el('p',{},`${page} is built for a larger screen.`),actions);
+  // A computer's window counts as small when it is narrow or zoomed in: there, that is what to change.
+  el('p',{},`${page} is built for a larger screen.`),typeof matchMedia==='function'&&matchMedia('(hover:hover) and (pointer:fine)')?.matches?el('small',{class:'muted'},'On a computer, widen the window or zoom out.'):null,actions);
 /** The compact empty() for a card, panel, popover or list: one short sentence and at most one next action,
  *  such as Add, the setup step from `missingSetup`, or Clear search. `cls` keeps a screen's own hook. The only
  *  muted "No ..." line; tests/test_web_empty_states.py refuses hand-written ones. */
@@ -1048,17 +1051,14 @@ export function iconButton(label: string, name: IconName, action: (event: MouseE
   return b;
 }
 /** Decorative beside the app's name (the link or heading it sits in names it). */
-export const brandEmblem=()=>brandImage('brand-mark brand-emblem',brand().emblem_url,brand().emblem_alt);
+export const brandEmblem=()=>emblemImage('brand-mark');
 /** The product's short name in a heading drawn before the branding may have answered: it follows the branding. */
 export const brandShort=()=>el('span',{'data-brand-short':''},brandKnown()?brand().short_name:'The rota');
-/** The start-up screen's mark (index.html draws the same before the app runs; failures keep it): the emblem, centred. */
-export const bootEmblem=()=>brandImage('boot-emblem brand-emblem',brand().emblem_url,brand().emblem_alt);
-/** The app's name with an optional wordmark on sign-in, account linking and department selection. */
-export const brandRow=()=>{
-  const row=el('div',{class:'brand login-brand'},el('strong',{'data-brand-name':''},brand().app_name));
-  paintWordmark(row);
-  return row;
-};
+/** The mark at the head of the page of a person's kept duties (offline). */
+export const bootEmblem=()=>emblemImage('boot-emblem');
+/** The logo and the app's name on sign-in, account links and department selection: the logo stands exactly where the
+ *  start-up screen (index.html, bootScreen) drew it. */
+export const brandRow=()=>el('div',{class:'brand login-brand'},brandLogo(),el('strong',{'data-brand-name':''},brand().app_name));
 /** Production or test, as an icon (the footer, signed-out cards): keyed on the deployment, not ROTA_ENV (DEV runs
  *  ROTA_ENV=production for strict security but is a test deployment). `text` is its name and tooltip; test uses warning
  *  emphasis, production plain. Not a Tab stop: it does nothing (maintenance, WCAG 2.4.3); its name is read with its container. */
@@ -3052,8 +3052,10 @@ function showProblem(c: Control) {
 /** A field's name as its label says it, without a qualifier ("Private reason · no patient information" → "Private reason")
  *  or the form's (optional)/(required) cue. */
 function fieldName(c: Control): string {
+  // One of several radio buttons is not the field: what is missing is a choice of their group.
+  const group = c.type === 'radio' ? c.closest('[role=radiogroup]')?.getAttribute('aria-label') : '';
   const label = (c.id && document.querySelector(`label[for="${CSS.escape(c.id)}"]`)) || problemHost(c)?.querySelector(':scope>label,:scope>legend,:scope>.pick-label,:scope>.field-label,:scope>.field-head>:is(label,.pick-label,.field-label)');
-  return (c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
+  return (group || c.getAttribute('aria-label') || label?.textContent || '').split(' · ')[0].replace(/\s*\((optional|required)\)\s*$/i, '').trim();
 }
 /** A problem said aloud: the field's name, then what is wrong ("Email: Enter an email address, like name@example.org"). */
 const problemSaid = (c: Control) => { const name = fieldName(c), words = problemWords(c); return name && !words.toLowerCase().includes(name.toLowerCase()) ? `${name}: ${words}` : words; };
@@ -3072,10 +3074,10 @@ export function validationSummary(form: HTMLFormElement): string {
 }
 /** Standard required-field error in the field's own words ("Add a first day", "Choose a leave type"). */
 export function missingProblem(c: Control): string {
-  const name = fieldName(c);
+  const name = c.dataset.noun || fieldName(c);  // data-noun: where the label is no thing to choose ("Swap with")
   // Mid-sentence the label starts lower case, unless it starts with an acronym ("GMC number").
   const noun = name && !/^[A-Z]{2}/.test(name) ? name.charAt(0).toLowerCase() + name.slice(1) : name;
-  const article = noun ? (/^[aeiou]/i.test(noun) ? 'an ' : 'a ') + noun : '';
+  const article = noun ? aOrAn(noun) : '';
   const choice = c instanceof HTMLSelectElement || c.type === 'radio' || c.type === 'checkbox' || c.type === 'hidden' || !!c.closest('.pick-field,.pick');
   return c.type === 'checkbox' && !c.closest('.pick-field,.pick') ? `Tick ${name ? '“' + name + '”' : 'this box'} to continue` : noun ? `${choice ? 'Choose' : 'Add'} ${article}` : c.validationMessage || 'Fill out this field.';
 }

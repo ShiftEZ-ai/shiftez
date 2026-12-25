@@ -1,5 +1,5 @@
 """The open person card (person_card.ts), in Node: every group at once, hours against the limit in force with its own
-period, a second sign beside the colour when over, and nothing a reader was not shown before. Synthetic names."""
+period, a second sign beside the colour when over, and each reader's own facts. Synthetic names."""
 import json
 import re
 
@@ -77,8 +77,8 @@ def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
 
 
-def test_staff_get_no_new_fact_about_a_colleague(client_modules):
-    """Tags, rotation and cohort arrive with the answer; no screen showed them to staff, so the card does not either."""
+def test_the_card_draws_a_colleague_and_oneself_as_before(client_modules):
+    """The same facts as the person's page draws for a colleague and for oneself."""
     colleague = ' '.join(w for _, w in drawn(client_modules, card()))
     assert 'Resident' in colleague and 'Practice' in colleague
     assert not any(word in colleague for word in (*TAGS, 'Community', 'Cohort 27'))

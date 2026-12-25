@@ -1,5 +1,5 @@
-"""Who a person is on hover (person_chips.ts, person_summary.ts), in Node: the chips come from the lists this reader holds; a reader
-without lists gets only what a screen already showed them, whatever else the card's answer carries. Synthetic names."""
+"""Who a person is on hover (person_chips.ts, person_summary.ts), in Node: the chips come from the lists this reader holds;
+without lists, from what their person card already shows. Synthetic names."""
 import json
 
 from .test_client_app_fragments import node
@@ -45,8 +45,8 @@ def test_a_reader_with_lists_gets_every_fact_at_once_and_an_empty_one_is_left_ou
     assert got['unread'] == ['true', None, None]  # the control says the name; its description does not repeat it
 
 
-def test_a_reader_without_lists_never_gets_what_no_screen_showed_them(client_modules):
-    """The card's answer names tags, rotation and cohort for staff too: a colleague's stay out, and so do their own tags."""
+def test_a_reader_without_lists_gets_the_facts_of_their_person_card(client_modules):
+    """The same facts as the person card draws for a colleague and for oneself."""
     got = summary(client_modules, "{none:m.listFacts({people:lists.people},'p1'),colleague:names(m.cardFacts(card,false)),own:names(m.cardFacts(card,true))}")
     assert got['none'] is None  # the lists are held only with their versions (dom.ts holdsLists)
     assert got['colleague'] == {'ranks': ['Resident'], 'programmes': ['Practice'], 'rotations': [], 'cohorts': [], 'tags': []}

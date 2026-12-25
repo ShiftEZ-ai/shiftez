@@ -1281,8 +1281,8 @@ and a desktop window narrowed below it gets the same rule at once.
   programme, rotation and tags (two rows, then "+N"), then today's duty and the nearest leave, each with its icon. An
   empty fact is left out. The chips come at once from the lists the reader holds; the rest is one read of the person
   card, asked only when the pointer rests on a name and kept until something changes. Programme, rotation and cohort
-  each have their own icon and say their kind. It never shows a fact no screen showed that reader before. A phone has no
-  hover: a tap opens the person card. **One card per cell**: on a duty (a Schedule chip, a bar) the
+  each have their own icon and say their kind. It draws what the reader's lists and person card
+  already show. A phone has no hover: a tap opens the person card. **One card per cell**: on a duty (a Schedule chip, a bar) the
   duty's own card wins, because the pointer asks about that duty; a Week name's card starts with the same chips.
   The whole pipeline lives in `person_label.ts`: the label, its parts, each person's unique code and current
   rank (`shortCode`, `labelFacts`), and the Schedule's `displayName`. A person is never named as a record: `labelOf` refuses a person's row

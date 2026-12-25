@@ -34,45 +34,51 @@ globalThis.fetch=async(path,opts={})=>{const url=String(path);
   return json({});};
 shiftForm(ctx,{workspace:w,shifts:[shift]},shift);await settle();
 const form=document.querySelectorAll('form').at(-1),start=named(form,'Session start');
-const moveStart=async v=>{picker.setDateValue(start,v);start.dispatchEvent(new Event('change',{bubbles:true}));for(let i=0;i<6;i++)await settle();};
+const moveStart=async v=>{picker.setDateValue(start,v);start.dispatchEvent(new Event('change',{bubbles:true}));await settle();};
 const notice=()=>form.querySelectorAll('p').filter(p=>!p.hidden).map(p=>p.textContent).find(t=>/partial attendance/.test(t))||'';
 const cut=s=>s.participants.map(p=>[p.person_id,p.segments.length]);
-const press=async()=>{for(let i=0;i<6;i++)await settle();form.dispatchEvent(new Event('submit'));for(let i=0;i<6;i++)await settle();};
+const errors=()=>form.querySelectorAll('.notice').map(n=>n.textContent).join(' ');
+const submit=form.querySelectorAll('button').find(b=>b.getAttribute('type')==='submit');
+// Every wait is for the answer itself, never for a number of turns: a slower machine needs more of them.
+const press=async()=>{await until(()=>!submit.disabled&&form.querySelectorAll('select').every(s=>!s.disabled));form.dispatchEvent(new Event('submit'));};
+const saved=n=>until(()=>saves.length===n&&!form.isConnected);
+const said=words=>until(()=>words.test(notice()));
 """
 
 
 def test_a_cut_is_named_before_the_save_that_makes_it(client_modules):
     run(client_modules, FORM + r"""
-await moveStart('2026-10-04T07:15');
-assert.match(notice(),/cut the partial attendance of Synthetic p1:/);
-await press();
-assert.deepEqual(saves.map(cut),[[['p1',2],['p2',0]]]);  // said before: one press saves
+await moveStart('2026-10-04T07:15');await said(/cut the partial attendance of Synthetic p1:/);
+await press();await saved(1);  // said before: one press saves
+assert.deepEqual(saves.map(cut),[[['p1',2],['p2',0]]]);
 """)
 
 
 @pytest.mark.parametrize('missed', ['failed', 'not yet answered'])
 def test_a_save_stops_once_when_the_cut_was_not_said_before(client_modules, missed):
     run(client_modules, FORM + f"const missed='{missed}';" + r"""
-if(missed==='failed'){timesFail=true;await moveStart('2026-10-04T07:15');timesFail=false;
-  assert.match(notice(),/Couldn’t check whether the new times cut somebody’s partial attendance/);await press();}
-else{wait=hold();await moveStart('2026-10-04T07:15');assert.equal(notice(),'');form.dispatchEvent(new Event('submit'));await settle();wait.send();wait=null;for(let i=0;i<8;i++)await settle();}
-assert.deepEqual(saves,[]);assert.ok(form.isConnected);
+if(missed==='failed'){timesFail=true;await moveStart('2026-10-04T07:15');
+  await said(/Couldn’t check whether the new times cut somebody’s partial attendance/);timesFail=false;await press();}
+else{wait=hold();await moveStart('2026-10-04T07:15');assert.equal(notice(),'');form.dispatchEvent(new Event('submit'));await settle();wait.send();wait=null;}
+await until(()=>/Synthetic p1.*Press Save again/.test(errors()));
 assert.match(notice(),/cut the partial attendance of Synthetic p1:/);
-assert.match(form.querySelectorAll('.notice').map(n=>n.textContent).join(' '),/Synthetic p1.*Press Save again/);
-await press();
+assert.deepEqual(saves,[]);assert.ok(form.isConnected);
+await press();await saved(1);
 assert.deepEqual(saves.map(cut),[[['p1',2],['p2',0]]]);
 """)
 
 
 def test_times_that_still_cannot_be_checked_save_nothing(client_modules):
     run(client_modules, FORM + r"""
-timesFail=true;await moveStart('2026-10-04T07:15');await press();
+timesFail=true;await moveStart('2026-10-04T07:15');await said(/Couldn’t check/);
+await press();await until(()=>errors()&&!submit.disabled);
 assert.deepEqual(saves,[]);assert.ok(form.isConnected);
 """)
 
 
 def test_new_times_that_cut_nobody_save_with_one_press(client_modules):
     run(client_modules, FORM + r"""
-timesFail=true;await moveStart('2026-10-04T05:30');timesFail=false;await press();
+timesFail=true;await moveStart('2026-10-04T05:30');await said(/Couldn’t check/);timesFail=false;
+await press();await saved(1);
 assert.equal(notice(),'');assert.deepEqual(saves.map(cut),[[['p1',3],['p2',0]]]);
 """)

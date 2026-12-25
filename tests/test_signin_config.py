@@ -907,6 +907,22 @@ def test_api_institutional_callback_retains_remember_and_existing_identity(h, mo
             assert session.remember_me and session.auth_method == "oidc"
 
 
+@pytest.mark.parametrize("changes, status", [
+    ({"institutional_bindings": []}, 401), ({"mode": "password_only", "institutional_enabled": False}, 401),
+    ({"mode": "institutional_only"}, 200)])
+def test_a_removed_link_or_provider_ends_the_sessions_made_through_it(h, changes, status):
+    installation, staff = h.client(s.INSTALLATION_ADMIN_ROLE), h.client("staff")
+    assert installation.put(PATH, json=provider(h)).status_code == 200
+    with transaction(h.app.state.engine, write=True) as db:
+        for session in db.scalars(select(m.Session).where(m.Session.identity_id == h.seed["identities"]["staff"])):
+            session.auth_method = "oidc"
+    assert staff.get("/api/me").status_code == 200
+    saved = installation.put(PATH, json=provider(h, **{"expected_revision": 1, **changes}))
+    assert saved.status_code == 200, saved.text
+    assert staff.get("/api/me").status_code == status
+    assert installation.get("/api/me").status_code == 200
+
+
 TRUST_UPDATES = [
     {'discovery_url': 'https://attacker.example.test/discovery',
      'allowed_hosts': ['idp.test', 'attacker.example.test']},

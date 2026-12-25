@@ -911,3 +911,30 @@ def test_legacy_pending_event_child_without_occurrence_pin_keeps_strict_master_r
     assert len(sent) == int(not stale)
     assert evidence(h) == ([('failed', 'STALE_EMAIL_SOURCE', 'available_in_app', 0)] if stale
         else [('sent', None, 'sent', 1)])
+
+
+@pytest.mark.parametrize('allowlist, sent', [('', True), ('@example.test', True), ('Invites@Example.test', True),
+                                             ('other@example.test, @elsewhere.test', False)])
+def test_the_deployment_decides_which_addresses_its_mail_account_sends_as(h, monkeypatch, allowlist, sent):
+    from types import SimpleNamespace
+    config = SimpleNamespace(sender_address='invites@example.test', smtp_username='synthetic-sender', timeout_seconds=5)
+    monkeypatch.setenv('FMUC_SMTP_HOST', 'approved-relay.example.test')
+    monkeypatch.setenv('FMUC_SMTP_PASSWORD', 'synthetic-private-password')
+    reached = []
+    class Relay:
+        def __init__(self, *args, **kwargs):
+            reached.append(True)
+        __enter__ = lambda self: self
+        __exit__ = lambda self, *args: None
+        starttls = login = lambda self, *args, **kwargs: None
+        send_message = lambda self, *args, **kwargs: {}
+    monkeypatch.setattr(email, 'RestrictedSMTP', Relay)
+    settings = replace(h.settings, smtp_sender_allowlist=allowlist)
+    delivery = SimpleNamespace(address='person@example.test')
+    if sent:
+        email.send_smtp(None, delivery, None, config, settings)
+    else:
+        with pytest.raises(email.DeliveryError) as refused:
+            email.send_smtp(None, delivery, None, config, settings)
+        assert refused.value.draft
+    assert bool(reached) is sent

@@ -7,6 +7,13 @@ from packages.contracts import schemas as s
 from .common import expected
 
 
+def sender_allowed(config, settings):
+    """Departments share the deployment's mail account, so the deployment decides the addresses it may send as."""
+    allowed = {item.strip().casefold() for item in settings.smtp_sender_allowlist.split(',') if item.strip()}
+    address = (config.sender_address or '').casefold()
+    return not config.smtp_username or not allowed or address in allowed or '@' + address.rpartition('@')[2] in allowed
+
+
 def status(db, actor, settings):
     require_role(actor, 'admin')
     department = db.get(m.Department, actor.department_id)
@@ -22,10 +29,12 @@ def status(db, actor, settings):
             'data_key_configured': bool(settings.fmuc_data_key)}
 
 
-def save(db, actor, command):
+def save(db, actor, command, settings):
     require_role(actor, 'admin')
     require(command.target_id == actor.department_id, 'NOT_FOUND', 'Department not found', 404)
     value = s.EmailSettingsInput.model_validate(command.payload)
+    require(not value.value.smtp_enabled or sender_allowed(value.value, settings), 'EMAIL_SENDER_NOT_ALLOWED',
+            'This installation cannot send from that address. Use an address the operator has approved.', 422)
     department = db.get(m.Department, actor.department_id)
     expected(department, command.expected_revision)
     previous = s.EmailSettings.model_validate(department.email_settings).model_dump(mode='json')

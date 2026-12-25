@@ -91,7 +91,7 @@ def _build_residency(h):
     people = h.seed["people"][:2]
     for pid in people:
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01",
-                                              "ends_on": "2028-07-01"}, role="programme_lead")
+                                              "ends_on": "2028-07-01"}, role="coordinator")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
     return p, cohort, types, people, blocks
 
@@ -945,7 +945,7 @@ def test_external_membership_is_validated_and_never_grants_an_account(r):
     base = {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-10-01", "ends_on": "2026-11-01"}
     h.configure("programme_memberships", {**base, "external": True}, status=422)
     h.configure("programme_memberships", {**base, "home_programme": "Unmarked visitor"}, status=422)
-    h.configure("programme_memberships", {**base, "external": True, "home_programme": "Fictional outside programme"}, role="programme_lead")
+    h.configure("programme_memberships", {**base, "external": True, "home_programme": "Fictional outside programme"}, role="coordinator")
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Identity).where(m.Identity.person_id == pid)) == 0
     assert h.client("staff").post("/auth/login", json={"username": pid, "password": "fictional"}).status_code == 401
@@ -1588,3 +1588,28 @@ def test_residency_payload_operations_cannot_spoof_audit_targets(r, kind, envelo
     }
     h.command("programme_lead", kind, payloads[kind], str(uuid.uuid4()) if envelope == "target" else None,
         1 if envelope == "revision" else None, status=422)
+
+
+def test_a_lead_never_starts_their_own_authority_over_a_person(r):
+    h, p, c, types, people, blocks = r
+    outsider = h.configure("people", {"display_name": "Fictional colleague"})["record"]["id"]
+    dates = {"starts_on": "2026-01-01", "ends_on": "2028-01-01"}
+    h.get("programme_lead", f"/api/people/{outsider}/trainee-notes", status=403)
+    own = h.configure("programmes", {"name": "Fictional own programme", "starts_on": "2026-01-01"}, role="programme_lead")["record"]
+    for programme in (p, own):
+        refused = h.configure("programme_memberships", {"person_id": outsider, "programme_id": programme["id"], **dates},
+                              role="programme_lead", status=403)
+        assert "Ask a coordinator" in refused["error"]["message"]
+    # Nor by turning a trainee's record into the other person's, nor by reopening one that has ended.
+    mine = next(x for x in h.get("programme_lead", "/api/catalogues")["programme_memberships"] if x["person_id"] == people[0])
+    value = {key: mine[key] for key in ("person_id", "programme_id", "starts_on", "ends_on")}
+    h.configure("programme_memberships", {**value, "person_id": outsider}, mine["id"], mine["revision"],
+                role="programme_lead", status=403)
+    ended = h.configure("programme_memberships", {"person_id": outsider, "programme_id": p["id"],
+        "starts_on": "2026-01-01", "ends_on": "2026-02-01"}, role="coordinator")["record"]
+    h.configure("programme_memberships", {"person_id": outsider, "programme_id": p["id"], **dates}, ended["id"],
+                ended["revision"], role="programme_lead", status=403)
+    h.get("programme_lead", f"/api/people/{outsider}/trainee-notes", status=403)
+    # Their own trainee's dates and further programmes stay theirs to manage.
+    h.configure("programme_memberships", {**value, "ends_on": "2028-08-01"}, mine["id"], mine["revision"], role="programme_lead")
+    h.configure("programme_memberships", {"person_id": people[0], "programme_id": own["id"], **dates}, role="programme_lead")

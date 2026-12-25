@@ -144,6 +144,19 @@ def programme_write_access(db, actor, kind, value):
         require(value.person_id != actor.person_id, "FORBIDDEN", "A different coordinator must change your own programme membership", 403)
 
 
+def enrolment_access(db, actor, value):
+    """Membership gives a lead authority over a person's notes and leave, so a lead never starts it themselves."""
+    if actor.permits("admin", "coordinator"):
+        return
+    from .training import lead_programmes
+    M = m.ProgrammeMembership
+    led = db.scalar(select(M.id).where(M.department_id == actor.department_id, M.withdrawn.is_(False),
+        M.person_id == value.person_id, M.ends_on > independence.today(db, actor.department_id),
+        M.programme_id.in_(lead_programmes(db, actor))).limit(1))
+    require(led is not None, "FORBIDDEN",
+            "Ask a coordinator to add this person: you can change only people who are already in your programmes", 403)
+
+
 def programme_memberships(db, actor, programme_ids, person_id=None):
     query = select(m.ProgrammeMembership).where(m.ProgrammeMembership.department_id == actor.department_id,
         m.ProgrammeMembership.programme_id.in_(programme_ids))
@@ -422,6 +435,8 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
             programme_write_access(db, actor, kind, row)
         if kind != "programmes" or row:
             programme_write_access(db, actor, kind, row if kind == "programmes" else value)
+        if kind == "programme_memberships":
+            enrolment_access(db, actor, value)
     # A save that leaves the short code out keeps the stored one (forms and imports that predate the field).
     if kind in {'categories', 'assignment_types', 'services', 'locations'} and row and 'short_code' not in payload.value:
         value = value.model_copy(update={'short_code': row.short_code or ''})

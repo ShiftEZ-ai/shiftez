@@ -751,6 +751,10 @@ def login_digest(value: str, settings) -> str:
     return hmac.new(_signin_key(settings, b"signin-event-and-limit-keys:v1"), value.encode(), "sha256").hexdigest()
 
 
+# Long enough to stop guessing, short enough that a stranger's guesses cannot shut the owner out for a day.
+MAX_ACCOUNT_WAIT_SECONDS = 900
+
+
 def login_keys(username, peer, settings):
     account = username.strip().casefold()
     return (login_digest("account:" + account, settings), login_digest("peer:" + peer, settings),
@@ -762,6 +766,17 @@ def login_account_bucket_keys(identifier, settings):
     key = _signin_key(settings, b"fmuc:signin-account-buckets")
     bucket = int.from_bytes(hmac.digest(key, identifier.casefold().encode(), "sha256"), "big") % LOGIN_ACCOUNT_BUCKET_COUNT
     return digest(f"login-account-consecutive-bucket:{bucket}"), digest(f"login-account-delay-bucket:{bucket}")
+
+
+def clear_account_delay(db, username, settings):
+    """A new password ends the wait that wrong guesses at the old one built up; each connection keeps its own."""
+    if not (settings.password_login_progressive_delay and password_login_enabled(settings)):
+        return
+    failures, delay = login_account_bucket_keys(username, settings)
+    _lock_login(db, (failures, delay))
+    # The failure row keeps its stamp: an attempt still in flight may clear only its own reservation.
+    db.execute(update(RateLimit).where(RateLimit.key_hash == failures).values(hits=0))
+    db.execute(delete(RateLimit).where(RateLimit.key_hash == delay))
 
 
 def _login_deadline(moment, duration):
@@ -939,7 +954,7 @@ def password_login(engine, data, peer: str, settings, *, user_agent=None, correl
                     key, deadline = delay_key, reserved_pair_deadline
                 else:
                     key = account_delay_key
-                    wait = min(86400, 60 * 2 ** min(failures - 100, 11)) if failures >= 100 else 0
+                    wait = min(MAX_ACCOUNT_WAIT_SECONDS, 60 * 2 ** min(failures - 100, 11)) if failures >= 100 else 0
                     wait = max(wait, 1 if count >= settings.password_login_account_limit else 0)
                     reserved_account_deadline = deadline = _login_deadline(moment, timedelta(seconds=wait))
                 db.execute(insert(RateLimit).values(key_hash=key, hits=0, expires_at=deadline)

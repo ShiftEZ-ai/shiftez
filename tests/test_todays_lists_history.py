@@ -203,6 +203,25 @@ def test_continuity_has_only_a_minimum_and_counts_the_pairings_of_todays_trainee
     assert old == new and (not old) == holds
 
 
+@pytest.mark.parametrize('wide,bound', [('mandatory', True), ('high', False)])
+def test_continuity_with_a_blank_strength_reads_the_strength_it_comes_out_with(pairings, wide, bound):
+    """The trainee's own line leaves its strength blank and takes the department line's: a must counts today's trainees."""
+    def rule(data):
+        [policy] = data['policies']
+        settings = {key: value for key, value in policy['definition']['rule'].items() if key not in ('kind', 'minimum_pairings')}
+        lines = [{'id': f'00000000-0000-4000-8000-00000000000{n}', 'numbers': {'min': {'value': 1, 'level': level}}, **who}
+                 for n, (level, who) in enumerate([(wide, {}), (None, {'who': named('person_ids', policy['definition']['scope']['person_id'])})])]
+        policy['definition'] = {'severity': 'mandatory', 'strength': 'medium', 'scope': {}, 'rule': {
+            'kind': 'catalogue', 'id': 'supervision_continuity', 'catalogue_version': 2, 'settings': {'supervision_continuity': settings}, 'lines': lines}}
+        return data
+    found = {}
+    for draft in (True, False):
+        data, ident = pairings('2027-02-01', draft=draft)
+        found[draft] = [(row['rule_severity'], row['missing_windows']) for row in missed(rule(data), ident)]
+    assert found[False], found
+    assert (found[True] == found[False]) == bound, found
+
+
 def solved(data):
     return generate(data, 10, workers=1, deterministic=True)
 

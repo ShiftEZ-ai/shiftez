@@ -313,6 +313,8 @@ def live_safety_scope_inputs(data, *, departments=None, people=None):
         default = None if kind == 'date_sets' else (data.get('workspace') or {}).get('department_id')
         inputs[kind] = {ident: project(row, fields) for ident, row in (rows or {}).items()
                         if departments is None or row.get('department_id', default) in departments}
+    if days := current.get('_working_days'):
+        inputs['_working_days'] = {key: value for key, value in days.items() if key != 'moved'}
     if '_safety_person_tags' in current:
         held = with_tags({'tags': current.get('tags'), 'people': current['_safety_person_tags']})['people']
         inputs['_safety_person_tags'] = {pid: sorted({name.lower() for name in row.get('tags') or ()})

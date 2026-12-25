@@ -80,8 +80,11 @@ def moved_lists(lists, drafts, department_id):
     """What the publication keeps of the lists its mandatory limits were checked on: those of its own department (or of
     no department) that moved since the draft. `drafts`: the draft's rows by kind, for an entry that is gone today."""
     from packages.domain.input_manifest import FIELDS
+    from .workspace_baselines import sized_by_working_days
     kept, moved = {}, {}
     for kind, idents in (lists[1] if lists else {}).items():
+        if kind == 'working_days':
+            continue
         rows, before = lists[0][kind], drafts.get(kind) or {}
 
         def own(ident):
@@ -95,7 +98,14 @@ def moved_lists(lists, drafts, department_id):
         if kind == 'tags':  # an older rule names a tag by its name
             mine |= {view[ident]['name'].lower() for view in lists[2] for ident in mine & view.keys()}
         moved[kind] = sorted(mine)
-    return {'lists': kept, 'moved': moved} if moved else None
+    # The working days that sized a quota of this rota in a part of its period; an earlier release ignores them.
+    days = lists and lists[1].get('working_days')
+    if days and any(sized_by_working_days(policy, days['moved']) for policy in drafts['policies']):
+        for calendars in ('department_calendar', 'clinic_calendars'):
+            days = {**days, calendars: {ident: row for ident, row in days[calendars].items() if row['department_id'] in (None, department_id)}}
+    else:
+        days = None
+    return {'lists': kept, 'moved': moved, **({'working_days': json_value(days)} if days else {})} if moved or days else None
 
 
 def checked_lists(snapshot):
@@ -120,11 +130,13 @@ def bind_checked_lists(result, kept, *, operational):
     department = result['workspace']['department_id']
     lists = {kind: {**{ident: row for ident, row in (result.get(kind) or {}).items() if row.get('department_id', department) != department}, **rows}
              for kind, rows in lists.items()}
+    if 'working_days' in kept:
+        moved['working_days'] = json_value(kept['working_days'])
     if 'tags' in lists:
         lists['_safety_person_tags'] = {ident: {'tags': row.get('tags') or []} for ident, row in result['people'].items()}
     bind_todays_lists(result, (lists, moved, (result.get('tags') or {}, lists.get('tags') or {})))
     if lists and any(row.get('_current_safety_scope') for row in result['policies']):
-        result['_current_safety_scope_inputs'] = lists
+        result.setdefault('_current_safety_scope_inputs', lists)
     result.update({duty: lists[kind] for duty, kind in (
         ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes')) if kind in lists})
 
@@ -270,7 +282,7 @@ def _bindings(db, wanted, issued, publication):
 def _supported():
     """What this release can read of a row. Another release may answer differently, so a kept answer names it."""
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
-    known = [FORMAT, 'checked_lists', 'places', sorted(KEPT), sorted((version, sorted(entries)) for version, entries in CATALOGUE_REGISTRIES.items())]
+    known = [FORMAT, 'checked_lists', 'places', 'working_days', sorted(KEPT), sorted((version, sorted(entries)) for version, entries in CATALOGUE_REGISTRIES.items())]
     return hashlib.sha256(json.dumps(known).encode()).hexdigest()[:16]
 
 

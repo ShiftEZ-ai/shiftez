@@ -540,7 +540,8 @@ def departmental_days(data, person_id, scope, first, last, *, budget=None):
 def calendar_working_dates(data, calendar_id, first, last, cache, *, weekend=None):
     from .resources import closed_intervals
 
-    key = ('proration_calendar', calendar_id, tuple(weekend) if weekend is not None else None, first, last)
+    # One report reads advice with the draft's calendars and a mandatory limit with today's.
+    key = ('proration_calendar', '_working_days' in data, calendar_id, tuple(weekend) if weekend is not None else None, first, last)
     if key not in cache:
         working = set()
         calendar = data.get('operating_calendars', {}).get(calendar_id)
@@ -1035,6 +1036,7 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
 def window_proration(data, policy, pid, amount, cache, budget):
     """Resolve a person's lower bound once, before any scheduler consumes the report."""
     from .conditions import quota_day_scope
+    data = safety_scope_inputs(data, policy['definition']['scope'])
     rule = policy['definition']['rule']
     if explicit_proration(rule):
         return explicit_window_proration(data, policy, pid, amount, cache, budget)

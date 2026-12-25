@@ -454,6 +454,13 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+    if days := current.get('_working_days'):
+        # A quota in a part of its period is sized by today's working days.
+        services = data.get('services') or {}
+        view.update(department={**(data.get('department') or {}), **days['department']},
+                    operating_calendars={**(data.get('operating_calendars') or {}), **days['department_calendar'], **days['clinic_calendars']},
+                    services={**services, **{ident: {**services[ident], 'calendar_id': calendar}
+                                             for ident, calendar in days['clinics'].items() if ident in services}})
     if (lines := data.get('_line_index_cache')) is not None:
         # Kept strengths are named by person, not by the lists they were read with: each set of lists keeps its own.
         view['_line_index_cache'] = lines.setdefault(('today', id(current)), (current, {}))[1]

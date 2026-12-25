@@ -188,6 +188,8 @@ export interface FixHooks{
   /** Opens the rule a notice is about (rule_notices). */openNotice?:(n:RuleNotice,all?:RuleNotice[])=>unknown;
   /** Names for ids inside evidence rows (person_id → the person). */
   label?:(key:string,id:string)=>string;
+  /** The whole period of a finding on no single session (a week, a rota); without it, its first day. */
+  period?:(e:FixEvidence)=>string;
   /** A session's start (ISO), for its chip's day and time in the one issue list (causeIssues). */
   start?:(shiftId:string)=>string|undefined;
   /** R3: the Schedule in focus on this cause, stepping through `all`; offered where `shows` (it has sessions). */
@@ -336,7 +338,7 @@ function evidence(c:FixCause,h:FixHooks,own?:HTMLElement|null):HTMLElement|null{
   if(metaTags.length)parts.push(el('div',{class:'tag-row fix-evidence-meta'},...metaTags.map(t=>el('span',{class:'tag'},t))));
   const person=(r:FixEvidence)=>r.person_name||(r.person_id&&h.label?h.label('people',r.person_id):r.person_id||'');
   const where=(r:FixEvidence)=>[...new Set((r.sessions||[]).flatMap(x=>x.service_names?.length?x.service_names:[x.assignment_type_name||x.location_name||'']).filter(Boolean))].join(', ');
-  const session=(r:FixEvidence)=>[r.shift_id&&h.label?h.label('shifts',r.shift_id):r.start?formatDate(r.start,zone):'',where(r),r.outside_rota?'outside this rota':''].filter(Boolean).join(' · ');
+  const session=(r:FixEvidence)=>[r.shift_id&&h.label?h.label('shifts',r.shift_id):r.start?h.period?.(r)||formatDate(r.start,zone):'',where(r),r.outside_rota?'outside this rota':''].filter(Boolean).join(' · ');
   const rule=(r:FixEvidence)=>r.rule_name||'';
   const found=(r:FixEvidence)=>DETAIL_NUMBERS.filter(k=>typeof r.detail?.[k]==='number').map(k=>`${k} ${r.detail![k]}`).join(' · ');
   const cols=([['Person',person],['Session',session],['Rule',rule],['Found',found]] as [string,(r:FixEvidence)=>string][]).filter(([,f])=>rows.some(r=>f(r)));

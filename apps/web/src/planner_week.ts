@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,COVERAGE_CODES,hasCheck,outsideDraft,outsideWords,publishedOn} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -745,7 +745,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const told=teams.some(x=>x.problem)&&sessionErrs.length>0&&sessionErrs.every(f=>BOX_CODES.has(String(f.code)));
       // One gap in words; whatever else must be fixed is counted beside it.
       const gap=o.data&&!open&&!isClosed(s)&&!told?roleGap(o.data,s.id,cover.get(s.id)):'';
-      const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):COVERAGE_CODES.has(String(f.code))&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
+      const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):isCoverCode(f.code)&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
       const away=o.hidePlanningBadges?null:awayOn(s,s.publication_id?'published':String(o.data?.workspace.status||''),ofShift.get(s.id)||[],fullName,notice?me:null);
       if(away?.unsaid)others.push({id:'away:'+s.id,revision:0,code:'UNAVAILABLE',severity:'error',message:away.words,shift_id:s.id});
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),

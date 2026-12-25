@@ -2,7 +2,7 @@
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
 import {coverOf,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {ABSENCE_CODES,COVERAGE_CODES,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
+import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
@@ -22,8 +22,8 @@ export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trou
   const booked=new Set(clashesOf(s).map(c=>String(c.person_id||'')).filter(Boolean));
   const said=(x:Finding)=>LEAD.has(x.code)||SUPERVISOR.has(x.code)||f.open>0&&OPEN_PLACE_CODES.has(x.code)||ABSENCE_CODES.includes(x.code)&&f.away.has(String(x.person_id))||x.code==='TIME_OVERLAP'&&booked.has(String(x.person_id));
   return [...people(s).filter(p=>f.away.has(String(p.person_id))).map((p):Trouble=>({kind:'away',person:String(p.person_id)})),...[...booked].map((person):Trouble=>({kind:'clash',person})),
-    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor' as const,...(f.must.some(x=>SUPERVISOR.has(x.code)&&!COVERAGE_CODES.has(x.code))?{pairing:true}:{})}]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
-    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(COVERAGE_CODES.has(x.code)?{gap:true}:{})}))];
+    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor' as const,...(f.must.some(x=>SUPERVISOR.has(x.code)&&!isCoverCode(x.code))?{pairing:true}:{})}]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
+    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(isCoverCode(x.code)?{gap:true}:{})}))];
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{

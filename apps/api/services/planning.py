@@ -1762,7 +1762,8 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
              'coverage': {'shift_ids': sorted(touched_shifts), 'person_ids': sorted(touched_people), 'items': coverage},
              **({'quota_report': quota_delta} if quota_delta is not None else {}),
              'current_fingerprint': current_fingerprint, 'current_input_revision': current_input_revision,
-             'current_availability_revision': current_availability_revision, 'stale': False}
+             'current_availability_revision': current_availability_revision,
+             'base_evaluated_at': before_check.get('evaluated_at'), 'stale': False}
     if pending:
         # The author follows the check this edit queued; it proves nothing until that check succeeds.
         return {**delta, 'validation_job_id': validation_job_id} if validation_job_id else delta
@@ -1786,8 +1787,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
         'places_open': places_open,
         'open_sessions': sum(bool(row['places_open']) for row in by_shift.values()),
     }
-    base_checked = bool(before_check) and before_check.get('scope') != 'command_changes'
-    return {**delta, 'summary_counts': summary_counts, 'base_checked': base_checked}
+    return {**delta, 'summary_counts': summary_counts}
 
 
 def assignment_source(actor, source: s.AssignmentSourceKind, run_id=None):

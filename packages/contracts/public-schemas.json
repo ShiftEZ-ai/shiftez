@@ -27593,10 +27593,17 @@
         "default": null,
         "title": "Current Availability Revision"
       },
-      "base_checked": {
-        "default": false,
-        "title": "Base Checked",
-        "type": "boolean"
+      "base_evaluated_at": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Base Evaluated At"
       },
       "validation_job_id": {
         "anyOf": [
@@ -58656,10 +58663,17 @@
             "default": null,
             "title": "Current Availability Revision"
           },
-          "base_checked": {
-            "default": false,
-            "title": "Base Checked",
-            "type": "boolean"
+          "base_evaluated_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base Evaluated At"
           },
           "validation_job_id": {
             "anyOf": [

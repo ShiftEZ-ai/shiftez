@@ -80,7 +80,7 @@ export interface EditDeltaQuotas {
 /** A draft edit's delta (edit, Undo and Redo replies: build/handoff/EDIT-DELTA.md): what changed from `base_revision`
  * to `revision`. Findings, coverage and quota rows are replaced inside their scope, never merged by guess. */
 export interface EditDelta {
-  base_revision:number;revision:number;stale?:boolean;base_checked?:boolean;
+  base_revision:number;revision:number;stale?:boolean;base_evaluated_at?:string|null;
   shifts?:Row[];removed_shift_ids?:string[];
   assignments?:Row[];removed_assignment_ids?:string[];
   findings?:{shift_ids?:string[];person_ids?:string[];items:Row[]};
@@ -178,6 +178,7 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
   if(!held||!d)return null;
   const validation={...withoutDetail(d.validation,SCHEDULE_DETAIL_FIELDS.check),coverage:scheduleCoverage(d.validation.coverage)};
   const {undo_change_id:_undoChangeId,...baseWorkspace}=held.workspace;
+  const {check_behind:_checkBehind,...copy}=held;  // the findings are this check's from here on
   const workspace={
     ...baseWorkspace,
     ...(typeof d.can_undo==='boolean'?{can_undo:d.can_undo,undo_edit:d.undo_edit??null}:{}),
@@ -185,7 +186,7 @@ export function applyCheckDelta(held:WorkspaceData|undefined,reply:Row|null|unde
     validation_current:true,
   };
   return {
-    ...held,
+    ...copy,
     workspace,
     health:d.health??undefined,
     current_fingerprint:String(d.current_fingerprint??d.validation.fingerprint),
@@ -271,9 +272,11 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // findings/coverage outside the last edit and must never be upgraded to an authoritative check by a delta.
   if(!held||held.partial||held.current_fingerprint===''||held.workspace.base_publication_id||!d||d.stale||!w||!d.current_fingerprint)return null;
   if(Number(held.workspace.revision)!==Number(d.base_revision)||Number(w.revision)!==Number(d.revision))return null;
-  // This copy still waits for an earlier edit's check, which ended on the server unread here: what that check cleared is
-  // in no delta, so it would stay for good and be shown as current.
-  if(d.base_checked&&held.workspace.validation?.scope==='command_changes')return null;
+  // The findings held come from another check than the one this save was compared with (it ended on the server unread
+  // here). What changed between the two is in no delta, so a save checked in full cannot be drawn from it. While this
+  // save's own check is pending the copy is only marked: that check brings the findings whole.
+  const checkBehind=held.check_behind||d.base_evaluated_at!==undefined&&compareCheckedAt(d.base_evaluated_at,held.workspace.validation?.evaluated_at)!==0;
+  if(checkBehind&&((w.validation||reply!.validation) as Row|undefined)?.scope!=='command_changes')return null;
   const byId=patchSessions(held,d.shifts||[],d.removed_shift_ids||[]);
   // Assignments on their own: each lands in its session (by shift_id); a session not held means the copy is incomplete.
   const leaving=new Set(d.removed_assignment_ids||[]);
@@ -304,7 +307,7 @@ export function applyEditDelta(held:WorkspaceData|undefined,reply:Row|null|undef
   // The reply names the inputs the save met. Ones that moved before it are not in this copy, whatever revision it now names.
   const behind=held.inputs_behind||([[d.current_input_revision,held.current_input_revision],[d.current_availability_revision,held.current_availability_revision]] as const)
     .some(([now,was])=>typeof now==='number'&&now!==was);
-  return {...held,...(behind?{inputs_behind:true}:{}),workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
+  return {...held,...(behind?{inputs_behind:true}:{}),...(checkBehind?{check_behind:true}:{}),workspace:{...held.workspace,...w,validation,...(hasCurrent?{validation_current:current}:{})},health:reply?.health,shifts,current_fingerprint:d.current_fingerprint,
     current_input_revision:d.current_input_revision??held.current_input_revision,current_availability_revision:d.current_availability_revision??held.current_availability_revision,
     ...(typeof reply?.can_redo==='boolean'?{can_redo:reply.can_redo}:{})};
 }

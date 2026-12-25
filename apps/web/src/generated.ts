@@ -2038,7 +2038,7 @@ export type DraftEditDelta = {
   "current_fingerprint": string;
   "current_input_revision"?: number | null;
   "current_availability_revision"?: number | null;
-  "base_checked"?: boolean;
+  "base_evaluated_at"?: string | null;
   "validation_job_id"?: string | null;
 };
 

@@ -56,7 +56,7 @@ def test_a_finding_an_unread_check_cleared_does_not_outlive_the_next_save(browse
             chip(other).first.click(button='right')
             page.get_by_role('menuitem', name=re.compile('^Lock')).click()
         reply = answer.value.json()
-        assert reply['validation'].get('scope') is None and reply['delta']['base_checked']
+        assert reply['validation'].get('scope') is None
         assert crowded['id'] not in reply['delta']['findings']['shift_ids']
         for route in held:
             route.continue_()

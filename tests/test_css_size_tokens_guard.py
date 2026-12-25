@@ -19,6 +19,9 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+import pytest
+
+pytestmark = pytest.mark.invariant(guards=("apps/web/public/",))
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / 'apps/web/public/assets'
 APP_CSS_PATH = ASSETS / 'app.css'

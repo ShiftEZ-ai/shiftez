@@ -2,7 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 from tests.outbox_support import process_one_after_undo as process_one
-from .test_browser import condition, department_tab, browser, live_server, sign_in, navigate, open_config  # noqa: F401
+from .test_browser import condition, browser, live_server, sign_in, navigate, open_config  # noqa: F401
 from .governance_support import identity
 from .test_announcement_receipts import counts, notes, notice
 from .test_browser_collection_toolbars import choose_view
@@ -187,14 +187,13 @@ def test_staff_acknowledge_a_required_notice_from_the_inbox_on_a_phone(browser, 
 def test_announcement_send_time_and_reminders_are_department_settings_with_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
-        department_tab(page, 'Announcements')
+        open_config(page, 'Reminders & alerts')
         pane = page.locator('.config-pane')
         expect(pane.get_by_label('Announcements reach inboxes at', exact=True)).to_have_value('07:00')
-        expect(pane.get_by_label('Remind people who have not read after (days)', exact=True)).to_have_value('')
+        expect(pane.get_by_label('Remind people who have not read after', exact=True)).to_have_value('')
         pane.get_by_label('Announcements reach inboxes at', exact=True).fill('06:30')
-        pane.get_by_label('Remind people who have not read after (days)', exact=True).fill('3')
-        pane.get_by_label('Hours between reminders', exact=True).fill('48')
+        pane.get_by_label('Remind people who have not read after', exact=True).fill('3')
+        pane.get_by_label('Wait between reminders', exact=True).fill('48')
         pane.get_by_role('button', name='Save settings', exact=True).click()
         page.get_by_role('dialog').get_by_label('Reason', exact=True).fill('Remind unread notices')
         page.get_by_role('dialog').get_by_role('button', name='Save settings', exact=True).click()
@@ -204,7 +203,7 @@ def test_announcement_send_time_and_reminders_are_department_settings_with_undo(
         assert (department['announcement_send_time'], department['announcement_auto_reminder_days'],
                 department['announcement_reminder_interval_hours']) == ('06:30', 3, 48)
         undo.click()
-        expect(pane.get_by_label('Remind people who have not read after (days)', exact=True)).to_have_value('')
+        expect(pane.get_by_label('Remind people who have not read after', exact=True)).to_have_value('')
         department = h.get('admin', '/api/me')['department']
         assert (department['announcement_send_time'], department['announcement_auto_reminder_days'],
                 department['announcement_reminder_interval_hours']) == ('07:00', None, 24)

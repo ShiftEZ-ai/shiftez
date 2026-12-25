@@ -29,9 +29,6 @@ const focusedError=form=>{
   assert.equal(document.activeElement.tabIndex,-1);
 };
 const buttonText=(node,label)=>node.querySelectorAll('button').find(b=>b.textContent.trim()===label);
-// Hashing a command runs off the event loop, so a busy machine can outlast settle(): wait for the outcome itself.
-const {setTimeout:pause}=await import('node:timers/promises');
-const until=async ready=>{for(let i=0;i<1000&&!ready();i++)await pause(5);await settle();};
 """
 
 
@@ -464,7 +461,7 @@ bulkImpactDialog(ctx,{workspace,shifts},['from'],'release_unavailable',()=>asser
 const form=document.querySelector('form'),reason=form.querySelector('textarea');
 change(reason,'Keep my reason');
 buttonText(form,'Calculate impact').focus();buttonText(form,'Calculate impact').click();await settle();
-if(phase==='command'){buttonText(form,'Apply previewed draft change').focus();submit(form);}
+if(phase==='command'){buttonText(form,'Prepare automatic cover').focus();submit(form);}
 await issued.promise;await settle();
 assert.equal(reason.value,'Keep my reason');focusedError(form);
 if(code==='NOT_FOUND')assert.ok(form.textContent.includes(words('the rota',phase==='preview')),form.textContent);
@@ -472,7 +469,7 @@ else assert.match(form.textContent,/supervisor.*latest rota on Schedule.*authori
 assert.doesNotMatch(form.textContent,/Private|seat-|choose another|Retry/i);
 assert.equal(footer.length,phase==='preview'?0:1);
 assert.ok(buttonText(form,'Calculate impact').disabled);
-assert.ok(buttonText(form,'Apply previewed draft change').disabled);
+assert.ok(buttonText(form,'Prepare automatic cover').disabled);
 const sent=previews.length+writes.length;
 submit(form);buttonText(form,'Calculate impact').click();await settle();assert.equal(previews.length+writes.length,sent);
 """)

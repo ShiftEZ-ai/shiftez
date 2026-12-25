@@ -7,13 +7,20 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, open_rota, sign_in  # noqa: F401
+from .test_browser import (browser, config_section, live_server, navigate, open_rota, pause_clock, reads_settled,  # noqa: F401
+                           reads_settled_in_press, sign_in, step_clock, wait_held, wait_until)
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
 pytestmark = pytest.mark.browser
 VIEWS = [pytest.param(1440, 'light', id='1440-light'), pytest.param(1440, 'dark', id='1440-dark'),
          pytest.param(390, 'light', id='390-light'), pytest.param(390, 'dark', id='390-dark')]
+
+
+# Two turns of the page's task queue, which a held clock does not stop: an answered read has drawn by then.
+OUTLINE_AGE = "() => {const sk = document.querySelector('#main .page-sk'); return sk ? performance.now() - Number(sk.dataset.born) : -1;}"
+DRAWN = '''async () => { for (let i = 0; i < 2; i++) await new Promise(done => {
+  const c = new MessageChannel(); c.port1.onmessage = done; c.port2.postMessage(0); }); }'''
 
 
 def _world(h):
@@ -65,14 +72,61 @@ def test_every_soft_line_with_its_tier_weight_and_points_lost(browser, live_serv
         context.close()
 
 
+@pytest.mark.parametrize('first', ['review', 'page'])
+def test_the_line_count_sits_in_the_footer_whichever_read_ends_first(browser, live_server, h, first):
+    """The list's count has one place, the status footer (E13), whether the review was read before the page was shown or
+    after it (it stayed in the list's toolbar)."""
+    w, _, _ = _world(h)
+    context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
+    held = []
+    try:
+        reads_settled(page)  # Home's own late refresh would draw the next page a second time, straight over its outline
+        reading = '**/api/policies/capabilities' if first == 'review' else f"**/api/workspaces/{w['id']}/score-review*"
+        page.route(reading, lambda route: held.append(route))
+        if first == 'review':
+            # The page's clock stands from here and moves by hand only. What Home still had in hand is done before the page
+            # is left: a live update (it waits 300 ms) would draw the next page a second time, straight over its outline.
+            pause_clock(page)
+            reads_settled_in_press(page)
+        page.evaluate("id => { location.hash = `configuration/auto_schedule?tab=score&draft=${id}`; }", w['id'])
+        if first == 'review':
+            # Once its skeleton has shown (300 ms), a page stays off screen until that has stood 400 ms (loading.ts settle):
+            # with the clock held in between, the review is read while the page is still off screen.
+            wait_until(page, lambda: held or step_clock(page), 'the request was never intercepted')
+            page.clock.fast_forward(400)
+            assert 300 <= page.evaluate(OUTLINE_AGE) < 700
+            with page.expect_response(lambda r: '/score-review' in r.url) as lines_read, \
+                    page.expect_response(lambda r: '/api/rules/catalogue' in r.url) as rules_read:
+                held.pop().continue_()
+            for read in (lines_read, rules_read):
+                read.value.finished()
+            page.evaluate(DRAWN)
+            expect(page.locator('#main .page-sk')).to_have_count(1)
+            expect(page.locator('.score-review')).to_have_count(0)
+            page.clock.resume()
+        else:
+            expect(page.get_by_role('tab', name='Score review')).to_have_attribute('aria-selected', 'true')
+            wait_held(page, held)
+            expect(page.locator('.score-review')).to_have_count(0)
+            held.pop().continue_()
+        shown = page.locator('.score-review tbody tr[data-row]')
+        expect(shown.first).to_be_visible()
+        expect(page.locator('.app-footer .page-status .dt-count')).to_have_text(f'{shown.count()} rule lines')
+        expect(page.locator('.dt-count')).to_have_count(1)  # in one place
+    finally:
+        for route in held:
+            route.continue_()
+        context.close()
+
+
 def test_a_tier_change_is_a_governed_proposal_with_undo(browser, live_server, h):
     w, review, soft = _world(h)
     context, page = _open(browser, live_server, 'coordinator', w, 1440, 'light')
     try:
         # A coordinator's section is the Score review only: no department settings tabs.
-        expect(page.get_by_role('tab', name='How it decides')).to_have_count(0)
+        expect(page.get_by_role('tab', name='Main choices')).to_have_count(0)
         nav = page.get_by_role('navigation', name='Configuration sections')
-        expect(nav.get_by_role('button', name='Auto-schedule & scoring', exact=True)).to_be_visible()
+        expect(config_section(page, 'Auto-schedule & scoring')).to_be_visible()
         tier = page.get_by_role('combobox', name=re.compile(f"^Tier of {re.escape(soft['name'])}"))
         tier.select_option('high')
         dialog = page.get_by_role('dialog', name=re.compile(f"^Propose High for {re.escape(soft['name'])}"))
@@ -100,7 +154,7 @@ def test_score_settings_history_restores_an_earlier_version(browser, live_server
     context, page = sign_in(browser, live_server, 'admin', viewport={'width': 1440, 'height': 900})
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='How it decides').click()
+        page.get_by_role('tab', name='Main choices').click()
         page.get_by_role('button', name='History', exact=True).click()
         dialog = page.get_by_role('dialog', name='Score settings history')
         versions = h.get('admin', '/api/score-settings?history=true')['versions']

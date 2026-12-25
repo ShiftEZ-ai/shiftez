@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from apps.api.services import rule_catalogue
-from packages.domain import conditions
+from packages.domain import conditions, validation
 from packages.domain.rule_lines import catalogue_display_policies, scope_of
 from packages.domain.time import local_midnight
 from packages.domain.validation import within_dates
@@ -289,6 +289,60 @@ def test_a_dated_line_at_a_skills_clinic_counts_the_whole_rota():
     assert counts(same(data)) == {(1, 2): 11}
 
 
+@pytest.mark.parametrize('clock,sessions', [
+    ({'weekdays': [1]}, 0), ({'weekdays': [2]}, 22), ({'start_time': '20:00', 'end_time': '22:00'}, 22),
+    ({'starts_on': '2026-10-14', 'ends_on': '2026-10-15'}, 22)], ids=['another day', 'that day', 'evening', 'that date'])
+def test_days_hours_and_dates_are_read_against_the_window_not_the_session(clock, sessions):
+    """Read for Wednesday 14 October: all sessions of the rota count or none. They run in the morning on 24 dates, so picking
+    sessions by a line's days, hours or dates would change the answer."""
+    data = rota(12, 24)
+    data['policies'] = [rule([rest('all', **clock), rest('most', 12, who=AUDIENCES['all but one'], **clock)], kind='rest_between_duties')]
+    assert counts(same(data, starts_on=date(2026, 10, 14), ends_on=date(2026, 10, 15))) == {(1, 2): sessions}
+
+
+MUST, ADVICE, BLANK = 'mandatory', 'medium', None
+# Every line but the first names P(0) by a rank, a tag, an exception or by name, so each pair of them has a person.
+STACK = [(None, MUST, {}), (AUDIENCES['dated rank'], ADVICE, {}), (AUDIENCES['tag'], BLANK, {}), (AUDIENCES['not a rank'], MUST, {}),
+         *((tree(when('person_ids', P(0), P(other))), strength, dates) for other, strength, dates in (
+             (3, BLANK, {}), (5, ADVICE, {}), (7, MUST, {}), (9, BLANK, PLACES['late'])))]
+NUMBERS = {'duties_per_week': 'max', 'rest_between_duties': 'min', 'allocation_order': 'session_priority'}
+
+
+def stacked(kind, lines, name='stack'):
+    """A rule of (who, strength, other fields) lines. A place in the allocation order is always advice: its must is the strongest."""
+    strong = {MUST: 'critical'} if kind == 'allocation_order' else {}
+    row = rule([{'id': f'{name}-{n:02}', 'numbers': {NUMBERS[kind]: {'value': n + 1, 'level': strong.get(strength, strength)}},
+                 **({'who': who} if who else {}), **fields} for n, (who, strength, fields) in enumerate(lines)], name, kind)
+    if kind == 'allocation_order':
+        row['definition']['rule']['settings'] = {'allocation_preference': {'priority': 0}}
+    return row
+
+
+@pytest.mark.parametrize('kind', NUMBERS)
+def test_a_blank_strength_between_a_must_and_advice_changes_no_count(kind):
+    """Since #4577 a must holds beside advice. Strength decides which number binds, never who and which sessions two lines share."""
+    data = rota(12, 24)
+    lines = [(who, strength, {**PLACES['clinic'], **fields}) for who, strength, fields in STACK]
+    data['policies'] = [stacked(kind, lines)]
+    found = same(data)
+    ranks, people = [(2, 3), (2, 4), (3, 4)], [(k, n) for k in range(5, 9) for n in range(k + 1, 9)]
+    pairs = [(k, n) for k in range(1, 9) for n in range(k + 1, 9)] if kind == 'rest_between_duties' else ranks + people
+    assert counts(found) == dict.fromkeys(pairs, 11)  # the first clinic's twelve sessions but the cancelled one, all through P(0)
+    data['policies'] = [stacked(kind, [(who, MUST, fields) for who, _, fields in lines])]
+    assert same(data) == found
+
+
+@pytest.mark.parametrize('seed', range(6))
+def test_mixed_strengths_read_as_the_full_scan_does(seed):
+    pick = random.Random(seed)
+    data = rota(12, 24)
+    data['policies'] = [stacked(kind, [(AUDIENCES['all but one'], MUST, {}), (AUDIENCES['dated rank'], ADVICE, {}), *(
+        (pick.choice(list(AUDIENCES.values())), pick.choice([MUST, ADVICE, BLANK]), pick.choice(list(PLACES.values())))
+        for _ in range(12))], kind) for kind in NUMBERS]
+    assert any(counts(same(data)).values())
+    same(data, starts_on=date(2026, 10, 14), ends_on=date(2026, 10, 15))
+
+
 def test_a_skill_held_at_one_clinic_is_lacking_at_the_other():
     data = rota(1, 4)
     data['grants'] = [{'person_id': P(0), 'department_id': 'd', 'capability_id': TRIAGE, 'revoked': False,
@@ -325,10 +379,11 @@ def test_lines_without_a_shared_person_never_read_a_session(session_checks):
     assert session_checks(rule_catalogue.explained_conflicts, data) == (0, set(), set())
 
 
-def test_lines_at_different_clinics_never_read_a_session(session_checks):
-    """Only lines with the same where are ever paired, so these make no conflict and no session is looked at."""
+@pytest.mark.parametrize('first,second', [('clinic', 'not the clinic'), ('clinic', 'anywhere'), ('days', 'anywhere'), ('hours', 'anywhere')])
+def test_lines_at_different_places_or_times_never_read_a_session(session_checks, first, second):
+    """Only lines with the same where, days and hours are ever paired, so these make no conflict and no session is looked at."""
     data = rota(12, 24)
-    data['policies'] = [rule([rest('first', **PLACES['clinic']), rest('second', 12, **PLACES['not the clinic'])],
+    data['policies'] = [rule([rest('first', **PLACES[first]), rest('second', 12, **PLACES[second])],
                              kind='rest_between_duties')]
     assert same(data) == []
     assert session_checks(rule_catalogue.explained_conflicts, data) == (0, set(), set())
@@ -355,3 +410,50 @@ def test_the_session_count_asks_only_people_and_sessions_both_lines_share(sessio
     assert list(counts(same(data)).values()) == [0] * pairs
     assert session_checks(full_scan, data) == (pairs * len(held) * 40, set(data['people']), held)
     assert session_checks(rule_catalogue.explained_conflicts, data) == (pairs * len(taken), {shared} if taken else set(), taken)
+
+
+@pytest.mark.parametrize('size', [100, 200, 400])
+def test_work_follows_the_lines_that_meet_as_people_and_lines_grow(session_checks, monkeypatch, size):
+    """People grow with the lines, and each dated personal line meets two others: twice the lines are twice the work, where the
+    full scan's grows fourfold. Counted, not timed. Where all lines meet each other, the conflicts to list are quadratic themselves."""
+    data = rota(size // 5, 12)
+    ids, ward = sorted(data['people']), PLACES['clinic']
+    held = {shift['id'] for shift in data['shifts'] if not shift['cancelled']}
+    taken = {shift['id'] for shift in data['shifts'] if shift['id'] in held and WHERES['clinic'][1](shift)}
+
+    def personal(n):
+        """One person and the next, for five days; a must, a blank and advice follow each other."""
+        period, k = divmod(n, len(ids))
+        return {'id': f'own-{n:03}', 'numbers': {'max': {'value': n % 7 + 1, 'level': (MUST, BLANK, ADVICE)[n % 3]}},
+                'who': tree(when('person_ids', ids[k], ids[(k + 1) % len(ids)])), **ward,
+                'starts_on': str(FIRST + (1 + 5 * period) * DAY), 'ends_on': str(FIRST + (6 + 5 * period) * DAY)}
+
+    # One line for everyone and one for a rank give the blank ones their strength. Neither shares its tier, so neither conflicts.
+    data['policies'] = [rule([{**most('everyone', 9), **ward}, {'id': 'rank', 'numbers': {'max': {'value': 8, 'level': ADVICE}},
+                                                             'who': AUDIENCES['dated rank'], **ward}, *map(personal, range(size))])]
+    reads, people_asked, matches, applies = [], [], validation.session_matches, conditions.scope_applies
+
+    def matched(data, scope, shift):
+        reads.append(shift['id'])
+        return matches(data, scope, shift)
+
+    def applied(data, scope, person_id, shift, a, b):
+        if shift is None:
+            people_asked.append(person_id)
+        return applies(data, scope, person_id, shift, a, b)
+
+    monkeypatch.setattr(validation, 'session_matches', matched)
+    for module in (conditions, rule_catalogue):
+        monkeypatch.setattr(module, 'scope_applies', applied)
+    reference, found = [], []
+    before, _, _ = session_checks(lambda given: reference.extend(full_scan(given)), data)
+    reads.clear()
+    people_asked.clear()
+    after, _, sessions = session_checks(lambda given: found.extend(rule_catalogue.explained_conflicts(given)), data)
+    assert json.dumps(found) == json.dumps(reference)
+    assert [c['reach']['sessions_count'] for c in found] == [len(taken)] * size  # a ring of pairs in each period
+    # The shared person answers at once, for both lines; the full scan asks everyone about each session elsewhere.
+    assert (after, sessions) == (2 * len(taken) * size, taken)
+    assert before >= size * len(held - taken) * len(ids)
+    assert len(reads) == len(held) + after  # one where, read once for all lines
+    assert len(people_asked) <= 8 * size

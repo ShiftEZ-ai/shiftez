@@ -10622,11 +10622,15 @@ class SettingsHistoryEntry(Schema):
     undo: SettingsUndo | None = None
 
 
+# Where the next page goes on: the next save of each table it reads, '.' between them.
+HistoryCursor = Annotated[str, StringConstraints(pattern=r'^[0-9a-f-]{0,36}(\.[0-9a-f-]{0,36})+$', max_length=400)]
+
+
 class SettingsHistory(Schema):
     # The sections this person may read, whichever one was asked for.
     sections: list[str]
     entries: list[SettingsHistoryEntry]
-    next_cursor: ID | None
+    next_cursor: HistoryCursor | None
 
 
 # PWA transport bounds are protocol/security constraints; operator settings are versioned rows.

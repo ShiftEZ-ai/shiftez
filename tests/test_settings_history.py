@@ -365,13 +365,16 @@ def test_shared_settings_show_the_whole_organisation_and_nothing_else_leaves_its
                 assert entry.get('department') == (None if near == role else names[near]), (role, section)
         own = [entry for entry in found if any(change['section'] in {'swaps', 'names'} for change in entry['changes'])]
         assert {entry['reason'] for entry in own} == {reason} and not any('department' in entry for entry in own), role
-        # A cursor on another department's own save, or anywhere in another organisation, is no place in this history.
+        # Another department's own save, or anything of another organisation, is no place in any part of this history.
         for stranger in marks.keys() - {role}:
             theirs = [entry for entry in h.get(stranger, PATH + '?limit=100')['entries'] if entry['reason'] == marks[stranger]]
             for entry in theirs:
                 shares = stranger in organisation[role] and any(change['section'] in {'branding', 'sign_in'} or change['field'] in shared
                                                                 for change in entry['changes'])
-                assert h.client(role).get(PATH, params={'cursor': entry['id']}).status_code == (200 if shares else 422), (role, stranger)
+                answers = [h.client(role).get(PATH, params={'cursor': on_from({n: entry['id']})}) for n in range(len(settings_history.SOURCES))]
+                assert {answer.status_code for answer in answers} <= {200, 422}
+                shown = [row['id'] for answer in answers if answer.status_code == 200 for row in answer.json()['entries']]
+                assert (entry['id'] in shown) if shares else not shown, (role, stranger)
     # The last save of the name was the far organisation's: nobody else is offered to undo it from their history.
     assert all('undo' not in entry for entry in entries(h, 'admin', 'branding') + entries(h, 'near-admin', 'branding'))
 
@@ -516,10 +519,15 @@ def synthetic_saves(h, count, *, kind, at, step=timedelta(0)):
     return ids
 
 
+def on_from(saves):
+    """A cursor that goes on from one save in each named source (its place in SOURCES); every other source has ended."""
+    return '.'.join(saves.get(n, '') for n in range(len(settings_history.SOURCES)))
+
+
 def every_page(h, section, limit):
     whole, cursor = [], None
     while True:
-        page = h.get('admin', f'{PATH}?section={section}&limit={limit}' + (f'&cursor={cursor}' if cursor else ''))
+        page = h.get('admin', f'{PATH}?limit={limit}' + (f'&section={section}' if section else '') + (f'&cursor={cursor}' if cursor else ''))
         whole += page['entries']
         cursor = page['next_cursor']
         if not cursor:
@@ -539,6 +547,32 @@ def test_saves_in_one_instant_keep_the_order_they_were_made_in(on_each, monkeypa
     whole = every_page(h, 'swaps', 2)
     assert [said(entry)['swap_open_offer_cap'] for entry in whole if not entry.get('first')] == [(cap - 1, cap) for cap in range(20, 1, -1)]
     assert len({entry['id'] for entry in whole}) == len(whole) == 20
+
+
+def test_a_clock_set_back_neither_hides_a_save_nor_shows_it_twice(on_each, monkeypatch):
+    """24 saves turn by turn in two tables, the clock five minutes back after half of them. However many a page holds,
+    every save is there once, and each table's in the order they were made."""
+    h, start = on_each, datetime(2026, 1, 5, 9, tzinfo=timezone.utc)
+    monkeypatch.setattr(settings_history, 'BATCH', 3)
+    with transaction(h.app.state.engine, write=True) as db:
+        home, common = h.seed['department_id'], {'department_id': h.seed['department_id'], 'actor_id': h.seed['identities']['admin']}
+        policy = db.scalar(select(m.NotificationPolicyVersion.revision).where(m.NotificationPolicyVersion.department_id == home)
+                           .order_by(m.NotificationPolicyVersion.revision.desc()).limit(1)) or 0
+        for n in range(-2, 24):  # two before them, so that all 24 say what they changed
+            at = start + timedelta(minutes=n) - (timedelta(minutes=5) if n >= 12 else timedelta(0))
+            told = {**common, 'created_at': at, 'reason': f'Save {n}'}
+            if n % 2:
+                db.add(m.NotificationPolicyVersion(**told, revision=policy + 3 + n // 2, effective_from=at, definition=s.NotificationPolicy(
+                    push_enabled=bool(n // 2 % 2)).model_dump(mode='json')))
+            else:
+                db.add(m.DefinitionHistory(**told, kind='department_settings', object_id=home, object_revision=n // 2 + 2,
+                                           snapshot={'swap_open_offer_cap': n // 2 + 2}))
+    for limit in (1, 2, 3, 5, 7, 30):
+        made = [int(entry['reason'][5:]) for entry in every_page(h, None, limit) if entry['reason'].startswith('Save ')]
+        made = [n for n in made if n >= 0]
+        assert sorted(made) == list(range(24)), (limit, made)
+        for table in (0, 1):
+            assert [n for n in made if n % 2 == table] == sorted((n for n in made if n % 2 == table), reverse=True), (limit, made)
 
 
 def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(on_each):
@@ -566,7 +600,7 @@ def test_a_page_reads_only_the_display_versions_it_needs_however_many_there_are(
 
     # The newest page, one in the middle and one near the start: each entry has the version its own save made.
     for newest in (count, count // 2, 40):
-        found, asked = page(None if newest == count else at_revision[newest + 1])
+        found, asked = page(None if newest == count else on_from({0: at_revision[newest]}))
         assert len(found) == 30
         assert [entry['id'] for entry in found] == [at_revision[newest - k] for k in range(30)]
         for k, entry in enumerate(found):
@@ -612,7 +646,7 @@ def test_an_organisation_of_thousands_of_departments_asks_no_more_of_the_databas
     assert [entry['department'] for entry in first['entries']] == [f'Synthetic department {step}' for step in (5, 4, 3)]
     second, further = ask(first['next_cursor'])
     assert [entry['department'] for entry in second['entries']] == [f'Synthetic department {step}' for step in (2, 1, 0)]
-    # One read more names the page's departments, one more checks the cursor's row; no query carries a list of departments.
+    # One read more names the page's departments, one more finds the save the page goes on from; no query carries a list of departments.
     assert len(many) <= len(few) + 1 and len(further) <= len(few) + 3, (len(few), len(many), len(further))
     assert max(bound for _, bound in many + further) <= 20
 
@@ -648,8 +682,7 @@ def history_rows_read(engine, ask):
 
 @pytest.mark.postgres
 def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg):  # noqa: F811
-    """By rows read, never by time, as the production role: the first page, one in the middle, one near the start, and one
-    that goes on from a save another table keeps."""
+    """By rows read, never by time, as the production role: the first page, one in the middle and one near the start."""
     from sqlalchemy import text
     h, engine = runtime, pg.app.state.engine
     grant_branding_editor(pg)
@@ -687,20 +720,25 @@ def test_a_page_reads_as_little_of_a_long_history_as_of_a_short_one(runtime, pg)
         with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as db:
             for table in HISTORY_TABLES:
                 db.execute(text('ANALYZE ' + table))
-            at = dict(db.execute(text('SELECT object_revision, id FROM definition_history WHERE object_id = :d'), shared).all())
-            elsewhere = db.scalar(text('SELECT id FROM notification_policy_versions WHERE revision = :n'), {'n': last // 2})
-        for place, cursor in (('first', None), ('middle', at[last // 2]), ('start', at[110]), ('elsewhere', elsewhere)):
+            def on(n):
+                """Every table goes on from its save number n."""
+                kept = {kind: ident for kind, ident in db.execute(text('SELECT kind, id FROM definition_history WHERE object_revision = :n'), {'n': n})}
+                own = next(ident for kind, ident in kept.items() if kind in settings_history.DEPARTMENT_KINDS)
+                policy, planning = (db.scalar(text(f'SELECT id FROM {table} WHERE revision = :n'), {'n': n}) for table, *_ in versions)
+                return on_from({0: own, 1: kept['organisation_settings'], 2: policy, 3: planning, 4: kept['application_branding']})
+            places = (('first', None), ('middle', on(last // 2)), ('start', on(110)))
+        for place, cursor in places:
             page, read, scans = history_rows_read(h.app.state.engine, lambda: h.get('admin', PATH + '?limit=30' + (f'&cursor={cursor}' if cursor else '')))
             assert page['entries'], place
             found[place, last] = read, scans
         first = last + 1
-    for place in ('first', 'middle', 'start', 'elsewhere'):
+    for place in ('first', 'middle', 'start'):
         (short, _), (long, scans) = found[place, 1_000], found[place, 50_000]
-        # Fifty times the saves: the newest page reads the same rows, one far back a few one-row looks more to find its place.
-        assert all(long[table] <= short[table] + (0 if place == 'first' else 100) for table in HISTORY_TABLES), (place, short, long)
+        # Fifty times the saves, and not one row more.
+        assert all(long[table] <= short[table] for table in HISTORY_TABLES), (place, short, long)
         assert sum(long.values()) <= 600, (place, long)
         assert max(rows for *_, rows in scans) <= settings_history.BATCH, (place, scans)
-        # Down the unique key alone; by its id only the one save the page goes on from.
+        # Down the unique key alone; by its id only the one save a table goes on from.
         by_id = [rows for table, _, index, rows in scans if (table, index) == ('definition_history', 'definition_history_pkey')]
         assert all(rows <= 1 for rows in by_id) and (place != 'first' or not by_id), (place, scans)
         assert {index for table, _, index, _ in scans if table == 'definition_history'} - {'definition_history_pkey'} == {

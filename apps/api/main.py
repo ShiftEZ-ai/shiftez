@@ -1988,7 +1988,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get('/api/settings/history', response_model=s.SettingsHistory, response_model_exclude_unset=True)
     def settings_history(request: Request, response: Response, section: str | None = Query(None, max_length=40),
-                         cursor: s.ID | None = None, limit: int = Query(30, ge=1, le=100)):
+                         cursor: s.HistoryCursor | None = None, limit: int = Query(30, ge=1, le=100)):
         from .services import settings_history as history
         response.headers['Cache-Control'] = 'no-store'
         with transaction(engine) as db:

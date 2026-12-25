@@ -7,7 +7,6 @@ It only reads what each save already keeps. Three rules hold for every row:
 - Only this department's changes, and for a setting its organisation's departments share (name and logo, sign-in, the
   organisation's own) the changes made from any of them, each named. Never one made in another organisation.
 Where the value before was not kept, the row says the setting changed and gives no value."""
-from heapq import merge
 from types import SimpleNamespace
 
 from sqlalchemy import func, or_, select, tuple_, union_all
@@ -73,8 +72,6 @@ AI_FIELDS = {'ai_provider.enabled': 'ai_enabled', 'ai_provider.save': 'provider'
              'ai_provider.delete': 'provider_deleted', 'ai_provider.restore': 'provider_restored'}
 GITHUB_FIELDS = {'integration.github.connect': 'github_connected', 'integration.github.disconnect': 'github_disconnected'}
 SIGN_IN_ACTIONS = ('auth.config.update', 'auth.config.undo', 'auth.config.reset')
-# Saved from any department of the organisation, for all of them: history kinds and audited actions.
-SHARED_KINDS = ('organisation_settings', 'application_branding', *SIGN_IN_ACTIONS)
 SECTIONS = ('auto_schedule', 'scheduling_groups', 'swaps', 'changes', 'names', 'times_of_day', 'notifications', 'reminders',
             'department', 'branding', 'display', 'sign_in', 'sign_in_sessions', 'integrations', 'ai', 'ai_provider')
 # One request looks at this many saves at most; the cursor goes on from there, so a long history stays quick.
@@ -162,10 +159,16 @@ def _spot(model):
     return model.created_at, place, model.id
 
 
-def _by_revision(db, model, actor, cursor, *, kinds=(), object_id=None, shared=False):
-    """(its spot, row, the row saved before it) newest first, for saves numbered by one counter: this department's, or
-    with `shared` any of its organisation's. Read down the table's unique key (department, kind, object, revision), a
-    window of BATCH revisions at a time, so a page costs the same however long the history is."""
+def _place(found):
+    """Where a page goes on: a save of this very list, or no place at all."""
+    require(found is not None, 'INVALID_CURSOR', 'Open the history again')
+    return found
+
+
+def _by_revision(db, model, actor, start, *, kinds=(), object_id=None, shared=False):
+    """(its spot, row, the row saved before it) newest first from the save `start`, for saves numbered by one counter:
+    this department's, or with `shared` any of its organisation's. Read down the table's unique key (department, kind,
+    object, revision), a window of BATCH revisions at a time, so a page costs the same however long the history is."""
     number = model.object_revision if model is m.DefinitionHistory else model.revision
     department = m.Department
     home = department.organisation_id == actor.organisation_id if shared else department.id == actor.department_id
@@ -181,31 +184,7 @@ def _by_revision(db, model, actor, cursor, *, kinds=(), object_id=None, shared=F
                            for scope in scopes)).subquery()
         return select(func.max(tops.c.top))
 
-    def start():
-        if cursor is None:
-            return None
-        spot, row = cursor
-        if isinstance(row, model) and (not kinds or row.kind in kinds and row.object_id == object_id):
-            return spot[1]
-        # The cursor is a save kept elsewhere. Revisions and times rise together (each save holds the record's lock), so
-        # the place in this counter is found by halving: few one-row reads, however far back.
-        low, high, middle = 0, None, None
-        while high is None or low < high:
-            at = db.execute(select(*_spot(model)).where(*here, number == newest(middle and middle + 1).scalar_subquery())).first()
-            if at is None:
-                if middle is None:
-                    return 1
-                low = middle
-            elif tuple(at) < spot:
-                if middle is None:
-                    return None
-                low = middle
-            else:
-                high = at[1] - 1
-            middle = (low + (high or 0) + 1) // 2
-        return low + 1
-
-    held, below = None, start()
+    held, below = None, None if start is None else _place(db.scalar(select(number).where(*here, model.id == start))) + 1
     while (below is None or below > 1) and (top := db.scalar(newest(below))) is not None:
         below = top - BATCH + 1
         for row in db.scalars(select(model).where(*here, number <= top, number >= below).order_by(number.desc())).all():
@@ -216,21 +195,22 @@ def _by_revision(db, model, actor, cursor, *, kinds=(), object_id=None, shared=F
         yield *held, None
 
 
-def _older_first_pairs(db, model, clauses, cursor):
-    """(its spot, row, the row saved before it) newest first, read in batches; nothing is before the first kept one."""
-    after = cursor and cursor[0]
+def _older_first_pairs(db, model, clauses, start):
+    """(its spot, row, the row saved before it) newest first from the save `start`, read in batches; nothing is before the
+    first kept one."""
     spot = _spot(model)
     query = select(model, spot[1]).where(*clauses).order_by(*(column.desc() for column in spot))
+    reach = None if start is None else tuple_(*spot) <= tuple(_place(db.execute(select(*spot).where(*clauses, model.id == start)).one_or_none()))
     held = None
     while True:
-        rows = db.execute((query.where(tuple_(*spot) < after) if after else query).limit(BATCH)).all()
+        rows = db.execute((query if reach is None else query.where(reach)).limit(BATCH)).all()
         for row, place in rows:
             if held is not None:
                 yield *held, row
             held = (row.created_at, place, row.id), row
         if len(rows) < BATCH:
             break
-        after = held[0]
+        reach = tuple_(*spot) < held[0]
     if held is not None:
         yield *held, None
 
@@ -283,7 +263,7 @@ def _restore(kind, version, latest, expected_revision, *, target_id=None, **payl
             'payload': {'version_id': source, **payload}, 'target_id': target_id} if source else None
 
 
-def _department(db, actor, sections, cursor):
+def _department(db, actor, sections, start):
     asked = set(sections) & set(DEPARTMENT_FIELDS)
     if not asked:
         return
@@ -299,7 +279,7 @@ def _department(db, actor, sections, cursor):
         return versions[model].at(row.created_at), versions[model].latest
 
     # Every kind shares the department's counter, so the save before may be of another kind: all are read.
-    for spot, row, older in _by_revision(db, h, actor, cursor, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id):
+    for spot, row, older in _by_revision(db, h, actor, start, kinds=tuple(DEPARTMENT_KINDS), object_id=actor.department_id):
         if row.kind not in kinds:
             yield spot, None
             continue
@@ -333,10 +313,10 @@ def _elsewhere(actor, row):
     return None if row.department_id == actor.department_id else row.department_id
 
 
-def _organisation(db, actor, sections, cursor):
+def _organisation(db, actor, sections, start):
     if 'department' not in sections or not can_edit_organisation_settings(db, actor):
         return
-    for spot, row, older in _by_revision(db, m.DefinitionHistory, actor, cursor, kinds=('organisation_settings',),
+    for spot, row, older in _by_revision(db, m.DefinitionHistory, actor, start, kinds=('organisation_settings',),
                                          object_id=actor.organisation_id, shared=True):
         if older is None or older.object_revision != row.object_revision - 1:
             # The save before was not kept: what this one changed is not known.
@@ -347,12 +327,12 @@ def _organisation(db, actor, sections, cursor):
         yield spot, _entry(row, changes, department=_elsewhere(actor, row))
 
 
-def _versions(db, actor, model, cursor, build):
-    for spot, row, older in _by_revision(db, model, actor, cursor):
+def _versions(db, actor, model, start, build):
+    for spot, row, older in _by_revision(db, model, actor, start):
         yield spot, build(row, older)
 
 
-def _notifications(db, actor, sections, cursor):
+def _notifications(db, actor, sections, start):
     if 'notifications' not in sections:
         return
     from . import pwa
@@ -369,10 +349,10 @@ def _notifications(db, actor, sections, cursor):
     def build(row, older):
         return _entry(row, _changes('notifications', side(older), side(row)), undo=_restore(
             'notification.policy.undo', row, latest, latest.revision, department_id=actor.department_id)) if older else None
-    yield from _versions(db, actor, model, cursor, build)
+    yield from _versions(db, actor, model, start, build)
 
 
-def _planning(db, actor, sections, cursor):
+def _planning(db, actor, sections, start):
     if 'scheduling_groups' not in sections:
         return
     model, latest = m.PlanningSettingsVersion, _current(db, m.PlanningSettingsVersion, actor.department_id)
@@ -382,15 +362,15 @@ def _planning(db, actor, sections, cursor):
                          for source in (older, row))
         return _entry(row, _changes('scheduling_groups', before, after),
                       undo=_restore('planning.settings.rollback', row, latest, latest.revision))
-    yield from _versions(db, actor, model, cursor, build)
+    yield from _versions(db, actor, model, start, build)
 
 
-def _branding(db, actor, sections, cursor):
+def _branding(db, actor, sections, start):
     if 'branding' not in sections:
         return
     live = db.get(m.ApplicationBranding, 'application')
     # Each snapshot keeps the values before it too, so another organisation's save in between is never needed or named.
-    for spot, row, _ in _by_revision(db, m.DefinitionHistory, actor, cursor, kinds=('application_branding',),
+    for spot, row, _ in _by_revision(db, m.DefinitionHistory, actor, start, kinds=('application_branding',),
                                      object_id='application', shared=True):
         after, before = row.snapshot.get('data') or {}, row.snapshot.get('previous')
         if before is None:
@@ -404,16 +384,16 @@ def _branding(db, actor, sections, cursor):
             'kind': 'branding.undo', 'latest': True, 'expected_revision': live.revision, 'payload': {}, 'target_id': None} if last else None)
 
 
-def _audited(db, actor, cursor, actions, targets, build, *, shared=False):
+def _audited(db, actor, start, actions, targets, build, *, shared=False):
     """Saves that kept no values: the audit log holds who, when, why and which command. `targets` keeps the read on
     its index however long the log is."""
     event = m.AuditEvent
     for spot, row, _ in _older_first_pairs(db, event, (_here(event, actor) if shared else event.department_id == actor.department_id,
-                                                       event.action.in_(actions), targets(event.target_id)), cursor):
+                                                       event.action.in_(actions), targets(event.target_id)), start):
         yield spot, build(row)
 
 
-def _sign_in(db, actor, sections, cursor):
+def _sign_in(db, actor, sections, start):
     if 'sign_in' not in sections:
         return
     live = db.scalar(select(m.AuthConfiguration.revision))
@@ -425,10 +405,10 @@ def _sign_in(db, actor, sections, cursor):
                       department=_elsewhere(actor, row), undo={
                           'kind': 'auth.config.undo', 'latest': True, 'expected_revision': live, 'payload': {}, 'target_id': None}
                       if live is not None and detail.get('revision') == live else None)  # its own Undo: the latest save only
-    yield from _audited(db, actor, cursor, SIGN_IN_ACTIONS, lambda target: target == 'environment', build, shared=True)
+    yield from _audited(db, actor, start, SIGN_IN_ACTIONS, lambda target: target == 'environment', build, shared=True)
 
 
-def _ai_provider(db, actor, sections, cursor):
+def _ai_provider(db, actor, sections, start):
     if 'ai_provider' not in sections:
         return
     model = m.AiProviderProfile
@@ -442,13 +422,13 @@ def _ai_provider(db, actor, sections, cursor):
         return _entry(row, [{**change, **({'about': about.name} if about else {})} for change in _changed('ai_provider', AI_FIELDS[row.action])],
                       undo={'kind': 'ai_provider.restore', 'latest': True, 'expected_revision': about.revision, 'payload': {},
                             'target_id': about.id} if gone else None)
-    yield from _audited(db, actor, cursor, tuple(AI_FIELDS),
+    yield from _audited(db, actor, start, tuple(AI_FIELDS),
                         lambda target: or_(target.in_([*names, actor.department_id]), target.is_(None)), build)
 
 
-def _integrations(db, actor, sections, cursor):
+def _integrations(db, actor, sections, start):
     if 'integrations' in sections:
-        yield from _audited(db, actor, cursor, tuple(GITHUB_FIELDS), lambda target: target.is_(None),
+        yield from _audited(db, actor, start, tuple(GITHUB_FIELDS), lambda target: target.is_(None),
                             lambda row: _entry(row, _changed('integrations', GITHUB_FIELDS[row.action])))
 
 
@@ -480,35 +460,20 @@ def _name_references(db, actor, entries):
         entry['actor'] = names.get(entry.pop('actor_id')) or 'Someone no longer listed'
 
 
-def _after(db, actor, cursor):
-    """The spot a cursor names, and its row: a row of this department, or a shared setting's row of its organisation. Anything else is
-    no place at all."""
-    if cursor is None:
-        return None
-    for model in (m.DefinitionHistory, m.AuditEvent, m.NotificationPolicyVersion, m.PlanningSettingsVersion):
-        spot = _spot(model)
-        row, place = db.execute(select(model, spot[1]).where(model.id == cursor)).one_or_none() or (None, None)
-        if row is None:
-            continue
-        shared = getattr(row, 'kind', getattr(row, 'action', None)) in SHARED_KINDS
-        if row.department_id == actor.department_id or shared and db.scalar(select(model.id).where(model.id == cursor, _here(model, actor))):
-            return (row.created_at, place, row.id), row
-    require(False, 'INVALID_CURSOR', 'Open the history again')
-
-
 def read(db, actor, section=None, *, cursor=None, limit=30):
     allowed = readable(actor)
     require(bool(allowed) if section is None else section in allowed, 'FORBIDDEN', 'Your current role does not permit this action', 403)
-    sections, after = allowed if section is None else [section], _after(db, actor, cursor)
-    rows = merge(*(source(db, actor, sections, after) for source in SOURCES),
-                 key=lambda pair: pair[0], reverse=True)
-    entries, last, more = [], None, False
-    for scanned, (spot, entry) in enumerate(rows):
-        if len(entries) == limit or scanned == SCAN:
-            more = True
-            break
-        last = spot[2]
+    sections, starts = allowed if section is None else [section], cursor.split('.') if cursor else [None] * len(SOURCES)
+    require(len(starts) == len(SOURCES), 'INVALID_CURSOR', 'Open the history again')
+    # The cursor names the next save of every source, so a page goes on exactly where the one before it stopped, also
+    # where a clock was set back between two saves. A source that has ended is an empty place.
+    reads = [iter(()) if start == '' else source(db, actor, sections, start) for source, start in zip(SOURCES, starts, strict=True)]
+    heads, entries, scanned = [next(rows, None) for rows in reads], [], 0
+    while any(heads) and len(entries) < limit and scanned < SCAN:
+        newest = max((n for n, head in enumerate(heads) if head), key=lambda n: heads[n][0])
+        entry, heads[newest] = heads[newest][1], next(reads[newest], None)
+        scanned += 1
         if entry and (entry['changes'] or entry.get('first')):
             entries.append({key: value for key, value in entry.items() if value is not None})
     _name_references(db, actor, entries)
-    return {'sections': allowed, 'entries': entries, 'next_cursor': last if more else None}
+    return {'sections': allowed, 'entries': entries, 'next_cursor': '.'.join(head[0][2] if head else '' for head in heads) if any(heads) else None}

@@ -2009,16 +2009,16 @@ class FillPriority:
         self.include_unranked = include_unranked or min(tiers.values(), default=0) < 0
 
     def target(self, terms, amount, active=1, *, stage='desired'):
-        """Each term is (integer quantity, choice, [(assignment key, contributing choice)])."""
+        """Each term is (integer quantity, choice, [(assignment key, contributing choice)]).
+
+        A term is chosen only while at least one of its contributing choices is."""
         if not self.enabled or amount <= 0 or isinstance(active, int) and not active:
             return
         terms = [(quantity, chosen, sources) for quantity, chosen, sources in terms if quantity > 0]
         if not any(self.include_unranked or self.tiers[key] for _, _, sources in terms for key, _ in sources):
             return
 
-        def fixed_presence(choice):
-            return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
-
+        fixed_presence = self._fixed_presence
         unit = gcd(amount, *(quantity for quantity, _, _ in terms))
         amount //= unit
         terms = [(quantity // unit, chosen, sources) for quantity, chosen, sources in terms]
@@ -2037,7 +2037,17 @@ class FillPriority:
             model.add_max_equality(flag, choices)
             return flag
 
+        per_tier = self._credited_per_tier(terms)
+        tier_supply = defaultdict(list)
         for quantity, chosen, sources in terms:
+            if per_tier:
+                tier = self.tiers[sources[0][0]]
+                if tier or self.include_unranked:
+                    tier_supply[tier].append((min(quantity, amount), chosen))
+                if not isinstance(chosen, int) or chosen:
+                    movable_supply.append(quantity * chosen)
+                    movable_upper += quantity
+                continue
             by_tier = defaultdict(list)
             tiered_sources = []
             plain_sources = []
@@ -2090,6 +2100,12 @@ class FillPriority:
             if fixed_chosen is not chosen:
                 movable_supply.append(quantity * (effective_chosen - fixed_chosen))
                 movable_upper += quantity
+        for tier, supply in tier_supply.items():
+            # The people of one tier reach every whole total up to their joint supply, so one credit stands for them all.
+            credit = model.new_int_var(0, min(amount, sum(quantity for quantity, _ in supply)), 'fill_stage_credit')
+            model.add(credit <= sum(quantity * chosen for quantity, chosen in supply))
+            credited[tier].append(credit)
+            all_credits.append(credit)
         capacity = amount * active
         # A shared credit budget lets the ordered objectives decide how to divide credit among tiers.
         model.add(sum(all_credits) <= capacity)
@@ -2141,6 +2157,21 @@ class FillPriority:
                 cost = model.new_int_var(0, -(-1000 * bound // amount), 'fill_stage_cost')
                 model.add(cost * amount >= 1000 * (capacity - sum(credits) + excess))
             self.costs[stage, tier].append(cost)
+
+    @staticmethod
+    def _fixed_presence(choice):
+        return choice == 1 if isinstance(choice, int) else choice.domain.min() == 1
+
+    def _credited_per_tier(self, terms):
+        """Whether every person's credit belongs to one tier alone, so that only the tier totals matter.
+
+        Fixed work, a person credited in part or by several tiers, and tiered trainee places need a credit per person."""
+        return (all(len({self.tiers[key] for key, _ in sources}) == 1
+                    and not any(self._fixed_presence(self.assignments.get(key, source)) for key, source in sources)
+                    for _, _, sources in terms)
+                # Asking for a trainee's flag creates it, so this comes last.
+                and (self.tiered_trainees is None
+                     or all(self.tiered_trainees(key) is None for _, _, sources in terms for key, _ in sources)))
 
     def fixed_objectives(self, stage=None):
         stages = STAGE_ORDER if stage is None else (stage,)

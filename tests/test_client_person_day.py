@@ -91,3 +91,12 @@ def test_clinics_that_need_the_same_share_a_row_and_a_rank_stands_in_its_cell(cl
     assert table == {'types': ['early', 'late'], 'others': ['≥ 1'], 'rows': [
         [['Clinic 1', 'Clinic 2', 'Clinic 10'], ['1–2', '1']], [['Clinic 3'], ['3, at most 2', '1']],
         [['Clinic 4'], ['2 Resident + 2 Consultant, at most 3', '1–4 · 1 Resident']]]}
+
+
+def test_the_strictest_number_stands_large_and_no_other_is_lost(client_modules):
+    """What limits most, each side of it, and what counts everything; a number of another place holds too and is not called covered."""
+    least = {**row(1, line=8), 'rule': {'kind': 'block_quota', 'metric': 'duties', 'comparison': 'minimum', 'amount': 1, 'window_alignment': 'calendar_week'}}
+    rows = [row(3, weekdays=[0, 1, 2, 3, 4], line=1), *(row(4, line=n, service_ids=[f'c{n}']) for n in (2, 3)), row(5, person_ids=['me'], line=4), row(6, category_ids=['rank'], line=5), least,
+            row(20, kind='min_rest'), row(11, kind='min_rest', category_ids=['rank'], line=1), row(4, kind='max_consecutive_days')]
+    got = run(client_modules, "m.dayTopics(i,'me',name).map(t=>[t.most.map(s=>s.text),t.holds.length,t.idle.length])", rows)
+    assert got == [[['≥ 1', '≤ 3', '≤ 5'], 5, 0], [['≥ 20 h'], 2, 0], [['≤ 4'], 1, 0]]

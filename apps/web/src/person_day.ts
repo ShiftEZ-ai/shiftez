@@ -14,7 +14,7 @@ export type DayView={lines:DayLine[];sessions:DayNeed[];/** Rules with a line th
 type Name=(kind:string,id:string)=>string;
 /** Equal numbers of the same people as one: where they hold, and the lines behind them. */
 export type Shown={text:string;where:string;/** Of a covered number: the limit that is always reached first, "at most 2". */by?:string;/** The clinics behind "each of 7 clinics". */names?:string[];who:string;/** 'own', 'all', 'group' or the rank's own tint. */tone:string;lines:DayLine[]};
-export type Topic={title:string;/** What a period's numbers count: "duties", "hours". */unit:string;mandatory:boolean;holds:Shown[];replaced:Shown[];idle:Shown[];words:string[]};
+export type Topic={title:string;/** What a period's numbers count: "duties", "hours". */unit:string;mandatory:boolean;holds:Shown[];/** Of `holds`, what limits the person most: drawn large. */most:Shown[];replaced:Shown[];idle:Shown[];words:string[]};
 
 const one=(scope:Row,many:string,single:string):string[]=>scope[many]?.length?scope[many]:scope[single]?[scope[single]]:[];
 /** What a number is about, in the person's words, and what it counts. A rule that is not a limit keeps its own name. */
@@ -70,6 +70,16 @@ function shown(lines:DayLine[],person:string,name:Name,places:boolean,by?:(l:Day
   });
 }
 const size=(s:Shown)=>{const l=ruleLimits(s.lines[0].rule);return l?.max??l?.min??l?.target??0;};
+/** What limits a person most in one row: the strictest number on each side, and the strictest of those that count everything.
+ *  Numbers of different places cannot replace one another, so the others still hold; they only stand behind "+N also hold". */
+function foremost(holds:Shown[]):Shown[]{
+  const strictest=(of:Shown[])=>{
+    const sides=of.map(s=>ruleLimits(s.lines[0].rule)),max=Math.min(...sides.map(l=>l?.max??Infinity)),min=Math.max(...sides.map(l=>l?.min??-Infinity));
+    return of.filter((_,i)=>sides[i]?.max===max||sides[i]?.min===min||sides[i]?.target!=null);
+  };
+  const most=new Set([...strictest(holds),...strictest(holds.filter(s=>!s.where))]);
+  return holds.filter(s=>most.has(s));
+}
 /** A rule without a number: the first sentence of what it asks, and where, when that sentence does not say it. */
 function wordsOf(l:DayLine,name:Name):string{
   const w=whereOf(l,name),place=l.rule.kind==='allocation_preference'?[few(w.clinics),w.rest,w.when]:[];
@@ -85,10 +95,10 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
   const topics=[...groups.values()].map((all):Topic=>{
     const of=(state:DayLine['state'])=>all.filter(l=>l.state===state),holds=of('holds'),numbered=!!numberOf(all[0]);
     const order=(a:Shown,b:Shown)=>size(a)-size(b)||Number(!a.where)-Number(!b.where);
-    const drawn=numbered?shown(holds,person,name,true).sort(order):[];
+    const drawn=numbered?shown(holds,person,name,true).sort(order):[],most=foremost(drawn);
     if(drawn.some(s=>s.where))for(const s of drawn)s.where||='In all';
     const [title,unit]=titleOf(all[0]);
-    return {title,unit,mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,
+    return {title,unit,mandatory:(holds[0]||all[0]).severity==='mandatory',holds:drawn,most,
       replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true,coverOf).sort(order):[],
       words:numbered?[]:[...new Set(holds.map(l=>wordsOf(l,name)))]};
   }).filter(t=>t.holds.length||t.words.length||t.replaced.length);
@@ -150,8 +160,11 @@ function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElemen
     return el('div',{class:'pd-small'},el('em',{},label+same),...items.map(s=>numberEl(s,o,true,hit,!same)));};
   const words=t.words.map(text=>{const own=lines.filter(l=>wordsOf(l,o.name)===text),marked=!!hit&&own.includes(hit);
     const node=el('button',{type:'button',class:'pd-words'+(marked?' pd-marked':'')},text);press(node,own.slice(0,1).map(l=>({...l,label:()=>text})),o);return node;});
+  // A finding's own number is never behind the press.
+  const large=t.holds.filter(s=>t.most.includes(s)||mine.some(l=>s.lines.includes(l))),others=t.holds.filter(s=>!large.includes(s));
+  const more=others.length?button(`+${others.length} also hold`,()=>{const nodes=others.map(s=>numberEl(s,o,false,hit));more!.replaceWith(...nodes);nodes[0].focus();},'link-button'):null;
   return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.title,t.unit?el('small',{},t.unit):'',mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
-    el('div',{},el('div',{class:'pd-nums'},...t.holds.map(s=>numberEl(s,o,false,hit)),...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
+    el('div',{},el('div',{class:'pd-nums'},...large.map(s=>numberEl(s,o,false,hit)),more||'',...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):''),small('Replaced',t.replaced),small(TERMS.covered,t.idle)),
     badge(t.mandatory?'Mandatory':'Advisory','','rc-level',{'data-level':t.mandatory?'mandatory':'advisory'}));
 }

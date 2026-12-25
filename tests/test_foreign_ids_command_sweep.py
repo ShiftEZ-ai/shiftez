@@ -54,6 +54,9 @@ SHARED_SIGN_INS = {(kind, 'sibling', 'identities') for kind in (
 SHARED_PEOPLE = {(kind, 'sibling', 'people') for kind in (
     'catalogue.create:department_content', 'catalogue.create:event_types', 'catalogue.create:events')}
 
+# The installation offers these to every organisation, so no neighbour owns one.
+SHARED_BY_ALL = {'billing_plans'}
+
 # ---- Requests with every optional id filled in: named kind:what ----
 
 RICH = {}
@@ -610,7 +613,7 @@ def answer(reply, ident):
 def problems(world, name, change, body):
     owner, found = world.client(change.role), []
     targets = [(path, table, ident) for path, table, ident in substitutions(world, body)
-               if (name, table.name, path[-1]) not in NOT_REFUSED]
+               if (name, table.name, path[-1]) not in NOT_REFUSED and table.name not in SHARED_BY_ALL]
     copies = {scope: Neighbour(world, scope).copy_all(targets) for scope in SCOPES}
     for scope in SCOPES:
         for (path, table, ident), theirs in zip(targets, copies[scope]):

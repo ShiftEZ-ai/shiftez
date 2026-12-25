@@ -262,7 +262,7 @@ export function rowsView(grid:HTMLElement,c:Ctx,g:LiveGrid):View{
     for(const n of tallies.get(s)||[]){
       const t=staffingTally(ids(n).map(x=>{const y=g.cover(x);return y?{required:y.required,available:avail.get(x)??y.available}:undefined;}));
       n.classList.toggle('short',t.short);n.classList.toggle('over',!t.short&&t.over);
-      number(n,`${t.have}/${t.need}`,style,m);said(n,staffingWords(t,', '));}};
+      const shown=`${t.have}/${t.need}`;number(n,shown,style,m);said(n,`${shown}, ${staffingWords(t,', ')}`);}};
   const work=(row:HTMLElement,s:string,p:string,sign:number,style:Style,m:Motion)=>{
     const d=row.querySelector<HTMLElement>('.pg-hours[data-duties]');
     if(d){d.dataset.duties=String(Number(d.dataset.duties)+sign);number(d,d.dataset.duties,style,m);}
@@ -345,13 +345,13 @@ function runStrip(){
   return {node,set(n:number,time:string,frac:number,how:'roll'|'retype',m:Motion,liveness?:GenerationLiveness){
     const stalled=!!liveness?.nonresponding&&n<5;
     const noteLabel=n<5&&liveness?.label?liveness.label:'';
-    const stateKey=`${stalled?'s':'n'}|${noteLabel}`;
+    const words=noteLabel&&(liveness!.said??noteLabel),stateKey=`${stalled?'s':'n'}|${noteLabel}|${words}`;
     if(n!==shown){shown=n;const text=`${n}/5 ${LIVE_STEPS[n-1]}`;
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
       swapText(step,text,!step.textContent||m.reduced?'none':how,m);
       bar.classList.toggle('done',n===5);}
     else if(stateKey!==shownState){
-      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${noteLabel?'. '+noteLabel:''}`;
+      said.textContent=`Step ${n} of 5: ${LIVE_STEPS[n-1]}${words?'. '+words:''}`;
     }
     if(stateKey!==shownState){
       shownState=stateKey;

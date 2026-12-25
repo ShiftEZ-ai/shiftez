@@ -1,4 +1,4 @@
-import {el,icon,button,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
+import {el,icon,button,formButton,desktopNotice,withIcon,armed,field,area,select,check,multiPick,popover,menuItem,empty,note,notify,announce,plural,formatDate,departmentDateTime,footerStatus,liftFooterStatus,alive,phoneQuery,labelOf,departmentToday,EMPTY_DASH,type Choice} from './dom.js';
 import type {Catalogues} from './types.js';
 import {dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {request,instant,onSessionReset,sessionChanged} from './api.js';
@@ -570,7 +570,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       controls:[typeButton()],
       // Structured columns (who / where, rule lines, details) are neither typed nor pasted: their own editors change them.
       // Changing rows matches them, so it needs some; adding rows does not.
-      actions:changes||addFields(key)?[withIcon(button('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
+      actions:changes||addFields(key)?[withIcon(formButton('Paste from Excel',()=>paste(key,changes?fields.filter(f=>f.kind!=='other'):[]),'secondary small'),'clipboard')]:[],
       empty:[`No ${noun[1]} yet`,'']}).root);
     if(host.isConnected)liftFooterStatus(host);
   }
@@ -613,7 +613,7 @@ export function bulkEditorPage(target:HTMLElement,ctx:Context){
       resolve:async names=>(await request<{matches?:{line:string;ids:string[]}[]}>('/api/bulk/resolve',{method:'POST',body:JSON.stringify({collection:'people',names,where:{as_of:asOf||departmentToday()}})})).matches||[],
       create:async (records,retractions)=>{
         // A day is sent as the department's start of that day (Until: the start of the day after the last one).
-        const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`));return at.get(d)!;};
+        const at=new Map<string,Promise<string>>(),when=(d:string)=>{if(!at.has(d))at.set(d,instant(`${d}T00:00`,true));return at.get(d)!;};
         const items=await Promise.all(records.map(async r=>{const v={...r};if(!retractions)for(const k of a.dates)if(typeof v[k]==='string')v[k]=await when(v[k] as string);
           return {payload:a.catalogue?{value:v}:v};}));
         const body={item_kind:a.kind,...(a.catalogue?{common:{catalogue:key}}:{}),items,

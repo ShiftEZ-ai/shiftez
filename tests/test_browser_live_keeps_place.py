@@ -11,8 +11,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .test_announcement_receipts import notice
 from .test_browser_agenda_and_staff_dock import _publish_colliding_names
-from .test_browser import PAGE_LOAD_MS, browser, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import PAGE_LOAD_MS, browser, holding, live_server, navigate, pause_clock, reads_settled, reads_settled_in_press, reconnect, route_fetch, sign_in, wait_held, wait_until  # noqa: F401
 from .test_browser_live_scopes import RECORD_PULSES, command
+from .test_browser_requests import day, leave
 
 pytestmark = pytest.mark.browser
 
@@ -186,6 +187,60 @@ def test_a_new_message_does_not_push_the_one_being_read(browser, live_server, h)
         context.close()
 
 
+def test_a_page_redrawn_before_its_first_frame_still_opens_with_the_focus(browser, live_server, h):
+    """A page takes the focus in the frame after it is drawn. On a busy machine a live update can draw it again before
+    that: the focus goes to the page that stands then, never to the one already replaced."""
+    for i in range(5):
+        message(h, f'Synthetic message {i:02d}')
+    context, page = sign_in(browser, live_server, 'staff', PHONE, phone_notice=True)
+    try:
+        page.clock.run_for(500)
+        reads_settled(page)
+        page.evaluate("""() => {const real = requestAnimationFrame, held = []; window.requestAnimationFrame = f => held.push(f);
+            window.framesGo = () => {window.requestAnimationFrame = real; held.splice(0).forEach(f => real(f));};}""")
+        page.evaluate("location.hash = 'inbox'")
+        expect(page.locator('#main .note-item')).to_have_count(5)
+        page.evaluate("document.querySelector('#main').dataset.first = ''")
+        reconnect(page)
+        for _ in range(20):
+            page.clock.run_for(500)
+            if not page.locator('#main[data-first]').count():
+                break
+        expect(page.locator('#main[data-first]')).to_have_count(0)
+        expect(page.locator('#main .note-item')).to_have_count(5)
+        page.evaluate('framesGo()')
+        page.clock.run_for(100)
+        expect(page.locator('#main')).to_be_focused()
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('route,read', [('inbox', '**/api/notifications*'), ('requests', '**/api/requests/all*')])
+def test_a_page_drawn_again_while_it_loads_opens_with_the_focus(browser, live_server, h, route, read):
+    """A live update can start a second draw before the page being opened has its first answer. The second one shows the page,
+    so it gives it the focus: a keyboard or a screen reader starts in the page that was opened."""
+    context, page = sign_in(browser, live_server, 'staff', DESKTOP)
+    try:
+        page.clock.run_for(500)
+        reads_settled(page)
+        with holding(page) as held:
+            held.hold(read)
+            page.evaluate('route => {location.hash = route;}', route)
+            wait_held(page, held[read])
+            page.evaluate("document.querySelector('#main').dataset.first = ''")
+            reconnect(page)
+            wait_until(page, lambda: not page.locator('#main[data-first]').count() or page.clock.run_for(100), 'the page was never drawn again')
+            held.release(read)
+            expect(page.locator(f'#main[data-loaded-view={route}]:not([data-first])')).to_have_count(1)
+        reads_settled(page)
+        page.clock.run_for(100)
+        expect(page.locator('#main')).to_be_focused()
+        assert page.title().lower().startswith(route)
+        assert page.evaluate('scrollY') == 0
+    finally:
+        context.close()
+
+
 def test_the_phone_schedule_keeps_its_place(browser, live_server, h):
     _publish_colliding_names(h)
     planner = sign_in(browser, live_server, 'coordinator')[1]
@@ -208,3 +263,74 @@ def test_the_phone_schedule_keeps_its_place(browser, live_server, h):
     finally:
         context.close()
         planner.context.close()
+
+
+def requests_page(browser, live_server, h):
+    leave(h, on=day(1))
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900})
+    navigate(page, 'requests')
+    expect(page.locator('#main [data-row]')).to_have_count(1)
+    return context, page
+
+
+def hold_down(page, name):
+    """Presses the button and keeps it down; let go away from it, it is no click."""
+    box = page.locator('#main').get_by_role('button', name=name, exact=True).bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.down()
+
+
+@pytest.mark.parametrize('meanwhile', ['nothing', 'the connection returns'])
+def test_the_next_try_of_a_failed_page_waits_for_a_button_held_down(browser, live_server, h, meanwhile):
+    """The pause runs out while a button is held: the page is read once it is let go, and what follows is counted from
+    the end of that read (five seconds at least), never from the wait, also when the connection comes back during it."""
+    context, page = requests_page(browser, live_server, h)
+    asked, busy = [], {'error': {'code': 'DATABASE_UNAVAILABLE', 'message': 'Synthetic failure.'}}
+
+    def seconds(n):  # the page's own time, which stands still while an answer is on its way
+        end = page.evaluate('Date.now()') + n * 1000
+        while page.evaluate('Date.now()') < end:
+            page.clock.run_for(40)
+            reads_settled_in_press(page)
+    try:
+        page.route('**/api/requests/all?for_me=1**', lambda route: (asked.append(1), route.fulfill(status=503, json=busy)))
+        pause_clock(page)
+        reconnect(page)
+        seconds(3)
+        expect(page.locator('#main > .stale-banner')).to_have_count(1)
+        first = len(asked)
+        hold_down(page, 'Filter')
+        seconds(3.4)  # past the pause (5 to 6 s after the read failed), short of the 5 s a press may hold the page
+        if meanwhile != 'nothing':
+            reconnect(page)
+        seconds(0.4)
+        assert len(asked) == first
+        page.mouse.move(5, 5)
+        page.mouse.up()
+        seconds(0.4)
+        assert len(asked) == first + 1
+        seconds(4.4)
+        assert len(asked) == first + 1
+        page.unroute('**/api/requests/all?for_me=1**')
+        seconds(9)
+        expect(page.locator('#main > .stale-banner')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_page_answered_not_available_goes_under_a_button_held_down(browser, live_server, h):
+    context, page = requests_page(browser, live_server, h)
+    held = []
+    try:
+        page.route('**/api/requests/all?**', lambda route: held.append(route))
+        reconnect(page)
+        wait_held(page, held)
+        page.clock.run_for(300)
+        hold_down(page, 'Filter')
+        for route in held:
+            route.fulfill(status=403, json={'error': {'code': 'FORBIDDEN', 'message': 'Not available for your role.'}})
+        expect(page.locator('#main')).to_have_text('Not available for your role.')  # the button is still down
+        page.mouse.up()
+        expect(page.locator('#main')).to_have_text('Not available for your role.')
+    finally:
+        context.close()

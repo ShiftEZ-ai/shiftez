@@ -13,6 +13,7 @@ import zlib
 from math import gcd, lcm
 from fractions import Fraction
 from collections import defaultdict, deque
+from dataclasses import dataclass
 from functools import cache
 from datetime import date, timedelta
 from itertools import chain
@@ -237,7 +238,7 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
              deterministic=False, _on_model=None, _on_objectives=None,
              resume_state=None, checkpoint=None, search_control=None, close_search=None,
              _diagnostic_continuation=False, _candidate_evidence=None, _control=None, _recovering_checkpoint=False,
-             _prepared_cache=None):
+             _prepared_cache=None, release_memory=None):
     """`deterministic`: the budget is CP-SAT deterministic time (work units, about seconds on a reference machine) instead
     of wall-clock seconds, and the plateau stop is off, so a run gives the same schedule whatever else the machine is
     doing. For reproducible checks (tests, benchmarks); department runs keep the wall clock people wait on.
@@ -246,8 +247,11 @@ def generate(snapshot, time_budget_seconds=None, workers=1, *, progress=None, ca
     `_diagnostic_continuation`: live generation jobs reuse this preparation for a diagnostic proposal after a proof
     of infeasibility; direct solver and rule-proof callers retain strict results by default.
     `_prepared_cache`: a caller-owned dict that lets a later feasibility-only call with identical inputs reuse this
-    call's prepared model. The caller scopes and clears it; it is never shared between tenants or rule sets."""
+    call's prepared model. The caller scopes and clears it; it is never shared between tenants or rule sets.
+    `release_memory`: called once the final check no longer needs the model, so its memory can go back to the system."""
     control = _control or SolverControl(progress, cancelled, search_control=search_control, close_search=close_search)
+    if release_memory is not None:
+        control.release_memory = release_memory
     control.context['diagnostic_proposal'] = diagnostic_proposal
     from packages.contracts.schemas import GenerationOptions, AUTO_SCHEDULE_LIMITS
     options = GenerationOptions.model_validate(snapshot.get('generation_options', {}))
@@ -738,6 +742,23 @@ def _start_lookup_tables(data):
             data['_scope_membership_index'][field, row['person_id'], row.get(field)].append(row)
 
 
+@dataclass(frozen=True, slots=True)
+class ModelPosition:
+    """Where a model variable stands in a solution: all a checkpoint reads once the search is over."""
+    index: int
+
+
+def _discard_model(prepared):
+    """Drop the searched model and every expression on it: each variable keeps the whole model alive."""
+    for name in ('choices', 'pairings', 'overtime_choices', 'lead_vars'):
+        variables = prepared[name]  # changed in place: the search holds these same tables
+        for key, variable in variables.items():
+            variables[key] = ModelPosition(variable.index)
+    for name in ('model', 'objectives', 'components', 'live_coverage', 'diagnostic_objectives', 'coverage_deficits',
+                 'repair_shortfalls', 'round_pools'):
+        del prepared[name]
+
+
 def _discard_build_tables(data):
     """The final check works out for itself who may work: a wrong answer from the model build must not reach it."""
     from .date_sets import prepare_date_sets
@@ -862,7 +883,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             result['record_completeness_issues'] = completeness
             publish_issues([
                 {'code': row['code'], 'person_id': pid, 'failure_class': row['failure_class'],
-                 'remediation_type': row['remediation_type']}
+                 **{key: row[key] for key in ('remediation_type', 'evidence_state', 'owner_roles', 'remediation_path')}}
                 for row in completeness for pid in (row['sample_person_ids'] or [None])
             ], 'unresolved')
             result['precheck_issues'] = control.context['precheck_issues']
@@ -3514,6 +3535,10 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                 or time.monotonic() - last_checkpoint >= CHECKPOINT_INTERVAL_SECONDS):
             flush_incumbent()
 
+    def discard_model():
+        _discard_model(prepared)
+        control.release_memory()
+
     if checkpoint is not None:
         control.checkpoint_solution = keep_hint
         control.flush_checkpoint_solution = flush_incumbent
@@ -3523,7 +3548,7 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
                          checkpoint_fixations=checkpoint_fixations,
                          hint_verified=state.get('provisional') is False,
                          confirmed_hint=(confirmed or {}).get('hint'),
-                         saved_staffing=saved_staffing,
+                         saved_staffing=saved_staffing, discard_model=discard_model,
                          record_strict_attempts=(options.on_conflict == 'report' and not feasibility_only
                                                  and not diagnostic_proposal and not _diagnostic_continuation), **prepared)
     finally:
@@ -3558,9 +3583,11 @@ def _generate(snapshot, time_budget_seconds, workers, control, options, feasibil
         if checkpoint is not None:
             checkpoint(state)
         result = _search(snapshot, diagnostic_budget, workers, control, options, feasibility_only,
-                         True, deterministic, hint=[], has_solution=False, **prepared)
+                         True, deterministic, hint=[], has_solution=False, discard_model=discard_model, **prepared)
     if checkpoint is not None and (control.stopped or result['status'] in {'translation_error', 'model_invalid'}):
         flush_incumbent()
+    # These callbacks hold the prepared rota, which holds the control: let go of it now, not at the next collection.
+    control.checkpoint_solution = control.flush_checkpoint_solution = None
     result.pop('_deterministic_search_seconds', None)
     return result, state if checkpoint is not None else None
 
@@ -3594,7 +3621,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
             before_score, scoring, model, live_coverage, diagnostic_domains, diagnostic_objectives,
             coverage_floor_rows, repair_shortfalls, round_pools, coverage_deficits, order_inputs=None, ranked_constants=None,
             ranked_eligible=(), record_strict_attempts=False, score_program=None, _completion_ops=None,
-            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=()):
+            hint_verified=False, confirmed_hint=None, checkpoint_fixations=None, saved_staffing=(), discard_model=None):
     from .cp_sat_score import SCORE_SCALE
     from .ranked_turns import KEPT_LINKS, VOLUME_PREFIX, order_reserve, start_order, unnamed_links
     from .score import publication_baseline, saved_rota_score, selected_audience
@@ -4469,6 +4496,10 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
     if values is None:
         return {**result, 'status': 'requirements_conflict' if status == cp_model.INFEASIBLE else
                 'model_invalid' if status == cp_model.MODEL_INVALID else 'unknown_time_limit' if feasibility_only else 'needs_more_time'}
+    if control.flush_checkpoint_solution is not None:
+        # The found places, small and still unchecked: a worker killed during the final check or the save after it resumes
+        # from these, not from an earlier schedule. Taken before the rota below takes them on.
+        control.flush_checkpoint_solution()
     chosen_pairs = {(s, person): supervisor for (s, person, supervisor), chosen in sorted(pairs.items()) if chosen}
 
     original_findings = None
@@ -4495,6 +4526,27 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         shift['participants'] = proposed
     control.stage("validating")
     _discard_build_tables(data)
+
+    def incumbent_value(expression):
+        if isinstance(expression, int):
+            return expression
+        flat = cp_model.FlatIntExpr(expression)
+        return flat.offset + sum(coefficient * incumbent[variable.index]
+                                 for variable, coefficient in zip(flat.vars, flat.coeffs))
+
+    objective_count = len(objectives)
+    compiled_component_values = {name: (round(1 - incumbent_value(loss) / SCORE_SCALE, 6) if incumbent_value(present) else None)
+                                 for name, (loss, present) in components.items()
+                                 } if compiled_score_complete and not feasibility_only else {}
+    if discard_model is not None and not feasibility_only:  # a rule check may keep its model for the next one
+        # The final check reads the rota and the found values, never the model, which is most of the memory by now.
+        model = solver = search_model = trial_solver = evaluator = strict_model = objectives = penalties = None
+        components = live_coverage = diagnostic_objectives = coverage_deficits = repair_shortfalls = round_pools = None
+        # One variable, expression or objective left anywhere, a finished loop's last one included, keeps the whole
+        # native model. `bounds` is emptied in place, because `bound` holds it too.
+        bounds.clear()
+        objective = flag = variable = pool = order_terms = added = None
+        discard_model()
     scoped_cover_gaps = []
 
     def record_cover_gap(finding, _, key):
@@ -4606,7 +4658,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
                                if f['severity'] == 'error' and f.get('shift_id') not in context_ids]
     validation_ok = validation['valid'] or not blocking_validation
     result['optimality_proven'] = (not diagnostic_proposal and not feasibility_only and not locked_staffing
-                                   and compiled_score_complete and validation_ok and len(tiers) == len(objectives) and all(t['proven_optimal'] for t in tiers))
+                                   and compiled_score_complete and validation_ok and len(tiers) == objective_count and all(t['proven_optimal'] for t in tiers))
     if _proposal_has_unexpected_errors(data, validation_observations, kept_finding, locked_supervision_keys,
                                        diagnostic_proposal):
         return {**result, 'status': 'translation_error', 'additions': [], 'removals': [],
@@ -4637,15 +4689,7 @@ def _search(snapshot, time_budget_seconds, workers, control, options, feasibilit
         result['objective_components'] = schedule_score(data, validation, options.model_dump(mode='json'),
             baseline=score_baseline, allocation_round_source=launch)['components']
         control.validated_result['objective_components'] = result['objective_components']
-        def incumbent_value(expression):
-            if isinstance(expression, int):
-                return expression
-            flat = cp_model.FlatIntExpr(expression)
-            return flat.offset + sum(coefficient * incumbent[variable.index]
-                                     for variable, coefficient in zip(flat.vars, flat.coeffs))
-        result['compiled_component_values'] = {name: (round(1 - incumbent_value(loss) / SCORE_SCALE, 6)
-                                                     if incumbent_value(present) else None)
-                                                 for name, (loss, present) in components.items()} if compiled_score_complete else {}
+        result['compiled_component_values'] = compiled_component_values
 
     control.check()
     from .wish_reasons import declined_wishes

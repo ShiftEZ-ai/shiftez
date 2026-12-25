@@ -300,6 +300,7 @@ class Clocked:
         context.add_init_script('window.importBundle = ' + IMPORT_BUNDLE)
         context.clock.install(time=clock_now())
         _track_requests(context)
+        _await_first_route(context)
         # Phone scope (DESIGN.md): every other test opens all pages on a phone as before ("Continue anyway" for all, '*'),
         # so the operator screens' phone layouts stay tested; the phone-scope tests pass phone_notice=True.
         if not phone_notice:context.add_init_script(PHONE_CONTINUE_ALL)
@@ -332,6 +333,27 @@ def _track_requests(context):
         page.on("framenavigated",navigated)
         page.on("close",lambda _:open_requests.difference_update(set(sent)))
     context.on("page",follow)
+
+
+def _await_first_route(context):
+    """The first route of a page or context returns before an open page knows of it: a request sent in those
+    milliseconds passes the route unseen (no "request" event either). One answer from the page closes that gap. A later
+    route, or a page opened after a context's route, has none."""
+    def asking(owner,pages):
+        route=owner.route
+        def ask_first(*args,**options):
+            first=not any(x._impl_obj._routes for x in {owner,context})
+            result=route(*args,**options)
+            if first:
+                for page in pages():
+                    try:
+                        page.evaluate("1")
+                    except PlaywrightError:
+                        pass  # The page has gone, or is on its way to a new document, which starts with the route.
+            return result
+        owner.route=ask_first
+    asking(context,lambda:context.pages)
+    context.on("page",lambda page:asking(page,lambda:[page]))
 
 
 def bundle_file(name):
@@ -820,21 +842,39 @@ def pick_calendar_layout(page, layout):
     close_popover(page)
 
 
+def config_section(page, section):
+    """Configuration's menu button for a section (its label or its kind), once its area is open: the menu folds the
+    areas that do not hold the section on screen."""
+    nav = page.get_by_role('navigation', name='Configuration sections')
+    expect(nav).to_be_visible()
+    # Found and pressed in one step: a redraw between the two would leave the press on a menu that is gone.
+    kind = page.evaluate("""section => {
+        const b = [...document.querySelectorAll('nav[aria-label="Configuration sections"] [data-section]')]
+            .find(b => b.dataset.section === section || b.firstChild.textContent === section);
+        const items = b?.closest('.config-area-items');
+        if (items?.hidden) items.previousElementSibling.click();
+        return b?.dataset.section || null; }""", section)
+    assert kind, f'no Configuration section {section!r} for this role'
+    return nav.locator(f'[data-section="{kind}"]')
+
+
 def open_config(page, section):
-    """Configuration › one section of its left navigation (settings pages carry no count)."""
+    """Configuration › one section of its menu (settings pages carry no count)."""
     navigate(page, 'configuration')
     shown = page.locator('.config-pane').first.element_handle()
-    page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name=section, exact=True).click()
+    config_section(page, section).click()
     # The section is drawn afresh even when it is the one shown: wait for the new pane, not the old one's heading.
     page.wait_for_function('pane => !pane.isConnected', arg=shown)
     expect(page.locator('.config-pane .section-head h2').first).to_have_text(section)
 
 
-def department_tab(page, name):
-    """Configuration › Department settings: open one of its tabs (General, Swaps, Announcements, Advanced)."""
-    tab = page.locator('.config-pane').get_by_role('tablist', name='Department settings').get_by_role('tab', name=name, exact=True)
-    tab.click()
-    expect(tab).to_have_attribute('aria-selected', 'true')
+def save_settings(page, reason='A fictional change', button='Save settings'):
+    """Save the settings section on screen: its save bar, then the dialog's reason and confirm."""
+    page.get_by_role('region', name='Unsaved changes').get_by_role('button', name=button, exact=True).click()
+    dialog = page.get_by_role('dialog')
+    dialog.get_by_label('Reason', exact=True).fill(reason)
+    dialog.get_by_role('button', name=button, exact=True).click()
+    expect(dialog).to_have_count(0)
 
 
 # Each built-in Schedule view as View settings chooses it: a layout over a range (Year opens from its own link).
@@ -965,6 +1005,24 @@ def pause_clock(page, ahead_ms=1000):
     page.clock.fast_forward(ahead_ms)
 
 
+def step_clock(page):
+    """Moves a paused page clock on by 10 ms, but never while an answer is on its way: however slow the server is, the
+    page's own time stands still until the page has what it asked for."""
+    if not _OPEN_REQUESTS[page.context]:
+        page.clock.run_for(10)
+
+
+def reads_settled_in_press(page):
+    """reads_settled() while a button is held down and the page's clock is paused (pause_clock): the clock moves by two
+    frames at a time, and only while no answer is on its way, so a slow server never makes the press outlast its limit."""
+    waiting=_OPEN_REQUESTS[page.context]
+    while True:
+        wait_until(page,lambda:not waiting,lambda:f"requests still open: {sorted(r.url for r in waiting)}")
+        page.clock.run_for(40)
+        if not waiting:
+            return
+
+
 def reads_settled(page, held=(), seconds=30):
     """Until every request the page's context sent has its reply (all but the `held` routes' or requests), and two
     frames later none has started: the state `networkidle` stood for, without its fixed 500 ms of quiet (which in-page
@@ -978,6 +1036,15 @@ def reads_settled(page, held=(), seconds=30):
         page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         if not waiting():
             return
+
+
+def run_checks(page, count=7, held=()):
+    """Moves the page's clock on by `count` of its 10-second checks (7: past the check it makes once a minute), each one
+    answered before the next. One jump of over a minute runs past the page's own 60-second limit for a check that is
+    still on its way: the page then takes the connection for lost and rightly reads everything once more."""
+    for _ in range(count):
+        page.clock.run_for(10_000)
+        reads_settled(page, held)
 
 
 def wait_held(page, held, seconds=30, count=1):
@@ -1021,7 +1088,7 @@ def press_escape(page):
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
-    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|:| \()")))
+    button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)
@@ -1241,8 +1308,11 @@ def auto_result(panel):
 
 
 def open_scheduling(page):
-    """The auto-schedule panel opens from the planner header and stays open while the page re-renders."""
+    """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
+    itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
+    still opens it (app.ts pressAuto, issue 4451)."""
     button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
+    button.hover()
     if button.get_attribute("aria-expanded")!="true":
         button.click()
     expect(page.locator("#auto-panel")).to_be_visible()
@@ -1331,7 +1401,7 @@ def save_dialog(dialog,label=None):
     def submit():
         if draft.count():
             draft.click()
-            expect(dialog.get_by_text("Not saved yet: review what this changes",exact=False)).to_be_visible(timeout=20000)
+            expect(dialog.get_by_text("Not saved yet.",exact=False)).to_be_visible(timeout=20000)
         (dialog.locator(".form-footer button[type=submit]") if label is None else dialog.get_by_role("button",name=label,exact=True)).click()
         armed=dialog.locator("button.armed")  # irreversible (publish): the same button asks "Confirm?" once more
         if armed.count():
@@ -1396,14 +1466,14 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     admin_context,admin=sign_in(browser,live_server,"admin");contexts.append(admin_context)
     admin.on("pageerror",lambda error:errors.append(str(error)))
     navigate(admin,"configuration")
-    admin.get_by_role("button",name="Ranks",exact=True).click()
+    config_section(admin, 'Ranks').click()
     admin.get_by_role("button",name="New rank",exact=True).click()
     save_dialog(fill_catalogue(admin,category))
-    admin.get_by_role("button",name="Locations",exact=True).click()
+    config_section(admin, 'Locations').click()
     admin.get_by_role("button",name="New location",exact=True).click()
     dialog=fill_catalogue(admin,location);dialog.get_by_label("Location type",exact=True).select_option(label="Outpatient room")
     save_dialog(dialog)
-    admin.get_by_role("button",name="Duty types",exact=True).click()
+    config_section(admin, 'Duty types').click()
     admin.get_by_role("button",name="New duty type",exact=True).click()
     dialog=fill_catalogue(admin,type_name)
     dialog.get_by_label(category,exact=True).first.check()

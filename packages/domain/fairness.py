@@ -1414,6 +1414,14 @@ def _report_context(data, policy):
     return context
 
 
+def _tree_label(node, label):
+    if 'field' in node:
+        name = label(node['field'], node.get('values', []))
+        return name if node.get('op', 'any') == 'any' else 'Configured group' if name else ''
+    names = [name for child in node.get('conditions', []) if (name := _tree_label(child, label))]
+    return (' / ' if node.get('match') == 'any' else ' · ').join(names)
+
+
 def _goal_audience_label(data, policy):
     """A stable, privacy-safe label for the people a goal compares."""
     if policy.get('_balance_sources'):
@@ -1433,15 +1441,8 @@ def _goal_audience_label(data, policy):
             return ''
         return ', '.join(data.get(catalogue, {}).get(value, {}).get('name') or 'Configured group' for value in values)
 
-    def tree_label(node):
-        if 'field' in node:
-            name = label(node['field'], node.get('values', []))
-            return name if node.get('op', 'any') == 'any' else 'Configured group' if name else ''
-        names = [name for child in node.get('conditions', []) if (name := tree_label(child))]
-        return (' / ' if node.get('match') == 'any' else ' · ').join(names)
-
     if scope.get('conditions'):
-        return tree_label(scope['conditions']) or 'Everyone'
+        return _tree_label(scope['conditions'], label) or 'Everyone'
     names = [label(field, scope.get(field) or [scope[field[:-1]]]) for field in (*catalogues, 'person_ids', 'tags')
              if scope.get(field) or scope.get(field[:-1])]
     return ' · '.join(filter(None, names)) or 'Everyone'

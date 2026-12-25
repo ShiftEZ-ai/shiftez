@@ -20,7 +20,7 @@ from apps.api.snapshots import (currency_hint, currency_match, domain_snapshot, 
 from .common import scoped, expected
 from .job_slots import CHECK_NOT_STARTED, expire_validation
 from .planning import draft, changed, chunks, assignment_source
-from .generation_resume import (clear_clash_candidate_evidence, clear_generation_resume,
+from .generation_resume import (clear_candidate_evidence, clear_generation_resume,
                                 generation_created_at, resume_current, resume_expired,
                                 RESUMABLE_GENERATION_RESULTS, has_generation_checkpoint, generation_resume_available,
                                 generation_resume_days, generation_admitted, generation_boolean, generation_search_receipt,
@@ -143,7 +143,7 @@ def queue_generation_request(db, actor, workspace, value, settings, defaults, op
         'generation_engine': engine or settings.generation_engine,
         'generation_options': options.model_dump(mode='json'),
         'generation_defaults': defaults.model_dump(mode='json'),
-        'baseline': baseline_reference(baseline),
+        'baseline': baseline_reference(baseline, include_manifest=True),
         'effective_inputs': effective_inputs(workspace, baseline),
         'generation_options_overridden': value.generation_options is not None,
         'diagnostic_proposal': value.diagnostic_proposal,
@@ -778,6 +778,10 @@ def continue_generation(db, actor, command, settings):
     if checkpoint and 'strict_conflict' in checkpoint and (
             (prepared or {}).get('key') != key or not checkpoint_strict_conflict(checkpoint, key, previous.input_fingerprint)):
         checkpoint = {name: item for name, item in checkpoint.items() if name != 'strict_conflict'}
+    baseline = None
+    if snapshot.get('baseline'):
+        from apps.api.workspace_baselines import bind_generation_baseline_reference
+        snapshot, baseline = bind_generation_baseline_reference(db, workspace, snapshot)
     search_control = {'minutes': minutes, 'stop': False, 'spent_seconds': 0}
     if requeued:
         job = previous
@@ -791,9 +795,7 @@ def continue_generation(db, actor, command, settings):
             clear_generation_resume(db, workspace_id=workspace.id)
         db.add(job)
     db.flush()
-    if snapshot.get('baseline'):
-        from apps.api.workspace_baselines import verify_generation_snapshot
-        baseline = verify_generation_snapshot(db, workspace, snapshot)
+    if baseline is not None:
         job.input_snapshot = {**snapshot, 'generation_manifest': generation_manifest(baseline, snapshot, job=job)}
     if not requeued and not snapshot.get('_generation_authority_pending'):
         record_supersessions(db, job)
@@ -840,7 +842,7 @@ def cancel_job(db, actor, command):
                                            completed_before_cancel=completed_before_cancel):
             clear_generation_resume(db, job_id=job.id)
         retain_terminal_generation_manifest(job)
-        clear_clash_candidate_evidence(db, job)
+        clear_candidate_evidence(db, job)
     if job.kind == "swap_audience":
         from .swaps import store_audience
         store_audience(db, job.input_snapshot, None, "CANCELLED")
@@ -994,8 +996,7 @@ def apply_generation(db, actor, command):
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
     input_changes.record_bulk_changes(
         db,
-        updated=((shift, ('series_modified',) if shift.series_id and not shift.series_modified else (),
-                  shift.revision + 1) for shift in shifts.values()),
+        updated=((shift, ('revision',), shift.revision + 1) for shift in shifts.values()),
     )
     for chunk in chunks(plain_shift_ids):
         db.execute(update(m.Shift).where(m.Shift.id.in_(chunk)).values(revision=m.Shift.revision + 1)
@@ -1012,7 +1013,10 @@ def apply_generation(db, actor, command):
                'population_people': plan['population_contribution'], 'applied_at': m.now().isoformat()}
     retain_job_reconciliation(job, receipt, result=job.result, interim=True)
     db.info['_command_overlap_flags'] = plan['overlap_flags']
-    result = changed(db, actor, workspace, before, value.reason, prepared=(plan['validation'], plan['data']),
+    # The proof of a strict order covers what the run could change (its receipt keeps it), not the whole rota: without it
+    # the stored check is current, and Submit proves the order for the rota itself (planning.complete_check).
+    checked = {key: part for key, part in plan['validation'].items() if key not in ('weekly_rounds', 'ranked_turns')}
+    result = changed(db, actor, workspace, before, value.reason, prepared=(checked, plan['data']),
                      generation_apply=True, session_count=len(before['shifts']))
     receipt = {**receipt, 'applied_content_revision': workspace.content_revision}
     result['reconciliation'] = receipt

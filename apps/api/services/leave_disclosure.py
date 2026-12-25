@@ -7,7 +7,8 @@ department's `leave_reason_display` allows:
     type    -> {type, starts_on, ends_on}
     details -> {type, starts_on, ends_on, note}
 and only for roles that read the department's planning findings. Staff published-duty labels use only their own
-leave type. Other departments' absences still block duties, but this department's setting cannot disclose
+leave type. At none, answers say "on leave or away" for every absence, except to those who record
+leave or decide on it (`general_leave_wording`). Other departments' absences still block duties, but this department's setting cannot disclose
 their details. Findings, scores and fingerprints are unchanged."""
 from datetime import timedelta
 from types import SimpleNamespace
@@ -16,11 +17,14 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import current_request_parent
 from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL, TEAM_READER_ROLES
+from packages.domain.finding_causes import APPROVED_LEAVE_SENTENCE, DUTIES_DURING_APPROVED_LEAVE
 from packages.domain.time import aware
 from . import leave_types
 from .leave_types import KIND_LABELS
 
 PLANNING_ROLES = TEAM_READER_ROLES
+# They record leave or decide on it, so their answers keep the kind of absence in every setting.
+LEAVE_DECIDERS = ('coordinator', 'approver')
 LEAVE_CODES = {'UNAVAILABLE', 'EXTERNAL_ROTATION', 'TIME_OVERLAP'}
 
 
@@ -73,7 +77,60 @@ def sanitize_leave_details(body, mode, can_disclose, *, opaque_fields=()):
     return body
 
 
+def general_leave_wording(department, actor):
+    """Whether answers to this reader use the general words "on leave or away" for every absence."""
+    return (not actor.permits(*LEAVE_DECIDERS)
+            and leave_display_mode(department, actor, None, own=False) == 'none')
+
+
+def availability_kind(department, actor, person_id, kind):
+    """The kind of an absence in this reader's wording. Protected time is no leave and has its own label."""
+    own = actor.person_id is not None and person_id == actor.person_id
+    return 'away' if kind != 'protected_time' and not own and general_leave_wording(department, actor) else kind
+
+
+def _neutral(node):
+    """A copy in the general words, at any depth. The source may be a stored check or a cache, so it stays as it is."""
+    if isinstance(node, list):
+        return [_neutral(child) for child in node]
+    if not isinstance(node, dict):
+        return node
+    # Other parts of an answer use `classification` for something else.
+    return _same_away_cause({key: _neutral(child) for key, child in node.items() if key != 'leave_shift_ids'
+                             and not (key == 'classification' and child == DUTIES_DURING_APPROVED_LEAVE)})
+
+
+def _same_away_cause(cause):
+    """In the general words, a Fix list cause about people who are away has one sentence and one action."""
+    sentence, keys = cause.get('sentence'), cause.get('finding_keys') or ()
+    if not isinstance(sentence, str) or not (APPROVED_LEAVE_SENTENCE in sentence
+                                             or keys and all(key.startswith('UNAVAILABLE|') for key in keys)):
+        return cause
+    cause['sentence'] = 'Duties while on leave or away'
+    if action := cause.get('action'):
+        cover = {**action, 'kind': 'choose_cover', 'available': True, 'unavailable_reason': None}
+        scope = {key: value for key, value in action['scope'].items() if key not in ('shift_id', 'finding_key')}
+        cause.update(action={**cover, 'scope': scope}, fixes=[{**cover, 'scope': dict(scope)}])
+    return cause
+
+
+def with_leave_wording(db, actor, body):
+    """`body` in this reader's leave wording; the caller's own value is never changed."""
+    if not body or actor.permits(*LEAVE_DECIDERS):
+        return body  # Nothing to word, or the same words in every setting: the setting is not read.
+    department = current_request_parent(db, m.Department, actor.department_id)
+    return _neutral(body) if general_leave_wording(department, actor) else body
+
+
 def disclose_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):
+    """`body` in this reader's leave wording, with `leave` on every UNAVAILABLE item. Use the returned value."""
+    department = current_request_parent(db, m.Department, actor.department_id)  # Held here, so it is read once.
+    if general_leave_wording(department, actor):
+        body = _neutral(body)
+    return _add_leave(db, actor, body, category_only=category_only, own_only=own_only, opaque_fields=opaque_fields)
+
+
+def _add_leave(db, actor, body, *, category_only=False, own_only=False, opaque_fields=()):
     """Adds `leave` to every UNAVAILABLE item in `body` (in place; returns it). An item's person and time come from
     itself or the nearest enclosing object (a Why row's person, an open place's session).
     Category-only reads use the item's covering records and disclose a label only if they all agree.
@@ -210,10 +267,10 @@ def overlap_labels(db, actor, body, *, disclose=True, own_only=False, opaque_fie
         return {key: project(value) if key not in opaque_fields and isinstance(value, (dict, list)) else value
                 for key, value in node.items()}
 
-    result = project(body)
+    result = project(with_leave_wording(db, actor, body))
     sanitize_leave_details(result, mode, can_disclose, opaque_fields=opaque_fields)
     if flags and disclose:
-        disclose_leave(db, actor, flags, own_only=own_only, opaque_fields=opaque_fields)
+        _add_leave(db, actor, flags, own_only=own_only, opaque_fields=opaque_fields)
     for flag in flags:
         leave = flag.pop('leave', None) if own_only else flag.get('leave')
         if leave:

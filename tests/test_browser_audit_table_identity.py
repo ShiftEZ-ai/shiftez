@@ -71,7 +71,7 @@ def test_expired_session_does_not_share_table_search_or_filters(browser, live_se
         page.reload()
         expect_loaded(page, 'requests')
         expect(search).to_have_value('')
-        expect(page.get_by_role('button', name='Filter: Leave (1 active)', exact=True)).to_be_visible()
+        expect(page.get_by_role('button', name='Filter: Leave, 1 active', exact=True)).to_be_visible()
 
         expire(page, h, original_identity)
         signed_out = page.evaluate("""async () => {
@@ -95,7 +95,7 @@ def test_expired_session_does_not_share_table_search_or_filters(browser, live_se
         page.reload()
         expect_loaded(page, 'requests')
         # The same identity keeps its filters; another account signing in on this device forgot them (LIVE-50).
-        kept = 'Filter: Leave (1 active)' if destination == 'department' else 'Filter'
+        kept = 'Filter: Leave, 1 active' if destination == 'department' else 'Filter'
         expect(page.get_by_role('button', name=kept, exact=True)).to_be_visible()
         assert signed_out == {'q': '', 'filters': {}}, {
             'signed_out': signed_out, 'other_query': other_query, 'other_filters': other_filters,

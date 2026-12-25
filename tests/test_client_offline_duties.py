@@ -315,13 +315,15 @@ def test_offline_restart_screen_renders_duties_sync_time_clear_and_retry(client_
     api_url = json.dumps((client_modules / 'api.js').as_uri())
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     off_url = json.dumps((client_modules / 'offline_duties.js').as_uri())
+    brand_url = json.dumps((client_modules / 'brand.js').as_uri())
 
     script = FORM_HARNESS + STORAGE_SHIM + f"""
 const api = await import({api_url});
 const dom = await import({dom_url});
 const off = await import({off_url});
 const {{ApiError}} = api;
-const {{el, button, note, bootEmblem, brandShort}} = dom;
+const {{el, button, note, brandShort}} = dom;
+const {{brandLogo}} = await import({brand_url});
 const {{clearOfflineDuties, isOfflineReachFailure, offlineDutiesScreen, readOfflineDuties, saveOfflineDuties}} = off;
 
 const titles = [];
@@ -436,7 +438,7 @@ def test_app_wires_purge_on_sign_out_access_loss_and_keeps_service_worker_api_ne
     sign_out_body = re.search(r'async function signOut\(tellTabs=true\)\{(.*?)\n\}\n', src, re.S).group(1)
     assert -1 < sign_out_body.index('clearOfflineDuties()') < sign_out_body.index('logout()')
     # boot() purges offline duties on 401/403 before showing login
-    boot_body = re.search(r'async function boot\(card\?:HTMLElement\|null\)\{(.*?)\n\}\n', src, re.S).group(1)
+    boot_body = re.search(r'async function boot\(card\?:HTMLElement\|null,shown\?:HTMLElement\|null\)\{(.*?)\n\}\n', src, re.S).group(1)
     assert 'if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();await showLogin(' in boot_body
     # session-expired listener purges offline duties
     assert "window.addEventListener('session-expired',()=>{clearOfflineDuties();" in src

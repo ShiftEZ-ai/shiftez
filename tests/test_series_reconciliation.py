@@ -1,6 +1,8 @@
 """Real migrated database/HTTP tests for logical occurrence versioning and atomic slices."""
 import copy
 import uuid
+from datetime import date
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -144,6 +146,11 @@ def test_manually_modified_or_locked_occurrences_never_silently_overwritten(h,ac
     if action=='lock':
         assert reconcile(h,w,series,status=409,replace_modified=True)['error']['code']=='ASSIGNMENT_LOCKED'
     else:
+        # The refusal names the session and why it asks first, and the way on.
+        why={'cancel':'closed','edit':'changed by hand','people':'changed by hand, 1 person'}[action]
+        day=date.fromisoformat(row['occurrence_on'])
+        assert result['error']['message']==(f"This would replace 1 session: {day:%a} {day.day} {day:%b} ({why}). "
+            'Tick the box to replace them, or choose a later date.')
         result=reconcile(h,w,series,replace_modified=True)
         rows=h.detail(w)['shifts']
         assert not any(r['cancelled'] for r in rows)
@@ -208,6 +215,24 @@ def test_reconciliation_preview_rolls_back_and_stale_inputs_prevent_apply(h):
     after=h.detail(w)
     assert before['shifts']==after['shifts'] and before['workspace']==after['workspace']
     assert after['current_input_revision']==before['current_input_revision']+1
+
+
+@pytest.mark.parametrize('path', ['/api/planner/preview', '/api/commands'])
+def test_an_update_and_a_copy_are_refused_for_an_older_rota_and_without_a_revision(h, path):
+    series = template(h)
+    w = materialise(h, series)
+    older = w['revision']
+    row = h.detail(w)['shifts'][0]
+    w = edit(h, w, row, attributes={})
+    before = h.detail(w)
+    for kind, value in (('series.reconcile', payload(w, series, replace_modified=True)),
+                        ('shift.copy', {'workspace_id': w['id'], 'shift_ids': [row['id']], 'offset_days': 1, 'reason': REASON})):
+        for revision, answer in (({'expected_revision': older}, (409, 'STALE_REVISION')),
+                                 ({'expected_revision': None}, (428, 'REVISION_REQUIRED')), ({}, (428, 'REVISION_REQUIRED'))):
+            reply = h.client('coordinator').post(path, json={'kind': kind, 'payload': value, **revision},
+                                                 headers={'idempotency-key': str(uuid.uuid4())})
+            assert (reply.status_code, reply.json()['error']['code']) == answer, (kind, revision)
+    assert h.detail(w) == before
 
 
 def test_undo_restores_exact_old_lineage_and_participation(h):

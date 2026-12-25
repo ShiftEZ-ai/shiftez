@@ -10,7 +10,7 @@ from sqlalchemy import and_, func, or_, select, tuple_
 from sqlalchemy.orm import aliased
 from packages.contracts import schemas as s
 from packages.domain.conditions import (TAG_FIELDS, absolute_values, tag_scope, with_tags, check_definition_count_budget,
-                                        scope_applies, scope_has_duty_witness)
+                                        scope_applies)
 from packages.domain.validation import evaluate, finding_observations
 from packages.domain.feasibility import unchanged_input_issues
 from packages.domain.solver_rules import definition_issues, COMPILER_VERSION
@@ -26,7 +26,7 @@ from apps.api.snapshots import (DomainSnapshot, domain_snapshot, fingerprint, fe
 from .common import scoped, expected, bump_inputs, history, history_many, history_version
 from .date_sets import check_policy_references
 from .reviews import person_key
-from . import common, independence
+from . import common, independence, rule_numbers
 
 ACTIVATION_PHASES = (
     'receipts',
@@ -429,6 +429,7 @@ def people_data(db, actor, day, *, last=None):
     work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
+    from .date_sets import data as date_set_data
     from .people import period_records
     last = last or day + timedelta(days=1)
     department = db.get(m.Department, actor.department_id)
@@ -451,6 +452,7 @@ def people_data(db, actor, day, *, last=None):
                           m.Person.organisation_id == department.organisation_id, m.Person.id.in_(first_membership)))
                       if person_active_on(p.active, p.inactive_from, first_membership[p.id])}
     data["tags"] = tag_data(db, [actor.department_id])
+    data["date_sets"] = date_set_data(db, [actor.department_id])  # without them no day is inside a line's date set
     from apps.api.snapshots import scheduling_inputs
     data.update(scheduling_inputs(db, [actor.department_id]))
     return with_tags(data), local_midnight(day, zone), local_midnight(last, zone)
@@ -470,19 +472,54 @@ def people_period(db, actor, first, last):
     return people_data(db, actor, first, last=last)
 
 
-def rules_for_person(db, actor, person_id, day):
+def sessions_past_midnight(db, actor, day, zone):
+    """Sessions that begin on this day and run into the next: in published rotas and the drafts this reader may see, and
+    recurring sessions, which also know the nights of a rota nobody has made yet."""
+    from packages.domain.recurrence import expand_dated, stored_series_definition
+    from packages.domain.time import aware, local_midnight
+    from .schedule import LIVE, current_publications
+    from .schedule_view import published_shifts
+    from ..snapshots import shift_records
+    a, b = local_midnight(day, zone), local_midnight(day + timedelta(days=1), zone)
+    rows = []
+    if actor.permits(*s.PERMISSIONS['schedule.read_team']):
+        publications = current_publications(db, [actor.department_id], day, day + timedelta(days=1), light=True)
+        rows += [row for row in published_shifts(db, publications, zone, a, b) if not row['cancelled']]
+        rows += shift_records(db, db.scalars(select(m.Shift).join(m.Workspace, m.Workspace.id == m.Shift.workspace_id).where(
+            m.Workspace.department_id == actor.department_id, m.Workspace.status.in_(LIVE), m.Workspace.archived_at.is_(None),
+            m.Shift.cancelled.is_(False), m.Shift.start >= a, m.Shift.start < b, m.Shift.end > b)))
+    for series in db.scalars(select(m.RecurringSeries).where(
+            m.RecurringSeries.department_id == actor.department_id, m.RecurringSeries.active.is_(True), m.RecurringSeries.starts_on <= day,
+            or_(m.RecurringSeries.ends_on.is_(None), m.RecurringSeries.ends_on > day))):
+        definition = stored_series_definition(series.definition)
+        rows += [{'id': series.id, '_quota_subject_context': True, 'assignment_type_id': series.assignment_type_id, 'location_id': series.location_id,
+                  'service_ids': definition.service_ids, 'start': times['start'], 'end': times['end']}
+                 for times in expand_dated(definition, day, day + timedelta(days=1), [])]
+    return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
+
+
+def rules_for_person(db, actor, person_id, day, *, partial=False):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
-    of a rule template, the rule's conditions, or another rule that replaces it for them."""
-    from packages.domain.conditions import active_rules
+    of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
+    because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
+    to try. A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole."""
+    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
-    from packages.domain.validation import index_person_rows, person_active_for_interval, within_dates
+    from packages.domain.time import aware, local_midnight, zone_info
+    from packages.domain.validation import index_person_rows, person_active_for_interval
     require_catalogue_read(actor, 'policies')
     person = scoped(db, m.Person, person_id, actor)
-    data, a, b = people_data(db, actor, day)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    nights = sessions_past_midnight(db, actor, day, zone)
+    # What the person holds is read to the end of the longest of those duties.
+    last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
+    data, a, _ = people_data(db, actor, day, last=last)
+    b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
-        return {"person_id": person.id, "day": day.isoformat(), "rules": []}
-    zone = data["organisation"]["timezone"]
+        return {"person_id": person.id, "day": day.isoformat(), "rules": [], **({"incomplete": []} if partial else {})}
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
@@ -490,46 +527,75 @@ def rules_for_person(db, actor, person_id, day):
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
-    context_budget = data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
+    data['_quota_subject_context_budget'] = [MAX_SUBJECT_CONTEXTS]
     plain = active_rules(policies, overrides=False, context=data)
     names = {p["id"]: p["name"] for p in policies}
-    def matched(copy):
-        if not within_dates(copy, a, b, zone):
-            return False
-        scope = copy['definition']['scope']
-        return scope_has_duty_witness(data, scope, person.id, a, b, copy['department_id'], budget=context_budget)
+    duties, until, answers, incomplete = night_duties(data, nights, day, a, b), {}, {}, []
+    def matched(copy):  # None: not known
+        key = id(copy)  # the copies live as long as this request
+        if key not in answers:
+            try:
+                answers[key] = holds_on_day(data, copy, person.id, a, b)
+                if not answers[key] and (duty := night_duty(data, copy, person.id, duties)) is not None:
+                    answers[key], until[key] = True, duty['end'].astimezone(zone_info(zone))
+            except ScopeContextLimit:
+                if not partial:
+                    raise
+                answers[key] = None
+        return answers[key]
+    def unknown(copies):
+        return any(answers.get(id(c), False) is None for c in copies)
+    def night(copy):
+        end = until.get(id(copy))
+        return ({}, '') if end is None else ({'until': end.isoformat()}, f'For a duty that runs until {end:%a %H:%M}. ')
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
+        mine = [c for c in data["policies"] if c["id"] == policy["id"]]
+        left = {"policy_id": policy["id"], "name": policy["name"]}
         if policy["definition"]["rule"]["kind"] == "catalogue":
             # Number by number: each copy that holds is one number they get, from the line that sets it (a number their
             # own line leaves blank comes from a broader line, whose copy then holds for them too).
-            for c in (c for c in data["policies"] if c["id"] == policy["id"] and matched(c)):
+            for c in filter(matched, mine):
                 safety = s.safety_rule(c['definition'])
-                line = c["template_line"]
+                line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
-                               "why": f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
+                               **extra, "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+            if unknown(mine):
+                incomplete.append(left)
             continue
-        hit = next((c for c in data["policies"] if c["id"] == policy["id"] and matched(c)), None)
-        base = hit or next((c for c in plain if c["id"] == policy["id"] and matched(c)), None)
+        hit = next(filter(matched, mine), None)
+        whole = [c for c in plain if c["id"] == policy["id"]] if hit is None else []
+        base = hit or next(filter(matched, whole), None)
+        others = {o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])} if hit is None and base else ()
+        above = [c for c in data["policies"] if c["id"] in others]
+        winners = {c["id"] for c in above if matched(c)}
+        if unknown(mine + whole + above):
+            incomplete.append(left)
+            if hit is None:  # "Replaced" would be a guess
+                continue
         if base is None:
             continue
-        winners = [o["id"] for o in policies if policy["id"] in (o["definition"].get("overrides") or [])
-                   and any(c["id"] == o["id"] and matched(c) for c in data["policies"])]
-        line = base.get("template_line")
-        why = ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
+        winners = [o["id"] for o in policies if o["id"] in winners]
+        line, (extra, words) = base.get("template_line"), night(base)
+        why = words + ("Replaced for this person by " + ", ".join(f"“{names[w]}”" for w in winners) if hit is None
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
-                       "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [], "why": why})
-    return {"person_id": person.id, "day": day.isoformat(), "rules": result}
+                       "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
+                       **extra, "why": why})
+    return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):
-    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses)."""
+    """How many people each active or proposed department rule reaches on a day (the evaluator every check uses).
+
+    A saved line given both a first and a last day is counted over them. Any other line is counted on `day`, as the
+    Rules list counts it, moved to the nearest day it counts on when it has not begun or has ended. The reply names
+    the days it answers for."""
     from packages.domain.rule_map import reach
     require_catalogue_read(actor, 'policies')
     require((starts_on is None) == (ends_on is None), 'REACH_PERIOD', 'Choose both start and end dates', 422)
@@ -541,13 +607,18 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
         line = next((line for line in rule.get('lines') or [] if line['id'] == line_id), None)
         require(line is not None, 'NOT_FOUND', 'Rule line not found', 404)
         first, last = when(rule, line)
-        starts_on = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
+        first = max(policy.starts_on, date.fromisoformat(str(first)) if first else policy.starts_on)
         ends = [date.fromisoformat(str(last)) if last else None, policy.ends_on]
         if workspace_id:
             workspace = scoped(db, m.Workspace, workspace_id, actor)
-            starts_on = max(starts_on, workspace.starts_on)
+            first = max(first, workspace.starts_on)
             ends.append(workspace.ends_on)
-        ends_on = min([end for end in ends if end is not None], default=starts_on + timedelta(days=1))
+        last = min((end for end in ends if end is not None), default=None)
+        if workspace_id or line.get('starts_on') and line.get('ends_on'):
+            starts_on, ends_on = first, last
+        elif day < first or last is not None and day >= last:
+            day = first if day < first else last - timedelta(days=1)
+            people = None
     details = details or workspace_id is not None or starts_on is not None or line_id is not None
     if details:
         require_role(actor, 'coordinator', 'approver', 'programme_lead', 'auditor')
@@ -585,7 +656,13 @@ def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None
     if line_id is not None:
         require(any(line.get('id') == line_id for p in validation_selected for line in p['definition']['rule'].get('lines') or []),
                 'NOT_FOUND', 'Rule line not found', 404)
-    effective_policies = selected if policy_id is not None else policies
+    effective_policies = policies
+    if policy_id is not None:
+        # The rules that replace it, and those that replace them, decide whom it still reaches.
+        effective_policies, ids = list(selected), {p['id'] for p in selected}
+        while more := [p for p in policies if p['id'] not in ids and p['status'] == 'active' and ids & set(p['definition'].get('overrides') or ())]:
+            effective_policies += more
+            ids |= {p['id'] for p in more}
     if not details:
         return {'reach': reach(data, effective_policies, a, b, policy_id=policy_id)}
     from zoneinfo import ZoneInfo
@@ -990,15 +1067,17 @@ def _activation_commands(command):
 def _require_catalogue_predecessors(db, actor, pending, decisions):
     """Check the entire batch against one active set, again inside the serialized writer."""
     from .catalogue_version import catalogue_state
-    from .rule_catalogue import NATIVE_LINE_ENTRIES
+    from .rule_family import require_as_proposed
+    from packages.domain.rule_family import family_of
     from apps.api.errors import require_compatible_supervision
 
+    activating = {policy.id for policy, _ in pending}
     proposals = [(policy, decision) for (policy, _), decision in zip(pending, decisions, strict=True)
                  if policy.kind == 'catalogue']
     if not proposals:
         return
     active = policies_with_status(db, actor, 'active')
-    department, native = catalogue_state(db, actor.department_id, active)
+    native = catalogue_state(db, actor.department_id, active).native
     by_entry = {}
     for policy in active:
         if policy.kind == 'catalogue':
@@ -1012,19 +1091,29 @@ def _require_catalogue_predecessors(db, actor, pending, decisions):
         entry, version = rule['id'], rule.get('catalogue_version', 1)
         require(entry not in seen, 'STALE_REVISION', message, 409)
         seen.add(entry)
-        if entry == 'team_leads':
-            continue  # Its reviewed leadership conversion owns the source list.
         current = by_entry.get(entry, {})
         merged = set(definition.get('merged_ids') or ())
+        # The proposal names every rule it retires, and that list is what a later retirement brings back: an approver adds
+        # none, and takes none of a grouping's out of it. Version 1 also accepts its only version before, repeated.
+        require(set(decision.replaces_ids) <= (merged if version == 1 and merged <= current.keys() else set()),
+                'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
+        if entry == 'team_leads':
+            continue  # Its reviewed leadership conversion owns the source list.
         if predecessor := definition.get('replaces_id'):
             merged.add(predecessor)
+        # A consolidation says itself which of its rules changed, before the checks every other proposal goes through.
+        consolidates = bool(merged - current.keys()) and require_as_proposed(db, actor, proposal, activating)
         if version == 2:
-            require(department != 1 or native and (entry in native or entry in NATIVE_LINE_ENTRIES),
-                    'STALE_REVISION', message, 409)
-            require(not decision.replaces_ids, 'REPLACEMENT_KIND', 'Review other rule retirements separately', 409)
-            require(merged == current.keys() and len(current) <= 1 and all(
-                row.definition['rule'].get('catalogue_version') == 2 for row in current.values()),
-                'STALE_REVISION', message, 409)
+            # Older rules approved meanwhile change nothing for this rule: each rule is checked and solved by its own
+            # version, and the other order of approvals gives the same rules. Only this entry's own original, or a rule
+            # it takes over, can go stale.
+            # Rota-only and older rules of the same family may retire with the version before (rule.propose
+            # `consolidates`), each still in force; another catalogue rule never does.
+            sources = [scoped(db, m.Policy, ident, actor) for ident in sorted(merged - current.keys())]
+            require(current.keys() <= merged and len(current) <= 1 and (consolidates or not sources) and all(
+                row.definition['rule'].get('catalogue_version') == 2 for row in current.values())
+                and all(row.status == 'active' and row.kind != 'catalogue' and family_of(record(row), version) == entry
+                        for row in sources), 'STALE_REVISION', message, 409)
         else:
             # A legacy grouping can also retire primitives. Only authenticated
             # seeded defaults can cross versions during an ordinary legacy edit.
@@ -1059,7 +1148,14 @@ def _activation_inputs(db, actor, commands):
             source_ids = [*(policy.definition.get('merged_ids') or []), *value.replaces_ids]
             if policy.definition.get('replaces_id'):
                 source_ids.append(policy.definition['replaces_id'])
-            sources = [scoped(db, m.Policy, ident, actor).id for ident in set(source_ids)]
+            sources = set(db.scalars(select(m.Policy.id).where(
+                m.Policy.department_id == actor.department_id, m.Policy.id.in_(source_ids))))
+            require(set(value.replaces_ids) <= sources, 'NOT_FOUND', 'Record not found', 404)
+            # A rule whose rota was made private since is not this approver's to read, so it is never named.
+            hidden = sorted(set(source_ids) - sources)
+            require(not hidden, 'STALE_REVISION', 'A rule this version replaces is no longer shared. Decline this proposal '
+                    'and combine the rules again', 409, {'policy_ids': hidden})
+            rule_numbers.require_number(db, actor, policy, sources)
             require(seed_line_ids(db, sources) <= set(policy.definition.get('seeded_line_ids') or []),
                     'STALE_REVISION', 'This rule changed since it was proposed; reload and propose it again', 409)
         checked = check_policy(db, actor, policy.definition, preview=False)
@@ -1132,6 +1228,9 @@ def activation_weakens_safety(db, actor, policy, replaces_ids=(), *, predecessor
         before.extend(old for old in policies_with_status(db, actor, 'active')
                       if old.id not in replaced and old.definition.get('calendar_entry_id') == entry)
     before = [record(old) for old in before if old.status == 'active']
+    if policy.kind == 'catalogue':
+        from .rule_family import as_department_rules
+        before = as_department_rules(db, actor, before)
     after = [{**record(policy), 'status': 'active'}]
     if before and weakens_safety_rules(seeded_rows(db, before), after):
         return True
@@ -1381,6 +1480,7 @@ def restore_proposal(db, actor, command):
         current = catalogue_version(db, actor, policy.definition["rule"]["id"], "active")
         require(current is None or current.id in (policy.definition.get("merged_ids") or []), "STALE_REVISION",
                 "This rule changed since you opened it; reload and try again", 409)
+        rule_numbers.require_number(db, actor, policy, policy.definition.get("merged_ids") or ([current.id] if current else []))
         if db.info.get("bulk"):
             # Release any earlier waiting proposal in the database before restoring this one.
             db.flush()
@@ -1563,7 +1663,7 @@ def policy_transition(db, actor, command, *, start_retirement=False):
     # Undo a grouping: the rules this template retired apply again, as they were approved. An Undo's retire (its own
     # reason) brings back nothing, unless it names what it brings back: the Undo of a restore. An Undo reverses only its
     # own change: it brings back what this rule itself retired, never what an earlier version of it did.
-    restoring, before = retirement_plan(
+    restoring, before, _ = retirement_plan(
         db, actor, policy, retirement_reason or value.reason, value.brings_back,
         nothing=retirement_reason is not None and value.brings_back is None,
         own_only=bool((db.info.get("bulk") or {}).get("undo_source")))
@@ -1612,15 +1712,20 @@ def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own
     confirmation (GET /api/policies/{id}/retirement). Refused while personal targets depend on it (or on what it replaced),
     when it would bring back other versions than `shown` (STALE_PREVIEW), a version no longer admitted after a catalogue
     conversion, one whose approved state before its retirement is unavailable or whose date sets are gone. `nothing`: it
-    brings nothing back (an Undo's own retire). Returns the versions it brings back, each with its retirement, and the
-    state each had before it."""
+    brings nothing back (an Undo's own retire). A version that would be a mandatory limit without a number stays retired:
+    the retire still goes through, but an Undo, or a retire that names that version, is refused. Returns the versions it
+    brings back, each with its retirement, the state each had before it, and the versions that stay retired for that."""
     from .scheduling_facts import guard_goal_change
     guard_goal_change(db, actor, [policy.id])
     restoring = [] if nothing else retirement_brings_back(db, actor, policy, reason, own_only=own_only)
+    numberless = rule_numbers.without_number(db, actor, [old for old, _ in restoring], [policy.id])
+    if numberless and own_only or {old.id for old in numberless}.intersection(version.id for version in shown or ()):
+        rule_numbers.refuse_return()
+    restoring = [row for row in restoring if row[0] not in numberless]
     returning = [old for old, _ in restoring]
     require_shown(shown, returning)
     if not returning:
-        return restoring, {}
+        return restoring, {}, numberless
     # A predecessor could have been restored independently while its successor was grouped.
     related = restore_related(db, actor, returning)
     require_restorable(returning, [], [row for row in related if row.id != policy.id])
@@ -1628,7 +1733,7 @@ def retirement_plan(db, actor, policy, reason, shown=None, *, nothing=False, own
     before = states_before_retirement(db, actor, returning)
     from .date_sets import check_policy_references_many
     check_policy_references_many(db, actor, [old.definition for old in returning])
-    return restoring, before
+    return restoring, before, numberless
 
 
 class RetireDecision(s.Decision):
@@ -1820,7 +1925,10 @@ def retirement_brings_back(db, actor, policy, reason=None, *, own_only=False):
         if "retired_by" in row.snapshot:
             return row.snapshot["retired_by"] in accepted
         return any(owner in accepted for owner in owners.get(old_id, ()))
-    return [(members[old_id], last[old_id]) for old_id in candidates if retired_by_lineage(old_id)]
+    back = [old_id for old_id in candidates if retired_by_lineage(old_id)]
+    from .rule_family import require_all_back
+    require_all_back(db, actor, policy, set(old_ids) - set(superseded) - set(back), members)
+    return [(members[old_id], last[old_id]) for old_id in back]
 
 
 def _lineage(db, actor, policy):
@@ -2021,6 +2129,8 @@ def restoration_plan(db, actor, policy, shown=None):
     leaving = [old for old, _ in returning]
     require_shown(shown, leaving)
     require_restorable([policy], leaving, related)
+    if previous.snapshot['active']:
+        rule_numbers.require_restore(db, actor, policy, [old.id for old in leaving])
     check_policy_references(db, actor, policy.definition)
     if leaving:
         from .scheduling_facts import guard_goal_change

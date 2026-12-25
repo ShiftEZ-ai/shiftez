@@ -8,7 +8,8 @@ import {mustWords} from './fix_list.js';
 import {el,badge,icon,button,iconButton,withIcon,note,notify,empty,plural,popover,menuItem,field,footerStatus,tabs,showDialog,table,
   formatDay,announce,departmentToday,type Child,type Choice} from './dom.js';
 import {dateValue,lastIncludedDate} from './date_picker.js';
-import {ApiError} from './api.js';
+import {ApiError,notReadable,sessionChanged} from './api.js';
+import {alive,readFailed} from './dom.js';  // a failed read's words (DL-045)
 import {columnSizing} from './table_menu.js';
 import {openPicker} from './picker.js';
 import {renderPager} from './table_view.js';
@@ -141,13 +142,17 @@ async function uploadPage(target:HTMLElement,h:ScoreCheckHooks){
   const reading=()=>!!imp?.sources.some(s=>s.status==='reading');
   // While files are read, the import is read again every 2 s and only what changed is patched (update), so focus,
   // an open picker and the screen reader's place survive.
-  const poll=()=>{window.clearTimeout(timer);if(!reading()||!imp)return;
-    timer=window.setTimeout(async()=>{if(!col.isConnected)return;const next=await api.readImport(imp!.id).catch(()=>null);
-      if(next&&col.isConnected){imp=next;update();}else poll();},2000);};
+  // An answer that did not come is said once and asked for again; a refusal (403, 404) ends it.
+  let unread:HTMLElement|null=null;
+  const poll=()=>{window.clearTimeout(timer);if(!reading()||!imp)return;timer=window.setTimeout(ask,2000);};
+  const ask=async()=>{window.clearTimeout(timer);if(!alive(col))return;
+    try{const next=await api.readImport(imp!.id);if(!alive(col))return;unread?.remove();unread=null;imp=next;update();}
+    catch(e){if(!alive(col)||sessionChanged(e))return;if(notReadable(e)){col.replaceChildren(readFailed('this rota',e));return;}
+      if(!unread||!col.contains(unread))col.prepend(unread=readFailed('your files',e,()=>void ask(),'your files','They are asked for again by themselves.'));poll();}};
   const edit=(s:api.ImportSource,patch:{group?:string;period_start?:string;period_end?:string})=>act(async()=>{imp=await api.updateSource(imp!,s.id,patch);update();announce('Saved.');},reload);
   const status=(s:api.ImportSource):HTMLElement=>s.status==='ready'?el('span',{class:'bm-ready'},icon('check'),'Ready')
     :s.status==='needs_check'?badge(plural(s.unclear_cells,'cell')+' to check','warn','',{icon:'alert'})
-    :s.status==='failed'?badge('Not readable','err','',{icon:'alert',tip:s.error||''})
+    :s.status==='failed'?el('span',{class:'bm-failed'},badge('Not readable','err','',{icon:'alert'}),el('small',{class:'muted'},s.error==='SCORE_READING_INTERRUPTED'?'Interrupted. Remove it and add it again.':'Check the file, then remove it and add it again.'))
     :el('span',{class:'bm-reading',role:'status'},el('span',{class:'bm-progress','aria-hidden':'true'},el('i',{})),'Reading');
   /** What was understood about a file, as inline edits. The buttons stay the same elements for the file's life (a poll
    *  only relabels them, fillSaid), so an open Group or Month picker keeps its anchor while the file is read. */
@@ -389,7 +394,7 @@ async function comparePage(target:HTMLElement,h:ScoreCheckHooks){
   const primary=el('span',{class:'bm-primary'});
   const drawPrimary=()=>{const side=b.sides[chosen];if(!h.canEdit||!side){primary.replaceChildren();return;}
     primary.replaceChildren(side.blocking>0?withIcon(button(`Resolve ${mustWords(side.blocking)}`,()=>h.openIssues(side.workspace_id),'primary'),'alert')
-      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary'),'send'));};
+      :withIcon(button('Submit for review…',()=>h.submit(side.workspace_id),'primary',{'data-rota-step':''}),'send'));};
   if(!ours){
     target.prepend(head(h,'compare','',...(h.canEdit?[withIcon(button('Auto-schedule now',()=>h.autoSchedule(draftId),'primary'),'sparkle')]:[])));
     col.append(title('Your rota is ready to compare',`${period}. ${plural(b.sessions,'session')}.`),

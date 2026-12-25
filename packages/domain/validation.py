@@ -15,15 +15,15 @@ from .participation import presence_intervals
 from . import leadership
 from .handover import handovers
 from .duty_runs import CODES as DUTY_RUN_CODES, evaluate_duty_run
-from .time import configured_duration_matches, aware, duration_hours, local_midnight, local_stamp, overlaps, parse_date, union_hours, zone_info
+from .time import configured_duration_matches, aware, duration_hours, local_clock, local_midnight, overlaps, parse_date, union_hours, zone_info
 from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (PERSON_SCOPE_KEYS, SESSION_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
-                         scope_matches_throughout)
+                         scope_matches_throughout, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -53,7 +53,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 71: bind trial handover findings to their session and recheck changed transfer qualifications.
 # 73: invalidate checks made without per-line overtime limits and dated service combinations (72 is retired).
 # 74: count prior turns from fairness_history in DutyAlternation (#4211).
-ENGINE_VERSION = "manual-core-74"
+# 75: add the published finding_key and evidence_state to every finding.
+# 77: advice never replaces a must through a blank strength (#4577; 76 is taken by unmerged work).
+# 90: count a quota whose period begins or ends on a midnight that the clocks skip (#4561); main counts from 90, the release branch from 78.
+ENGINE_VERSION = "manual-core-90"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -92,6 +95,21 @@ def finding_observations(validation):
             yield from unpack({**context, **child})
 
     return (observation for finding in findings for observation in unpack(finding))
+
+
+def materialize_finding_keys(findings):
+    """Findings, and the observations grouped under them, with their published `finding_key` attached."""
+    from .finding_identity import public_finding_key
+
+    def materialize(finding, parent=None):
+        detail = finding.get('detail') or {}
+        if children := detail.get('derived_findings'):
+            finding = {**finding, 'detail': {**detail, 'derived_findings': [materialize(c, finding) for c in children]}}
+        # An abbreviated child reads its missing fields from the finding that holds it, as in `finding_observations`.
+        seen = finding if parent is None or {'shift_id', 'person_id', 'rule_id'} <= finding.keys() else {**parent, **finding}
+        return {**finding, 'finding_key': public_finding_key(seen)}
+
+    return [materialize(finding) for finding in findings]
 
 
 def policy_group_tiers(policies):
@@ -153,6 +171,16 @@ def grouped_rule_findings(findings, policies, *, tiers=None):
         result[n] = {**primary, 'detail': {**(primary.get('detail') or {}),
             'derived_findings': [*(primary.get('detail') or {}).get('derived_findings', []), *secondary]}} if secondary else primary
     return result
+
+
+def checked_findings(findings, data):
+    """The findings a check returns, grouped and with their published `finding_key`.
+
+    Whole, partial and quota checks all return through here. Grouping alone also reads stored checks, which it must
+    not rewrite.
+    """
+    return materialize_finding_keys(
+        grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')))
 
 
 def index_person_rows(data):
@@ -884,6 +912,25 @@ def qualification_failures(data, person_id, shift, definition, a, b):
     return findings
 
 
+def qualification_evidence_state(data, person_id, shift, failure):
+    """Whether records prove a qualification failure or are simply not there; None for any other reason.
+
+    A record that exists but does not cover the duty confirms the person is ineligible for it. No record at all
+    leaves the answer unknown, so a missing department membership never reads as a confirmed rank refusal.
+    """
+    code = failure['code']
+    if code in {'PERSON_INACTIVE', 'ELIGIBILITY_ENDED'}:
+        return 'confirmed_ineligible'
+    if code in {'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}:
+        recorded = failure.get('existing_record_ids')
+    elif code in {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED'}:
+        dept = type_department(data, shift)
+        recorded = any(row['department_id'] == dept for row in person_rows(data, 'memberships', person_id))
+    else:
+        return None
+    return 'confirmed_ineligible' if recorded else 'unknown'
+
+
 def _qualification_key(data, person_id, shift, definition, a, b):
     return (person_id, type_department(data, shift),
             tuple(shift['service_ids']), tuple(definition.get('allowed_category_ids', [])),
@@ -960,6 +1007,7 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
         steady_info = slot_info = ()
 
     groups = {}
+    unknown = set()
     people = data.get('people') or {}
     check = data.get('_check_budget', lambda: None)
     for pid, person in sorted(people.items()):
@@ -979,6 +1027,8 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     groups.setdefault(('PERSON_INACTIVE', None, None), set()).add(pid)
                 elif not department_memberships(data, pid, dept, ws_start, ws_end):
                     groups.setdefault(('MEMBERSHIP_MISSING', None, None), set()).add(pid)
+                    if not any(row['department_id'] == dept for row in person_rows(data, 'memberships', pid)):
+                        unknown.add(('MEMBERSHIP_MISSING', None, None))
             continue
         if population_filter is None:
             if (global_steady and is_active
@@ -1000,10 +1050,14 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
             if 'PERSON_INACTIVE' in codes:
                 groups.setdefault(('PERSON_INACTIVE', None, shift['assignment_type_id']), set()).add(pid)
                 continue
-            if 'MEMBERSHIP_MISSING' in codes:
-                groups.setdefault(('MEMBERSHIP_MISSING', None, shift['assignment_type_id']), set()).add(pid)
-            if 'PROGRAMME_MISSING' in codes:
-                groups.setdefault(('PROGRAMME_MISSING', None, shift['assignment_type_id']), set()).add(pid)
+            states = {(f['code'], f.get('service_id')): qualification_evidence_state(data, pid, shift, f)
+                      for f in failures}
+            for code in ('MEMBERSHIP_MISSING', 'PROGRAMME_MISSING'):
+                if code in codes:
+                    key = (code, None, shift['assignment_type_id'])
+                    groups.setdefault(key, set()).add(pid)
+                    if states[code, None] == 'unknown':
+                        unknown.add(key)
             # Only flag clinic eligibility defects when the person's rank is actually allowed on the duty.
             if 'RANK_NOT_ALLOWED' not in codes and 'MEMBERSHIP_MISSING' not in codes:
                 all_eligs = person_rows(data, 'eligibilities', pid)
@@ -1020,7 +1074,10 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
                     code = ('ELIGIBILITY_ENDED' if elig_rows and all(
                         row.get('ends_on') and _midnight(str(row['ends_on']), zone) <= a
                         for row in elig_rows) else 'ELIGIBILITY_MISSING')
-                    groups.setdefault((code, service_id, shift['assignment_type_id']), set()).add(pid)
+                    key = (code, service_id, shift['assignment_type_id'])
+                    groups.setdefault(key, set()).add(pid)
+                    if states['ELIGIBILITY_MISSING', service_id] == 'unknown':
+                        unknown.add(key)
 
     owner_map = {
         'MEMBERSHIP_MISSING': (list(s.PERMISSIONS['membership.create']), 'People › Department memberships'),
@@ -1031,11 +1088,14 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
     }
     sample_limit = s.AUTOSCHEDULE_PRECHECK_LIMITS['samples']
     rows = []
+    from .finding_identity import finding_key
     for (code, service_id, assignment_type_id), pids in sorted(
             groups.items(), key=lambda item: (item[0][0], item[0][1] or '', item[0][2] or '')):
         owner_roles, remediation_path = owner_map.get(code, ([], None))
-        rows.append({
+        row = {
             'code': code,
+            # One person with nothing recorded is enough to ask for the record.
+            'evidence_state': 'unknown' if (code, service_id, assignment_type_id) in unknown else 'confirmed_ineligible',
             'failure_class': failure_class_for(code),
             'remediation_type': remediation_type_for(code),
             'service_id': service_id,
@@ -1044,7 +1104,10 @@ def record_completeness_issues(data, shifts, *, population_filter=None):
             'sample_person_ids': sorted(pids)[:sample_limit],
             'owner_roles': owner_roles,
             'remediation_path': remediation_path,
-        })
+        }
+        # The people it covers change as records are filled in; the issue stays the same one.
+        row['finding_key'] = finding_key({key: row[key] for key in ('code', 'service_id', 'assignment_type_id')})
+        rows.append(row)
     return rows
 
 
@@ -1231,7 +1294,15 @@ def session_scope(scope):
     return {k: v for k, v in scope.items() if k not in PERSON_SCOPE_KEYS}
 
 
-_PURE_STATIC_SESSION_FIELDS = frozenset({'service_ids', 'location_ids', 'assignment_type_ids'})
+def policy_session_scope(data, policy):
+    """session_scope() of one rule, built once per evaluation so answers kept by its identity can be found again."""
+    scope = policy['definition']['scope']
+    if type(data) is not EvaluationSnapshot:
+        return session_scope(scope)
+    entry = data.session_selectors.get(id(scope))
+    if entry is None:
+        entry = data.session_selectors[id(scope)] = scope, session_scope(scope)
+    return entry[1]
 
 
 def _pure_static_session_tree(node) -> bool:
@@ -1240,7 +1311,7 @@ def _pure_static_session_tree(node) -> bool:
         return True
     if 'conditions' in node:
         return all(_pure_static_session_tree(child) for child in node.get('conditions') or ())
-    if node.get('field') not in _PURE_STATIC_SESSION_FIELDS:
+    if node.get('field') not in SESSION_SETUP_FIELDS:
         return False
     val = node.get('value')
     if isinstance(val, dict) and val.get('kind') == 'relative':
@@ -1502,7 +1573,7 @@ def rotation_leave_findings(data, *, people=None):
                 'person_id': rotation['person_id'], 'start': start.isoformat(), 'end': end.isoformat(),
                 'rule_id': None, 'rule_version': None, 'remediation_type': 'override',
                 'detail': detail, 'outside_rota': False})
-    return findings
+    return materialize_finding_keys(findings)
 
 
 def exception_for(data, policy, person_id, a, b):
@@ -1546,9 +1617,9 @@ def restricted_intervals(data, policy, start, end, person_id=None):
             continue
         if buffer_days and not any(first_leave - timedelta(days=buffer_days) <= day <= last_leave + timedelta(days=buffer_days) for first_leave, last_leave in leave_dates):
             continue
-        a = local_stamp(day, rule["start_time"], zone)
+        a = local_clock(day, rule["start_time"], zone)
         end_day = day + timedelta(days=1) if rule["end_time"] != "24:00" and rule["end_time"] <= rule["start_time"] else day
-        b = local_stamp(end_day, rule["end_time"], zone)
+        b = local_clock(end_day, rule["end_time"], zone, end=True)
         if policy.get("starts_on"):
             a = max(a, _midnight(policy["starts_on"], zone))
         if policy.get("ends_on"):
@@ -1695,7 +1766,10 @@ def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
     cache = data.get('_workload_matches_cache')
+    # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
     scope = policy['definition']['scope']
+    if policy['definition'].get('severity') == 'mandatory':
+        scope = without_level(scope)
     if cache is not None:
         entry = cache.get(id(policy))
         if entry is None or entry[0] is not policy:
@@ -2153,7 +2227,7 @@ def duty_requirements(definition, start, end, a, b):
 
 
 def staffing_applies(data, policy, shift, a, b, *, scope=None):
-    selector = session_scope(policy['definition']['scope']) if scope is None else scope
+    selector = policy_session_scope(data, policy) if scope is None else scope
     return (policy['status'] == 'active'
             and policy['department_id'] == data['types'][shift['assignment_type_id']]['department_id']
             and within_dates(policy, a, b, data['organisation']['timezone'])
@@ -2390,7 +2464,7 @@ def _staffing_peers_index(data, source_shifts):
 
 def staffing_peers(data, policy, a, b, *, shifts=None):
     """Overlapping sessions selected by a staffing line, shared by validation and reach."""
-    selector = session_scope(policy['definition']['scope'])
+    selector = policy_session_scope(data, policy)
     source_shifts = data['shifts'] if shifts is None else shifts
     if data.get('_line_index_cache') is not None:
         dept_index = _staffing_peers_index(data, source_shifts).get(policy['department_id'])
@@ -2954,6 +3028,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     from .rule_lines import read_quality_for
     # Rule resolution refreshes diagnostics for this policy set. Preserve the caller's captured evidence.
     read_quality = dict(read_quality_for(data))
+    # A published rota whose rules are not all known (apps/api/publication_rules.py): every new check of it says so.
+    rules_note = {'rules_note': data['_rules_note']} if data.get('_rules_note') else {}
     # Private to participant-only trials on one otherwise immutable snapshot. Keep only each person's latest state.
     person_cache = trial_cache.setdefault('people', {}) if trial_cache is not None else None
     contribution_cache = trial_cache.setdefault('quota_contributions', {}) if trial_cache is not None else None
@@ -2984,7 +3060,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     _scope_matches = bound_fact_cache(data.get("_scope_matches_cache"), data) if "_active_policies" in data else None
     _categories = bound_fact_cache(data.get("_categories_cache"), data) if "_active_policies" in data else None
     _capabilities = bound_fact_cache(data.get("_capabilities_cache"), data) if "_active_policies" in data else None
-    data = {**data, "policies": policies,
+    data = EvaluationSnapshot({**data, "policies": policies,
             "_person_rows": data["_person_rows"] if "_series_state_cache" in data or "_active_policies" in data else index_person_rows(data),
             "_policy_applies_cache": data.get("_policy_applies_cache", {}),
             "_policy_applies_people": True,
@@ -3012,7 +3088,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             "_categories_cache": {} if _categories is None else _categories,
             "_capabilities_cache": {} if _capabilities is None else _capabilities,
             "_eval_location_authorities": {},
-            "_supervision_commitments": sup_commitments}
+            "_supervision_commitments": sup_commitments})
     from .date_sets import prepare_date_sets
     data['_date_set_cache'] = prepare_date_sets(data)
     leadership.prepare(data)
@@ -3137,7 +3213,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         return staffing_keys[key]
 
     def add(code, message, shift=None, person=None, a=None, b=None, severity="error", rule=None, extra=None,
-            explanation=None, counted_trainees=None, earlier_place=None):
+            explanation=None, counted_trainees=None, earlier_place=None, evidence_state=None):
         policy = rule if isinstance(rule, dict) else policies_by_id.get(rule)
         if isinstance(rule, dict):
             line = rule.get('template_line') or {}
@@ -3178,8 +3254,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             message = f"Today's requirement: {message}"
         if causes and code in COVERAGE_CODES and shift and a is not None and b is not None and 'maximum' not in (extra or {}):
             explanation = causes.coverage(code, shift, a, b, extra or {}, policy)
-        elif causes and code == 'ALLOCATION_ORDER' and shift and a is not None and b is not None:
-            explanation = causes.allocation_order(shift, a, b, extra or {}, policy, *earlier_place)
+        elif causes and earlier_place:
+            explanation = causes.allocation_order(extra, *earlier_place)
         if session_cache is not None:
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
@@ -3190,6 +3266,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                          "shift_id": shift, "person_id": person, "start": a.isoformat() if a else None,
                          "end": b.isoformat() if b else None, "rule_id": rule,
                          "rule_version": rule_version, "remediation_type": remediation_type,
+                         **({"evidence_state": evidence_state} if evidence_state else {}),
                          "detail": extra,
                          "outside_rota": outside, **leave_classification, **(explanation or {}),
                          **({"supervision_population": population} if population is not None else {}),
@@ -3238,8 +3315,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         if quota_goals and (quota_report is not None or include_goals):
             from .fairness import evaluate_goals
             evaluate_goals(data, add, quota_report=quota_report or {}, quota_only=not include_goals)
-        return {'scope': 'quotas', 'findings': grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers')),
-                'quota_report': quota_report}
+        return {'scope': 'quotas', 'findings': checked_findings(findings, data),
+                'quota_report': quota_report, **rules_note}
 
     if complete_partial and isinstance(partial['previous'].get('findings'), list):
         findings.extend(f for f in partial['previous']['findings']
@@ -3699,14 +3776,18 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                     and has_override_reason(participant)
                     and assignment_reason_allowed(data, {'code': code, 'person_id': pid, 'start': lo, 'end': hi})
                 )
-                extra = {'override_applied': True} if overridden else None
+                extra, evidence_state = {'override_applied': True} if overridden else None, None
                 if code == 'NOT_ELIGIBLE':
                     q_failures = qualification_failures(data, pid, shift, definition, lo, hi)
                     if q_failures:
                         extra = {**(extra or {}), 'qualification_failures': list(dict.fromkeys(f['code'] for f in q_failures))}
+                        # One confirmed failure rules the person out, whatever else is still unrecorded.
+                        evidence_state = ('confirmed_ineligible' if any(
+                            qualification_evidence_state(data, pid, shift, f) == 'confirmed_ineligible'
+                            for f in q_failures) else 'unknown')
                 add(code, message, sid, pid, lo, hi,
                     severity='warning' if overridden else 'error',
-                    extra=extra)
+                    extra=extra, evidence_state=evidence_state)
             had_mandatory_restriction = False
             for policy, named in restrictions:
                 if named is None or pid in named:
@@ -4371,8 +4452,8 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             evaluate_goals({**data, 'focus_ids': goal_focus, '_distribution_people': set(subjects)},
                            add, quota_report={}, mandatory_share_caps_only=True)
         # Which check each finding came from: the sessions' own checks, or the people's (overlaps, limits, quotas).
-        return {"session_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data['policies'], tiers=data.get('_policy_group_tiers')),
-                "person_findings": grouped_rule_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data['policies'], tiers=data.get('_policy_group_tiers')),
+        return {"session_findings": checked_findings([f for f in findings[:session_found] if f["code"] != "TIME_OVERLAP"], data),
+                "person_findings": checked_findings([f for f in findings[:session_found] if f["code"] == "TIME_OVERLAP"] + findings[session_found:], data),
                 'coverage': coverage,
                 "quota_report": quota_report}
 
@@ -4602,7 +4683,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
     ranked = ranked_goals(data) if not quota_only else []
     ranked_turns = None if trial or skip_rounds else ranked_report(
         data, data['shifts'], ranked, raw_policies, add, check, proof=_ranked_proof)
-    findings = grouped_rule_findings(findings, data['policies'], tiers=data.get('_policy_group_tiers'))
+    findings = checked_findings(findings, data)
     check()
     if '_published_session_checks' in data:
         checked = data['_published_session_checks']
@@ -4632,4 +4713,4 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             **({"_apply_rounds": apply_rounds} if apply_round_source is not None else {}),
             **({"ranked_turns": ranked_turns} if ranked_turns else {}),
             **({"_ranked_pending": True} if ranked and ranked_turns is None else {}),
-            **({"planning_population": population} if population is not None else {})}
+            **({"planning_population": population} if population is not None else {}), **rules_note}

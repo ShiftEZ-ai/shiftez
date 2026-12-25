@@ -67,6 +67,8 @@ def overlaps(a: datetime, b: datetime, c: datetime, d: datetime) -> bool:
 
 @lru_cache(maxsize=4096)
 def local_midnight(day: date | str, zone: str) -> datetime:
+    """The first moment of a whole local day: where a clock change skips midnight, the first time that exists; where it
+    repeats midnight, the first of the two. An exact time a person typed goes through local_stamp, which refuses both."""
     if type(day) is str or isinstance(day, str):
         day = parse_date(day)
     return datetime.combine(day, time(), zone_info(zone)).astimezone(UTC)
@@ -114,6 +116,16 @@ class LocalTimeUnresolved(ValueError):
         return not (local.second or local.microsecond) and (
             local.date() == self.wall.date() or local.date() == self.replacement.astimezone(self.zone).date())
 
+    def words(self) -> str:
+        """What is wrong with the time a person typed, naming its day and time, and what to do."""
+        day = lambda d: f'{d:%a} {d.day} {d:%b %Y}'
+        clock = f'{self.wall:%H:%M}'
+        if self.candidates:
+            return f'Clocks go back on {day(self.wall)}, so {clock} happens twice. Enter another time.'
+        local = self.replacement.astimezone(self.zone)
+        other = '' if local.date() == self.wall.date() else f'{day(local)} '
+        return f'Clocks go forward on {day(self.wall)}, so {clock} doesn’t exist. Enter {other}{local:%H:%M} or another time.'
+
     def details(self) -> dict:
         result = {'date': self.wall.date().isoformat(), 'time': self.wall.strftime('%H:%M')}
         if self.candidates:
@@ -155,6 +167,22 @@ def _local_stamp(day: date, clock: str, zone: str, choice: datetime | None) -> d
     if not error.accepts(choice):
         raise LocalTimeChoiceMismatch(error)
     return choice
+
+
+@lru_cache(maxsize=4096)
+def local_clock(day: date, clock: str, zone: str, *, end: bool = False) -> datetime:
+    """A time of day from a rule, on one day, read as local_midnight reads a whole day: a time the clocks skip is the
+    first that exists after it, a time that comes twice is the first of the two. An exact time a person typed goes
+    through local_stamp, which refuses both.
+
+    `end`: the end of the hours is the second of the two, so that the repeated hour stays protected; midnight stays the
+    end of its day."""
+    try:
+        return local_stamp(day, clock, zone)
+    except LocalTimeUnresolved as unresolved:
+        if not unresolved.candidates:
+            return unresolved.replacement
+        return unresolved.candidates[-1 if end and clock not in ('00:00', '24:00') else 0]
 
 
 def effective(record, start: datetime, end: datetime, zone: str) -> bool:

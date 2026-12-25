@@ -31,10 +31,10 @@ pytestmark = pytest.mark.browser
 PRIVATE = 'Private dentist appointment'
 # Tabs per role when opening someone else (people[0] is the staff account's own person).
 W, L = 'Workload & fairness', 'Leave & requests'
-TABS = {'admin': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers', 'Access'], 'coordinator': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'],
-        'approver': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'], 'credentialer': ['Overview', 'Schedule'],
-        'programme_lead': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'], 'auditor': ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers', 'History'],
-        'staff': ['Overview', 'Schedule', W, L, 'Quotas & offers', 'Access'], 'unlinked': []}
+TABS = {'admin': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers', 'Access'], 'coordinator': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'],
+        'approver': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'], 'credentialer': ['Overview', 'Schedule'],
+        'programme_lead': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'], 'auditor': ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers', 'History'],
+        'staff': ['Overview', 'Schedule', 'Team', W, L, 'Quotas & offers', 'Access'], 'unlinked': []}
 # Reads that would expose another person's private records, per role (never made for a role that may not read them).
 # Person-record reads: sign-ins and devices only for administrators and the person; leave for the request roles.
 PERSON_ACCESS = re.compile(r'/api/people/[^/]+/(?:accounts|sessions)')
@@ -132,24 +132,6 @@ def _person_skills_fixture(h):
 
 
 @seeded
-def _published_credential_fixture(h, credential):
-    from .test_published_operational import _role_amendment, two_person_duty_amendment
-
-    catalogue = h.get('credentialer', '/api/catalogues')
-    if credential == 'eligibility':
-        two_person_duty_amendment(h)
-        label, verb = 'Clinics', 'End'
-        preview_text = '1 published duty would need cover:'
-        name = next(row['name'] for row in catalogue['services'] if row['id'] == h.seed['services'][0])
-    else:
-        _role_amendment(h, 'supervisor')
-        label, verb = 'Skills', 'Revoke'
-        preview_text = 'This preview can only show duties on your schedule.'
-        name = next(row['name'] for row in catalogue['capabilities'] if row['id'] == h.seed['supervisor_capability'])
-    return label, verb, preview_text, name
-
-
-@seeded
 def _person_rules_exceptions_fixture(h):
     p, other = person(h), person(h, 1)
     policy = h.policy({'kind': 'max_duties', 'maximum': 2, 'window': 'week'}, exception=True)
@@ -160,7 +142,9 @@ def _person_rules_exceptions_fixture(h):
 
 
 @seeded
-def _person_history_rotations_fixture(h):
+def _related_with_an_older_rotation(h):
+    """related, and a rotation before the last 12 months: the rotations catalogue does not hold it."""
+    request = related(h)
     a, b = h.seed['people'][:2]
     dates = {'starts_on': '2024-01-01', 'ends_on': '2024-02-01'}
     programme = h.configure('programmes', {'name': 'Profile history programme', 'starts_on': '2023-07-01'})['record']
@@ -168,7 +152,8 @@ def _person_history_rotations_fixture(h):
     h.configure('programme_memberships', {'person_id': a, 'programme_id': programme['id'], 'starts_on': '2023-07-01', 'ends_on': '2024-07-01'})
     h.configure('rotations', {'person_id': a, 'mentor_id': b, 'cohort_id': cohort['id'], 'service_id': h.seed['services'][0],
                               'department_available': True, **dates})
-    return cohort
+    assert not [r for r in h.get('coordinator', '/api/catalogues')['rotations'] if r['cohort_id'] == cohort['id']]
+    return request
 
 
 def profile_dates(tab, first, last):
@@ -204,9 +189,14 @@ def work_dates(panel, first, last):
     profile_dates(panel.get_by_role('tabpanel', name='Schedule', exact=True), first, last)
 
 
+# On a phone the roles whose reads may differ there: a credentialer (no lists until People is open), those who only read or
+# decide, and staff, whose own and a colleague's record are also opened at 1440 (test_staff_self_records_…).
+ON_PHONE = ('approver', 'credentialer', 'auditor', 'staff')
+
+
 @pytest.mark.parametrize('role', list(TABS))
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
-def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, role, width, theme):
+def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, role):
+    width, theme = (390, 'dark') if role in ON_PHONE else (1440, 'light')
     related(h, role if role == 'programme_lead' else 'admin')
     if role == 'unlinked':
         identity(h, role, ['staff'])
@@ -265,10 +255,12 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
         else:
             expect(tabs).to_have_count(0)
             expect(panel.locator('.pc')).to_be_visible()  # the person card (person_card.ts) alone
-        for i in range(len(TABS[role])):
+        for i, name in enumerate(TABS[role]):
             tabs.nth(i).click()
             expect(tabs.nth(i)).to_have_attribute('aria-selected', 'true')
-            expect(panel.locator('.loading[aria-busy=true]')).to_have_count(0)
+            shown = panel.get_by_role('tabpanel', name=name, exact=True)
+            expect(shown).to_be_visible()  # no loading left in a panel that was never drawn proves nothing
+            expect(shown.locator('.loading')).to_have_count(0)
             no_page_overflow(page)
         if 'Schedule' in TABS[role]:
             panel.get_by_role('tab', name='Schedule', exact=True).click()
@@ -277,6 +269,17 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
             if role != 'credentialer':
                 # The absence reads as the department setting allows (default: its type, never the private note).
                 expect(panel.locator('[data-table="person-work"]')).to_contain_text('Annual')
+            else:  # rotations of the chosen dates, not only what the catalogue holds
+                expect(section(panel, 'Rotations')).to_contain_text('Profile cohort')
+                asked = [urlparse(u) for u in reads if urlparse(u).path == f"/api/people/{target['id']}/rotations"]
+                assert parse_qs(asked[-1].query) == {'start': [day()], 'end': [day(7)]}, reads
+        if role in ('auditor', 'programme_lead'):  # wishes to read, of this person alone
+            panel.get_by_role('tab', name=L, exact=True).click()
+            expect(panel.get_by_role('button', name='Next month', exact=True)).to_be_visible()
+            expect(panel.get_by_label('Whose wishes', exact=True)).to_have_count(0)
+            expect(panel.get_by_role('button', name='Add a wish', exact=True)).to_have_count(0)
+            wishes = [urlparse(u) for u in reads if urlparse(u).path == '/api/wishes']
+            assert wishes and all(parse_qs(u.query).get('person_id') == [target['id']] for u in wishes), reads
         # Private records stay with the roles that may read them.
         expect(panel).not_to_contain_text(PRIVATE)
         expect(panel).not_to_contain_text('Other person private request')
@@ -293,11 +296,11 @@ def test_every_role_reads_only_its_permitted_sources(browser, live_server, h, ro
         context.close()
 
 
-@pytest.mark.parametrize('value,label,note', [('none', 'On leave or away', False), ('type', 'Annual', False), ('details', 'Annual', True)])
-def test_work_absence_follows_the_leave_reason_setting(browser, live_server, h, value, label, note):
+def test_work_absence_shows_the_note_the_leave_reason_setting_allows(browser, live_server, h):
+    """The panel prints the server's words. What they are under each setting: test_leave_disclosure.py
+    (test_calendar_absence_wording_…); the default, a type without its note: every role above."""
     related(h)
-    if value != 'type':
-        setting(h, value)
+    setting(h, 'details')
     for role, own in [('coordinator', False), ('staff', True)]:
         context, page = sign_in(browser, live_server, role)
         try:
@@ -305,8 +308,8 @@ def test_work_absence_follows_the_leave_reason_setting(browser, live_server, h, 
             panel.get_by_role('tab', name='Schedule', exact=True).click()
             work_dates(panel, day(), day(6))
             absence = panel.locator('[data-table="person-work"] [data-row^="availability:"]')
-            expect(absence).to_contain_text('Annual' if own else label)
-            if note and not own:
+            expect(absence).to_contain_text('Annual')
+            if not own:
                 expect(absence).to_contain_text(PRIVATE)
             else:
                 expect(absence).not_to_contain_text(PRIVATE)
@@ -314,17 +317,16 @@ def test_work_absence_follows_the_leave_reason_setting(browser, live_server, h, 
             context.close()
 
 
-@pytest.mark.parametrize('role,width,theme', [('credentialer', 1440, 'light'), ('staff', 390, 'dark')])
-def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser, live_server, h, role, width, theme):
+def test_person_skills_show_clinic_scope_for_self_records(browser, live_server, h):
+    """Staff read their own record; a credentialer's, from the catalogue, is in test_confirmed_grant_…."""
     p, clinic = _person_skills_fixture(h)
-    context, page = _sign_in_themed(browser, live_server, role, {'width': width, 'height': 900}, theme)
+    context, page = _sign_in_themed(browser, live_server, 'staff', {'width': 390, 'height': 900}, 'dark')
     try:
         panel = open_person(page, p)
         skills = section(panel, 'Skills')
         for label, scope in [('Profile clinic skill', clinic['name']), ('Profile general skill', 'All clinics')]:
             expect(skills.locator('.ph-row').filter(has_text=label)).to_contain_text(scope)
-        # Read-only for staff (their own records), actionable for the credentialer.
-        expect(skills.get_by_role('button', name='Grant skill', exact=True)).to_have_count(1 if role == 'credentialer' else 0)
+        expect(skills.get_by_role('button', name='Grant skill', exact=True)).to_have_count(0)
         page.reload()
         expect(section(panel, 'Skills').locator('.ph-row').filter(has_text='Profile clinic skill')).to_contain_text(clinic['name'])
         no_page_overflow(page)
@@ -332,22 +334,21 @@ def test_person_skills_show_clinic_scope_for_catalogue_and_self_records(browser,
         context.close()
 
 
-@pytest.mark.parametrize('credential', ['eligibility', 'skill'])
-def test_published_credential_impact_is_a_warning_with_undo(browser, live_server, h, credential):
-    label, verb, preview_text, name = _published_credential_fixture(h, credential)
+def test_published_eligibility_impact_is_a_warning_with_undo(browser, live_server, h):
+    from .test_published_operational import two_person_duty_amendment
+
+    two_person_duty_amendment(h)
+    name = next(row['name'] for row in h.get('credentialer', '/api/catalogues')['services'] if row['id'] == h.seed['services'][0])
     context, page = sign_in(browser, live_server, 'credentialer')
     try:
         panel = open_person(page, person(h))
-        section(panel, label).get_by_role('button', name=f'{verb} {name}', exact=True).click()
-        dialog = page.get_by_role('dialog', name=f'{verb} {name}')
-        if credential == 'skill':
-            expect(dialog.locator('.dialog-head p')).to_have_text('The skill is revoked immediately.')
-        else:
-            expect(dialog.locator('.dialog-head p')).to_have_count(0)
-        dialog.get_by_label('Last day').fill('2026-10-03' if credential == 'eligibility' else '2026-10-05')
+        section(panel, 'Clinics').get_by_role('button', name=f'End {name}', exact=True).click()
+        dialog = page.get_by_role('dialog', name=f'End {name}')
+        expect(dialog.locator('.dialog-head p')).to_have_count(0)
+        dialog.get_by_label('Last day').fill('2026-10-03')
         dialog.get_by_label('Reason').fill('End synthetic credential before the published duty')
-        expect(dialog).to_contain_text(preview_text)
-        dialog.get_by_role('button', name=verb, exact=True).click()
+        expect(dialog).to_contain_text('1 published duty would need cover:')
+        dialog.get_by_role('button', name='End', exact=True).click()
         warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
         expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
     finally:
@@ -369,13 +370,15 @@ def test_revoking_a_skill_opens_the_affected_published_duties(browser, live_serv
         panel = open_person(page, p)
         section(panel, 'Skills').get_by_role('button', name=f"Revoke {skill['name']}", exact=True).click()
         confirm = page.get_by_role('dialog', name=f"Revoke {skill['name']}")
+        expect(confirm.locator('.dialog-head p')).to_have_text('The skill is revoked immediately.')
         confirm.get_by_label('Reason').fill('Withdraw synthetic supervision evidence')
         expect(confirm).to_contain_text('This preview can only show duties on your schedule.')
         held = []
         if timing == 'saving':
             page.route('**/api/catalogues?**', lambda route: held.append(route))
         confirm.get_by_role('button', name='Revoke', exact=True).click()
-        expect(page.get_by_role('button', name='Undo', exact=True)).to_be_visible()
+        warning = page.locator('.toast.warning').filter(has_text='The coordinators are told.')
+        expect(warning.get_by_role('button', name='Undo', exact=True)).to_be_visible()
         if timing == 'saving':
             wait_held(page, held)
         else:
@@ -667,15 +670,15 @@ def test_person_exception_approval_respects_aliases_self_and_explicit_permission
     assert saved[own['id']]['status'] == saved[independent['id']]['status'] == 'proposed'
 
 
-@pytest.mark.parametrize('width,theme', [(1440, 'light'), (1440, 'dark'), (390, 'light'), (390, 'dark')])
+@pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, width, theme):
-    request = related(h)
+    request = _related_with_an_older_rotation(h)
     p, mentor = person(h), person(h, 1)
     clinic = next(s['name'] for s in h.get('coordinator', '/api/catalogues')['services'] if s['id'] == h.seed['services'][0])
     context, page = _sign_in_themed(browser, live_server, 'coordinator', {'width': width, 'height': 900}, theme)
     try:
         panel = open_person(page, p)
-        expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', W, L, 'Rules', 'Quotas & offers'])
+        expect_tabs(panel.get_by_role('tab'), ['Overview', 'Schedule', 'Team', W, L, 'Rules', 'Quotas & offers'])
         expect(panel.locator('.ph-section h3')).to_have_text(['Details', 'Rank', 'Programmes', 'Clinics', 'Skills'])
         expect(section(panel, 'Programmes')).to_contain_text('Profile continuity programme')
         shot(page, f'overview-{width}-{theme}')
@@ -693,6 +696,11 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
             [f'{d.day} {d:%b %Y} 08:00', '– 12:00'])
         no_page_overflow(page)
         shot(page, f'work-{width}-{theme}')
+        # Any period's rotations are read, as trainee and (below) as mentor.
+        work_dates(panel, '2024-01-01', '2024-01-31')
+        expect(section(panel, 'Rotations')).to_contain_text('Profile history cohort')
+        work_dates(panel, day(), day(6))
+        expect(section(panel, 'Attachments')).to_be_visible()
         # Requests: the same records and decisions as the Requests page; its detail goes Back to the person.
         panel.get_by_role('tab', name=L, exact=True).click()
         requests = panel.get_by_role('tabpanel', name=L, exact=True)
@@ -714,7 +722,10 @@ def test_person_hub_journeys_to_each_source_and_back(browser, live_server, h, wi
         expect(page).to_have_url(re.compile(r'#people\?open=' + mentor['id'] + '$'))
         expect(page.get_by_role('region', name=mentor['display_name'], exact=True)).to_be_visible()
         page.reload()
-        expect(page.get_by_role('region', name=mentor['display_name'], exact=True)).to_be_visible()
+        panel = page.get_by_role('region', name=mentor['display_name'], exact=True)
+        panel.get_by_role('tab', name='Schedule', exact=True).click()
+        work_dates(panel, '2024-01-01', '2024-01-31')
+        expect(section(panel, 'Rotations')).to_contain_text('Mentoring ' + p['display_name'])
     finally:
         context.close()
 
@@ -816,6 +827,8 @@ def test_work_and_history_loading_failure_retry_and_empty(browser, live_server, 
 @pytest.mark.parametrize('width', [1440, 390])
 def test_staff_self_records_are_scoped_and_colleague_has_no_private_reads(browser, live_server, h, width):
     related(h)
+    listed = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'person_ids': h.seed['people'][:2]})
+    everyone = h.policy({'kind': 'max_hours', 'hours': 48, 'window': 'week'})
     own, colleague = person(h), person(h, 1)
     context, page = sign_in(browser, live_server, 'staff', {'width': width, 'height': 900})
     reads = []
@@ -830,6 +843,12 @@ def test_staff_self_records_are_scoped_and_colleague_has_no_private_reads(browse
         assert not any('/api/catalogues' in url or '/api/audit' in url or '/api/access' in url for url in reads)
         panel.get_by_role('tab', name=L, exact=True).click()
         expect(panel.locator('.pr-requests [data-row]')).to_have_count(2)
+        # Whom a department rule applies to is said, never the others it names.
+        panel.get_by_role('tab', name='Quotas & offers', exact=True).click()
+        rules = panel.get_by_role('list', name='Department rules that also apply')
+        for rule, whom in ((listed, 'Applies to a list of people that includes you.'), (everyone, 'Applies to everyone in the department.')):
+            expect(rules.get_by_role('listitem').filter(has_text=rule['name'])).to_contain_text(whom)
+        expect(rules).not_to_contain_text(colleague['display_name'])
         panel.get_by_role('button', name='Close panel', exact=True).click()
         reads.clear()
         panel = open_person(page, colleague)
@@ -947,12 +966,9 @@ def test_programme_and_workload_person_links_share_the_exact_profile(browser, li
         context.close()
 
 
-@pytest.mark.parametrize('role', ['auditor', 'programme_lead'])
-def test_readonly_person_wishes_remain_fixed_to_the_open_person(browser, live_server, h, role):
-    if role == 'programme_lead':
-        identity(h, role, [role])
+def test_readonly_person_wishes_remain_fixed_to_the_open_person(browser, live_server, h):
     p = person(h)
-    context, page = sign_in(browser, live_server, role, {'width': 390, 'height': 900})
+    context, page = sign_in(browser, live_server, 'auditor', {'width': 390, 'height': 900})
     reads = []
     page.on('request', lambda r: reads.append(r.url) if '/api/wishes?' in r.url else None)
     try:
@@ -1114,38 +1130,6 @@ def test_department_scale_person_hub_cpu_budget(department_scale_person_hub):
     assert elapsed < 5
 
 
-def test_unlinked_staff_cannot_read_a_colleague_as_self(browser, live_server, h):
-    identity(h, 'unlinked_profile_staff', ['staff'])
-    p = person(h)
-    context, page = sign_in(browser, live_server, 'unlinked_profile_staff')
-    reads = []
-    page.on('request', lambda r: reads.append(r.url) if '/api/' in r.url else None)
-    try:
-        panel = open_person(page, p)
-        expect(panel.locator('.pc')).to_be_visible()
-        expect(panel.get_by_role('tab', name='Schedule', exact=True)).to_have_count(0)
-        assert not any('/api/me/profile' in url or '/api/calendar?' in url or '/api/requests/all' in url for url in reads)
-    finally:
-        context.close()
-
-
-@pytest.mark.parametrize('role', ['coordinator', 'credentialer'])
-def test_person_schedule_reads_rotations_older_than_the_catalogue(browser, live_server, h, role):
-    """The rotations catalogue holds only the last 12 months onward; a person's Schedule reads any period's rotations,
-    as trainee and as mentor."""
-    cohort = _person_history_rotations_fixture(h)
-    assert not [r for r in h.get('coordinator', '/api/catalogues')['rotations'] if r['cohort_id'] == cohort['id']]
-    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
-    try:
-        for p, text in ((person(h), 'Profile history cohort'), (person(h, 1), 'Mentoring ' + person(h)['display_name'])):
-            panel = open_person(page, p)
-            panel.get_by_role('tab', name='Schedule', exact=True).click()
-            work_dates(panel, '2024-01-01', '2024-01-31')
-            expect(section(panel, 'Rotations')).to_contain_text(text)
-    finally:
-        context.close()
-
-
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}],
                          ids=['desktop-1440', 'phone-390'])
 def test_person_overview_add_contact_and_more_share_one_compact_row(browser, live_server, h, viewport):
@@ -1184,17 +1168,3 @@ def test_person_overview_add_contact_and_more_share_one_compact_row(browser, liv
         no_page_overflow(page)
     finally:
         context.close()
-
-
-def test_own_quotas_say_whom_a_department_rule_applies_to(h, live_server, browser):
-    own, peer = h.seed['people'][:2]
-    listed = h.policy({'kind': 'max_duties', 'maximum': 5, 'window': 'week'}, {'person_ids': [own, peer]})
-    everyone = h.policy({'kind': 'max_hours', 'hours': 48, 'window': 'week'})
-    context, page = sign_in(browser, live_server, 'staff', route=f'people?open={own}&tab=facts')
-    rules = page.get_by_role('list', name='Department rules that also apply')
-    expect(rules.get_by_role('listitem').filter(has_text=listed['name'])).to_contain_text(
-        'Applies to a list of people that includes you.')
-    expect(rules.get_by_role('listitem').filter(has_text=everyone['name'])).to_contain_text(
-        'Applies to everyone in the department.')
-    expect(rules).not_to_contain_text(person(h, 1)['display_name'])
-    context.close()

@@ -23,7 +23,7 @@ RANKED_ROWS = TypeAdapter(list[RankedTurnRow])
 
 
 def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=None):
-    """Include ordered page visibility when the caller might reuse a cached history."""
+    """With `history`, also the ordered page visibility and the rotas of its runs, for a caller that might reuse it."""
     from .job_slots import expired_validation
     scope = (m.Job.department_id == department_id if department_id is not None
              else m.Job.workspace_id == workspace_id)
@@ -34,13 +34,32 @@ def job_stamp(db, *, department_id=None, workspace_id=None, now=None, history=No
     filters, offset, limit = history
     stamp = totals.subquery()
     versions = history_versions(db)
-    page = select(*versions, m.Job.id, m.Job.revision, m.Job.attempts,
+    page = select(*versions, case((m.Job.kind == 'generation', m.Job.workspace_id)).label('run_workspace_id'),
+                  m.Job.id, m.Job.revision, m.Job.attempts,
                   m.Job.created_at, m.Job.seq).where(*filters).order_by(
                       m.Job.created_at.desc(), m.Job.seq.desc()).offset(offset).limit(limit).subquery()
-    rows = db.execute(select(stamp, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
+    rows = db.execute(select(stamp, page.c.run_workspace_id, page.c.id, page.c.revision, page.c.attempts, *(page.c[v.name] for v in versions))
                       .select_from(stamp.outerjoin(page, true()))
                       .order_by(page.c.created_at.desc(), page.c.seq.desc())).all()
-    return tuple(rows[0][:5]), [tuple(row[5:]) for row in rows if row[5] is not None]
+    return tuple(rows[0][:5]), [tuple(row[6:]) for row in rows if row[6] is not None], {row[5] for row in rows if row[5]}
+
+
+def currency_stamp(db, actor, workspace_ids):
+    """What decides, besides a run's own row, whether the runs of these rotas are current: the marks of a stored
+    fingerprint, each rota's own. The rotas and their baselines are one read, the linked earlier drafts at most one."""
+    from apps.api.snapshots import context_draft_hints, remember_baseline_hint
+    from apps.api.workspace_baselines import latest_baseline_id
+    from .workspace_reads import fingerprint_environment
+    if not workspace_ids:
+        return None
+    W, B = m.Workspace, m.WorkspaceBaseline
+    rotas = db.execute(select(W.id, W.department_id, W.revision, W.content_revision, W.status, W.starts_on, W.context_draft_id,
+                              B.id.label('baseline_id'), B.payload_hash).outerjoin(B, B.id == latest_baseline_id())
+                       .where(W.id.in_(workspace_ids), W.department_id == actor.department_id).order_by(W.id)).all()
+    contexts = context_draft_hints(db, rotas)
+    return [fingerprint_environment(db, actor), *(
+        (rota.id, rota.revision, rota.content_revision, rota.status,
+         remember_baseline_hint(db, rota, rota.baseline_id, rota.payload_hash), contexts.get(rota.id)) for rota in rotas)]
 
 
 def history_versions(db):
@@ -345,6 +364,7 @@ def legacy_run_context(db, job):
 def status_metadata(db, job_id, *, version=None):
     """Select status facts only; retained reconciliation checks and manifests can be arbitrarily large."""
     from apps.api.serialization import JOB_INPUT_FIELDS, JOB_SUMMARY_FIELDS
+    from .recovery_wait import KEY as RECOVERY_WAIT
     inputs = [key for key in JOB_INPUT_FIELDS if key not in {'bindings', 'currency_hint', 'input_manifest', 'generation_manifest'}]
     paths = [('generation_outcome',), ('status',), ('algorithm_version',), ('diagnostic_proposal',), ('change_count',),
              ('solver_status',), ('score',), ('score_completed',), ('search_elapsed_seconds',), ('search_stop',),
@@ -394,7 +414,7 @@ def status_metadata(db, job_id, *, version=None):
         metadata_type('input_fingerprint'), m.Job.read_metadata['input_fingerprint'].as_string(),
         m.Job.input_fingerprint, input_type(),
         result_state_column(db),
-        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts
+        m.Job.kind, m.Job.status, m.Job.revision, m.Job.attempts, m.Job.read_metadata[RECOVERY_WAIT]
         ).where(m.Job.id == job_id)
     if version is not None:
         query = query.where(m.Job.revision == version[0], m.Job.attempts == version[1])
@@ -405,7 +425,7 @@ def status_metadata(db, job_id, *, version=None):
     snapshot = {key: value for key, value in zip(inputs, values[:len(inputs)]) if value is not None}
     offset = len(inputs) + len(paths)
     (engine_type, manifest_type, saved, token, *launch_values, fingerprint_type, metadata_fingerprint,
-     column_fingerprint, snapshot_type, state, kind, status, revision, attempts) = values[offset:]
+     column_fingerprint, snapshot_type, state, kind, status, revision, attempts, waiting) = values[offset:]
     metadata_missing = snapshot_type != 'object'
     if engine_type == 'null':
         snapshot['generation_engine'] = None
@@ -454,10 +474,11 @@ def status_metadata(db, job_id, *, version=None):
             'result': job_result_metadata(result, include_error_detail=True) if result else None,
             # A null projection has no safe fingerprint.  In particular, never expose
             # the deferred request token stored in jobs.input_fingerprint.
-            'input_fingerprint': fingerprint}
+            'input_fingerprint': fingerprint,
+            RECOVERY_WAIT: waiting}
 
 
-def complete_validation_delta(db, job, workspace):
+def complete_validation_delta(db, job, workspace, *, actor=None):
     """Return the compact terminal-check envelope used by the planner settle path.
 
     The retained projection is the public validation result without private
@@ -477,6 +498,7 @@ def complete_validation_delta(db, job, workspace):
     if not isinstance(validation, dict) or not isinstance(validation.get('findings'), list) or not isinstance(validation.get('coverage'), list):
         return None
     from apps.api.snapshots import cheap_fingerprints
+    from packages.domain.rota_summary import normalized_check
     watermark = validation.get('fingerprint')
     current = (workspace.status == 'draft' and workspace.archived_at is None and checked_revision == workspace.revision
                and bool(watermark) and watermark == cheap_fingerprints(
@@ -501,10 +523,59 @@ def complete_validation_delta(db, job, workspace):
     inputs = db.execute(select(m.Organisation.input_revision, m.Organisation.availability_revision).join(
         m.Department, m.Department.organisation_id == m.Organisation.id).where(
         m.Department.id == workspace.department_id)).one()
+    manifest = projection.get('input_manifest')
+    dirty_hint = manifest.get('dirty_hint') if isinstance(manifest, dict) else None
+    inputs_verified = (
+        isinstance(dirty_hint, dict)
+        and dirty_hint.get('input_revision') == inputs.input_revision
+        and dirty_hint.get('availability_revision') == inputs.availability_revision
+        and dirty_hint.get('content_revision') == workspace.content_revision
+    )
+    checked_inputs = None
+    extra = {}
+    if current and not partial and summary is not None and not workspace.base_publication_id and inputs_verified:
+        from .read_projections import input_stamp
+        request_key = db.scalar(select(m.Job.input_snapshot['validation_request_key'].as_string())
+                                .where(m.Job.id == job.id))
+        checked_inputs = {
+            'workspace_id': workspace.id,
+            'revision': checked_revision,
+            'content_revision': workspace.content_revision,
+            'input_revision': inputs.input_revision,
+            'availability_revision': inputs.availability_revision,
+            'fingerprint': watermark,
+            'matches_queued_inputs': bool(request_key) and request_key == input_stamp(db, workspace),
+        }
+        if actor is not None:
+            from . import reviews
+            from .planning import edit_availability
+            from .workspace_access import access_record
+            undo, can_redo = edit_availability(db, actor, workspace)
+            extra.update(
+                can_undo=undo['can_undo'],
+                undo_edit=undo['undo_edit'],
+                can_redo=can_redo,
+                reviewer_involved=reviews.contributed(db, workspace, actor.identity_id),
+            )
+            if access_record(db, workspace)['purpose'] == 'integrated':
+                from .rota_summary import workspace_summary
+                combined = workspace_summary(db, actor, workspace)['fix_list']
+                extra.update(
+                    review_items=combined['review_items'],
+                    planning_context=combined['planning_context'],
+                    linked_summary=combined['planning_context']['held'],
+                )
+    projected_validation = {key: value for key, value in validation.items()
+                            if key not in ('checked_revision', 'submission_issue')}
+    projected_validation = without_round_evidence(normalized_check(projected_validation))
+    if actor is not None:
+        from .series_conflicts import finding_actions
+        projected_validation = finding_actions(db, actor, projected_validation)
     return {'kind': 'complete_check', 'workspace_id': workspace.id, 'revision': checked_revision,
             'current_input_revision': inputs.input_revision, 'current_availability_revision': inputs.availability_revision,
             'current_fingerprint': watermark, 'partial': partial, 'stale': not current,
-            'validation': without_round_evidence(validation), 'health': summary}
+            'checked_inputs': checked_inputs,
+            'validation': projected_validation, 'health': summary, **extra}
 
 
 def result_stale(job, projection, current_fingerprint, source_digest, *, input_fingerprint=...):

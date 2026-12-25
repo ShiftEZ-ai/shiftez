@@ -1,4 +1,4 @@
-import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
+import {el,icon,guard,panelHighlight,whenPageMounts,openerOf,returnFocus,suppressRestingHover,restackToasts,pressing,redrawAfterPress,announce,closePopover,menu,menuItem,opens,type Opener,type Child} from './dom.js';
 
 /** Width a panel may take reviewed: at least 360px, at most 60% of the window, and never so wide
  *  that the content beside it has less than 360px. */
@@ -37,7 +37,8 @@ function mountDock(shell:HTMLElement,aside:HTMLElement){
  */
 export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:number;close?:()=>void;
   /** A page's own panel (the Schedule's session, Auto-schedule or rules panel): how to close it when a docked panel
-   *  replaces it (see the one slot below). */dismiss?:()=>void;dock?:boolean}):T{
+   *  replaces it (see the one slot below). */dismiss?:()=>void;
+  /** A page's own panel: asks about what is typed in it before a docked panel replaces it, then goes on. */leave?:Leave;dock?:boolean}):T{
   const base=o.width||384,min=MIN;
   aside.classList.add('side-panel');
   const room=()=>aside.parentElement?.getBoundingClientRect().width||innerWidth;
@@ -69,6 +70,7 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
     if(e.key==='ArrowLeft'){e.preventDefault();set(width+d);}else if(e.key==='ArrowRight'){e.preventDefault();set(width-d);}
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
+  if(o.leave)leaves.set(aside,o.leave);
   if(!o.dock)pagePanel(aside,o.key,o.dismiss);
   if(o.close)aside.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!document.querySelector('dialog[open],.popover')){e.preventDefault();e.stopPropagation();o.close!();}});
   return aside;
@@ -81,22 +83,23 @@ export function panelResizeButton():HTMLButtonElement{
   b.addEventListener('click',()=>{
     const host=b.closest<HTMLElement>('.side-panel'),ctrl=host&&resizers.get(host);if(!ctrl)return;
     menu(b,'Panel width',()=>{
-      let widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
+      let widest:HTMLButtonElement,widen:HTMLButtonElement,narrow:HTMLButtonElement,reset:HTMLButtonElement;
       const sync=()=>{
         const cur=ctrl.width(),top=ctrl.max();
-        widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
+        widest.disabled=widen.disabled=cur>=top;narrow.disabled=cur<=ctrl.min;reset.disabled=ctrl.isDefault();
       };
       const moveFocus=(from:HTMLButtonElement,preferred:HTMLButtonElement)=>{
         if(!from.disabled)return;
         const next=[preferred,reset].find(x=>!x.disabled);
         if(next){from.tabIndex=-1;next.tabIndex=0;next.focus();}
       };
+      widest=menuItem('Widest','widen',()=>{closePopover();const next=ctrl.step(ctrl.max()-ctrl.width());announce(`Panel width ${next} pixels`,true);});
       widen=menuItem('Widen','widen',()=>{const next=ctrl.step(ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(widen,narrow);});
       narrow=menuItem('Narrow','narrow',()=>{const next=ctrl.step(-ACTION_STEP);announce(`Panel width ${next} pixels`,true);sync();moveFocus(narrow,widen);});
       reset=menuItem('Reset width','reset',()=>{closePopover();const next=ctrl.reset();announce(`Panel width reset to ${next} pixels`,true);});
       sync();
       const first=[widen,narrow,reset].find(x=>!x.disabled);if(first)first.setAttribute('data-autofocus','');
-      return [widen,narrow,reset];
+      return [widen,narrow,widest,reset];
     },{placement:'below'});
   });
   return b;
@@ -124,7 +127,7 @@ export function panelHead(o:{title:Child;sub?:Child;subId?:string;lead?:Child;po
   if(p)paint(p);
   const back=o.back?backLink(o.back):null;
   const head=el('header',{class:'side-head'},o.lead||null,
-    el('div',{class:'side-head-text'},back,pos,el('h2',{id,class:'truncate'},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
+    el('div',{class:'side-head-text'},back,pos,el('h2',{id},o.title),o.sub?el('small',{...(o.subId?{id:o.subId}:{})},o.sub):null),
     el('div',{class:'side-head-actions'},...arrows,panelResizeButton(),btn('Close panel','Close · Esc','close',o.close)));
   if(p)repaint.set(head,paint);
   return head;
@@ -137,8 +140,9 @@ const backLink=(b:{label:string;go:()=>void})=>{const n=el('button',{type:'butto
  *  guard) and setHead (a title or subtitle known only once the item has loaded; `back`: a step inside the panel, e.g.
  *  Replace inside a session, offers "‹ Back to <it>"; null removes it) and clean (a step left without saving, e.g. Keep
  *  session after typing a cancel reason: nothing unsaved remains). */
-export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void};
-export type DockOptions={key:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
+export type Dock={panel:HTMLElement;body:HTMLElement;close:()=>void;tryClose:()=>void;setHead:(title:Child,sub?:Child,back?:{label:string;go:()=>void}|null)=>void;clean:()=>void;/** It opens with values that are not saved: closing asks about them. */touched:()=>void};
+export type DockOptions={key:string;/** Which record a panel that shows many kinds of record has open (details.ts): another one opened from inside it
+   *  goes on top, with "‹ Back to <it>", as a panel of another key does. */item?:string;title:Child;sub?:Child;/** Include the subtitle in the panel's accessible name (e.g. session time span & zone). */labelWithSub?:boolean;className?:string;width?:number;
   /** A message action can disappear before its panel opens. Only that exact control may take focus back. */
   trigger?:WeakRef<HTMLElement>;
   position?:PanelPosition;mark?:string;onClose?:(leaving:boolean)=>void;build:(d:Dock)=>void;
@@ -202,6 +206,9 @@ function refocus(body:HTMLElement,to:Return,fallback:HTMLElement){
   watch.observe(body,{childList:true,subtree:true});document.addEventListener('focusin',moved);stopRefocus=stop;
 }
 const dismissOf=new WeakMap<HTMLElement,(()=>void)|undefined>();
+/** Runs the next step at once, or after "Discard changes" when something is typed. */
+export type Leave=(next:()=>void)=>void;
+const leaves=new WeakMap<HTMLElement,Leave>();
 const shownPagePanels=new Map<string,HTMLElement>();
 const slotLabel=(aside:HTMLElement)=>aside.getAttribute('aria-label')||aside.querySelector('h2')?.textContent?.trim()||'the panel';
 const shown=(n:HTMLElement)=>n.isConnected&&!n.hidden&&!n.classList.contains('slot-covered')&&n.getClientRects().length>0;
@@ -275,6 +282,10 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
   }
   const cur=live(),m=cur?.mark;if(!m)return;const n=[...scope.querySelectorAll(m)];if(n.length)panelHighlight.highlight(n,scroll);
   const p=locate?.(m),head=cur.inner.querySelector<HTMLElement>(':scope>.side-head');if(p&&head)repaint.get(head)?.(p);}
+/** One panel redrawn or stepped through (↑ ↓), not another record opened from it. */
+const sameItem=(a:DockOptions|undefined,b:DockOptions)=>a?.key===b.key&&a.item===b.item;
+/** The record the open panel of this key shows (`DockOptions.item`), or ''. */
+export const dockItem=(key:string)=>{const cur=live();return cur?.key===key?cur.o.item||'':'';};
 /**
  * The item panel of a list (a person, a request, a rule, a tag): docked as the shell's last column beside the page,
  * which reflows (never a modal over it); a phone shows it full width as a sheet. One panel per page (see the slot
@@ -284,11 +295,15 @@ export function markOpen(scope:ParentNode=document,scroll=false,locate?:(mark:st
  * away closed it.
  */
 export function dockPanel(o:DockOptions){
-  const cur=live(),from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
+  const cur=live();
+  // Drawn again in place while one of its buttons is held down: once it is let go, unless another item took its place.
+  if(o.refresh&&cur?.key===o.key&&pressing(cur.aside)){redrawAfterPress(cur.aside,()=>{const now=live();if(now?.at===cur.at&&now.key===o.key)dockPanel(o);});return;}
+  const from=o.trigger?o.trigger.deref():document.activeElement,slot=cur?.aside||pageShown();
   // Opened from inside the panel in the slot (not ↑ ↓ or a redraw of the same one): it can go back there.
-  const how=!o.refresh&&cur?.key!==o.key&&!!from&&!!slot?.contains(from)?'within':'replace';
+  const how=!o.refresh&&!sameItem(cur?.o,o)&&!!from&&!!slot?.contains(from)&&!(o.item&&from.closest('.side-head-actions'))?'within':'replace';
   if(cur&&cur.g.dirty()){pending=()=>show(o,how);cur.g.tryClose();return;}
-  show(o,how);
+  const leave=!cur&&how==='replace'&&!o.refresh&&slot?leaves.get(slot):undefined;
+  if(leave)leave(()=>show(o,how));else show(o,how);
 }
 function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   if(!o.refresh)suppressRestingHover();
@@ -299,7 +314,8 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
   const step=within&&active?.closest('.side-head-actions')?active.getAttribute('aria-label'):null;
   const scrollTop=o.refresh&&cur?.key===o.key?cur.aside.querySelector<HTMLElement>('.dock-body')?.scrollTop||0:0;
   const page=cur?null:pageShown(),width=cur&&cur.key!==o.key?cur.aside.getBoundingClientRect().width:page?.getBoundingClientRect().width;
-  if(cur&&cur.key!==o.key&&how!=='back')stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
+  // ↑ ↓ (focus inside) keep the way back; a record opened from the page starts afresh.
+  if(cur&&how!=='back'&&(cur.key!==o.key||o.item&&(how==='within'||!o.refresh&&!within)))stack=how==='within'?[...stack,{o:cur.o,title:cur.h2.textContent||'',focus:returnOf(active,o.mark)}]:[];
   if(page)giveWay(page,how==='within');
   let aside:HTMLElement;
   if(cur&&cur.key===o.key){cur.g.dispose();cur.inner.remove();if(!o.refresh)cur.onClose?.(false);aside=cur.aside;}
@@ -333,7 +349,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
     if(sub===undefined)return;
     const old=text.querySelector(':scope>small:not(.side-pos)'),next=el('small',{...(subId?{id:subId}:{})},sub);if(old)old.replaceWith(next);else text.append(next);
     if(subId)aside.setAttribute('aria-labelledby',sub?`${id} ${subId}`:id);};
-  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset()});
+  o.build({panel:aside,body,close,tryClose,setHead,clean:()=>g.reset(),touched:()=>g.touch()});
   if(scrollTop)body.scrollTop=scrollTop;
   markOpen(document,!o.refresh);
   const arrow=step?head.querySelector<HTMLButtonElement>(`[aria-label="${CSS.escape(step)}"]`):null;
@@ -380,6 +396,8 @@ export function closeDockKey(key:string,scope?:string){
   const cur=live();
   if(cur&&hit(cur.o)||stack.some(x=>hit(x.o)))closeDock();
 }
+/** Which panel is docked now ('' for none). */
+export const dockKey=()=>live()?.key||'';
 /** Whether the docked panel holds unsaved changes (live updates wait). */
 export const dockDirty=()=>!!live()?.g.dirty();
 /** Navigation: a clean panel closes; one with unsaved changes asks first and the navigation waits for the answer.

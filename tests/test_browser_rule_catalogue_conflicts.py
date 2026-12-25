@@ -169,7 +169,7 @@ def test_ordered_overrides_need_no_acknowledgement_and_the_approver_sees_conflic
 
 def test_a_line_that_inherits_a_conflict_is_marked_as_you_edit(browser, live_server, h):
     """Blank inherits, checked on effective numbers as you edit (not only once in force): Staff 01's "max 0" takes
-    everyone's min 2, min above max; None clears it and the mark goes."""
+    everyone's min 2, min above max; No minimum clears it and the mark goes."""
     flag(h)
     a = h.seed['people'][0]
     catalogue_rule(h, 'duties_per_month', [line({'min': {'value': 2, 'level': 'mandatory'}, 'max': {'value': 5, 'level': 'mandatory'}}, note='Everyone line'),
@@ -186,7 +186,7 @@ def test_a_line_that_inherits_a_conflict_is_marked_as_you_edit(browser, live_ser
         leave.locator('td[data-col="who"]').click()
         panel = page.locator('.rc-line-panel')
         expect(panel).to_contain_text('⚠ Inherits a conflict')
-        panel.get_by_role('button', name='None').first.click()
+        panel.get_by_role('button', name='No minimum').first.click()
         panel.get_by_role('button', name='Keep change').click()
         expect(leave.get_by_role('button', name='⚠ Inherits a conflict')).to_have_count(0)
         expect(main.locator('.rc-checkbar')).not_to_contain_text('inherits a conflict')

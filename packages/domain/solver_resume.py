@@ -51,8 +51,10 @@ _gc_was_enabled = False
 
 
 @contextlib.contextmanager
-def _paused_cycle_collection():
-    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost."""
+def paused_cycle_collection():
+    """Checkpoints build and read millions of acyclic containers; cyclic GC passes there doubled the CPU cost.
+
+    A pass also stops every thread, so a worker's write must not hold the lock all saves share through one."""
     global _pause_count, _gc_was_enabled
     with _pause_lock:
         if _pause_count == 0:
@@ -70,11 +72,35 @@ def _paused_cycle_collection():
                 gc.enable()
 
 
+JSON_PIECE = 1 << 20  # characters of one text, or entries of one list
+
+
+def _json_pieces(value, depth=4):
+    """json.dumps(value) in pieces: a large model's text and its tables never exist a second and third time as a whole."""
+    def encode(part):
+        return json.dumps(part, ensure_ascii=False, separators=(',', ':'))
+
+    if type(value) is dict and value and depth:
+        for position, (key, item) in enumerate(value.items()):
+            yield (',' if position else '{') + encode({key: 0})[1:-2]  # the key as JSON writes it, with its colon
+            yield from _json_pieces(item, depth - 1)
+        yield '}'
+    elif type(value) in (str, list) and len(value) > JSON_PIECE:
+        opening, closing = ('"', '"') if type(value) is str else ('[', ']')
+        yield opening
+        for start in range(0, len(value), JSON_PIECE):
+            yield (',' if start and type(value) is list else '') + encode(value[start:start + JSON_PIECE])[1:-1]
+        yield closing
+    else:
+        yield encode(value)
+
+
 def compress_state(state):
     """Encode the immutable preparation as JSON inside the existing gzip envelope."""
     buffer = io.BytesIO()
     with gzip.GzipFile(fileobj=buffer, mode='wb', compresslevel=1, mtime=0) as compressed:
-        compressed.write(json.dumps(state, ensure_ascii=False, separators=(',', ':')).encode('utf-8'))
+        for piece in _json_pieces(state):
+            compressed.write(piece.encode('utf-8'))
         # Match the sync flush the old text wrapper wrote before gzip closed.
         compressed.flush()
     return {'encoding': 'gzip', 'data': base64.b64encode(buffer.getbuffer()).decode('ascii'),
@@ -98,7 +124,7 @@ def decompress_state(state, *, check=None):
         if state['encoding'] != 'gzip':
             raise ValueError('Unsupported prepared-state encoding')
         # Only the JSON read builds the large container graph; plain and empty states skip the pause.
-        with (_paused_cycle_collection(),
+        with (paused_cycle_collection(),
               gzip.GzipFile(fileobj=io.BytesIO(base64.b64decode(state['data'], validate=True))) as compressed):
             restored = json.load(compressed)
         if not isinstance(restored, dict) or restored.get('key') != state.get('key'):
@@ -491,7 +517,7 @@ def _deserialize_model(payload, state=None):
     return model
 
 
-@_paused_cycle_collection()
+@paused_cycle_collection()
 def prepared_state(key, prepared):
     model = prepared['model']
     fields = {name: value for name, value in prepared.items() if name != 'model'}
@@ -507,7 +533,7 @@ def prepared_state(key, prepared):
     return state
 
 
-@_paused_cycle_collection()
+@paused_cycle_collection()
 def restore(state, key, *, check=None):
     if check is not None:
         check()

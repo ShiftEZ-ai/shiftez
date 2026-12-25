@@ -16,7 +16,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from .test_be18_command_latency import worker_up
-from .test_browser import browser, live_server, navigate, route_fetch, sign_in, wait_held  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
 from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
 
@@ -629,6 +629,42 @@ def test_merge_with_its_panel_closed_holds_submit_with_cancel_beside_it(browser,
             assert h.detail(draft)['workspace']['archived_at']
         expect(cancel).to_have_count(0, timeout=20000)
         expect(submit).not_to_have_attribute('data-step-holds', re.compile('saving'), timeout=20000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_undo_and_redo_under_way_hold_submit(browser, live_server, h):
+    """The top bar's Undo and its message's Redo, each with a held reply: Submit waits for them and sends nothing."""
+    w = h.shift(h.workspace('Synthetic rota'))['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/week/2026-10-04?edit={w['id']}")
+    commands, held = [], []
+
+    def hold(route):
+        kind = route.request.post_data_json.get('kind')
+        commands.append(kind)
+        if kind in ('workspace.undo', 'workspace.redo'):
+            held.append(route)
+        else:
+            route.continue_()
+
+    try:
+        submit = page.locator('.rota-decisions [data-rota-step]')
+        expect(submit).to_be_visible(timeout=20000)
+        page.route('**/api/commands', hold)
+        for press, sessions in ((page.locator('.planner-bar').get_by_role('button', name=re.compile('^Undo last edit')), 0),
+                                (page.locator('#toast-tray').get_by_role('button', name='Redo', exact=True), 1)):
+            # The page reads the rota again after the Undo, and then draws the bar anew: Submit is pressed after that redraw,
+            # not during it.
+            reads_settled(page)
+            press.click()
+            wait_held(page, held)
+            _assert_step_held_and_blocked(page, submit, commands)
+            held.pop().continue_()
+            expect(submit).not_to_have_attribute('data-step-holds', re.compile('saving'), timeout=20000)
+            assert len(h.detail(w)['shifts']) == sessions
+        assert commands.count('workspace.undo') == commands.count('workspace.redo') == 1
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

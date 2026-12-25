@@ -80,6 +80,25 @@ def test_words_only_report_holds_no_picture(tmp_path):
     assert "home · desktop · light" in page and "<img" not in page and "base64" not in page
 
 
+def test_words_and_sentences_are_counted_against_the_base_and_fail_nothing(tmp_path):
+    sentence = "Nothing changes until you propose it and someone approves."
+    texts = {"base": {"home": ["Home"], "people": [sentence]}, "head": {"home": ["Home", "≥ 11 h · 2–3", *["Role gap"] * 3, *["7"] * 5], "people": [sentence, sentence]}}
+    for side, screens in texts.items():
+        record = folder(tmp_path / side, dict.fromkeys(screens, "white")) / "populated-1-of-1.json"
+        part = json.loads(record.read_text())
+        for row in part["captures"]:
+            if row["images"]:
+                row["texts"] = screens[row["screen"]]
+        record.write_text(json.dumps(part))
+    before, after = (tool.load(tmp_path / side)[0] for side in texts)
+    assert tool.worded(before, after) == [("people · desktop", "18 (+9)", "2 (+1)", sentence, ""),
+                                           ("home · desktop", "15 (+14)", 0, "", "Role gap ×3 (+3)")]
+    assert tool.worded({}, before)[0] == ("people · desktop", 9, 1, sentence, "")  # a base without the count
+    assert tool.compare(tmp_path / "base", tmp_path / "head", tmp_path / "report.html", images=False) == 0
+    assert tool.repeats({"texts": ["a"] * 3 + ["b"] * 4 + ["c"] * 2}, {}) == "b ×4 | a ×3"
+    assert "2 (+1)" in (tmp_path / "report.html").read_text()
+
+
 def test_only_a_fault_the_base_lacks_fails_the_comparison(tmp_path):
     old = {"kind": "overflow", "where": "main > div", "detail": "20 > 10"}
     fresh = {"kind": "contrast", "where": "main > p", "detail": "<b>2:1</b>"}

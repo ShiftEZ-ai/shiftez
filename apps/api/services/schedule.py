@@ -14,6 +14,13 @@ from apps.api.errors import require
 from packages.domain.time import aware, local_midnight
 
 LIVE = ("draft", "submitted", "approved")  # rotas still being planned or reviewed
+
+
+def planned_rotas(department_id, today):
+    """What makes a rota one the department is planning: shared, not discarded, not published and not over yet."""
+    from .workspace_access import shared_clause
+    return (shared_clause(), m.Workspace.department_id == department_id, m.Workspace.archived_at.is_(None),
+            m.Workspace.status.in_(LIVE), m.Workspace.ends_on > today)
 DAY = timedelta(days=1)
 
 

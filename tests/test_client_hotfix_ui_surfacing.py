@@ -199,13 +199,13 @@ globalThis.fetch=async(path)=>{
       checked:true,sessions:4,shortfalls:[],
       candidate_pool_issues:[{
         code:'ELIGIBILITY_MISSING',people:2,service_id:'sv1',assignment_type_id:'ty1',
-        failure_class:'data',owner_roles:['credentialer','admin'],
+        failure_class:'data',evidence_state:'unknown',owner_roles:['credentialer','admin'],
         remediation_path:'Grant clinic eligibility in People',
       }],
       groups:[{
         code:'RANK_NOT_ALLOWED',people:1,service_id:'sv1',assignment_type_id:'ty1',
         start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',
-        failure_class:'configuration',owner_roles:['coordinator','programme_lead'],
+        failure_class:'configuration',evidence_state:'confirmed_ineligible',owner_roles:['coordinator','programme_lead'],
         remediation_path:'Review permitted ranks on the duty type',
       }],
     });
@@ -224,6 +224,8 @@ await settle();
 const badges=[...reg.root.querySelectorAll('.readiness-failure-class')].map(b=>b.textContent);
 assert.deepEqual(badges,['Data','Configuration']);
 const rtxt=reg.root.textContent;
+assert.match(rtxt,/Clinical eligibility missing · Not recorded/);
+assert.match(rtxt,/Rank not permitted · Ruled out/);
 assert.match(rtxt,/Owner: Credentialer, Admin/);
 assert.match(rtxt,/Grant clinic eligibility in People/);
 assert.match(rtxt,/Owner: Coordinator, Programme lead/);
@@ -243,7 +245,7 @@ const row=fl.fixRow(cause,{});
 const meta=[...row.querySelectorAll('.fix-evidence-meta .tag')].map(t=>t.textContent);
 assert.deepEqual(meta,['v3','Configuration']);
 
-// 3. Planner candidateList surfaces rule_version and remediation_type tags on warn and blocked findings.
+// 3. The fill panel says why in words, once per reason: no bare "Data" or "v5" beside a name (the Fix list keeps both).
 const pw=await mod('planner_week.js');
 const list=document.createElement('div');
 const search=document.createElement('input');
@@ -262,7 +264,7 @@ pw.candidateList({
   },
   list,search,code:id=>id,replace:false,assign:()=>{},
 });
-const candMeta=[...list.querySelectorAll('.wk-finding-meta')].map(t=>t.textContent);
-assert.deepEqual(candMeta,['v2','Override','v5','Data']);
+assert.doesNotMatch(list.textContent,/\bData\b|\bOverride\b|\bv[25]\b/);
+assert.equal(list.querySelectorAll('.wk-blocked-cause').length,1);
 assert.equal(list.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
 """)

@@ -28,6 +28,10 @@ def test_times_of_day_are_checked_saved_with_a_reason_and_undone(browser, live_s
         expect(rows).to_have_count(4)
         expect(page.locator('.tod-until')).to_have_text(['Until 12:00', 'Until 17:00', 'Until 21:00', 'Until 06:00 next day'])
         expect(rows.nth(0).locator('.tod-code')).to_have_text('M')
+        # The day to scale: Night runs on past midnight, so it is drawn at both ends.
+        parts = page.locator('.day-strip-track > i')
+        expect(parts).to_have_text(['N', 'M', 'A', 'E', 'N'])
+        assert min(parts.evaluate_all('ps => ps.map(p => p.getBoundingClientRect().height)')) >= 16
         expect(rows.nth(0).locator('.tod-code')).to_have_class('tod-code duty-blue')
         # A code used twice is said on both rows, and the field is marked invalid.
         code = rows.nth(1).get_by_label('Code', exact=True)

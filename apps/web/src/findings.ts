@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -10,7 +10,8 @@ export const publishedAbsenceLabel=(count:number,own=false)=>own
 import type {Row} from './types.js';
 import type {Issue} from './issue_marker.js';
 import {clashText,type Clash} from './double_booking.js';
-import {FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {JOB_STOPS,FINDING_MESSAGES,TEAM_PROBLEM_WORDS,type FindingCause,type FindingCauseGroup,type FindingFixHint,type QuotaProration,type RotaRepairTask} from './generated.js';
+import {jobStop,jobStopWords,offersReport,type StopKind} from './job_stops.js';
 /** Plain wording for rule-check findings, by code: what is wrong and, where useful, what to do.
  *  Applied once to every server response (api.ts), so every screen says the same thing.
  *  The engine's own text stays on the finding as `technical`. */
@@ -24,23 +25,45 @@ export function findingMessage(f:Finding):string{
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+/** One finding of someone who could take a place, in words. */
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
+export type ReasonLine={finding:Row;text:string};
+/** Every reason once, in the server's order; the same words of several rules or periods say how often. */
+const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
+export function reasonLines(c:Row):ReasonLine[]{
+  const held=linesOf.get(c.findings);if(held)return held;
+  const by=new Map<string,Row[]>();
+  for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  linesOf.set(c.findings,lines);return lines;
+}
+/** Advice the server found but did not send (past its limit; what blocks is always sent). */
+export const reasonsCut=(c:Row)=>Math.max(0,Number(c.findings_total||0)-(c.findings as Row[]).length);
+export const cutWords=(cut:number)=>`${cut} more, not listed here. The rota’s check lists them once this is saved.`;
+/** Warnings in words: up to three, else the first two and "+N more" that opens them all (mouse, keyboard and touch). */
+export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):HTMLElement[]{
+  const all=reasonLines(c),few=all.length+reasonsCut(c)>3?all.slice(0,2):all;
+  return [...few.map(line),...(all.length+reasonsCut(c)>few.length?[moreReasons(c,few.length,who,['warning','warnings'])]:[])];
+}
+/** The "+2 more" beside the `shown` first reasons: the true number that is not shown; it opens every one the server sent. */
+export const moreReasons=(c:Row,shown:number,who:string,noun:[string,string]=['reason','reasons'])=>{
+  const all=reasonLines(c),cut=reasonsCut(c),total=all.length+cut,said=cut?`show ${all.length} of ${total}`:`show all ${total}`;
+  const more=overflowMore(total-shown,noun,{all:total,of:`for ${who}`,action:said,title:noun[1][0].toUpperCase()+noun[1].slice(1),
+    list:()=>[...all.map(r=>r.text),...(cut?[cutWords(cut)]:[])],attrs:{'data-tip':said[0].toUpperCase()+said.slice(1)}});
+  more.append(' more');return more;};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */
 export const RUN_ERROR_WORDS={
   SOLVER_RULE_INCOMPATIBLE:{head:(n:number)=>n?`${plural(n,'rule line')} can’t be scheduled automatically`:'A rule can’t be scheduled automatically',
-    body:(n:number)=>n?'Change these lines, then run auto-schedule again:':'Change the lines marked on Rules, then run auto-schedule again.',action:'Open Rules'},
-  ACCESS_REVOKED:{head:'This run could not finish',body:'Check your access and try again.'},
-  RANKED_TURNS_READ_ONLY:{head:'Ranked fair turns are switched off',
-    body:'Drafts can’t be scheduled while a ranked rule is active. Retire it in Rules, then use Refresh draft baseline on this draft and run auto-schedule again.',action:'Open Rules'},
-  unknown:{head:'This run could not finish',body:'This run stopped. Run auto-schedule again. If it stops again, send feedback.',action:'Send feedback'},
+    body:(n:number,kind:StopKind)=>n?`Change these lines, then ${kind==='validation'?'check again':'run auto-schedule again'}:`:jobStop(kind,'SOLVER_RULE_INCOMPATIBLE').next,action:'Open Rules'},
 } as const;
 /** One rule line a run can't schedule: its rule, its line number (when the issue names one) and the server's reason. */
 export type RunLine={rule_id:string;line:number|null;reason:string};
 /** A run error's words and the lines it names: SOLVER_RULE_INCOMPATIBLE's issues (rule_id, field
  *  "definition.rule.lines.<n>…", message) become one line each; every other code names none. `total`: the server's full
  *  issue count (job.error_detail.total); beyond the list it adds Open Rules for the rest. */
-export function runError(code:string,issues?:unknown,total?:number):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
+export function runError(code:string,issues?:unknown,total?:number,kind:StopKind='generation'):{head:string;body:string;action:'rules'|'feedback'|null;lines:RunLine[]}{
   if(code==='SOLVER_RULE_INCOMPATIBLE'){
     const seen=new Map<string,RunLine>();
     for(const i of Array.isArray(issues)?issues as Record<string,unknown>[]:[]){if(!i?.rule_id)continue;
@@ -50,37 +73,29 @@ export function runError(code:string,issues?:unknown,total?:number):{head:string
     // A capped list (total beyond what came) still names what came, and Open Rules shows the rest: total counts issues, not
     // lines, so it never inflates the head.
     const capped=Array.isArray(issues)&&(total??0)>issues.length;
-    return {head:w.head(lines.length),body:w.body(lines.length),action:!lines.length||capped?'rules':null,lines};
+    return {head:w.head(lines.length),body:w.body(lines.length,kind),action:!lines.length||capped?'rules':null,lines};
   }
-  if(code==='ACCESS_REVOKED')return {...RUN_ERROR_WORDS.ACCESS_REVOKED,action:null,lines:[]};
-  if(code==='RANKED_TURNS_READ_ONLY')return {head:RUN_ERROR_WORDS[code].head,body:RUN_ERROR_WORDS[code].body,action:'rules',lines:[]};
-  return {head:RUN_ERROR_WORDS.unknown.head,body:RUN_ERROR_WORDS.unknown.body,action:'feedback',lines:[]};
+  const stop=jobStop(kind,code);
+  return {head:kind==='validation'?'The check stopped':'This run could not finish',body:jobStopWords(stop),
+    action:code==='RANKED_TURNS_READ_ONLY'?'rules':offersReport(stop.advice,code)?'feedback':null,lines:[]};
 }
 /** Short plain-word explanation for a failed background job's error code (Operations › Scheduling jobs popover).
- *  Never exposes a raw SCREAMING_SNAKE_CASE code. */
+ *  Never exposes a raw SCREAMING_SNAKE_CASE code. A run's and a rota check's codes are in the contract's table (job_stops.ts). */
 export const JOB_ERROR_WORDS:Readonly<Record<string,string>>={
-  STALE_INPUTS:'Inputs changed while it ran — run again',
   ISSUE_GONE:'Issue is no longer open',
-  SOLVER_RULE_INCOMPATIBLE:'A rule can’t be scheduled automatically',
-  ACCESS_REVOKED:'Access changed while it ran',
-  RANKED_TURNS_READ_ONLY:'Ranked fair turns are switched off — retire the rule first',
-  FORBIDDEN:'Access was denied',
-  WORKER_LEASE_EXPIRED:'Interrupted before it finished — run again',
   WORKER_LOST:'Interrupted before it finished — run again',
-  STALE_SCHEDULER:'Updated while it ran — run again',
   MERGE_CONFLICT:'Would add a must-fix — preview again',
   MERGE_RULE_CHANGED:'Rules changed during the merge — preview again',
   MERGE_STALE:'Rota changed during the merge — preview again',
-  NOT_FOUND:'Record is no longer available',
-  WORKFLOW_STATE:'Rota state changed while it ran',
-  DATABASE_UNAVAILABLE:'Temporarily unavailable — run again',
   INTERNAL_ERROR:'Stopped unexpectedly — run again',
   SCORE_READING_INTERRUPTED:'Interrupted before it finished — run again',
 };
-export function jobErrorWords(code:unknown):string{
+/** `kind`: the job's. A run's or a rota check's unlisted code is a fault to report; another kind's is asked to run again. */
+export function jobErrorWords(code:unknown,kind?:unknown):string{
   const key=String(code||'').trim();
   if(!key)return '';
-  return JOB_ERROR_WORDS[key]||'Stopped before it finished — run again';
+  if(kind==='generation'||kind==='validation')return jobStop(kind,key).label;
+  return JOB_ERROR_WORDS[key]||(Object.hasOwn(JOB_STOPS.generation,key)?jobStop('generation',key).label:'Stopped before it finished — run again');
 }
 // shortcut: the server's generic refusal sentences, matched at the end of its message (planning.py, swaps.py); a reworded
 // one is kept as a prefix, only longer. The patterns are only ever removed, never shown; each one's words say what was not done.
@@ -103,7 +118,7 @@ export function refusalText(message:string,details:unknown):string{
   return first&&generic?[prefix,generic.lead,first].filter(Boolean).map(end).join(' '):message;
 }
 
-/** How leave shows (Configuration › Department settings): the server only sends `leave` as far as the setting allows
+/** How leave shows (Configuration › Department details): the server only sends `leave` as far as the setting allows
  *  (apps/api/services/leave_disclosure.py); this only words what arrived. */
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];
@@ -111,8 +126,12 @@ let leaveDisplay='type',leaveViewer='';
 export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{leaveDisplay=typeof value==='string'?value:'type';leaveViewer=viewer||'';};
 /** The department's active leave types (GET /api/leave-types, every role), for the Type picker and colours. */
 let leaveTypeList:Row[]=[];
-export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;};
+let leaveTypesError:unknown=null;
+export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;leaveTypesError=null;};
 export const leaveTypes=()=>leaveTypeList;
+/** Why the leave types could not be read; null once they were (an empty list then means there are none). */
+export const setLeaveTypesUnread=(error:unknown)=>{leaveTypesError=error;};
+export const leaveTypesUnread=()=>leaveTypeList.length?null:leaveTypesError;
 /** A leave's type as this reader may see it: their own always; someone else's unless the department hides it. Only a
  *  recorded type (`leave_type_id`); the server's fallback words for other kinds ("Off duty") are not a type. */
 export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.person_id===leaveViewer||leaveDisplay!=='none')?String(r.leave_type_name):'';

@@ -114,8 +114,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
     workspace = h.shift(h.workspace('Minutes and continuation'), people=[])['workspace']
     capture = f'{width}-{scheme}' + (f'-{redraw}' if redraw else '')
     before = h.detail(workspace)['shifts']
-    if width != 390:
-        worker_up(h)  # The page must leave both checks queued for this test's worker.
+    worker_up(h)  # The page must leave both checks queued for this test's worker: without one it runs them itself.
     context, page = sign_in(browser, cp_server, 'coordinator',
                             viewport={'width': width, 'height': 900}, color_scheme=scheme)
     try:
@@ -154,7 +153,7 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         prepare_deferred_generation(engine, original, h.settings)
         summary = {'stage': 'summarizing', 'search_elapsed_seconds': 420}
         assert retry_write(engine, lambda db: heartbeat_job(db, original, summary))
-        expect(panel.locator('.auto-stage')).to_contain_text('Scoring')
+        expect(panel.locator('.auto-stage')).to_contain_text('4/5 Checking result')
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_be_enabled()
         expect(add_time).to_have_count(0)
         with transaction(engine) as db:
@@ -184,10 +183,9 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(panel.get_by_role('button', name='Cancel check', exact=True)).to_have_count(0)
         expect(panel.get_by_role('button', name='Stop and keep best', exact=True)).to_have_count(0)
-        if width != 390:
-            check_id = check_one.value.json()['job']['id']
-            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
-            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
+        check_id = check_one.value.json()['job']['id']
+        pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+        assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         checked = h.get('coordinator', '/api/jobs?workspace_id=' + workspace['id'])['jobs'][0]
         assert checked['kind'] == 'validation' and checked['status'] == 'succeeded'
@@ -204,9 +202,9 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
             panel.get_by_role('button', name='Check the whole rota', exact=True).click()
         if width != 390:
             footer_working(page, 'Waiting to check')  # queued: the one wording rule (DL D-063, kept by DL-018 + Master 10 Nov)
-            check_id = check_two.value.json()['job']['id']
-            pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
-            assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
+        check_id = check_two.value.json()['job']['id']
+        pending = h.get('coordinator', f'/api/jobs/{check_id}/status')['job']
+        assert (pending['id'], pending['kind'], pending['status']) == (check_id, 'validation', 'queued')
         assert process_one(h.app.state.engine)
         expect(panel.locator('.auto-outcome').filter(has_text='More search time needed')).to_be_visible()
         expect(more).to_have_value(minutes_words(3))  # kept across the redraw, written as the app writes times (83ae3d14b)
@@ -287,18 +285,24 @@ def test_search_minutes_continue_extend_and_stop_are_audited(browser, cp_server,
         context.close()
 
 
-def needs_more_time_run(h, name):
-    """A draft whose latest auto-schedule run needs more search time, with a worker up for its checks."""
-    workspace = h.shift(h.workspace(name), people=[])['workspace']
-    worker_up(h)
+def needs_more_time_job(h, workspace):
+    """An auto-schedule run of this draft that ended needing more search time."""
     engine = h.app.state.engine
-    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, None, workspace['revision'])
+    h.command('coordinator', 'job.create', {'workspace_id': workspace['id'], 'kind': 'generation'}, None,
+              h.detail(workspace)['workspace']['revision'])
     job = retry_write(engine, claim_job)
     prepare_deferred_generation(engine, job, h.settings)
     with transaction(engine) as db:
         result = needs_more_time(db.get(m.Job, job['id']))
     assert retry_write(engine, lambda db: finish_job(db, job, result, None))
-    return workspace, job
+    return job
+
+
+def needs_more_time_run(h, name):
+    """A draft whose latest auto-schedule run needs more search time, with a worker up for its checks."""
+    workspace = h.shift(h.workspace(name), people=[])['workspace']
+    worker_up(h)
+    return workspace, needs_more_time_job(h, workspace)
 
 
 def test_continue_shows_its_run_when_a_redraw_read_the_jobs_before_it(browser, cp_server, h):
@@ -397,7 +401,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
     context, page = sign_in(browser, cp_server, 'admin')
     try:
         navigate(page, 'configuration/auto_schedule')
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         maximum = page.get_by_role('textbox', name='Maximum search time', exact=True)
         minutes = page.get_by_role('textbox', name='Search time', exact=True)
         maximum.fill('9 min')
@@ -414,7 +418,7 @@ def test_department_search_maximum_saves_validates_and_undoes(browser, cp_server
         page.get_by_role('button', name='Undo', exact=True).click()
         expect(maximum).to_have_value(minutes_words(AUTO_SCHEDULE_LIMITS['default_max_minutes']))
         page.reload()
-        page.get_by_role('tab', name='Timing', exact=True).click()
+        page.get_by_role('tab', name='Main choices', exact=True).click()
         expect(page.get_by_role('textbox', name='Search time', exact=True)).to_have_value(
             minutes_words(AUTO_SCHEDULE_LIMITS['default_minutes']))
     finally:

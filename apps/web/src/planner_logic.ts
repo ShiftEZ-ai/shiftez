@@ -17,8 +17,18 @@ export function savedLayers(l:PlannerLayers|null|undefined):Required<PlannerLaye
 
 export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
-/** A department weekend day (Configuration › Department settings). */
+/** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
+/** The days a copy of sessions may start on: every copy, its overnight end too, lies inside the rota (the server's
+ *  OUTSIDE_WORKSPACE). `first` and `last` are the first and last day the sessions take. `day`: a week later when that
+ *  fits, else the day after, else the nearest day that does; '' when the sessions fill the rota. */
+export function copyDays(rota:{starts_on:string;ends_on:string},first:string,last:string,nextMonth:string):{min:string;max:string;day:string;presets:[string,string][]}{
+  const span=Math.round((Date.parse(last)-Date.parse(first))/864e5),min=rota.starts_on,max=addDays(rota.ends_on,-1-span);
+  const fits=(d:string)=>d>=min&&d<=max&&d!==first;
+  const presets=([['+1 day',addDays(first,1)],['+1 week',addDays(first,7)],['+2 weeks',addDays(first,14)],['Next month',nextMonth]] as [string,string][]).filter(([,d])=>fits(d));
+  const day=[addDays(first,7),addDays(first,1),addDays(first,-1),max,min].find(fits)||'';
+  return {min,max:max<min?min:max,day,presets};
+}
 export const addDays=(day:string,count:number)=>{const d=new Date(day+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+count);return isoDay(d);};
 /** A new grant for [from, until) (until exclusive; null: no end) against existing grants of the same role: 'covered' when
  *  one spans the whole period, 'overlap' when one meets part of it, '' when the dates are free. Revoked grants never count. */
@@ -213,7 +223,17 @@ export function coverageProjection(rows:readonly Row[],findings:readonly Row[],c
   if(!labels.length)labels.push('Covered');
   return {labels,headcount,qualification,advisory,known:true};
 }
+/** The short words for a gap, the same in a Week cell and a Coverage cell. */
+export const GAP_WORDS:Partial<Record<CoverageLabel,string>>={'Mandatory headcount gap':'Short of people','Mandatory qualification gap':'Role gap','Advisory gap':'Advisory gap'};
 export const coverageText=(projection:CoverageProjection)=>projection.labels.join(' | ');
+/** What someone who may not read the team's checks sees of a duty of theirs: only the cover the server sends them (its
+ *  rows, never its rule findings, which it withholds). It speaks of places only. A gap with every place filled comes from a
+ *  rule or from someone else on the duty, which is not theirs to read: Unknown, as while the cover is missing or not current. */
+export function ownDutyCoverage(rows:readonly Row[],current:boolean):string{
+  const c=coverageProjection(rows,[],current),open=Math.max(c.headcount,...rows.map(r=>Math.max(0,Number(r.places_open)||0)));
+  if(!current||!c.known||!open&&c.qualification)return 'Unknown';
+  return open?`${open} place${open===1?'':'s'} open`:'Covered';
+}
 /** What a Coverage cell leads with. A gap says it in words ("1 open", "Role gap", "Advisory gap"); a covered cell and one
  *  whose check is not current say nothing beyond their count (`lead` ''), so the gaps are what stands out. The full words
  *  stay in the cell's accessible name and tip. `gaps`: its sessions short of people or of a role. */

@@ -6,9 +6,9 @@ from datetime import timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, cast, delete, func, or_, select
+from sqlalchemy import Text, cast, func, or_, select
 
-from apps.api import models as m
+from apps.api import input_changes, models as m
 from apps.api.auth import department_roles, require_role
 from apps.api.db import current_request_parent
 from apps.api.errors import require
@@ -27,7 +27,7 @@ from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
-from .leave_disclosure import leave_wording
+from .leave_disclosure import leave_wording, with_leave_wording
 
 
 PUBLISHED_CHECK_VERSION = 9
@@ -521,7 +521,8 @@ def pending(db, actor, publication_id, *, settings=None):
     from .rota_summary import live_amendment, workspace_validation
     validation, workspace_record = None, None
     if row:
-        validation = workspace_validation(db, workspace) if live_amendment(workspace) else workspace.validation
+        validation = (workspace_validation(db, workspace) if live_amendment(workspace)
+                      else former_staff.checked(db, workspace.validation))
         workspace_record = {**record(workspace, exclude=('validation',)), 'validation': validation,
                             'name': visible_rota_name(db, actor, workspace.id, workspace.name)}
     changes = public_changes(projected, validation, db=db, actor=actor)
@@ -532,8 +533,8 @@ def pending(db, actor, publication_id, *, settings=None):
             for change in changes:
                 if change['id'] in reach:
                     change['reach'] = reach[change['id']]
-    return {'workspace': workspace_record, 'changes': changes,
-            'urgent_route': urgent_route(db, workspace)}
+    return with_leave_wording(db, actor, {'workspace': workspace_record, 'changes': changes,
+                                           'urgent_route': urgent_route(db, workspace)})
 
 
 def _reach_change_sets(pending):
@@ -718,7 +719,7 @@ def restore_rows(db, actor, workspace, rows):
     for data in rows:
         row = db.get(m.Shift, data['id'])
         require(row is not None and row.workspace_id == workspace.id, 'NOT_FOUND', 'Session not found', 404)
-        db.execute(delete(m.Assignment).where(m.Assignment.shift_id == row.id))
+        input_changes.bulk_delete(db, m.Assignment, m.Assignment.shift_id == row.id)
         db.flush()
         row.cancelled, row.cancellation_reason = data['cancelled'], data.get('cancellation_reason')
         row.closure_source_absences = data.get('closure_source_absences')

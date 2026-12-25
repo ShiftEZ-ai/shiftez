@@ -6,7 +6,7 @@ import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type Ap
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {ruleConditionFields,type Context} from './forms.js';
 import {tagLabel} from './tags.js';
-import {readViews,openingView,savedViewItems,collectionToolbar,type BuiltinView,type SavedView} from './table_view.js';
+import {readViews,openingView,savedViewItems,collectionToolbar,keepPageState,keptPageState,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
@@ -661,10 +661,8 @@ export function workloadAnswer(rows:Row[],grouping:string):{text:string;more:str
 const leadGoal=(goals:Row[])=>goals.filter(g=>!g.pairs?.length&&g.people?.length).reduce<Row|undefined>((a,b)=>!a||outside(b)>outside(a)?b:a,undefined);
 const outside=(g:Row)=>((g.people||[]) as Row[]).filter(r=>r.status!=='within').length;
 /** The parts under Look closer that this person left open, for this account on this device (forgotten at sign-out). */
-const openKey=(identity:string)=>'rota.insights.open.'+identity;
-const openParts=(identity:string)=>{try{return new Set(JSON.parse(localStorage.getItem(openKey(identity))||'[]') as Section[]);}catch{return new Set<Section>();}};
-const keepPart=(identity:string,k:Section,on:boolean)=>{const kept=openParts(identity);if(on)kept.add(k);else kept.delete(k);
-  try{localStorage.setItem(openKey(identity),JSON.stringify([...kept]));}catch{/* not kept: folded again on the next visit */}};
+const openParts=()=>new Set(keptPageState<Section[]>('insights')||[]);
+const keepPart=(k:Section,on:boolean)=>{const kept=openParts();if(on)kept.add(k);else kept.delete(k);keepPageState('insights',[...kept]);};
 /** The highest month of anyone counted, and all of a measure's months together: each part's own answer in a few words. */
 const topMonth=(rows:Row[],unit:string)=>{let top=0,at='';for(const r of rows)for(const [m,v] of Object.entries((r.months||{}) as Record<string,number>))if(v>top||v===top&&at&&m<at){top=v;at=m;}
   return at?`Highest month: ${countUnit(top,unit)}, ${monthYear(at)}`:'';};
@@ -703,7 +701,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     bar?.sync();
   }).catch(e=>{if(!sessionChanged(e))throw e;});};
 
-  const root=insightsStack(),open=openParts(ctx.me.identity_id);
+  const root=insightsStack(),open=openParts();
   // Looking for somebody, or ordering or grouping people, opens the list they are in; only a press on a part is remembered.
   const reveal=(k:Section)=>{if(open.has(k))return;open.add(k);root.querySelector<HTMLButtonElement>(`[data-section=${k}].folded .fx-fold`)?.dispatchEvent(new Event('unfold'));};
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
@@ -769,7 +767,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
       if(!h||!h2||[...slot.children].some(n=>n.classList.contains('notice'))){slot.classList.remove('folded');return;}
       const b=el('button',{type:'button',class:'fx-fold','aria-expanded':'false'},...h2.childNodes),show=(on:boolean)=>{slot.classList.toggle('folded',!on);b.setAttribute('aria-expanded',String(on));};
       h2.replaceChildren(b);(h2.closest('.fx-title')||h2).after(answer instanceof Node?answer:el('p',{class:'fx-answer none'},String(answer||'')));show(open.has(k));
-      b.addEventListener('click',()=>{const on=!open.has(k);if(on)open.add(k);else open.delete(k);show(on);keepPart(ctx.me.identity_id,k,on);});
+      b.addEventListener('click',()=>{const on=!open.has(k);if(on)open.add(k);else open.delete(k);show(on);keepPart(k,on);});
       b.addEventListener('unfold',()=>show(true));};
     /** What a part without figures says instead of its answer: its own empty line. */
     const none=(k:Section)=>slots[k].querySelector('.empty-state h2')?.textContent||'None';

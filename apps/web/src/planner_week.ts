@@ -12,7 +12,7 @@ import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMo
 import type {Context} from './forms.js';
 import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
-import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
@@ -1266,11 +1266,17 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The tallest group head: a narrower grid (a side panel open) wraps some names to two lines, and whichever group is
   // stuck, a row's duty must stick below it.
   const groupHeads=()=>[...grid.querySelectorAll<HTMLElement>(':scope>.wk-group:not(.wk-subgroup)>.wk-group-head')];
+  const stickAt=([h,g]:[number,number])=>{lastTops=[h,g];
+    for(const [k,v] of [['--wk-head-h',h],['--wk-group-h',g],['--wk-group-min',g]] as const)if(grid.style.getPropertyValue(k)!==v+'px')grid.style.setProperty(k,v+'px');};
   const stickTops=()=>{if(!grid.isConnected)return;
-    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min');
-    grid.style.removeProperty('--wk-group-min');const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...groupHeads().map(n=>n.offsetHeight));
-    grid.style.setProperty('--wk-head-h',h+'px');grid.style.setProperty('--wk-group-h',g+'px');grid.style.setProperty('--wk-group-min',g+'px');
-    // Removing --wk-group-min to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
+    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min'),heads=groupHeads();
+    // The heads alone let go of the kept height to be measured: every cell inherits the grid's variables, so those are
+    // written once, and only when a height changed.
+    if(prev)for(const n of heads)n.style.setProperty('min-height','0');
+    const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...heads.map(n=>n.offsetHeight));
+    if(prev)for(const n of heads)n.style.removeProperty('min-height');
+    stickAt([h,g]);
+    // Letting go of the kept height to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
     if(scroller&&prev&&!plannerScrollWrites.has(scroller)&&scroller.scrollTop!==top)scroller.scrollTo({top,behavior:'instant'});};
   // Measured once laid out (a grid may be mounted after its build) and again when the header's or a group head's height
   // changes (a side panel opening or closing, a window resize). Rows are `display:contents` (no box, never observed):
@@ -1280,7 +1286,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
-  sizes?.observe(corner!);
+  if(sizes){sizes.observe(corner!);if(lastTops)stickAt(lastTops);}  // as measured last, most often right already
 
   // Open places are shown where they are (the dashed "+1 needed" chips) and listed by the "need staff" pill; no extra lane.
   // The published-only schedule (no draft) has nothing to check or add to.
@@ -1707,6 +1713,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
   const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  pinEarly(w.id,grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the
@@ -1730,6 +1737,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   return root;
 }
 
+/** The Week's day header and tallest group head, as measured last: the next grid starts from them. */
+let lastTops:[number,number]|null=null;
 /** The roving item focused last, by its name (focusKey): a grid drawn again gives its Tab stop back to it (maintenance). */
 let lastRoving='';
 /** One tab stop for a grid of controls (S-17, the APG grid's roving tabindex): the item last focused (else today's first
@@ -1754,13 +1763,15 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
       const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
       current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
-    for(const n of all)n.tabIndex=(grip(n)?n.parentElement===current:n===current)?0:-1;
+    for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});};
   // Drawn after this returns (the grid is filled in, then mounted): settle once it is in the page, and again on changes.
   // Once per frame however many changes (SI-39/45: a live run or the rule marks change the grid many times a frame).
   // Settles a still-detached grid too: one mounted frames after it was filled gets no later mutation to settle it.
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
+  // A grid filled already takes its stops now, before it is shown and styled; the frame then changes only what differs.
+  if(!grid.isConnected&&grid.childElementCount)settle();
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
   const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});

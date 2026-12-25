@@ -6796,7 +6796,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:baseline;gap:var(--space-px) var(--space-1-5);min-width:0;position:sticky;top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px))}
 .wk-grid>.wk-head>*{z-index:5}
 .wk-grid>.wk-head>.wk-corner{z-index:6}
-.wk-grid>.wk-group:not(.wk-subgroup)>*{position:sticky;top:var(--wk-head-h,56px);z-index:3;min-height:var(--wk-group-min,0px)}
+.wk-grid>.wk-group:not(.wk-subgroup)>*{position:sticky;top:var(--wk-head-h,56px);z-index:3}.wk-grid>.wk-group:not(.wk-subgroup)>.wk-group-head{min-height:var(--wk-group-min,0px)}
 .wk-grid>.wk-group:not(.wk-subgroup)>.wk-group-head{z-index:4}
 .export-body :is(.wk-rowhead-in,.wk-group>*){position:relative;top:auto}
 @media print{.wk-grid>.wk-group:not(.wk-subgroup)>*,.wk-rowhead-in{position:static}}

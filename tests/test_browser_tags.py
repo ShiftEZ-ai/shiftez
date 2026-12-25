@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_config, condition, pick  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, open_config, condition, pick  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -139,7 +139,7 @@ def test_tags_are_kept_in_one_place_and_offered_when_editing_a_person(browser, l
         expect(pane.get_by_text('Tags', exact=True)).to_have_count(0)
         expect(pane.locator('.tag-chip, .names-tags')).to_have_count(0)
         nav = page.get_by_role('navigation', name='Configuration sections')
-        expect(nav.get_by_role('button', name='Tags', exact=True)).to_contain_text('2')  # the archived one is not counted
+        expect(config_section(page, 'Tags')).to_contain_text('2')  # the archived one is not counted
         open_config(page, 'Tags')
         expect(tag_row(page, 'Part_time')).to_have_count(1)
         expect(tag_row(page, 'QA_old')).to_have_count(0)  # archived: hidden by default

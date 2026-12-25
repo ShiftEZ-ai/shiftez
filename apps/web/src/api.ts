@@ -338,7 +338,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   if(!readMethod(http.method)){headers.set('X-CSRF-Token',csrf());if(!question)inflight.clear();}
   // Big reads (catalogues, a rota's detail) revalidate with their ETag: unchanged data is not sent again.
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
-  const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
+  // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
+  const asked=Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'});}
@@ -376,7 +378,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     response=new Response(text,{status:202,headers:response.headers});}
   // A page read that came back (fresh or revalidated): the page then shows current data (app.ts clears its stale banner).
   const came=()=>{if(((!options.method||options.method==='GET')&&response.ok||response.status===304)&&path!=='/api/pulse')readsOk++;};
-  if(response.status===304&&cached){came();cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
+  if(response.status===304&&cached){came();cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const text=await response.text().catch(()=>'');let payload:any,parsed=true;
   try{payload=JSON.parse(text);}catch{parsed=false;payload={error:{code:'UNEXPECTED_RESPONSE',message:'The service returned an unexpected response.'}};}
   requireSession(generation);left();
@@ -425,9 +427,9 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
   // needs no redraw (keptReads).
   const digest=tag?undefined:textDigest(text);
-  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=Date.now();cached.epoch=epoch;return cached.payload as T;}
+  if(!options.method&&cached&&!tag&&cached.digest===digest){cached.at=asked;cached.epoch=epoch;return cached.payload as T;}
   const result=plainFindings(payload);
-  if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:Date.now(),epoch});
+  if(!options.method&&!onSession&&parsed&&path!=='/api/pulse')keep(path,{tag,digest,payload:result,size:text.length,at:asked,epoch});
   noteRevision(result);noteAnswer(path,options.body,result);
   return result as T;
 }

@@ -557,7 +557,7 @@ def test_setup_hours_need_every_service_and_recurring_stays_optional(browser, li
         expect(hours).not_to_have_class(re.compile(r'\bdone\b'))
         expect(hours).to_contain_text(f'{len(missing)} services without opening hours')
         recurring = page.locator('.setup-step').filter(has=page.get_by_text('Recurring sessions', exact=True))
-        expect(recurring).to_contain_text('Optional')
+        expect(page.get_by_role('list', name='Optional', exact=True).filter(has=recurring)).to_have_count(1)
         expect(page.locator('.setup-health')).not_to_contain_text('Cannot be scheduled yet')
     finally:
         context.close()

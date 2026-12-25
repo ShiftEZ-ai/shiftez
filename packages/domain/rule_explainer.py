@@ -935,17 +935,18 @@ def _scope_reaches_person(data, scope, person_id, first, last):
     last = person_active_end(data['people'].get(person_id), last, data['organisation']['timezone'])
     if last is None or first >= last:
         return False
-    if len(scopes := choice_scopes(data, scope)) > 1:
-        return any(_scope_reaches_person(data, one, person_id, first, last) for one in scopes)
-    if not has_session_lines(scope_tree(scope)):
-        return scope_applies(data, scope, person_id, None, first, last)
-    try:
-        return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
-    except ValueError:
-        # A malformed or unsupported session projection cannot make a configured
-        # person line disappear from an explanation; the checker remains the
-        # authority for validation of that scope.
-        return scope_applies(data, scope, person_id, None, first, last)
+
+    def reached(scope):
+        if not has_session_lines(scope_tree(scope)):
+            return scope_applies(data, scope, person_id, None, first, last)
+        try:
+            return scope_has_duty_witness(data, scope, person_id, first, last, data['workspace']['department_id'])
+        except ValueError:
+            # A malformed or unsupported session projection cannot make a configured
+            # person line disappear from an explanation; the checker remains the
+            # authority for validation of that scope.
+            return scope_applies(data, scope, person_id, None, first, last)
+    return any(reached(one) for one in choice_scopes(data, scope))
 
 
 def _effective_scope(copy, source_line):

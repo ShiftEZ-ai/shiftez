@@ -69,7 +69,7 @@ from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
 from .services.access import SWAP_AUTOMATION_ISSUER
-from .services.schedule import in_force_snapshot
+from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
@@ -3456,9 +3456,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
-        if not data.get('timezone'):  # an older publication
-            from .services.schedule import zone_of
-            data['timezone'] = zone_of(db, publication.department_id)
+        data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules

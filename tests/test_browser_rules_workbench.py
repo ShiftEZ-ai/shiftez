@@ -557,7 +557,10 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         assert len(reads) <= 2 and all('days=7' in url for url in reads)  # one for each person shown
         # The clinic's usual session meets both staffing lines: neither is drawn as the one that holds.
         page.locator('.wr-week').get_by_role('radio', name='A clinic', exact=True).click()
-        expect(page.locator('.wr-block').first.locator('b')).to_have_count(0)
+        page.locator(f'[data-key="clinic:{clinic}"]').click()
+        block = page.locator('.wr-block').filter(has_text='All clinics')
+        expect(block).to_have_accessible_name(re.compile('more than one number'))
+        expect(block.locator('b')).to_have_count(0)
         expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
         assert errors == []
     finally:

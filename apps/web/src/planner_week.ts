@@ -1752,7 +1752,6 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const grip=(n:Element)=>n.classList.contains('dt-resize');
   // In the roving set: not a grip, not a ⋯ (a mouse affordance), not disabled, not inside something hidden.
   const member=(n:HTMLElement)=>!grip(n)&&!n.closest('.wk-more,[hidden]')&&!n.matches(':disabled');
-  const items=()=>[...grid.querySelectorAll<HTMLElement>(focusable)].filter(n=>member(n)&&n.getClientRects().length>0);
   let current:HTMLElement|null=null;
   const settle=()=>{const all=[...grid.querySelectorAll<HTMLElement>(focusable)];
     // The focused item drawn again in place (a live run, a "+N more"): focus goes to its successor, never to the page.
@@ -1760,9 +1759,10 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
     // way in: once the grid is laid out, the first pick is one drawn.
     const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
-    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
-      const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
-      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
+    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),any=every.some(drawn);
+      // One at a time, the drawn check last: it lays out a row outside the view (People).
+      const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
+      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
     for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});};
@@ -1782,8 +1782,16 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     lastRoving=focusKey(t);if(t!==current){current=t;settle();}
   });
   const centre=(r:DOMRect)=>[r.left+r.width/2,r.top+r.height/2];
-  const rowOf=(n:HTMLElement)=>{const r=n.getBoundingClientRect();return items().filter(m=>{const q=m.getBoundingClientRect();return q.top<r.bottom-2&&q.bottom>r.top+2;})
-    .sort((x,y)=>x.getBoundingClientRect().left-y.getBoundingClientRect().left);};
+  // The controls by the row they are in, with that row's box (none: the row has no box of its own). A row outside the view
+  // may not be laid out (People): its controls are measured only when its box can hold the answer.
+  const rowsOf=()=>{const rows=new Map<Element|null,{box:DOMRect|null;list:{n:HTMLElement;i:number}[]}>();
+    [...grid.querySelectorAll<HTMLElement>(focusable)].filter(member).forEach((n,i)=>{const row=n.closest('[role=row]');let at=rows.get(row);
+      if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={box,list:[]});}at.list.push({n,i});});
+    return [...rows.values()];};
+  const drawnBox=(n:HTMLElement)=>n.getClientRects().length?n.getBoundingClientRect():null;
+  const rowOf=(n:HTMLElement)=>{const r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
+    return rowsOf().filter(x=>!x.box||level(x.box)).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
+      .sort((x,y)=>x.left-y.left||x.i-y.i).map(x=>x.m);};
   grid.addEventListener('keydown',e=>{
     const from=(e.target as HTMLElement).closest<HTMLElement>('button,[tabindex]');if(!from||grip(from)||from.closest('.wk-more')||!grid.contains(from))return;
     if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey){
@@ -1794,14 +1802,21 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
       host.querySelector<HTMLElement>('.wk-more')?.click();return;
     }
     let to:HTMLElement|undefined;
-    if(e.key==='Home'||e.key==='End'){const pool=e.ctrlKey?items():rowOf(from);to=e.key==='Home'?pool[0]:pool.at(-1);}
+    if(e.key==='Home'||e.key==='End'){const home=e.key==='Home';
+      if(e.ctrlKey){const all=[...grid.querySelectorAll<HTMLElement>(focusable)].filter(member);to=(home?all:all.reverse()).find(drawnBox);}
+      else to=rowOf(from).at(home?0:-1);}
     else{
       const dir=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]} as Record<string,number[]>)[e.key];if(!dir)return;
-      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity;
-      for(const b of items()){if(b===from)continue;const [bx,by]=centre(b.getBoundingClientRect()),dx=bx-ax,dy=by-ay;
-        const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score){score=d;to=b;}}
+      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity,at=Infinity;
+      // Nearest rows first: a row whose box is already further than the best control is not looked into.
+      const rows=rowsOf().map(x=>{const gap=x.box?Math.max(0,x.box.top-ay,ay-x.box.bottom):0;return {...x,least:gap*(dir[0]?3:1)};}).sort((x,y)=>x.least-y.least);
+      for(const {least,list} of rows){if(least>score)break;
+        for(const {n:b,i} of list){const q=b===from?null:drawnBox(b);if(!q)continue;const [bx,by]=centre(q),dx=bx-ax,dy=by-ay;
+          const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score||d===score&&i<at){score=d;at=i;to=b;}}}
     }
-    if(to&&to!==from){e.preventDefault();to.focus();reveal(to);}
+    if(to&&to!==from){const next=to;e.preventDefault();next.focus();reveal(next);
+      // Rows drawn on the way there can be taller than the room they had: seen to again once they are laid out.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(document.activeElement===next)reveal(next);}));}
   });
 }
 

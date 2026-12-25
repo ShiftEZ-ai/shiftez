@@ -241,7 +241,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
   // opens read-only, as the Week and Timeline grids do (one session panel, never a second card).
   const openDuty=(e:MouseEvent,shift:Row,p:Row)=>{if(!shift.context&&addsToSelection(e)){selectSession(shift);return;}if(!shift.context&&openAssignment(shift,p.id))return;(shift.context?hooks.view||hooks.details:hooks.details)(shift);};
   function draw(){
-    const jobs:(()=>void)[]=[];
+    const jobs:(()=>void)[]=[],rows:HTMLElement[]=[];
     let want:HTMLElement|null=null;
     const settle=()=>{if(!want?.isConnected)return;const a=document.activeElement;if(!a||a===document.body)want.focus({preventScroll:true});want=null;};
     const q=state.find.trim().toLowerCase();
@@ -280,7 +280,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     layer.clear();placed.clear();key.clear();
     // Row height › Same for every row: one line per cell, a day's further duties behind "+n"; print always fits content.
     const uniform=weekView.sameRows&&!weekView.forPrint;
-    const grid=el('div',{class:'people-grid'+(uniform?' uniform':''),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
+    // On screen the browser styles and lays out a person's row only near the view (app.css .far-rows).
+    const grid=el('div',{class:'people-grid'+(uniform?' uniform':'')+(weekView.forPrint?'':' far-rows'),role:'grid','aria-label':'Duties by person and day'});grid.style.setProperty('--days',String(days.length));
     grid.style.setProperty('--totals',String(totals.length));grid.classList.toggle('no-totals',!totals.length);
     const totalClass=(key:string)=>key==='hours'?'pg-hours':'pg-tot';
     // A chip is its duty type's code and hue, and Colour by's entry (dom.ts legend): one stamp for this grid's own chips and
@@ -314,7 +315,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         const t=el('button',{type:'button',class:'wk-toggle','aria-expanded':String(!shut)},icon(shut?'chevronRight':'chevronDown'),hue?el('span',{class:`wk-swatch duty-${hue}`,'aria-hidden':'true'}):null,el('strong',{class:'truncate'},nameOfGroup(name)),el('span',{class:'wk-count'},`${plural(list.length,'person','people')}${withHours?` · ${Math.round(total)} h`:''}`));
         t.addEventListener('click',()=>{shut?state.collapsed.delete(name):state.collapsed.add(name);refocus=name;draw();});
         const head=el('div',{class:'pg-row pg-group',role:'row'},hue?key.mark(el('div',{class:`pg-group-head wk-group-head duty-${hue}`,role:'rowheader'},t),'c:r:'+rank,'duty-'+hue,nameOfGroup(name),weekView.colourBy==='role'?LEGEND_ORDER.colour:LEGEND_ORDER.colour+0.75):el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));
-        jobs.push(()=>{grid.append(head);if(refocus===name){refocus='';want=t;}});
+        jobs.push(()=>{rows.push(head);if(refocus===name){refocus='';want=t;}});
         if(shut)continue;
       }
       for(const person of list)jobs.push(()=>{
@@ -398,13 +399,18 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);
         }
-        grid.append(row);
+        // The room the row takes until it is drawn: its name's lines (tags and a breach wrap to a second), else its fullest day.
+        const most=uniform?1:Math.max(1,...[...onDay.values()].map(x=>x.length));
+        row.style.setProperty('--row-h',Math.max((person.tags||[]).length||breaches.has(person.id)?45:34,most*24+5)+'px');
+        rows.push(row);
       });
     }
-    // The first rows draw at once; the rest follow in small batches, so a department-size grid never blocks input
-    // for long (one 150-person draw was a ~220 ms task). Paper and CSV copy the grid right after it is drawn: every row at once.
-    const step=weekView.forPrint?jobs.length:40;
-    const serial=++drawSerial,batch=(from:number)=>{if(serial!==drawSerial)return;for(const job of jobs.slice(from,from+step))job();settle();if(from+step<jobs.length)setTimeout(()=>batch(from+step));};
+    // The first rows draw at once; the rest are built in small batches, so a department-size grid never blocks input
+    // for long (one 150-person draw was a ~220 ms task), and go in together: the grid is laid out twice, not once a batch.
+    // Paper and CSV copy the grid right after it is drawn: every row at once.
+    const step=weekView.forPrint?jobs.length:40,serial=++drawSerial;
+    const batch=(from:number)=>{if(serial!==drawSerial)return;for(const job of jobs.slice(from,from+step))job();
+      const last=from+step>=jobs.length;if(!from||last){grid.append(...rows.splice(0));settle();}if(!last)setTimeout(()=>batch(from+step));};
     batch(0);
     gridWrap.replaceChildren(grid);roving(grid,gridWrap);settle();
   }

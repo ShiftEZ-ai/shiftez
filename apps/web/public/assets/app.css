@@ -1138,6 +1138,12 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 
 .people-grid{--days:31;--pg-head:var(--sched-head,200px);--pg-col:var(--sched-date,30px);display:grid;grid-template-columns:var(--pg-head) repeat(var(--days),minmax(var(--pg-col),1fr)) repeat(var(--totals,1),96px);min-width:calc(var(--pg-head) + 2px + var(--days)*var(--pg-col) + var(--totals,1)*96px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:clip}  /* clip, not hidden: hidden would trap the sticky day header and names */
 .pg-row{display:contents}
+/* People x Days on screen: a person's row is a box of the grid's own columns, styled and laid out only near the view. A
+   live run (aria-busy) flies its chips from row to row, so nothing clips there. --row-h: about its height, until it is drawn. */
+@media screen{.people-grid.far-rows>.person-group{display:grid;grid-column:1/-1;grid-template-columns:inherit;overflow-clip-margin:8px;contain-intrinsic-height:auto var(--row-h,34px)}
+.people-grid.far-rows:not([aria-busy=true])>.person-group{content-visibility:auto}
+/* whole-pixel lines, so whole-pixel rows: a hairline shows between contained rows that end part-way through a pixel */
+.people-grid.far-rows>.person-group>.pg-name>*{line-height:round(up,1.5em,1px)}.people-grid.far-rows .pg-cell .pg-chip{line-height:round(up,1.15em,1px)}}
 .pg-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
 .pg-head>*{position:sticky;top:0;z-index:3;background:var(--subtle);border-bottom:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted);font-weight:600}
 .pg-name{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);position:sticky;left:0;z-index:1;background:var(--surface);border-right:1px solid var(--line)}

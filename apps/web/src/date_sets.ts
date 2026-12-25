@@ -1,4 +1,5 @@
 import {isolate,el,badge,field,select,check,button,inlineCheck,note,notify,confirmAction,table,dateUnits,plural,labelOf,statusBadge,reportError,departmentToday,type Choice,CAPABILITY} from './dom.js';
+import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 import {command,get} from './api.js';
 import {dateRange,dateValue,showDay} from './date_picker.js';
@@ -182,16 +183,15 @@ export function dateSetDates(ctx:Context,set:Row){
 /** Append entries from a CSV (name, first_day, last_day, optional repeat and last_day_of_month) or an iCalendar file of
  *  all-day events. Nothing is saved unless every entry is valid. */
 export function importDateSet(ctx:Context,set:Row){
-  const file=field('File','file','',{required:true,accept:'.csv,.ics,.ical,text/csv,text/calendar'});
+  const file=textFile('File',{accept:'.csv,.ics,.ical,text/csv,text/calendar',limit:1024*1024,tooLarge:'Choose a file of at most 1 MB.'});
   const format=select('Format',[{value:'csv',label:'CSV'},{value:'ical',label:'iCalendar (.ics)'}],'csv');
-  const input=file.input as HTMLInputElement;
+  const input=file.input;
   input.addEventListener('change',()=>{const n=input.files?.[0]?.name.toLowerCase()||'';if(/\.(ics|ical)$/.test(n))format.input.value='ical';else if(n.endsWith('.csv'))format.input.value='csv';format.input.dispatchEvent(new Event('change'));});
   const intro=el('div',{class:'form-grid'},file.wrap,format.wrap,el('p',{class:'hint span-2'},'CSV: a heading row with name, first_day and last_day (YYYY-MM-DD), and optionally repeat (once, yearly_gregorian, yearly_hijri) and last_day_of_month (true or false). iCalendar: all-day events; a plain yearly repeat becomes Every year (Gregorian). New entries are added; existing ones stay.'));
   confirmAction(`Import entries into ${labelOf(set)}`,'Every entry is checked first; nothing is added if one is not valid.',async reason=>{
-    const chosen=input.files?.[0];if(!chosen)throw new Error('Choose a file.');
-    if(chosen.size>1024*1024)throw new Error('Choose a file of at most 1 MB.');
+    const content=await file.text();
     const current=setOf(ctx,set.id)||set,before=(current.entries||[]).length;
-    const result=await command('date_set.import',{format:format.input.value,content:await chosen.text(),reason},current.id,current.revision);
+    const result=await command('date_set.import',{format:format.input.value,content,reason},current.id,current.revision);
     notify(`${plural((result.record?.entries||[]).length-before,'entry','entries')} imported into ${isolate(labelOf(current))}.`);await ctx.refresh();},'Import',intro);
 }
 /** A separate set for the next year: once-only dates move one year on; yearly entries are not copied because they

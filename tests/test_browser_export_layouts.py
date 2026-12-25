@@ -281,8 +281,8 @@ def test_every_page_says_at_its_head_what_it_is_when_and_that_it_is_a_draft(brow
         assert len({m['look'] for p in pages for m in p['marks']}) == draft, sheet  # as large and as red as on the first page
         if not sheet['named'] and draft:
             assert not any(p['own'] for p in pages), sheet
-        # A sheet in parts of its columns says the dates or names of its part, and which part it is.
-        name, mark = r'Own title · (Own period|.+ · Part \d+ of \d+)' if sheet['named'] else '', 'Draft, not published' if draft else ''
+        # A period without a year is written as its dates; a sheet in parts of its columns says which part it is.
+        name, mark = r'Own title · .*2026( · (.+ · )?Part \d+ of \d+)?' if sheet['named'] else '', 'Draft, not published' if draft else ''
         assert pages[0]['head'] and any(not p['head'] for p in pages[1:]) == sheet['large'], sheet
         for p in pages:  # a page that begins a part of the dates has the whole head, as the first has
             if p['head'] or not name and not mark:

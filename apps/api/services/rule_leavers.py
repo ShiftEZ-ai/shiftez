@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 
 from packages.contracts import schemas as s
 from packages.domain.conditions import SCOPE_CONTEXT_BUDGET, ScopeContextLimit, change_points, scope_has_duty_witness, scope_segments
-from packages.domain.rule_lines import _earlier, _entry, _group, _later, bound_policies, expand, has_value, when
+from packages.domain.rule_lines import _earlier, _entry, _group, _later, bound_policies, expand, when
 from packages.domain.time import local_midnight
 from packages.domain.validation import index_person_rows, named_people, person_active_end, person_rows
 

@@ -806,7 +806,7 @@ def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
-        branding.require_editor(actor)
+        branding.require_editor(db, actor)
     if kind == 'organisation.settings':
         from .services import organisation_settings
         organisation_settings.require_editor(db, actor)

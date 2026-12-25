@@ -8,7 +8,7 @@ import sqlalchemy as sa
 
 
 revision = '0181_organisation_settings'
-down_revision = '0179_view_tabs'
+down_revision = '0180_organisation_pause'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

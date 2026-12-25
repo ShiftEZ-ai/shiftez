@@ -1,7 +1,7 @@
 /** Configuration's settings sections: each draws its rows (settings_rows.ts) from the one list of settings
  *  (settings_defs.ts) and saves through one command, from one save bar that names what changed. The app keeps the
  *  session, the leave guard and the redraw (SettingsHost). */
-import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,weekdayOptions,type Choice} from './dom.js';
+import {CAPABILITY,button,confirmAction,couldntLoad,el,footerStatus,markSettingsSaved,note,notify,onlyHolders,paintSettingsFooter,plural,roleLabel,saveBar,sectionHead,settingsSavedAt,timeZoneChoices,weekdayOptions,type Choice} from './dom.js';
 import {background,command,get,sessionChanged,undoInPlace,type Undone} from './api.js';
 import {BULK_SETTING_FIELDS,EVENT_HORIZON_MAX_DAYS,INSTALLATION_ADMIN_ROLE,MAX_APPROVALS_REQUIRED,OFFLINE_DUTIES_TTL_HOURS_LIMITS,ORGANISATION_SETTING_LIMITS,PRINT_MIN_SCALE_LIMITS,SWAP_KINDS,SWAP_LIMITS,WHEREABOUTS_DEFAULTS,WHEREABOUTS_LIMITS} from './generated.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -182,15 +182,12 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
   const {organisation:org,department:dept,can_edit_organisation_settings:may}=host.me(),base:Base&{org:Revision}={dept:drawnBase(dept),org:drawnBase(org)};
   const panels=may?await import('./organisation_members.js'):null,reads=panels&&await panels.readOrganisation(),read=reads?.[0];if(!current())return;
   const locked=may?undefined:`Ask an ${roleLabel(INSTALLATION_ADMIN_ROLE)} to change organisation-wide settings.`,disabled=!may,d=(k:string)=>defOf('organisation',k);
-  // Every IANA time zone this browser knows, searchable in the shared picker; the saved one is always a choice.
-  const zones=((Intl as unknown as {supportedValuesOf?:(k:string)=>string[]}).supportedValuesOf?.('timeZone'))||[];
-  const zoneChoices=[...new Set([String(org.timezone),...zones,'UTC'])].map(z=>({value:z,label:z.replaceAll('_',' '),group:z.includes('/')?z.split('/')[0]:'Other',keywords:z}));
   const listed=(v:unknown)=>String(v).split(/[\s,]+/).filter(Boolean),limits=ORGANISATION_SETTING_LIMITS;
   const saved:Values={organisation_name:org.name,timezone:org.timezone,week_start:String(org.week_start),share_people_between_departments:org.share_people_between_departments===true,
     ...(read?{...read.settings,invitation_email_domains:(read.settings.invitation_email_domains||[]).join(', ')}:{})};
   const own:SettingEntry[]=[
     ['organisation_name',textControl(d('organisation_name'),saved.organisation_name,{maxLength:160,disabled}),{locked}],
-    ['timezone',selectControl(d('timezone'),saved.timezone,zoneChoices,{disabled}),{locked}],
+    ['timezone',selectControl(d('timezone'),saved.timezone,timeZoneChoices(String(saved.timezone)),{disabled}),{locked}],
     ['week_start',selectControl(d('week_start'),saved.week_start,weekdayOptions(),{disabled}),{locked}],
     ['share_people_between_departments',switchControl(d('share_people_between_departments'),saved.share_people_between_departments,{disabled}),{locked}]];
   const lists=panels&&reads&&panels.organisationPanels(host.me(),reads);

@@ -15,6 +15,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
 from scripts.system_command import LEGACY_PREFIX
+from .api_reviewed_roles import OPERATOR
 from .governance_support import identity, route
 
 DATA_KEY_ATTR = f"{LEGACY_PREFIX}_data_key"  # the settings field still has its old name
@@ -398,15 +399,11 @@ def _(h, _kind):
 
 @case('branding.update', 'branding.undo')
 def _(h, kind):
-    from datetime import date
-    with transaction(h.app.state.engine, write=True) as db:
-        db.add(m.RoleBinding(identity_id=h.seed['identities']['admin'], department_id=h.seed['department_id'],
-                             role=s.INSTALLATION_ADMIN_ROLE, starts_on=date(2020, 1, 1)))
     names = {'app_name': 'Synthetic rota', 'institution_name': 'Synthetic institution', 'reason': REASON}
-    saved = bare(h.command('admin', 'branding.update', names, revision=1)['branding']['revision'])
+    saved = bare(h.command('operator', 'branding.update', names, revision=1)['branding']['revision'])
     if kind == 'branding.update':  # from a saved name: the first save stores every default
-        return Change('admin', {**names, 'app_name': 'Synthetic second name'}, saved)
-    return Change('admin', {'reason': REASON}, saved)
+        return Change('operator', {**names, 'app_name': 'Synthetic second name'}, saved, allowed=OPERATOR)
+    return Change('operator', {'reason': REASON}, saved, allowed=OPERATOR)
 
 
 @case('notification.policy.update')

@@ -162,7 +162,10 @@ const rowFocus=(row:Element|null)=>row?.matches('button,a[href],[tabindex]')?row
 export const dockRevision=()=>sequence;
 /** A page's own panel opened by the person (the Schedule's session panel) takes the slot too: a late read started before
  *  it then never opens over it, nor after it closes. Redraws of an open panel do not call this. */
-export const claimSlot=()=>{sequence++;suppressRestingHover();};
+export const claimSlot=()=>{sequence++;turns++;suppressRestingHover();};
+/** Moves on each time a panel opens or closes, never at a redraw of the open one (dockRevision counts those too). */
+let turns=0;
+export const slotTurn=()=>turns;
 const live=()=>open&&open.aside.isConnected?open:null;
 /** What a panel focuses when it opens: the chosen tab or first field, else its heading. */
 const FIRST_CONTROL='[role=tab][aria-selected=true],input:not([type=hidden]):not(:disabled),select:not(:disabled),textarea:not(:disabled)';
@@ -306,7 +309,7 @@ export function dockPanel(o:DockOptions){
   if(leave)leave(()=>show(o,how));else show(o,how);
 }
 function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
-  if(!o.refresh)suppressRestingHover();
+  if(!o.refresh){turns++;suppressRestingHover();}
   stopRefocus?.();
   focusReturn=null;
   const cur=live(),active=document.activeElement as HTMLElement|null,within=!!cur&&!!active&&cur.aside.contains(active);
@@ -363,7 +366,7 @@ function show(o:DockOptions,how:'within'|'replace'|'back'='replace',to?:Return){
 }
 function finish(back:boolean,leaving=false){
   stopRefocus?.();
-  const cur=open;if(!cur)return;open=null;pending=null;
+  const cur=open;if(!cur)return;open=null;pending=null;turns++;
   // Only a mark it drew is cleared (a session's mark finds no row in the week grid, which keeps its own highlight).
   cur.g.dispose();dockShell(cur.aside)?.style.removeProperty('--panel-w');cur.aside.remove();if(cur.mark&&document.querySelector(cur.mark+'.is-explained'))panelHighlight.clear();cur.onClose?.(leaving);
   if(!back)return;

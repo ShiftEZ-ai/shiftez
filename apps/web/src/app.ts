@@ -33,7 +33,7 @@ import {scheduleEmpty,SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLan
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
-import {later,openPart,partNode,PARTS,type Part} from './lazy_part.js';
+import {fillPart,later,openPart,partNode,PARTS,type Part} from './lazy_part.js';
 // Read when first opened (lazy_part.ts), under the names their callers use. Dialogs and panels:
 const staffingDialog=later(PARTS.staffing,m=>m.staffingDialog),dutyStaffingReviews=later(PARTS.dutyStaffing,m=>m.dutyStaffingReviews),
   bulkImpactDialog=later(PARTS.plannerTools,m=>m.bulkImpactDialog),moveAssignmentDialog=later(PARTS.plannerTools,m=>m.moveAssignmentDialog),
@@ -3437,7 +3437,7 @@ const dropTargetNode=(e:Event):{kind:'swap'|'move'|'cell';node:HTMLElement}|null
 };
 // dragend goes to the dragged name itself (once): a redraw during the drag detaches it, and its end never reaches the document.
 document.addEventListener('dragstart',e=>{const node=dragNode(e);if(!node)return;dropHoverCard();
-  void openPart(PARTS.plannerTools,()=>{cellSeen=null;});  // where a person may be moved to: known before most drags reach a cell
+  fillPart(PARTS.plannerTools,()=>{cellSeen=null;},()=>true);  // where a person may be moved to: known before most drags reach a cell
   dragSource={assignment:node.dataset.assignment!,shift:node.dataset.shift||'',person:node.dataset.person||''};
   e.dataTransfer?.setData('application/x-rota-assignment',node.dataset.assignment!);e.dataTransfer!.effectAllowed='link';node.classList.add('dragging');document.body.classList.add('is-dragging');
   node.addEventListener('dragend',()=>{dragSource=null;node.classList.remove('dragging');document.body.classList.remove('is-dragging');document.querySelectorAll('.drop-target').forEach(n=>n.classList.remove('drop-target'));},{once:true});});
@@ -5859,8 +5859,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const mine=published&&!pubHooks?(s.participants as Row[]).find(p=>p.person_id&&p.person_id===me!.person_id):null;
       const duty=mine?{...mine,source_id:pub,own_report_status:(s.absence_reports as Row[]|undefined)?.find(r=>r.assignment_id===mine.id)?.status,start:mine.start||s.start,end:mine.end||s.end}:null;
       if(duty){const foot=el('footer',{class:'form-footer pc-foot',hidden:true});body.append(foot);
-        void openPart(PARTS.home,m=>{const own=m.dutyButtons(ctx(),duty,shiftPlace(sctx(),s)||s.type_snapshot.name).filter(b=>!!b);
-          if(own.length){foot.append(own[0]!,el('span',{class:'grow'}),...own.slice(1));foot.hidden=false;}else foot.remove();});}
+        fillPart(PARTS.home,m=>{const own=m.dutyButtons(ctx(),duty,shiftPlace(sctx(),s)||s.type_snapshot.name).filter(b=>!!b);
+          if(own.length){foot.append(own[0]!,el('span',{class:'grow'}),...own.slice(1));foot.hidden=false;}else foot.remove();},()=>foot.isConnected);}
       if(acts)body.append(el('div',{class:'actions'},acts.edit?button('Edit session',acts.edit,'primary'):'',...acts.more.map(m=>button(m.label,()=>{close();m.run();},'secondary'))));
       if(acts&&sessionsHeld(draftData))body.append(el('p',{class:'hint sessions-held'},onlyRotaCoordinator('add')));}});
   const readOnly=(s:Row)=>{const opened=sessionDock(s);if(stale&&refreshFailed)rotaMayBeOld();return opened;};

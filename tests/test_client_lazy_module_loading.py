@@ -178,3 +178,92 @@ let arrive,ran=0;const slow=lazy.lazyPart(()=>new Promise(r=>{arrive=()=>r({});}
 location.hash='#people';const opening=lazy.openPart(slow,()=>{ran++;});location.hash='#home';arrive();
 await opening;assert.equal(ran,0);lazy.openPart(slow,()=>{ran++;});assert.equal(ran,1);
 """)
+
+
+# Parts that arrive when the test says so. `opened`: what was opened, in order.
+SLOW = PART + r"""
+const opened=[],turn=()=>new Promise(r=>setTimeout(r)),slow=()=>{let send;const part=lazy.lazyPart(()=>new Promise(r=>{send=()=>r({});}));
+  return {part,arrive:async()=>{send();await turn();}};};
+const open=(p,name,wanted)=>lazy.openPart(p.part,()=>{opened.push(name);},wanted);
+const field=(tag='input')=>{const n=document.createElement(tag);main.append(n);return n;};
+const step=hash=>{location.hash=hash;window.dispatchEvent(new Event('hashchange'));};
+"""
+
+
+def test_a_late_part_never_opens_over_another_person_on_the_same_page(client_modules):
+    run(client_modules, SLOW + r"""
+const a=slow(),b=slow();
+location.hash='#people?open=A';open(a,'A');location.hash='#people?open=B';await a.arrive();assert.deepEqual(opened,[]);
+open(b,'B');await b.arrive();assert.deepEqual(opened,['B']);
+location.hash='#rules/one';const line=slow();open(line,'one');location.hash='#rules/two';await line.arrive();
+const back=slow();step('#people?open=A');open(back,'A');step('#people?open=B');step('#people?open=A');await back.arrive();  // away and back
+assert.deepEqual(opened,['B']);
+""")
+
+
+def test_only_the_newest_press_opens(client_modules):
+    run(client_modules, SLOW + r"""
+for(const first of [0,1]){  // whichever of the two arrives first
+  const a=slow(),b=slow();opened.length=0;open(a,'A');open(b,'B');
+  for(const p of first?[b,a]:[a,b])await p.arrive();assert.deepEqual(opened,['B']);
+}
+const here=slow();open(here,'here');await here.arrive();opened.length=0;
+const late=slow();open(late,'late');open(here,'here');await late.arrive();assert.deepEqual(opened,['here']);
+const off=slow();let on=true;open(off,'off',()=>on);on=false;await off.arrive();assert.deepEqual(opened,['here']);
+// A window or a panel that opened or closed meanwhile, whoever opened it.
+const {dockPanel,closeDock}=await mod('side_panel.js'),panel=()=>dockPanel({key:'k',title:'Panel',build:({body})=>{body.append('x');}});
+const during=async change=>{const p=slow();open(p,'late');change();await p.arrive();assert.deepEqual(opened,['here']);};
+let shown;await during(()=>{shown=dom.showDialog('Other','',()=>{});});await during(()=>shown.close());
+await during(panel);await during(closeDock);
+// A redraw of the open panel is neither.
+panel();const kept=slow();open(kept,'kept');dockPanel({key:'k',title:'Panel',refresh:true,build:()=>{}});await kept.arrive();
+assert.deepEqual(opened,['here','kept']);
+""")
+
+
+def test_details_opened_twice_show_the_last_one(client_modules):
+    run(client_modules, SLOW + r"""
+const {provideDetails,openDetails}=await mod('details.js');
+const kind=name=>{let send;provideDetails(name,{can:()=>true,later:()=>new Promise(r=>{send=r;}).then(()=>
+  provideDetails(name,{open:ref=>{opened.push(name+':'+ref.id);}}))});return async()=>{send();await turn();};};
+let clinic=kind('clinic'),place=kind('place');
+openDetails({kind:'clinic',id:'a'});openDetails({kind:'place',id:'b'});await place();await clinic();assert.deepEqual(opened,['place:b']);
+clinic=kind('clinic');location.hash='#people?open=A';openDetails({kind:'clinic',id:'a'});location.hash='#people?open=B';await clinic();
+clinic=kind('clinic');openDetails({kind:'clinic',id:'a'});const person=slow();open(person,'person');await clinic();await person.arrive();
+assert.deepEqual(opened,['place:b','person']);
+clinic=kind('clinic');openDetails({kind:'clinic',id:'c'});await clinic();assert.deepEqual(opened.at(-1),'clinic:c');
+""")
+
+
+def test_a_late_part_leaves_someone_typing_alone(client_modules):
+    run(client_modules, SLOW + r"""
+for(const tag of ['input','textarea','select']){
+  const p=slow(),n=field(tag),press=dom.button('Open',()=>{});main.append(press);press.focus();
+  open(p,tag);await turn();n.focus();n.value='typed';await p.arrive();
+  assert.deepEqual(opened,[]);assert.equal(document.activeElement,n);assert.equal(n.value,'typed');
+}
+const p=slow(),n=field();n.value='An';n.focus();open(p,'same');n.value='Anna';await p.arrive();assert.deepEqual(opened,[]);  // Enter, then more words
+const q=slow();open(q,'same');await q.arrive();assert.deepEqual(opened,['same']);  // Enter in a search still opens
+// Drawn in place: it is drawn, and the field keeps the focus even where the part takes it.
+const r=slow();main.append(lazy.partNode(r.part,'it',()=>{const own=field();own.focus();return dom.el('p',{},'drawn');}));await turn();
+n.focus();n.value='Annabel';await r.arrive();
+assert.match(main.textContent,/drawn/);assert.equal(document.activeElement,n);assert.equal(n.value,'Annabel');
+""")
+
+
+def test_a_late_part_draws_nothing_where_something_newer_stands(client_modules):
+    run(client_modules, SLOW + r"""
+const host=dom.el('div',{}),built=[],node=(p,name)=>lazy.partNode(p.part,'it',()=>{built.push(name);return dom.el('p',{},name);});main.append(host);
+const a=slow(),b=slow();host.replaceChildren(node(a,'A'));await turn();host.replaceChildren(node(b,'B'));await turn();
+await b.arrive();await a.arrive();assert.deepEqual(built,['B']);assert.equal(host.textContent,'B');
+// The box itself was given something else, with words typed in it.
+const c=slow(),box=node(c,'C');host.replaceChildren(box);await turn();
+const typed=dom.el('input',{});box.replaceChildren(typed);typed.focus();typed.value='mine';await c.arrive();
+assert.deepEqual(built,['B']);assert.equal(typed.parentElement,box);assert.equal(typed.value,'mine');assert.equal(document.activeElement,typed);
+// Neither does a late failure.
+let broke;const d=lazy.lazyPart(()=>new Promise((_,no)=>{broke=()=>no(new Error('broken'));})),lost=lazy.partNode(d,'it',()=>dom.el('p',{}));
+host.replaceChildren(lost);await turn();lost.replaceChildren('newer');broke();await turn();assert.equal(host.textContent,'newer');
+// Two in one place are two parts, and one drawn before its page is on screen is not lost.
+const e=slow(),f=slow(),ahead=dom.el('div',{});ahead.append(node(e,'E'),node(f,'F'));await turn();await f.arrive();await e.arrive();
+assert.equal(ahead.textContent,'EF');
+""")

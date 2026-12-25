@@ -11,8 +11,9 @@
  * Nothing is remembered of a failure, so the next press or Retry asks again.
  */
 import {ApiError,OWN_BUILD,sessionKey} from './api.js';
-import {el,readFailed,reportError} from './dom.js';
+import {alive,el,readFailed,reportError} from './dom.js';
 import {skeleton,track} from './loading.js';
+import {slotTurn} from './side_panel.js';
 import {offerUpdate} from './stale_bundle.js';
 
 export const PART_WORDS={
@@ -56,21 +57,52 @@ export function lazyPart<M>(read:()=>Promise<M>):Part<M>{
   return Object.assign(()=>going??=readPart(read).then(m=>held=m,e=>{going=null;throw e;}),{now:()=>held});
 }
 
-/** Runs `run` with a part: at once when it is here, else when it arrives. A part that does not arrive is said as a message;
- *  what `run` itself throws is the caller's. Dropped when another page or account is on screen by then. */
-export function openPart<M,R>(part:Part<M>,run:(m:M)=>R):R|Promise<Awaited<R>|undefined>{
-  const here=part.now();if(here)return run(here);
-  const at=()=>sessionKey()+(globalThis.location?.hash||'').split(/[/?]/)[0],asked=at();
-  return track(part()).then(m=>at()===asked?run(m):undefined,e=>{reportError(e);return undefined;}) as Promise<Awaited<R>|undefined>;
+/** The field someone is typing or choosing in, and what it holds. */
+const fieldNow=()=>{const n=document.activeElement as HTMLInputElement|null;
+  return n&&(n.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(n.tagName))?{n,held:n.value??n.textContent}:null;};
+const windowNow=()=>[...document.querySelectorAll('dialog[open]')].at(-1);
+const hashNow=()=>globalThis.location?.hash||'';
+let asks=0,askedAt='';
+/** One thing opens at a time: call it at the press, and what it returns when the answer is in. False once something newer
+ *  was asked for or opened, the address (all of it: another person is another `?open=`), the account, the window or the
+ *  panel on screen is no longer the one of the press, or the person has gone on to type in a field. */
+export function opening(stillWanted:()=>boolean=()=>true):()=>boolean{
+  const ask=++asks,key=sessionKey(),hash=askedAt=hashNow(),panel=slotTurn(),over=windowNow(),field=fieldNow();
+  return ()=>{if(ask!==asks||key!==sessionKey()||hash!==hashNow()||panel!==slotTurn()||over!==windowNow())return false;
+    const now=fieldNow();return (!now||now.n===field?.n&&now.held===field.held)&&stillWanted();};
+}
+// Away and back again is the same address, but no longer the same visit.
+if(typeof window!=='undefined'&&typeof window.addEventListener==='function')window.addEventListener('hashchange',()=>{if(hashNow()!==askedAt)asks++;});
+
+const whenHere=<M,R>(part:Part<M>,run:(m:M)=>R,wanted:()=>boolean)=>
+  track(part()).then(m=>wanted()?run(m):undefined,e=>{reportError(e);return undefined;}) as Promise<Awaited<R>|undefined>;
+/** Opens a window or a panel with a part: at once when it is here, else when it arrives and is still wanted (opening). A
+ *  part that does not arrive is said as a message; what `run` itself throws is the caller's. */
+export function openPart<M,R>(part:Part<M>,run:(m:M)=>R,stillWanted?:()=>boolean):R|Promise<Awaited<R>|undefined>{
+  const wanted=opening(stillWanted),here=part.now();
+  return here?run(here):whenHere(part,run,wanted);
+}
+/** Adds to something already on screen, taking neither the focus nor another part's turn: `wanted` says whether it is
+ *  still there. */
+export function fillPart<M>(part:Part<M>,run:(m:M)=>void,wanted:()=>boolean){
+  const here=part.now(),key=sessionKey();if(here)run(here);else void whenHere(part,run,()=>key===sessionKey()&&wanted());
 }
 /** A part's function under its own name: its callers need not know that it is read first. */
 export const later=<M,A extends unknown[],R>(part:Part<M>,pick:(m:M)=>(...a:A)=>R)=>(...a:A)=>openPart(part,m=>pick(m)(...a));
-/** What a part draws, in place: a waiting line until the part is here, or why it is not, with Retry. */
+/** What a part draws, in place: a waiting line until the part is here, or why it is not, with Retry. The waiting line is
+ *  the read's own mark: once a newer read, or anything else, took its place, or the page dropped the box, a late answer
+ *  draws nothing. */
 export function partNode<M>(part:Part<M>,what:string,build:(m:M)=>HTMLElement):HTMLElement{
   const here=part.now();if(here)return build(here);
-  const box=el('div',{});
-  const read=()=>{box.replaceChildren(skeleton('lines',`Loading ${what}…`));
-    void part().then(m=>{const node=build(m);if(box.parentNode)box.replaceWith(node);else box.replaceChildren(node);},e=>box.replaceChildren(readFailed(what,e,read)));};
+  const box=el('div',{}),key=sessionKey();
+  let mounted=false;setTimeout(()=>{mounted=alive(box);});  // a box nobody has put on the page yet is still to come, not dropped
+  const read=()=>{const waiting=skeleton('lines',`Loading ${what}…`);box.replaceChildren(waiting);
+    const wanted=()=>waiting.parentElement===box&&key===sessionKey()&&(alive(box)||!mounted);
+    // What it draws may focus something of its own; a field in use elsewhere keeps the focus.
+    const draw=(put:()=>void)=>{if(!wanted())return;const field=fieldNow();put();
+      if(field?.n.isConnected&&document.activeElement!==field.n)field.n.focus({preventScroll:true});};
+    void part().then(m=>draw(()=>{const node=build(m);if(box.parentNode)box.replaceWith(node);else box.replaceChildren(node);}),
+      e=>draw(()=>box.replaceChildren(readFailed(what,e,read))));};
   read();return box;
 }
 

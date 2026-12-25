@@ -8,6 +8,7 @@
 import {alive,keepFocus,keepSections,bidi,button,el,icon,iconButton,notify,plural,tabs,type Child,type IconName} from './dom.js';
 import {dockPanel,dockItem,dockKey,type PanelPosition} from './side_panel.js';
 import {describePerson,personName} from './person_label.js';
+import {opening} from './lazy_part.js';
 import {skeleton} from './loading.js';
 import {onSessionReset} from './api.js';
 import type {Context} from './forms.js';
@@ -84,8 +85,8 @@ export function openDetails(ref:DetailsRef,o:DetailsOptions={}):boolean{
   const gone=()=>{if(!o.refresh)notify('That is no longer available. Refresh to see what changed.','warning');return false;};
   if('later' in provider){
     if(!provider.can(ref.id))return gone();
-    const page=()=>location.hash.split('?')[0],from=page();
-    provider.later().then(()=>{if(page()===from)openDetails(ref,o);},()=>notify('This could not be opened. Check your connection and try again.','error'));
+    const wanted=opening();
+    provider.later().then(()=>{if(wanted())openDetails(ref,o);},()=>notify('This could not be opened. Check your connection and try again.','error'));
     return true;
   }
   const view=provider.view(ref.id);if(!view)return gone();

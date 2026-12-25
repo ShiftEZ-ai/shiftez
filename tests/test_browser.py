@@ -934,6 +934,12 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab (one without room is in its menu)
+        tab = {"People": "People by rank", "Timeline": "People by rank"}.get(name, name)
+        # The open tab opens its own menu instead.
+        page.locator(".wb-bar").get_by_role("tab", name=tab, exact=True, include_hidden=True).evaluate("t => t.ariaSelected === 'true' || t.click()")
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
+        return
     if name in SCHEDULE_VIEWS:
         if name == "Year":
             view_settings(bar).get_by_role("button", name="Open the year overview", exact=True).click()

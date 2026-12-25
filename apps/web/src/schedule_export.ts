@@ -71,6 +71,8 @@ export interface ExportHost{
   adjust?:(panel:HTMLElement,close:()=>void,changed:()=>void)=>void;
   /** A picked person (Search or Filter): who each duty lists in this export (Show). */
   people?:{options:[string,string][];value:()=>string;set:(key:string)=>void};
+  /** A Month in the new look: everybody by name, or a line for each service; asked when a preview has drawn a Month. */
+  month?:{shown:()=>boolean;options:[string,string][];value:()=>string;set:(key:string)=>void};
   /** Images for › Each group (roles with schedule.read_team only): the saved Schedule views a group can be (department
    *  ones first; `filtered` false holds everyone), whether a view draws People × Days (null: the one on screen), and
    *  whether this role reads leave. */
@@ -320,7 +322,7 @@ export function pageKey(legends:readonly HTMLElement[],pageBody:HTMLElement,drop
 }
 
 // ---- Pages ----
-const PAGED='.wk-grid,.people-grid,.sd-tl,.sd-year,table';
+const PAGED='.wk-grid,.people-grid,.sd-tl,.sd-year,.wl-hours-body,.wl-year,.wl-month,table';
 type Unit={owners:HTMLElement[];top:number;bottom:number;kind:'head'|'group'|'row'};
 /** The view's rows as they are drawn: grids whose rows are boxes, `display:contents` rows or bare cells side by side
  *  (one row per line), and table rows. Column headers and group headers are told apart. */
@@ -330,7 +332,7 @@ function unitsOf(c:HTMLElement):Unit[]{
     const leaves=getComputedStyle(o).display==='contents'?[...o.children]:[o];
     const rects=leaves.map(l=>l.getBoundingClientRect()).filter(r=>r.height>0);if(!rects.length)continue;
     const top=Math.min(...rects.map(r=>r.top)),bottom=Math.max(...rects.map(r=>r.bottom));
-    const kind=o.matches('.wk-head,.pg-head,.wk-corner,.sd-axis,thead>tr')?'head':o.matches('.mo-wk,.wk-group,.pg-group')?'group':'row';
+    const kind=o.matches('.wk-head,.pg-head,.wk-corner,.sd-axis,.wl-axis,.wl-month-head,thead>tr')?'head':o.matches('.mo-wk,.wk-group,.pg-group,.wl-cover-head')?'group':'row';
     const last=out.at(-1);
     if(last&&Math.abs(last.top-top)<1){last.owners.push(o);last.bottom=Math.max(last.bottom,bottom);}
     else out.push({owners:[o],top,bottom,kind});
@@ -791,7 +793,7 @@ function layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTyp
   const clipped=m.copy.scrollWidth*z>box.width+1;
   const plans=m.container?plan(m,{first:rows-headH,next:rows},s.repeat_headers,
     // Each group, or each week of a month (its week bands or calendar week rows; other views draw a week per chunk).
-    i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week'))):[{rows:[],carry:-1,first:true}];
+    i=>s.page_break==='group'?m.units[i].kind==='group':s.page_break==='week'&&m.units[i].owners.some(o=>o.matches('.mo-wk,.sp-mo-week,.wl-month>.wl-day'))):[{rows:[],carry:-1,first:true}];
   const tall=continuedRows(plans);
   plans.forEach((p,i)=>{
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
@@ -1257,6 +1259,7 @@ export function exportDialog(host:ExportHost){
       if(open){groupBox.firstElementChild!.replaceWith(list);groupBox.lastElementChild!.replaceWith(others.wrap);}
       else groupBox.replaceChildren(list,addField!,others.wrap);
     }
+    let monthAsked=false;  // whether the form offers Month shows: another view in What may be a Month, or no longer one
     const again=()=>{if(closed)return;applyDefault=false;if(bundling)return;drawn='';void draw();};  // the drawn view changed (Adjust what shows, People): draw it again
     const adjust:HTMLElement|null=host.adjust?withIcon(button('Adjust what shows…',()=>popover(adjust!,(panel,closeIt)=>host.adjust!(panel,closeIt,again),{label:'Adjust what shows',placement:'below'}),'secondary small'),'eye'):null;
     const sel=<K extends keyof Print>(label:string,key:K,options:[string,string][])=>{
@@ -1357,6 +1360,8 @@ export function exportDialog(host:ExportHost){
       const imagesFor=groupable()?segment('Images for',[['view','This view'],['groups','Each group']],each?'groups':'view',k=>setGroups(k==='groups'?keptGroups:null)):[];
       const whatField=el('div',{class:'field'},el('label',{'aria-hidden':'true'},'What'),what.wrap);
       const peopleField=people?(()=>{const f=select('People on each duty',people.options.map(([value,label])=>({value,label})),people.value());f.input.addEventListener('change',()=>{people.set(f.input.value);again();});return f.wrap;})():'';
+      monthAsked=!!host.month?.shown();const month=!tabular&&monthAsked?host.month!:null;
+      const monthField=month?(()=>{const f=select('Month shows',month.options.map(([value,label])=>({value,label})),month.value());f.input.addEventListener('change',()=>{month.set(f.input.value);again();});return f.wrap;})():'';
       const pageBreak=tabular?'':sel('Page break','page_break',BREAKS);
       const paper=tabular?'':section('Page',el('div',{class:'export-pair'},sel('Paper','paper',PAPERS),sel('Orientation','orientation',ORIENTATIONS)),
           el('div',{class:'export-pair'},scale,pct.wrap),...seg('Margins','margins',MARGINS),
@@ -1367,8 +1372,8 @@ export function exportDialog(host:ExportHost){
       paintGroups();
       // A phone by group: the choices that make the groups first, every other setting in More settings in its usual order.
       if(short&&each)form.replaceChildren(preset,section('Content',...format,...imagesFor,groupBox),
-        el('details',{class:'export-more'},el('summary',{},'More settings'),whatField,range.wrap,...rows,peopleField,pageBreak,adjust||'',paper,look,include));
-      else form.replaceChildren(preset,section('Content',...format,...rowsChoice,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,pageBreak,adjust||''),paper,look,include);
+        el('details',{class:'export-more'},el('summary',{},'More settings'),whatField,range.wrap,...rows,peopleField,monthField,pageBreak,adjust||'',paper,look,include));
+      else form.replaceChildren(preset,section('Content',...format,...rowsChoice,whatField,range.wrap,...rows,...imagesFor,each?groupBox:'',peopleField,monthField,pageBreak,adjust||''),paper,look,include);
       sync();
     }
     const serverPayloadNow=():ScheduleExportInput|null=>{
@@ -1562,7 +1567,7 @@ export function exportDialog(host:ExportHost){
         if(want!==drawn){
           stage.replaceChildren(el('p',{class:'muted export-wait'},'Drawing…'));ready=false;able();
           const next=await hostDraw(ask,active,want);
-          if(!next||!next.length||stale())return;sources=next;drawn=want;
+          if(!next||!next.length||stale())return;sources=next;drawn=want;if(!paged&&!!host.month?.shown()!==monthAsked)rebuild();
           if(sets.some((y,j)=>info[j]?.state==='failed'&&wantOf(y,s)===want)){
             for(let j=0;j<sets.length;j++)if(info[j]?.state==='failed'&&wantOf(sets[j],s)===want)info[j]={...info[j],state:undefined,error:''};paintSets();}
         }

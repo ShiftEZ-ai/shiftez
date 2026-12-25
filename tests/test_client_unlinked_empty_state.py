@@ -360,6 +360,7 @@ const collectionToolbar=()=>{toolbarCalls++;return {root:el('div',{class:'dt-too
 const readViews=()=>{readViewsCalls++;enteredCollection++;throw new Error('ENTERED_COLLECTION');};
 const readAhead=()=>{enteredCollection++;throw new Error('ENTERED_COLLECTION');};
 const reuseFor=-1, plannerMemo=null, workspaceListOffset=0, weekView={forPrint:false}, wholeSeen=new Set();
+const workbenchOn=()=>false, routeView='';
 const routeShift='', routeQuery=new URLSearchParams(), layerMode='edit', proposal=null, selected=new Set();
 const schedulingSettings={open:false}, fixPanelRota='', hasPendingRulePanel=()=>false, phoneReview='', phoneRota='', sourcePublication='';
 const draftReadIn='week', scheduleCache={drafts:new Map(),windows:new Map()};

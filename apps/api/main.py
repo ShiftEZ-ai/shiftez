@@ -2810,70 +2810,16 @@ def create_app(settings: Settings | None = None, engine=None):
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/history")
     def shift_history(workspace_id: str, shift_id: str, request: Request):
         """What changed on one session, newest first, from the rota's own change sets (last 60 edits)."""
-        from .snapshots import workspace_content
+        from .services import session_history
         with transaction(engine) as db:
-            actor = actor_for(request, db)
-            require_role(actor, "coordinator", "approver", "programme_lead", "auditor")
-            workspace = scoped(db, m.Workspace, workspace_id, actor)
-            sets = list(db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == workspace.id)
-                                   .order_by(m.ChangeSet.created_at.desc(), m.ChangeSet.seq.desc()).limit(60)))
-            after = next((s for s in workspace_content(db, workspace)["shifts"] if s["id"] == shift_id), None)
-            names = {}
+            return session_history.of_session(db, actor_for(request, db), workspace_id, shift_id)
 
-            def who(identity_id):
-                if identity_id not in names:
-                    row = db.get(m.Identity, identity_id)
-                    names[identity_id] = row.display_name if row else "Unknown"
-                return names[identity_id]
-            people = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
-                department_person(actor.organisation_id, actor.department_id))).all())
-
-            def view(shift):
-                if shift is None:
-                    return None
-                return {"start": shift["start"], "end": shift["end"], "cancelled": bool(shift.get("cancelled")), "locked": bool(shift.get("locked")),
-                        "location_id": shift.get("location_id"), "people": {p["person_id"]: {
-                            "start": p.get("start", shift["start"]), "end": p.get("end", shift["end"]),
-                            "participation": p.get("participation", "staff"), "fixed": bool(p.get("fixed")),
-                            "overtime": bool(p.get("overtime")), "team_lead": bool(p.get("team_lead")),
-                            "supervisor_person_id": p.get("supervisor_person_id"), "segments": p.get("segments") or []}
-                            for p in shift.get("participants", [])}}
-            entries = []
-            for cs in sets:
-                before = next((s for s in cs.before_snapshot.get("shifts", []) if s["id"] == shift_id), None)
-                a, b = view(before), view(after)
-                if a != b:
-                    changes = []
-                    if a is None:
-                        changes.append("Session created")
-                    elif b is None:
-                        changes.append("Session removed")
-                    else:
-                        added = [people.get(p, "Unknown") for p in sorted(b["people"]) if p not in a["people"]]
-                        removed = [people.get(p, "Unknown") for p in sorted(a["people"]) if p not in b["people"]]
-                        if added:
-                            changes.append("Added " + ", ".join(added))
-                        if removed:
-                            changes.append("Removed " + ", ".join(removed))
-                        for person_id in sorted(a["people"].keys() & b["people"].keys()):
-                            for field, label in (("start", "Assignment start"), ("end", "Assignment end"),
-                                    ("participation", "Participation"), ("fixed", "Fixed assignment"),
-                                    ("overtime", "Overtime"), ("team_lead", "Team lead"),
-                                    ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments")):
-                                if a["people"][person_id][field] != b["people"][person_id][field]:
-                                    changes.append(f"{label} changed for {people.get(person_id, 'Unknown')}")
-                        if (a["start"], a["end"]) != (b["start"], b["end"]):
-                            changes.append("Time changed")
-                        if a["location_id"] != b["location_id"]:
-                            changes.append("Location changed")
-                        if a["cancelled"] != b["cancelled"]:
-                            changes.append("Closed" if b["cancelled"] else "Reopened")
-                        if a["locked"] != b["locked"]:
-                            changes.append("Locked" if b["locked"] else "Unlocked")
-                    entries.append({"at": cs.created_at.isoformat(), "by": who(cs.actor_id), "reason": cs.reason,
-                                    "undone": cs.undone, "changes": changes or ["Details changed"]})
-                after = before
-            return {"shift_id": shift_id, "entries": entries, "partial": len(sets) == 60}
+    @app.get("/api/workspaces/{workspace_id}/days/{day}/history")
+    def day_history(workspace_id: str, day: date, request: Request):
+        """What changed on one day's sessions, newest first, from the rota's own change sets (last 60 edits)."""
+        from .services import session_history
+        with transaction(engine) as db:
+            return session_history.of_day(db, actor_for(request, db), workspace_id, day)
 
     @app.get("/api/workspaces/{workspace_id}/shifts/{shift_id}/rules")
     def shift_rules(workspace_id: str, shift_id: str, request: Request):

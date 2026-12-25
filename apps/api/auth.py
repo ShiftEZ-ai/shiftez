@@ -196,7 +196,10 @@ def current_roles(db, identity_id: str, department_id: str) -> frozenset[str]:
 def _session_roles(db, identity_id, department_id, moment):
     # Both reads use the identity index and share one database snapshot.
     department = _department_grants(department_id, identity_id).add_columns(null().label('timezone'))
-    installation = _installation_admin_grants().where(RoleBinding.identity_id == identity_id).with_only_columns(
+    # A grant counts in every department of its own organisation, never in another organisation.
+    own = select(Department.organisation_id).where(Department.id == department_id).scalar_subquery()
+    installation = _installation_admin_grants().where(
+        RoleBinding.identity_id == identity_id, Department.organisation_id == own).with_only_columns(
         RoleBinding, Organisation.timezone)
     grants = department.union_all(installation).subquery()
     rows = db.execute(select(aliased(RoleBinding, grants), grants.c.timezone)).all()

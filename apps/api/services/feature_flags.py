@@ -34,7 +34,6 @@ def _entry(row):
 
 
 def _can_read(db, actor):
-    # actor.roles may hold an installation grant from another organisation, so it is checked in this one.
     return actor.permits(*s.PERMISSIONS["feature_flags.read"]) or (
         actor.agent_grant_id is None
         and has_installation_admin(db, actor.identity_id, organisation_id=actor.organisation_id))

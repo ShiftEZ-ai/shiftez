@@ -3,7 +3,7 @@ import {coverConfirmation} from './configuration_impact.js';
 import {textFile} from './text_file.js';
 import {readFailed} from './dom.js';  // a failed read (DL-045)
 import {personName,fullNameOf} from './person_label.js';
-import {get,command,instant,request,sessionChanged} from './api.js';
+import {get,command,instant,onSessionReset,request,sessionChanged} from './api.js';
 import type {Change,DragSpec,Drop} from './timeline_drag.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,savedViewItems,readViews,openingView,type FilterState,type SavedView,type SortValue} from './table_view.js';
 import {dockPanel} from './side_panel.js';
@@ -68,6 +68,8 @@ const view:View=(()=>{const d:View={from:'',...DEFAULTS};
     return {...d,...kept,zoom,filters,from:from?String(from).length===7?from+'-01':String(from):''};}catch{return d;/* private mode: defaults */}})();
 const keep=()=>{try{localStorage.setItem(KEY,JSON.stringify(view));}catch{/* not kept */}};
 let search='',searchOptions:SearchOptions|undefined,full=false;
+// The next person on this device starts from the defaults, not from this person's filters and search.
+onSessionReset(()=>{Object.assign(view,{from:''},structuredClone(DEFAULTS));search='';searchOptions=undefined;full=false;});
 
 type Saved=SavedView<TableViewDefinition>;
 const definition=():TableViewDefinition=>({layout:'timeline',filters:view.filters,...(view.conditions?{conditions:view.conditions}:{}),group:view.group,sort:view.sort,

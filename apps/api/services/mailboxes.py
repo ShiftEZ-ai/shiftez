@@ -97,7 +97,7 @@ def start(db, actor, settings):
     _actor(db, actor, settings)
     config, redirect, signature = _configuration(db, actor.department_id, settings)
     _client_secret()
-    prune(db, settings)
+    prune(db, settings, actor.department_id)
     state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(64)
     context = _context("oauth-verifier", actor.identity_id, actor.department_id)
     try:
@@ -189,7 +189,7 @@ def disconnect(db, actor):
 
 def access_token(db, identity_id, department_id, settings):
     if not _eligible(db, identity_id, department_id):
-        prune(db, settings)
+        prune(db, settings, department_id)
         raise _unavailable()
     config, _, signature = _configuration(db, department_id, settings)
     connection = _connection(db, identity_id, department_id)
@@ -212,14 +212,18 @@ def access_token(db, identity_id, department_id, settings):
     return tokens["access_token"]
 
 
-def prune(db, settings):
-    """Remove lost consent and flows whose authorizing sessions have ended."""
+def prune(db, settings, department_id=None):
+    """Remove lost consent and flows whose authorizing sessions have ended: one department's, or all of them (upkeep)."""
+    connections, flows = select(m.MailboxConnection), select(m.MailboxOAuthFlow)
+    if department_id is not None:
+        connections = connections.where(m.MailboxConnection.department_id == department_id)
+        flows = flows.where(m.MailboxOAuthFlow.department_id == department_id)
     removed = 0
-    for connection in db.scalars(select(m.MailboxConnection)):
+    for connection in db.scalars(connections):
         if not _eligible(db, connection.identity_id, connection.department_id):
             db.delete(connection)
             removed += 1
-    for flow in db.scalars(select(m.MailboxOAuthFlow)):
+    for flow in db.scalars(flows):
         if flow.used or aware(flow.expires_at) <= m.now() or not _eligible(db, flow.identity_id, flow.department_id):
             db.delete(flow)
             continue

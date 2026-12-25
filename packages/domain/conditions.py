@@ -53,6 +53,10 @@ class EvaluationSnapshot(dict):
     def __init__(self, facts):
         super().__init__(facts)
         self.fact_token = _fact_token(self)
+        self.forget_answers()
+
+    def forget_answers(self):
+        """Start again without the session answers and the safety view; the facts and their token stay."""
         self.session_selectors, self.scope_answers, self.session_kinds = {}, {}, {}
         self.safety_view = None
 

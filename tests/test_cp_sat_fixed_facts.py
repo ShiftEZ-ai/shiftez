@@ -65,3 +65,22 @@ def test_a_run_never_changes_the_facts_it_fixed(name, monkeypatch):
     result = cp_sat.generate({**rota(name, placed=False), 'policies': [rule(name, (MUST, ADVICE))]}, 5, deterministic=True)
     assert result['validation'] and fixed
     assert all(data.fact_token == conditions._fact_token(data) for data in fixed)
+
+
+def test_no_answer_of_the_model_build_reaches_the_final_check(monkeypatch):
+    """The snapshot's own answers go with the build's tables, though they are no keys of it."""
+    left, discard = [], cp_sat._discard_build_tables
+
+    def discarded(data):
+        wrong = object()
+        for name in ('session_selectors', 'scope_answers', 'session_kinds'):
+            getattr(data, name)['planted'] = wrong
+        data.safety_view = planted = EvaluationSnapshot({})
+        token = data.fact_token
+        discard(data)
+        assert data.fact_token == token == conditions._fact_token(data)
+        left.append(['planted' in answers for answers in (data.session_selectors, data.scope_answers, data.session_kinds)]
+                    + [data.safety_view is planted])
+    monkeypatch.setattr(cp_sat, '_discard_build_tables', discarded)
+    result = cp_sat.generate(crowd(4, 6), 5, deterministic=True)
+    assert result['validation'] and left and not any(any(row) for row in left), left

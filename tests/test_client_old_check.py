@@ -493,6 +493,12 @@ def test_every_filter_on_a_check_asks_the_shared_rule():
     assert asks == {'wb_dims.ts'}
 
 
+def test_the_list_counts_places_open_beyond_the_one_somebody_away_leaves(client_modules):
+    said = {cover: drawn(client_modules, ['list'], absent=True, cover=cover)['list']['said'] for cover in ('open', 'filled')}
+    assert 'Absent · needs cover · 1 more' in said['open'], said['open'][:600]
+    assert 'Absent · needs cover' in said['filled'] and ' more' not in said['filled'], said['filled'][:600]
+
+
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):
     said = drawn(client_modules, ['list', 'agenda', 'matrix'], short=True)
     # The place a missing supervisor leaves open is that gap: named once, not counted as one more.

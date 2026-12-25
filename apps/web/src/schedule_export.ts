@@ -86,7 +86,7 @@ export interface ExportHost{
   /** Layout: offered when the host's sessions can be drawn another way. `people`: rows, columns and groups by rank,
    *  programme or tag; `coverage`: places filled and needed. Both as the Schedule offers them to this role. */
   layouts?:{people:boolean;coverage:boolean};
-  /** Server-side schedule export (3-sheet .xlsx workbook and grouped CSV via POST /api/schedule/export). */
+  /** Server-side schedule export (an .xlsx workbook and grouped CSV via POST /api/schedule/export). */
   serverExport?:ServerExportContext;
   /** A host that draws its own pages (Rules): the formats, built-in presets, views and Include labels it offers, the
    *  settings it keeps for the session, and the pages or text for settings. Range, Page break, Scale, Colour and saved
@@ -145,10 +145,8 @@ export interface ServerExportRequestOptions{
   includeFindings?:boolean;
 }
 export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
-export const WORKBOOK_SHEETS:[ScheduleExportGrouping,string,string][]=[
-  ['day','By day','Chronological by session date and time'],
-  ['person','By person','Grouped by assigned person'],
-  ['service','By service','Grouped by service'],
+export const WORKBOOK_SHEETS:[string,string][]=[
+  ['Schedule','One row per person and duty, by day. Sort or filter it in Excel.'],
 ];
 const GROUPING_LABELS:Record<ScheduleExportGrouping,string>={day:'By day',person:'By person',service:'By service'};
 const shiftIsoDay=(day:string,delta:number)=>new Date(Date.parse(day+'T12:00:00Z')+delta*864e5).toISOString().slice(0,10);
@@ -1742,14 +1740,11 @@ export function exportDialog(host:ExportHost){
       const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
       const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
       const xlsxSheets=serverIncludeFindings
-        ?[...WORKBOOK_SHEETS,['findings','Findings','Validation findings for the exported scope'] as const]
+        ?[...WORKBOOK_SHEETS,['Findings','Validation findings for the exported scope'] as const]
         :WORKBOOK_SHEETS;
       const details=isXlsx
         ?el('div',{class:'export-tabular-sheets'},
-            el('p',{class:'export-tabular-lead'},serverIncludeFindings
-              ?'Includes four sheets using the same session, presence and validation data:'
-              :'Includes three sheets using the same session and presence data:'),
-            el('ul',{class:'export-tabular-list'},...xlsxSheets.map(([,label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
+            el('ul',{class:'export-tabular-list'},...xlsxSheets.map(([label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
         :el('p',{class:'export-tabular-lead'},`UTF-8 CSV (with BOM and CRLF) with one row per presence interval, sorted ${GROUPING_LABELS[csvRows as ScheduleExportGrouping].toLowerCase()}${serverIncludeFindings?', followed by validation findings':''}.`);
       const scopeLine=el('dl',{class:'export-tabular-facts'},
         el('div',{},el('dt',{},'Rota'),el('dd',{},`${rota.name} (${statusText})`)),
@@ -1777,7 +1772,7 @@ export function exportDialog(host:ExportHost){
         if(!serverCtx?.rota){summary.textContent=serverCtx?.unavailableReason||'No active draft or published rota is in view.';return;}
         const payload=serverPayloadNow();
         const lead=exportFormat==='xlsx'
-          ?(serverIncludeFindings?'4 sheets (By day, By person, By service, Findings)':'3 sheets (By day, By person, By service)')
+          ?(serverIncludeFindings?'2 sheets (Schedule, Findings)':'1 sheet')
           :`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}${serverIncludeFindings?' · with findings':''}`;
         summary.textContent=[lead,serverScopeWords(payload),serverRangeWords(serverCtx.rota,payload)].join(' · ');
         return;

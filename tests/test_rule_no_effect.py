@@ -136,6 +136,10 @@ def test_nothing_is_said_where_the_line_has_an_effect_or_that_is_not_certain(h):
                                                                            line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))]),
         'an exception that lifts a tighter line, though a third one holds': ('workload_limit', [line('max', 1, settings=WEEK, where=one('service_ids', clinic)),
                                                                                              line('max', 4, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic)), line('max', 3, settings=WEEK)]),
+        # Only a line of another place, which nobody proves to be around the clinic, hides today that the rank's 4 would hold again.
+        'an exception to a rank, caught today by a line of another place': ('workload_limit', [
+            line('max', 5, settings=WEEK), line('max', 4, settings=WEEK, who=one('category_ids', h.seed['category']), where=one('service_ids', clinic)),
+            line('max', 5, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic)), line('max', 4, settings=WEEK, where=one('location_ids', SITE))]),
         'another line takes its strength from it': ('workload_limit', [line('max', 1, 'medium', settings=WEEK, where=one('service_ids', clinic)), line('max', 4, settings=WEEK, who=one('category_ids', h.seed['category']), where=one('service_ids', clinic)),
                                                                        line('max', 3, None, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic)), line('max', 4, settings=WEEK)]),
         'another clinic': ('workload_limit', [line('max', 2, settings=WEEK, where=one('service_ids', other)), line('max', 4, settings=WEEK, where=one('service_ids', clinic))]),

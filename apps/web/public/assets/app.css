@@ -5392,6 +5392,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-lns{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
 .rt-ln{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;min-height:32px;border-top:1px solid var(--line-soft)}
 .rt-ln>.dt-check-hit{justify-self:center}
+/* A line far from the view (rules_tree.ts nearView): not laid out until it comes near. A skipped line cannot share the
+   rule's columns, so it has about the same of its own for the frame before it does. */
+@media screen{.rt-ln.rt-far{content-visibility:auto;contain-intrinsic-block-size:auto 32px;grid-template-columns:24px 3ch minmax(0,320px) auto auto minmax(7rem,1fr) max-content}}
 .rt-ln-who{min-width:0;display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5)}
 /* a long pill (a rank list) stays inside the Who cell: it ellipsizes, with its full text in its title. It shrinks with
    its pill item, so the shared list's 220px pill cap (.pill-list>.pill-item>.rp) never lets it spill over "+N". */

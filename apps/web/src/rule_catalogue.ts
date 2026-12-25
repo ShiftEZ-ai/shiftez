@@ -257,10 +257,11 @@ export const safetyLock=()=>ruleMark(el('span',{class:'rk-lockmark',role:'img','
  *  applies"). Layout only: what a line replaces is the server's (replacedWords). */
 export type LineShape<T>={item:T;under:boolean;always:boolean};
 export function exceptionTree<T>(e:Pick<RuleCatalogueEntry,'safety'|'mixed_safety'|'numbers'>,items:readonly T[],lineOf:(t:T)=>RuleLine):LineShape<T>[]{
-  const sorted=[...items].sort((a,b)=>specificFirst(lineOf(a))-specificFirst(lineOf(b)));
+  // Its order is worked out once per line, not per comparison (it reads the whole who as text).
+  const sorted=items.map(item=>({item,at:specificFirst(lineOf(item))})).sort((a,b)=>a.at-b.at).map(x=>x.item);
   if(e.safety&&!e.mixed_safety)return sorted.map(item=>({item,under:false,always:false}));
-  const always=e.mixed_safety?sorted.filter(t=>setsSafety(e,lineOf(t))):[];
-  return [...countTree(sorted.filter(t=>!always.includes(t)),lineOf),...always.map(item=>({item,under:false,always:true}))];
+  const always=new Set(e.mixed_safety?sorted.filter(t=>setsSafety(e,lineOf(t))):[]);
+  return [...countTree(sorted.filter(t=>!always.has(t)),lineOf),...[...always].map(item=>({item,under:false,always:true}))];
 }
 function countTree<T>(sorted:T[],lineOf:(t:T)=>RuleLine):LineShape<T>[]{
   const flat=sorted.map(item=>({item,under:false,always:false}));
@@ -859,11 +860,20 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   };
   const actionableWarnings=()=>found?found.warnings.filter(w=>!(w.kind==='both'&&isPureSafetyBoth(String(w.line_id),String(w.other_id)))):[];
   /** Every issue of the check, by line: refused, the same line twice, narrower but weaker, both apply. */
-  const issuesOf=(id:string)=>{if(!found)return [];const n=draft.lines.findIndex(l=>l.id===id);
-    return [...found.issues.filter(x=>lineOfIssue(x)===n).map(x=>({kind:'refused',title:'This line is refused',message:x.message,other:''})),
-      ...found.duplicates.filter(d=>d.line_ids.includes(id)).map(d=>({kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''})),
-      ...actionableWarnings().filter(w=>w.line_id===id||w.kind==='both'&&w.other_id===id).map(w=>({kind:String(w.kind),
-        title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)}))];};
+  type LineIssue={kind:string;title:string;message:string;other:string};
+  const lineIssues=():Map<string,LineIssue[]>=>{const by=new Map<string,LineIssue[]>(),add=(id:string,x:LineIssue)=>{const l=by.get(id);if(l)l.push(x);else by.set(id,[x]);};
+    // '': the issues that name no line (a line not in the draft reads them as its own).
+    for(const x of found!.issues){const n=lineOfIssue(x);if(n<0||draft.lines[n])add(n<0?'':draft.lines[n].id,{kind:'refused',title:'This line is refused',message:x.message,other:''});}
+    for(const d of found!.duplicates)for(const id of new Set(d.line_ids as string[]))add(id,{kind:'same',title:'The same line twice',message:words.same(d),other:(d.line_ids as string[]).find(x=>x!==id)||''});
+    for(const w of actionableWarnings())for(const id of new Set([w.line_id,...(w.kind==='both'?[w.other_id]:[])]))add(id,{kind:String(w.kind),
+      title:WARNING_TITLES[w.kind]||'Narrower but weaker',message:words.warn(w),other:otherLineOf(w,id)});
+    return by;};
+  // Worked out once per answer and draft: the table, the bar and the Propose button each ask for every line.
+  let issuesAt=-1,issuesFound:Check|null=null,issuesBy=new Map<string,LineIssue[]>();
+  const issuesOf=(id:string):LineIssue[]=>{if(!found)return [];
+    if(issuesAt!==draftEdits||issuesFound!==found){issuesBy=lineIssues();issuesAt=draftEdits;issuesFound=found;}
+    const own=issuesBy.get(id)||[],general=issuesBy.get('');
+    return general&&!draft.lines.some(l=>l.id===id)?[...general,...own]:own;};
   /** One compact bar above the table: how many lines have each issue, and a way to show only those lines. */
   function summary(){
     if(!found){issues.replaceChildren(...(checkOutcome?.status==='unavailable'?[unavailableNote('the rule check',checkOutcome.error,{retry:recheck,what:'rule check',after:'Lines are checked again by the server when you propose.',compact:true,stale:true})]:[]));return;}
@@ -918,9 +928,14 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
    *  changed line), else the rule in force's. */
   let panelReach:(id:string)=>number|null=()=>null;const shownReach=new Map<string,number|null>();
   const reachOf=(l:RuleLine):number|null=>{const open=panelReach(l.id);if(open!=null)return open;
-    const rows=found?.reach_details?.lines.filter(x=>x.line_id===l.id);
-    if(rows?.length)return new Set(rows.flatMap(x=>(x.people||[]).map((p:Row)=>p.person_id))).size;
+    const checked=found&&checkedReach(found).get(l.id);
+    if(checked)return checked.size;
     const was=savedJSON.get(l.id);return was!==undefined&&was===JSON.stringify(l)?e.reach[l.id]??null:null;};
+  // Each line's people as a check says them, by line once per answer: the column's sort, text and cell ask per row.
+  const reachedBy=new WeakMap<Check,Map<string,Set<unknown>>>();
+  const checkedReach=(c:Check)=>{let by=reachedBy.get(c);if(!by){by=new Map();reachedBy.set(c,by);
+      for(const x of c.reach_details?.lines||[]){let on=by.get(x.line_id);if(!on)by.set(x.line_id,on=new Set());for(const p of (x.people||[]) as Row[])on.add(p.person_id);}}
+    return by;};
   const inhOf=(id:string)=>(found?.inherited??(!changes()?e.inherited:undefined)??{})[id],from=sourceWords(()=>draft.lines,names);
   // Applied strengths the same way: the check of the draft as it stands, else (no change) the rule in force's.
   const appliedOf=(id:string)=>(found?.applied_strengths??(!changes()?e.applied_strengths:undefined))?.[id];
@@ -929,7 +944,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
   let shapeAt=-1,shapeFound:unknown,shapes=new Map<string,{under:boolean;always:boolean;instead:string;at:number}>();
   // Again for each draft and each check answer: what a line replaces comes with the check (its line_replaces).
   const shapeOf=(l:RuleLine)=>{if(shapeAt!==draftEdits||shapeFound!==found){shapes=new Map();shapeAt=draftEdits;shapeFound=found;const by=new Map<string,RuleLine[]>();
-      for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'';by.set(k,[...(by.get(k)||[]),x]);}
+      for(const x of draft.lines){const k=x.where?.conditions?.length?JSON.stringify(x.where):'',at=by.get(k);if(at)at.push(x);else by.set(k,[x]);}
       for(const ls of by.values())exceptionTree(e,ls,x=>x).forEach((s,at)=>shapes.set(s.item.id,{under:s.under,always:s.always,instead:replacedWords(e,s.item,draft.lines,found?.line_replaces??(!changes()?e.line_replaces:undefined),draft.settings),at}));}
     return shapes.get(l.id);};
   const goalCell=(r:LineRow)=>{const m=goalOf(r.line,draft.settings).metric;return m?METRIC_WORDS[m as keyof typeof METRIC_WORDS]||String(m):'—';};
@@ -1014,7 +1029,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
         list:()=>items.map(label=>el('span',{class:'rp all except','data-negated':'true'},'not '+label))}):null;
     },
     decorate:(r,node)=>{node.dataset.line=r.line.id;node.classList.toggle('is-pointed',r.line.id===pointed);
-      if(!proposedIds.has(r.line.id)&&(saved.every(l=>l.id!==r.line.id)||JSON.stringify(saved.find(l=>l.id===r.line.id))!==JSON.stringify(r.line)))node.classList.add('rc-changed');},
+      if(!proposedIds.has(r.line.id)&&savedJSON.get(r.line.id)!==JSON.stringify(r.line))node.classList.add('rc-changed');},
     panelNumber:r=>r.n+1,onOpen:(r,at)=>proposedIds.has(r.line.id)?decideProposal():panel.open(r.line.id,at),
     where:r=>!onlyAffected||issuesOf(r.line.id).length>0,
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});

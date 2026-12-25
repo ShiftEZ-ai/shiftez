@@ -553,10 +553,13 @@ class Eligibility:
     """One current, in-memory amendment context per lookup; trials use the shared incremental validator."""
 
     def __init__(self, db, publication, *, audience=False):
+        from .rota_adjustments import inherited_adjustments
         from .schedule import in_force_snapshot
+        # Judged with what was approved for this rota, as every other change to it.
         preview = m.Workspace(id=m.uid(), department_id=publication.department_id, status="draft",
             starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
-            revision=1, content_revision=1, rule_adjustments=[], target_overrides=[])
+            revision=1, content_revision=1, rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'),
+            target_overrides=inherited_adjustments(publication, 'target_overrides'))
         # Quotas count these copied duties as the candidate amendment's own work.
         own = [{**shift, 'workspace_id': preview.id} for shift in in_force_snapshot(db, publication)["shifts"]]
         self.data = domain_snapshot(db, preview, own_shifts=own, include_fairness=False)
@@ -1223,12 +1226,15 @@ def swap_rota_name(db, publication, row):
 
 def prepare(db, actor, row, value):
     from . import planning
+    from .rota_adjustments import inherited_adjustments
     publication = assert_live(db, row)
     require(row.status == "accepted", "SWAP_STATE", "Both staff confirmations are required before preparation", 409)
     workspace = m.Workspace(department_id=actor.department_id, created_by=actor.identity_id,
                             last_edited_by=actor.identity_id, name=swap_rota_name(db, publication, row),
                             starts_on=publication.starts_on, ends_on=publication.ends_on, base_publication_id=publication.id,
-                            urgency=value.urgency, urgency_reason=value.reason if value.urgency == "urgent" else "")
+                            urgency=value.urgency, urgency_reason=value.reason if value.urgency == "urgent" else "",
+                            target_overrides=inherited_adjustments(publication, 'target_overrides'),
+                            rule_adjustments=inherited_adjustments(publication, 'rule_adjustments'))
     db.add(workspace)
     db.flush()
     from apps.api.workspace_baselines import capture_draft_baseline
@@ -1545,6 +1551,13 @@ def validate_publication(db, workspace):
     require(workspace.base_publication_id == publication.id and row.expected_content_hash == expected_content(db, publication, row)
             and row.expected_content_hash == semantic_content(workspace_shifts(db, workspace.id)),
             "SWAP_CONTENT_CHANGED", "Candidate no longer contains only the exact consented duties; start a new request", 409)
+    # A change that an earlier release prepared has none of them: every check of it asked too little, and so would the
+    # version it publishes. Both people agree again and it is prepared anew.
+    from .rota_adjustments import lost_adjustments
+    require(not lost_adjustments(workspace, publication), "SWAP_RULES_MISSING",
+            "This swap's change does not hold the limits and targets exactly as they were approved for this rota. "
+            "A coordinator or approver can decline it in Requests; then both people can agree again. "
+            "Change limits or targets in a change of their own.", 409)
     return row
 
 

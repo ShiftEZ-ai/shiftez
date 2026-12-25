@@ -128,6 +128,35 @@ def test_the_hour_that_happens_twice():
     in_every_order(rota(times, zone='Europe/London'), rule(clocks=(('02:00', '06:00'),) * 3), [MUST, ADVICE])
 
 
+
+# Lines for these hours, and two duties of one day of which only the second reaches them. They share a start, an end, or both on the clock.
+HALVES = {
+    'the same start': ('Etc/UTC', EVENING, [at(MONDAY, 8, 12), at(MONDAY, 8, 20)]),
+    'the same end': ('Etc/UTC', ('00:00', '12:00'), [at(MONDAY, 13, 17), at(MONDAY, 8, 17)]),
+    # New York, 7 November 2027: from 00:30 to 01:30, before the clocks go back and after.
+    'the same clock times': ('America/New_York', ('01:45', '06:00'), [at('2027-11-07', 4.5, 5.5), at('2027-11-07', 4.5, 6.5)]),
+}
+
+
+@pytest.mark.parametrize('case', HALVES)
+def test_duties_that_share_a_start_or_an_end(case):
+    """The start and the end of the stretch each count by themselves, as moments and not as clock times."""
+    zone, clock, times = HALVES[case]
+    in_every_order(rota(times, zone=zone), rule(clocks=(clock,) * 3), [MUST, ADVICE])
+
+
+@pytest.mark.parametrize('engine', [cp_sat, greedy], ids=['cp_sat', 'greedy'])
+@pytest.mark.parametrize('clock,times', [(EVENING, [at(MONDAY, 8, 12), at(MONDAY, 8, 20), LAST]),
+                                         (('00:00', '12:00'), [at(MONDAY, 13, 17), at(MONDAY, 9, 17), at(MONDAY, 6, 8)])], ids=['the same start', 'the same end'])
+def test_no_schedule_breaks_the_must_where_duties_share_a_start_or_an_end(engine, clock, times):
+    policy = rule(clocks=(clock,) * 3)
+    for order in permutations(times):
+        data = rota(order, placed=False)
+        result = engine({**copy.deepcopy(data), 'policies': [copy.deepcopy(policy)]}, 5, deterministic=True)
+        assert result['status'] == 'candidate_feasible'
+        assert not broken(with_places(data, {(row['shift_id'], P0) for row in result['additions']}), policy), order
+
+
 @pytest.mark.parametrize('clock,second,again', [(EVENING, LATER, False), (EVENING, LAST, True), (ALL_DAY, LATER, False)],
                          ids=['the same hours', 'other hours', 'other hours, lines for all hours'])
 def test_an_answer_is_kept_where_it_is_the_same(monkeypatch, clock, second, again):

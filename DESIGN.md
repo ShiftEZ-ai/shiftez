@@ -197,7 +197,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
 - **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
   order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
-  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
+  filled · Covered", "1 open place on …"; `shownName` in dom.ts). Parts drawn apart have a space between them in the DOM, and a number
+  shown is not only in brackets. A grid chip's short code is the exception: its key and its full name say it.
 - **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
   button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
   it, each inner control is its own Tab stop, and focus comes back to that button.
@@ -235,7 +236,7 @@ can act on its next step and never repeats a Needs you row; a credentialer gets 
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
 on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
 (staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
-not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people"; the reason only as Department details allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people"; the reason only as Department details allow) and **Notices** (the first four lines as written, **Read** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
 A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
@@ -695,14 +696,17 @@ and a desktop window narrowed below it gets the same rule at once.
   loading · m:ss"; on failure it reads “Couldn’t load <section>.” + Retry, on timeout “Didn’t load in 1:00.” + Retry;
   Still loading in muted text, its clock said once; a failure ending in error tone, a timeout ending in warning tone; it takes its room
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
-  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
-  generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
-  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
+  when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
+  bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
+  `startup.ts` asks for the branding before the styles and the app's code, and the module preloads give way to the logo.
+  Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
+  organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
+  words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
-  start, keeps the same centred column with "<short name> can’t be reached", the reason and its buttons. The frame
+  start, keeps the same column with "<short name> can’t be reached", the reason and its buttons. The frame
   comes first once signed in and each Home card loads, fails and retries on its own. A live update that changes the
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
@@ -1159,7 +1163,8 @@ and a desktop window narrowed below it gets the same rule at once.
   lines at most, its time and place under it. The key lists the states first, then the duties the rows already name.
 - **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
   check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
-  advisory gap and a usual team member away stay in words.
+  advisory gap is named as in Coverage (`GAP_WORDS`, the full state in its tip and read out) and a usual team member
+  away stays in words. A session nobody is on has one issue marker, beside its open place.
 - **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
   it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
 - **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
@@ -1356,6 +1361,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- Paper counts places as the screen does (`staffingTally`): "4/3 over", never capped at what is needed. On Week and Month
+  a word breaks only where it cannot fit: a heading's in its column, a person's past 22 letters. No word prints over the next day.
 - Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the

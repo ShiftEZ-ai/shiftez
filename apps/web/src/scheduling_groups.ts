@@ -4,7 +4,7 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
-import {el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
+import {formButton,el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
 import {conditionBuilder,type ConditionField} from './conditions.js';
@@ -80,10 +80,10 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
     ['Private drafts per person',s.active_private_drafts_per_owner?String(s.active_private_drafts_per_owner):'No limit'],
     ['Archive private drafts after',s.archive_after_days?plural(s.archive_after_days,'day'):'Never']]);
   const settingsBox=el('section',{class:'panel planning-settings','aria-label':'Rota Coordinators and private drafts'},
-    sectionHead('Rota Coordinators and private drafts','',...(admin?[button('Edit',()=>settingsForm(),'secondary small'),historyButton('scheduling_groups',{done:redraw})]:[])),facts);
+    sectionHead('Rota Coordinators and private drafts','',...(admin?[formButton('Edit',()=>settingsForm(),'secondary small'),historyButton('scheduling_groups',{done:redraw})]:[])),facts);
 
   // One empty state everywhere (C-03): the kind's purpose and its one Create, never also in the head.
-  const create=()=>admin?withIcon(button(createLabel('scheduling_groups'),()=>groupForm(),'primary'),'plus'):null;
+  const create=()=>admin?withIcon(formButton(createLabel('scheduling_groups'),()=>groupForm(),'primary'),'plus'):null;
   target.append(sectionHead(kindLabel('scheduling_groups'),'',groups.length?create():null));
   if(!groups.length){target.append(empty('No scheduling groups yet',purposeOf('scheduling_groups'),create(),'people'),settingsBox,footerStatus(el('span',{class:'muted'},'0 scheduling groups')));return;}
   const status=(g:GroupVersion)=>groupStatus(g.definition,deps.today);
@@ -105,7 +105,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
       {key:'status',label:'Status',text:status,facet:status,cell:g=>el('span',{class:'ct-status '+(status(g)==='Active'?'on':'off')},status(g))}],
     defaults:{sort:['priority','asc']},
     // D-191 (DL-007): an owner or session editor sees Edit and Switch on/off, unavailable with the reason (planning.configure).
-    rowButtons:g=>{const edit=roleAction(button('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
+    rowButtons:g=>{const edit=roleAction(formButton('Edit',()=>groupForm(g),'secondary small',{'aria-label':'Edit '+g.definition.name}),admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
       return edit?[edit]:[];},
     rowActions:g=>{const toggle=roleMenuAction({label:g.definition.active===false?'Switch on':'Switch off',icon:(g.definition.active===false?'check':'close') as 'check'|'close',run:()=>switchGroup(g)},
         admin,hasStake(g),onlyHolders('planning.configure','change scheduling groups'));
@@ -127,7 +127,7 @@ export async function schedulingGroupsPage(target:HTMLElement,deps:GroupDeps){
       // SW3-D-03 (D41): an active group needs Rota Coordinators. Said before the form is filled, with the setting at hand.
       if(!s.coordinator_identity_ids.length&&(d?.active??true)){
         const missing=note(`${NO_ROTA_COORDINATORS}: an active group needs them.`,'warning');
-        missing.append(' ',button('Choose Rota Coordinators',()=>settingsForm(()=>missing.remove()),'secondary small'));
+        missing.append(' ',formButton('Choose Rota Coordinators',()=>settingsForm(()=>missing.remove()),'secondary small'));
         form.append(el('div',{class:'span-2'},missing));}
       form.append(name.wrap,el('div',{class:'span-2 audience-conditions','aria-label':'Who'},el('p',{class:'pick-label'},'Who'),members.root),
         el('div',{class:'pick-field'},el('span',{class:'pick-label'},'Responsible'),ownersPick.wrap),el('div',{class:'pick-field'},el('span',{class:'pick-label'},'Session editors'),coPick.wrap),

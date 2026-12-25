@@ -11,7 +11,6 @@
 import csv
 import io
 import re
-import threading
 import uuid
 from functools import partial
 
@@ -24,6 +23,8 @@ from apps.worker.main import process_one
 from packages.domain.cp_sat import generate as cp_generate
 from .governance_support import add_department_people
 from .test_browser import (
+    reads_settled,
+    wait_held,
     add_filter,
     browser,
     live_server,
@@ -102,6 +103,7 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
                                  capability=unheld_skill)
     advisory_duty, ser_adv = _clinic_series(h, 'Clinic advisory wish', [staying, replacement], minimum=2, day=3,
                                             close=False)
+    _, ser_empty = _clinic_series(h, 'Clinic nobody is on', [absent], minimum=1, day=4, close=False, capability=unheld_skill)
     h.cover_target(3, {'assignment_type_id': advisory_duty['id']})
     leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
 
@@ -118,6 +120,8 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
     ws = assign(h, ws, s_qual, [staying, replacement])
     # 4. Advisory companion gap with mandatory places satisfied (Thu = weekday 3).
     ws, s_adv = _expand(h, ws, ser_adv)
+    # 5. Nobody on it, and its skill missing (Fri = weekday 4).
+    ws, s_empty = _expand(h, ws, ser_empty)
 
     ws = h.lifecycle(h.detail(ws)['workspace'], 'validate')['workspace']
 
@@ -149,6 +153,15 @@ def test_group_clinic_covered_absence_vs_gaps_across_week_list_details_and_csv(b
 
         both_cell = page.locator(f'[data-session="{s_both["id"]}"]')
         expect(both_cell).to_contain_text('Mandatory headcount gap | Mandatory qualification gap')
+        # Its open place says the headcount gap already: only the other gap is seen in words, with the full state in its tip.
+        seen = both_cell.locator('.wk-coverage-state').filter(has_text='Role gap')  # beside the usual team's own line
+        expect(seen.locator('[aria-hidden]')).to_have_text('Role gap')
+        expect(seen).to_have_attribute('data-tip', 'Mandatory headcount gap | Mandatory qualification gap')
+        # Nobody is on this one: its one marker stands beside its open place.
+        empty_cell = page.locator(f'[data-session="{s_empty["id"]}"]')
+        expect(empty_cell.locator('.wk-coverage-state [aria-hidden]')).to_have_text('Role gap')
+        expect(empty_cell.locator('.iss-mark')).to_have_count(1)
+        expect(empty_cell.locator('.wk-open-row > .iss-mark')).to_have_count(1)
 
         qual_cell = page.locator(f'[data-session="{s_qual["id"]}"]')
         expect(qual_cell).to_contain_text('Mandatory qualification gap')
@@ -497,18 +510,15 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
-    delayed_hits = 0
+    late, answering = [], []
 
-    def delay_async_renders(route):
-        nonlocal delayed_hits
-        delayed_hits += 1
-        threading.Event().wait(0.15)
-        route.continue_()
+    def answer_late(route):
+        route.continue_() if answering else late.append(route)
 
     try:
-        page.route('**/api/rules/catalogue/duties_per_week/check', delay_async_renders)
-        page.route('**/api/rules/catalogue/duties_per_week/effect', delay_async_renders)
-        page.route('**/api/policies/reach*', delay_async_renders)
+        for read in ('**/api/rules/catalogue/duties_per_week/check', '**/api/rules/catalogue/duties_per_week/effect',
+                     '**/api/policies/reach*'):
+            page.route(read, answer_late)
 
         navigate(page, 'rules/duties_per_week')
         main = page.locator('#main')
@@ -517,7 +527,7 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
         panel = page.locator('.rc-line-panel')
         expect(panel).to_be_visible()
 
-        # Add Who -> Person filter and pick rapidly while delayed check/reach responses land.
+        # Add Who -> Person filter and pick while the line's check and reach are still unanswered; then they land.
         who_section = panel.locator('.rc-lp-section').nth(0)
         add_filter(who_section)
         who_row = who_section.locator('.cond-line').first
@@ -533,6 +543,11 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
         for label in ('Clinician 005 (test)', 'Clinician 215 (test)', 'Clinician 120 (test)'):
             search.fill(label)
             picker.locator('.picker-row', has_text=label).first.click()
+            wait_held(page, late)
+        answering.append(True)
+        for route in late:
+            route.continue_()
+        reads_settled(page)
 
         # Escape clears the search first, then closes the picker only — never closing the line editor.
         search.press('Escape')
@@ -584,7 +599,6 @@ def test_large_searchable_multiselect_picker_under_delayed_renders(browser, live
         dlg.get_by_label('Reason', exact=True).fill('Multi-person and multi-clinic picker verification')
         dlg.get_by_role('button', name='Propose', exact=True).click()
         expect(main.locator('.rc-waiting')).to_contain_text('waiting for approval', timeout=15000)
-        assert delayed_hits > 0
     finally:
         context.close()
     assert not errors, errors

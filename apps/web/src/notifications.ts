@@ -3,7 +3,7 @@
  *  and the department's defaults come from GET /api/me/push (build/contracts/PWA-BE.md); two events cannot be turned
  *  off (D28); email shows only where the department has email set up (D35); the lock-screen detail is the department's
  *  maximum and a person may choose less (D27). Shapes: build/contracts/PWA-BE.md and generated.ts. */
-import {alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
+import {formButton,alive,el,select,phoneQuery,button,iconButton,icon,badge,note,notify,armed,sectionHead,saveBar,confirmAction,table,formatDate,withIcon,brandEmblem,footerStatus,type Child,CAPABILITY,roleForCapability} from './dom.js';
 import {LOCK_SCREEN_CHOICES,SETTINGS} from './settings_defs.js';
 import {historyButton} from './settings_history.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
@@ -424,7 +424,7 @@ export async function notificationPolicyPage(target:HTMLElement,departmentId:str
         catch(e){if(stale.refused(e))return;throw e;}
         notify('Notifications saved.');s=(await pushStatus(true))||st;draw(s);},'Save',list);}  // said first: its message carries the Undo
     const history=historyButton('notifications',{dirty:()=>!save.disabled,done:async()=>{s=(await pushStatus(true))||st;draw(s);}});
-    const undo=revision>1?withIcon(button('Undo last change',()=>confirmAction('Undo the last notifications change','The settings before it come back.',async reason=>{
+    const undo=revision>1?withIcon(formButton('Undo last change',()=>confirmAction('Undo the last notifications change','The settings before it come back.',async reason=>{
       const {versions}=await get<{versions:{id:string;previous_id:string|null}[]}>('/api/admin/notifications/policy/history?limit=1&offset=0');
       const before=versions[0]?.previous_id;
       if(!before){notify('There is no earlier version to go back to.','info');return;}
@@ -516,7 +516,7 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       forgetPushStatus();  // Account › Notifications reads the new readiness next time it opens.
       if(alive(body))draw();
       return true;};
-    const save=button('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
+    const save=formButton('Save…',()=>confirmAction('Save delivery settings','Check what changes before saving.',async reason=>{
       if(await store(next(),reason))notify('Delivery settings saved.');},'Save',impact(settings,next()),false,true),
       'primary small',{disabled:!dirty(),why:TERMS.nothingChanged});
     const toggle=(id:string,label:string,hint:string,key:'enabled'|'paused')=>{
@@ -525,7 +525,7 @@ export async function systemDeliveryPage(target:HTMLElement,setLeave:(dirty:(()=
       return el('li',{},el('span',{class:'np-t'},el('span',{id},label),el('small',{},hint)),input);};
     // Undo is offered only when the latest change moved a switch: undoing anything else would change nothing here.
     const undoable=previous&&!sameSwitches(previous,settings)?previous:null;
-    const undo=withIcon(button('Undo last change',()=>confirmAction('Undo the last delivery change','The switches before it come back.',async reason=>{
+    const undo=withIcon(formButton('Undo last change',()=>confirmAction('Undo the last delivery change','The switches before it come back.',async reason=>{
       if(await store(undoable!,reason))notify('Last delivery change undone.');},'Undo',impact(settings,{...settings,...switches(undoable!)}),false,true),
       'ghost small',{disabled:!undoable,why:previous?'The last change didn’t move these switches.':'There is no earlier change to undo.'}),'undo');
     body.replaceChildren(el('div',{class:'np-head'},el('h3',{id:'dn-system'},'System delivery'),

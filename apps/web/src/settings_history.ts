@@ -3,7 +3,7 @@
  *  the reason in full when opened. The server answers only what this person may change (services/settings_history.py).
  *  Where a value was not kept the row says "changed"; it never guesses. Undo and Restore are the ones each setting
  *  already has. */
-import {alive,announce,avatar,button,confirmAction,departmentTimeZone,duration,el,emptyLine,formatDay,formatTime,departmentToday,iconButton,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
+import {alive,announce,avatar,button,confirmAction,departmentTimeZone,duration,el,emptyLine,formButton,formatDay,formatTime,departmentToday,iconButton,notify,plural,readFailed,segmented,toLocal,weekdayNames,withIcon} from './dom.js';
 import {skeleton} from './loading.js';
 import {addDays} from './planner_logic.js';
 import {command,get,onSessionReset,request,sessionChanged} from './api.js';
@@ -117,7 +117,7 @@ onSessionReset(()=>{hosts.clear();beside=null;});
 /** The History button of a settings page. */
 export function historyButton(kind:string,host:HistoryHost){
   hosts.set(kind,host);if(beside?.kind===kind)beside.again();
-  return withIcon(button('History',()=>settingsHistory(kind),'ghost small'),'history');
+  return withIcon(formButton('History',()=>settingsHistory(kind),'ghost small'),'history');
 }
 
 function dayWords(day:string):string{

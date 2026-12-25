@@ -1,4 +1,5 @@
 """Hosted inventory of the configurations the role coverage contract can open."""
+from collections import Counter
 import os
 from pathlib import Path
 import re
@@ -61,9 +62,39 @@ def prevent_writes(context):
 
 @seeded
 def seed_inventory(h):
-    h.publish(h.shift(h.workspace('Fictional published inventory rota'))['workspace'])
-    h.shift(h.workspace('Fictional draft inventory rota'))
+    """Something on every page the walk opens: duties in the week it opens on and the next, a rota at every step on its
+    way to publication, and a record in each list of Programmes."""
+    first, second, third = h.seed['people']
+
+    def add(kind, role='admin', /, **value):
+        return h.configure(kind, value, role=role)['record']
+
+    def rota(name, start, end, *duties):
+        w = h.workspace(f'Fictional {name} inventory rota', start, end)
+        for day, person in duties:
+            w = h.shift(w, f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00', people=[person] if person else [])['workspace']
+        return w
+
+    year = {'starts_on': '2026-01-01', 'ends_on': '2027-01-01'}
+    programme = add('programmes', name='Fictional inventory programme', starts_on='2026-01-01')
+    cohort = add('cohorts', name='Fictional inventory cohort', programme_id=programme['id'], **year)
+    block = add('rotation_types', name='Fictional inventory block', short_name='FI', starts_on='2026-01-01')
+    add('programme_memberships', person_id=second, programme_id=programme['id'], **year)
+    add('rotations', 'coordinator', person_id=second, cohort_id=cohort['id'], service_id=h.seed['services'][1],
+        department_available=True, starts_on='2026-10-04', ends_on='2026-11-01')
+    add('rotation_templates', name='Fictional inventory plan', programme_id=programme['id'],
+        blocks=[{'rotation_type_id': block['id'], 'length': 4}])
+    add('mentorships', 'coordinator', person_id=second, mentor_id=third, starts_on='2026-10-01', ends_on='2026-11-01',
+        strength='preferred', assignment_type_ids=[h.seed['type']])
+    add('programme_calendar_entries', name='Fictional inventory teaching', kind='academic_block',
+        programme_id=programme['id'], starts_on='2026-10-12', ends_on='2026-10-16')
     leave(h, kind='meeting')
+    h.publish(rota('current', '2026-09-27', '2026-10-04', ('2026-10-01', first), ('2026-10-03', third)))
+    h.publish(rota('published', '2026-10-04', '2026-10-11', ('2026-10-04', first)))
+    rota('draft', '2026-10-04', '2026-10-11', ('2026-10-04', first), ('2026-10-06', None))
+    h.lifecycle(rota('submitted', '2026-10-11', '2026-10-18', ('2026-10-12', first)), 'submit')
+    ready = h.lifecycle(rota('approved', '2026-10-18', '2026-10-25', ('2026-10-19', first)), 'submit')['workspace']
+    h.lifecycle(ready, 'approve', 'approver')
 
 
 @pytest.fixture(scope='module')
@@ -189,7 +220,7 @@ def open_inventory_screen(browser, inventory_server, role, width, key, *, phone_
         raise
 
 
-def snapshot(browser, page, role):
+def snapshot(browser, page, role, place=''):
     state = page.wait_for_function('''() => {
         const ui = window.__uiCoverage;
         const surface = ui.surface();
@@ -199,40 +230,41 @@ def snapshot(browser, page, role):
     assert not state['missed'], f"Visible controls missing from {state['surface']}: {state['missed']}"
     assert state['controls'], state['surface']
     if browser.coverage is not None:
-        browser.coverage.add('inventory', {**state['surface'], 'role': role,
+        browser.coverage.add('inventory', {**state['surface'], 'role': role, 'place': place,
                                            'controls': state['controls'], 'tabs': state['tabs']})
     return state
 
 
-def opener_keys(page, extra='', popup=False):
-    return page.evaluate('''([extra, popup]) => {
-        const ui = window.__uiCoverage;
-        const root = popup ? ui.popups().at(-1) : document;
+def opener_keys(page, extra='', within=''):
+    """The controls to press: of the page, or `within` the newest 'window' or 'panel'."""
+    return page.evaluate("""([extra, within]) => {
+        const ui = window.__uiCoverage, root = ui.root(within);
         return root ? [...new Set(ui.openers(root, extra).map(ui.key))] : [];
-    }''', [extra, popup])
+    }""", [extra, within])
 
 
-def open_popup(page, key, extra='', popup=False):
-    return page.evaluate('''async ([key, extra, popup]) => {
-        const ui = window.__uiCoverage;
-        const root = popup ? ui.popups().at(-1) : document;
+def press_control(page, key, extra='', within=''):
+    """Press it, and say what it changed at once (ui_coverage.js changed); '' when it is not there."""
+    return page.evaluate("""async ([key, extra, within]) => {
+        const ui = window.__uiCoverage, root = ui.root(within);
         const node = root && ui.openers(root, extra).find(node => ui.key(node) === key);
-        if (!node) return false;
-        return !!(await ui.probe(node));
-    }''', [key, extra, popup])
+        return node ? await ui.probe(node) : '';
+    }""", [key, extra, within])
 
 
 def walk_tabs(scope, capture):
     for group in scope.locator(LOCAL_GROUPS).all():
-        selected = group.locator('[role=tab][aria-selected=true]').get_attribute('id')
-        for tab in group.locator('[role=tab]:enabled').all():
-            if tab.get_attribute('id') == selected:
+        # By place: a capture may open the page anew, which numbers the tabs' ids again.
+        tabs = group.locator('[role=tab]')
+        selected = tabs.evaluate_all('nodes => nodes.findIndex(node => node.ariaSelected === "true")')
+        for place, tab in enumerate(tabs.all()):
+            if place == selected or not tab.is_enabled():
                 continue
             tab.click()
             expect(tab).to_have_attribute('aria-selected', 'true')
             capture()
-        if selected:
-            group.locator(f'[id="{selected}"]').click()
+        if selected >= 0:
+            tabs.nth(selected).click()
 
 
 def test_inventory_page_contract_lists_every_route():
@@ -242,15 +274,15 @@ def test_inventory_page_contract_lists_every_route():
     assert set(ROLE_PAGES) == set(ROLE_NAMES)
 
 
-def walk_page(page, role, key, visit, *, whole=True):
-    """Visit every page tab, or every section of Configuration, of the open page `key`. A phone version (not `whole`)
-    may show fewer tabs than the role has."""
+def walk_page(page, role, key, visit, *, whole=True, share=lambda section: True):
+    """Visit every page tab, or every section of Configuration (those in its `share`), of the open page `key`. A phone
+    version (not `whole`) may show fewer tabs than the role has."""
     expect_loaded(page, key)
     expect(page.locator('#main [role=alert]')).to_have_count(0)
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
     if whole and key in ROLE_TABS.get(role, {}):
-        assert names == ROLE_TABS[role][key]
+        assert [re.sub(r'[ ,]+\d+$', '', n) for n in names] == ROLE_TABS[role][key]  # a tab may end in its count
     addresses = tabs.evaluate_all('nodes => nodes.map(n => n.id.slice("page-tab-".length))')
     if addresses:
         opened = tabs.and_(page.locator('[aria-selected=true]')).get_attribute('id').removeprefix('page-tab-')
@@ -260,7 +292,7 @@ def walk_page(page, role, key, visit, *, whole=True):
             visit()
     elif key == 'configuration':
         sections = page.locator('.config-nav [data-section]')
-        for section in sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)'):
+        for section in filter(share, sections.evaluate_all('nodes => nodes.map(n => n.dataset.section)')):
             config_section(page, section).click()
             expect(page.locator('.config-pane')).to_have_attribute('data-kind', section)
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', key)
@@ -340,7 +372,7 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
         assert [(c['control_role'], c['name']) for c in discovered['controls']] == [
             ('button', 'New control'), ('generic', 'Scroll area'), ('generic', 'Row details'), ('generic', 'Callback')]
         key, = opener_keys(page, TOOLBAR)
-        assert open_popup(page, key, TOOLBAR)
+        assert press_control(page, key, TOOLBAR) == 'window'
         discovered = page.evaluate('window.__uiCoverage.inventory()')
         assert not discovered['missed']
         assert {(c['control_role'], c['name']) for c in discovered['controls'] if c['region'] == 'Example form'} == {
@@ -359,13 +391,39 @@ def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(br
             <button aria-haspopup="dialog">Filter</button><button>Refresh</button></header></main>
             <dialog aria-label="More"><button role="menuitem" aria-haspopup="dialog">Rename</button><button role="menuitem"
             aria-haspopup="dialog" onclick="this.setAttribute('aria-expanded', 'true')">Date, in place</button></dialog>''')
-        with pytest.raises(AssertionError, match=re.escape("coordinator, 1440 px, : these did not open: ['More > Rename', 'Filter']")):
-            walk_popups(browser, page, 'coordinator')
+        with pytest.raises(AssertionError, match=re.escape("coordinator, 1440 px, example: these did not open: ['More > Rename', 'Filter']")):
+            walk_popups(browser, page, 'coordinator', 'example', Counter())
         page.set_content('''<main id="main" data-loaded-view="example"><header class="page-actions">
             <button onclick="document.querySelector('dialog').showModal()">New rota</button></header></main>
             <dialog aria-label="New rota"><button>Save</button></dialog>''')
         with pytest.raises(AssertionError, match=r"open something without aria-haspopup .*: \['New rota'\]"):
-            walk_popups(browser, page, 'coordinator')
+            walk_popups(browser, page, 'coordinator', 'example', Counter())
+    finally:
+        context.close()
+
+
+def test_the_daily_walk_tells_what_each_press_changed_and_closes_what_it_opened(browser):
+    from .ui_coverage_walk import walk_popups
+    context = new_context(browser, viewport(DESKTOP_WIDTH), coverage_inventory=True)
+    try:
+        page = context.new_page()
+        page.set_content('''<main id="main" data-loaded-view="example"><button>Dead</button>
+            <button onclick="this.after('Counted')">Count</button><button onclick="fetch('data:,1')">Send</button>
+            <button onclick="say()">Copy one</button><button onclick="say()">Copy two</button>
+            <button class="danger" onclick="document.title = 'Deleted'">Delete</button>
+            <button onclick="document.body.append(document.querySelector('template').content.cloneNode(true))">Details</button></main>
+            <template><aside class="side-panel" role="region" aria-label="Details"><button aria-label="Close panel"
+            onclick="this.parentNode.remove()">×</button><button>Dead too</button>
+            <button type="submit" onclick="document.title = 'Sent'">Save</button></aside></template>''')
+        page.evaluate("""() => { window.say = () => {  // As in the app: a message shown again replaces the same one.
+            document.querySelector('.toast')?.remove();
+            document.body.insertAdjacentHTML('beforeend', '<div class="toast">Copied.</div>');
+        }; }""")
+        reached = Counter()
+        walk_popups(browser, page, 'coordinator', 'example', reached)
+        # Close panel is one of the controls in the panel, so it is pressed as well.
+        assert reached == Counter(nothings=2, states=4, requests=1, panels=1)
+        assert page.title() == '' and page.locator('.side-panel').count() == 0
     finally:
         context.close()
 

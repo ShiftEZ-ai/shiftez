@@ -2,7 +2,7 @@
  *  organisation's institutional provider, or both. One environment-wide setting on /api/admin/auth-config: saving takes a
  *  reason, a same-button confirm and the revision it was read at (a change made elsewhere meanwhile is refused, never
  *  overwritten); one step can be undone; the server audits every change. The client secret is write-only. */
-import {alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,footerStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,type Child} from './dom.js';
+import {formButton,alive,el,button,iconButton,field,check,select,sectionHead,note,notify,badge,ruleFacts,saveBar,confirmAction,byLabel,footerStatus,markSettingsSaved,settingsSavedAt,paintSettingsFooter,type Child} from './dom.js';
 import {TERMS} from './terms.js';
 import {get,background,request,sessionChanged} from './api.js';
 import {watchChangedWhileEditing} from './changed_while_editing.js';
@@ -87,7 +87,7 @@ export async function signInConfigPage(target:HTMLElement,setLeave:(dirty:(()=>b
       confirmAction('Save sign-in settings','Takes effect for the next sign-in.',async reason=>{
         try{apply(await put('/api/admin/auth-config',{expected_revision:s.revision,confirmed:true,reason,...values()}),'Sign-in settings saved.');}
         catch(e){if(!stale.refused(e))throw e;}},'Save',settingDiff(edits()),false,true);},'primary',{disabled:true,why:TERMS.nothingChanged});
-    const undo=s.can_undo?button('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
+    const undo=s.can_undo?formButton('Undo last change',()=>confirmAction('Undo the last sign-in change','The settings before it come back, with the client secret they had.',async reason=>{
       try{apply(await put('/api/admin/auth-config/undo',{expected_revision:s.revision,confirmed:true,reason},'POST'),'Last sign-in change undone.');}
       catch(e){if(!stale.refused(e))throw e;}},'Undo',undefined,false,true),'secondary'):null;
 

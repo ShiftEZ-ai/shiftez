@@ -246,3 +246,30 @@ def test_a_published_session_lists_its_other_days(browser, live_server, h, role)
         expect(panel.locator('.st-day b')).not_to_have_text(other)
     finally:
         context.close()
+
+
+def test_an_opened_section_stays_open_when_the_panel_is_drawn_again(browser, live_server, h):
+    """The live cover of the published days arrives after the session was opened, and draws its panel again."""
+    w = h.workspace('Details panel check')
+    for day in (5, 6):
+        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=h.seed['people'][:1])['workspace']
+    h.publish(w)
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1500, 'height': 900})
+    try:
+        held = []
+        page.route(re.compile(r'/api/publications/[^/]+/coverage'), lambda route: held.append(route))
+        navigate(page, f'schedule/week/{DAY}?edit=none')
+        page.locator('#main button.pchip').first.click()
+        section = page.locator('.dock-panel summary', has_text='Other days')
+        section.focus()
+        page.keyboard.press('Enter')
+        expect(page.locator('.dock-panel .st-day')).to_be_visible()
+        page.evaluate("() => { document.querySelector('.dock-body').firstElementChild.dataset.first = '1'; }")
+        assert held
+        for route in held:
+            route.continue_()
+        expect(page.locator('.dock-body [data-first]')).to_have_count(0)  # drawn again
+        expect(page.locator('.dock-panel .st-day')).to_be_visible()
+        expect(section).to_be_focused()
+    finally:
+        context.close()

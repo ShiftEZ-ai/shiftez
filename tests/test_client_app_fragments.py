@@ -2283,6 +2283,7 @@ function runCase({error, waited=false, hasShown=true, dirty=true, update='none',
     usable: !main.inert && !body.inert || !main.children.includes(body),
     loadingLine: line.parentNode === main || line.parentNode === body && main.children.includes(body),
     waiting: [opening, listening],
+    oriented: orientCalls,
     frameRestored: topActions.children.includes(savedAction) && footStatus.children.includes(savedStatus),
   };
 }
@@ -2306,6 +2307,9 @@ const out={
   refusedClean: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:false, hasShown:true, dirty:false}),
   stayedThenFailed: runCase({error:new ApiError('DATABASE_UNAVAILABLE','Busy.',503), waited:true, hasShown:true, dirty:false}),
   stayedThenRefused: runCase({error:new ApiError('FORBIDDEN','No.',403), waited:true, hasShown:true, dirty:false}),
+  // A page that fails before it was ever shown: what it shows instead (the note, Retry) opens it.
+  ...Object.fromEntries([[403,'FORBIDDEN'],[404,'NOT_FOUND'],[500,'INTERNAL_ERROR'],[503,'DATABASE_UNAVAILABLE'],[0,'READ_UNAVAILABLE'],[401,'SESSION_EXPIRED']].flatMap(([status,code])=>
+    [true,false].map(waited=>[`failed at first ${status} ${waited}`,runCase({error:new ApiError(code,'No.',status),waited,hasShown:false,dirty:false,on:'people',parts:[]})]))),
   refusedNav: runCase({error:new ApiError('FORBIDDEN','Not available for your role.',403), waited:true, hasShown:false, dirty:false}),
   expiredUnsaved: runCase({error:new ApiError('SESSION_EXPIRED','Session expired.',401), waited:false, hasShown:true, dirty:true}),
   sessionChangedCase: runCase({error:new ApiError('SESSION_CHANGED','Account changed.',0), waited:false, hasShown:true, dirty:true}),
@@ -2384,6 +2388,9 @@ console.log(JSON.stringify(out));""")
 
     # 4. Clean page or user navigation: still shows normal refusal page and clears guard.
     assert not got['refusedClean']['formKept'] and got['refusedClean']['pageFailed'] and not got['refusedClean']['guardKept']
+    # Later live redraws find it opened: they neither scroll it to its top nor take the focus (#4768).
+    first = {name: case for name, case in got.items() if name.startswith('failed at first')}
+    assert len(first) == 12 and all(case['oriented'] == 1 and not case['redrawOwed'] for case in first.values()), first
     assert not got['refusedNav']['formKept'] and got['refusedNav']['pageFailed'] and not got['refusedNav']['guardKept']
 
     # 5. Session expiry (401) during background redraw with unsaved edits: keeps form/guard underneath resume shade, no extra notice or update check.

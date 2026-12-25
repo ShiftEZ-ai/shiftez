@@ -224,7 +224,7 @@ def test_a_views_own_filter_is_counted_on_the_filter_button(browser, live_server
         button = page.locator('.config-pane .dt-tool').filter(has_text='Filter').first
         expect(button.locator('.dt-tool-count')).to_have_text('1')
         expect(button).not_to_have_class(re.compile(r'\bon\b'))
-        expect(button).to_have_attribute('aria-label', 'Filter (1 from the view)')
+        expect(button).to_have_attribute('aria-label', 'Filter, 1 from the view')
     finally:
         context.close()
 

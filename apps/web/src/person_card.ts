@@ -11,8 +11,10 @@ import {teamView,rankOn} from './team_view.js';
 import {personPill} from './person_pill.js';
 import {personLink,personName} from './person_label.js';
 import {activeOn,type Context} from './forms.js';
+import {appliesWords} from './rule_view.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {sessionPlace} from './schedule_item.js';
+import {hoursNow} from './person_hours.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -39,7 +41,7 @@ export function personCard(ctx:Context,p:Row,hooks:CardHooks={}):HTMLElement{
     const mine=++serial;box.replaceChildren(skeleton('lines','Loading…'));
     try{
       const own=!!ctx.me.person_id&&ctx.me.person_id===p.id,admin=grants(ctx.me.roles,'catalogue.department');
-      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card`),
+      const [card,types]=await Promise.all([get<PersonCard>(`/api/people/${encodeURIComponent(p.id)}/card?partial=true`),
         admin||own?get<{contact_types:ContactType[]}>('/api/contact-types').then(r=>r.contact_types):Promise.resolve([] as ContactType[])]);
       if(mine!==serial||generation!==sessionKey()||!box.isConnected)return;
       box.replaceChildren(...draw(ctx,p,card,types,hooks));
@@ -92,8 +94,9 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   if(next)facts.push(['Next',el('span',{class:'pc-lines'},...card.coming_up.map(duty=>el('span',{},
     `${formatDate(duty.start,zone)} · ${formatTime(duty.start,zone)} ${duty.duty_type}`)))]);
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
-  if(period){const cap=period.limits.filter(l=>l.kind==='max_hours').sort((a,b)=>b.actual-b.maximum-(a.actual-a.maximum))[0];
-    facts.push(['Hours',cap?`${num(period.totals.hours)} of ${num(cap.maximum)}`:`${num(period.totals.hours)} h`]);
+  const worked=hoursNow(card,zone);
+  if(worked)facts.push(['Hours',`${num(worked.hours)} ${worked.maximum==null?'h':`of ${num(worked.maximum)} h`} · ${worked.period}`]);
+  if(period){
     if(typeof period.totals.session_units==='number'){
       const unitQuota=(period.quotas||[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
       facts.push(['Session units',unitQuota?.amount!=null?`${unitNum(period.totals.session_units)} of ${unitNum(Number(unitQuota.amount))}`:unitNum(period.totals.session_units)]);
@@ -109,8 +112,8 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   const away=((card.availability?.availability||[]) as Row[]).filter(r=>Date.parse(String(r.end))>Date.now()).slice(0,2);
   if(away.length)facts.push(['Leave',el('span',{class:'pc-lines'},...away.map(r=>{const last=new Date(Date.parse(String(r.end))-1).toISOString();
     return el('span',{},`${formatDate(String(r.start),zone)} – ${formatDate(last,zone)}${r.label?' · '+r.label:''}`);}))]);
-  if(card.rules){const n=card.rules.length,words=`${n} appl${n===1?'ies':'y'}`;
-    facts.push(['Rules',n&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
+  if(card.rules){const n=card.rules.length,left=card.rules_incomplete||0,words=appliesWords(n,left);
+    facts.push(['Rules',(n||left)&&hooks.tab?button(words,()=>hooks.tab!('rules'),'',{class:'link-button'}):words]);}
   const links=[card.actions.includes('schedule.open')?button('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`),'',{class:'link-button'}):null,
     card.actions.includes('availability.record')&&hooks.leave?button('Add leave',hooks.leave,'',{class:'link-button'}):null].filter(Boolean) as HTMLElement[];
   if(!facts.length&&!links.length)return null;

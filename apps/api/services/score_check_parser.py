@@ -135,7 +135,7 @@ def _part_path(target):
     return result
 
 
-def _xlsx(data, prepared):
+def _xlsx(data, prepared, *, times=True):
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
@@ -163,7 +163,7 @@ def _xlsx(data, prepared):
             shared = [''.join(t.text or '' for t in el.findall('.//{*}t')) for el in _xml(archive, shared_path)]
         styles_path = next((targets[r.get('Id')] for r in relationships
                             if r.get('Type', '').endswith('/styles')), 'xl/styles.xml')
-        date_styles, time_styles = set(), set()
+        date_styles, time_styles, stamp_styles = set(), set(), set()
         if styles_path in archive.namelist():
             styles = _xml(archive, styles_path)
             formats = {int(el.get('numFmtId')): el.get('formatCode', '')
@@ -173,6 +173,8 @@ def _xlsx(data, prepared):
                 pattern = re.sub(r'"[^"]*"|\\.|\[[^]]*\]', '', formats.get(fmt, '')).lower()
                 if fmt in {*range(14, 18), 22, *range(27, 37), *range(50, 59)} or re.search('[yd]', pattern):
                     date_styles.add(index)
+                    if times and (fmt == 22 or re.search('[hs]', pattern)):
+                        stamp_styles.add(index)  # shows a time beside its date
                 elif fmt in {*range(18, 22), 45, 46, 47} or re.search('[hs]', pattern):
                     time_styles.add(index)
         props = workbook.find('./{*}workbookPr')
@@ -216,7 +218,11 @@ def _xlsx(data, prepared):
                                 if epoch is None and int(number) == 60:
                                     raise ValueError  # Excel's fictional 1900-02-29.
                                 base = epoch or (date(1899, 12, 31) if number < 60 else date(1899, 12, 30))
-                                raw = (base + timedelta(days=int(number))).isoformat()
+                                # Kept to the minute, as a time of its own is; the last half minute of a day is the next day's.
+                                minutes = round((number - int(number)) * 1440) if style in stamp_styles else 0
+                                raw = (base + timedelta(days=int(number) + minutes // 1440)).isoformat()
+                                if style in stamp_styles:
+                                    raw += f' {minutes % 1440 // 60:02}:{minutes % 60:02}'
                             elif 0 <= number <= 1 and abs(number * 1440 - round(number * 1440)) < .00001:
                                 minutes = round(number * 1440)
                                 raw = f'{minutes // 60:02}:{minutes % 60:02}'
@@ -227,8 +233,14 @@ def _xlsx(data, prepared):
                 _store(prepared, name, row, col, raw, reason)
 
 
-def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None):
-    """Keep bounded source values and exact references for deterministic/AI validation."""
+def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None = None, times: bool = True):
+    """Keep bounded source values and exact references for deterministic/AI validation.
+
+    `times`: whether a workbook cell with a date and a time keeps its time.
+    The score check wants the time: a duty has a start and an end.
+    The leave import wants the day: leave is entered by whole days, and other programs write a day as its midnight.
+    Staff and session imports take CSV text and the sheet takes pasted text, so neither comes through here.
+    """
     if not data:
         raise EmptySpreadsheet('Files must contain data and be at most 10 MiB')
     if len(data) > MAX_FILE_BYTES:
@@ -240,7 +252,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
     extension = PurePath(filename).suffix.casefold()
     if extension == '.xlsx':
         try:
-            _xlsx(data, prepared)
+            _xlsx(data, prepared, times=times)
         except (ValueError, OverflowError, TypeError, zipfile.BadZipFile) as exc:
             if isinstance(exc, ScoreCheckParseError):
                 raise
@@ -262,7 +274,7 @@ def prepare_score_check_file(data: bytes, filename: str, *, file_ref: str | None
                 for col, value in enumerate(values, 1):
                     _store(prepared, 'CSV', row, col, value)
         except (UnicodeDecodeError, csv.Error) as exc:
-            raise ScoreCheckParseError('The CSV must be valid UTF-8 delimited text') from exc
+            raise ScoreCheckParseError('This CSV could not be read. In Excel, save the sheet as “CSV UTF-8” and choose it again.') from exc
     else:
         raise ScoreCheckParseError('Deterministic extraction supports CSV, TSV and XLSX files')
     if not any(prepared.sheets.values()):
@@ -373,6 +385,8 @@ def _header(value):
 
 def _date(value, month=None, *, day_first=False):
     value = value.strip()
+    # A workbook cell with a date and a time says its day as one with a date alone does.
+    value = re.sub(r'(?<=^\d{4}-\d\d-\d\d) (?:[01]\d|2[0-3]):[0-5]\d$', '', value)
     try:
         return date.fromisoformat(value)
     except ValueError:

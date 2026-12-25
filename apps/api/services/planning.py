@@ -3,6 +3,7 @@ from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
+from pydantic import ValidationError
 from sqlalchemy import and_, case, delete, exists, func, insert, inspect, or_, select, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import defer
@@ -25,7 +26,7 @@ from packages.domain.assignment_override import assignment_reason_allowed, ZERO_
 from apps.api import input_changes, models as m, snapshots
 from apps.api.db import require_compatible_formats
 from apps.api.auth import department_person, require_role, person_access, current_roles, require_catalogue_read
-from apps.api.errors import Problem, require, unique_violation
+from apps.api.errors import Problem, require, safe_message, unique_violation, validation_issues
 from apps.api.serialization import json_value, record, job_progress_record
 from apps.api.serialization import job_reconciliation_columns, job_result_with_reconciliation, retain_job_reconciliation
 from apps.api.snapshots import (domain_snapshot, fingerprint, publication_snapshot,
@@ -1823,6 +1824,7 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
              **value.model_dump(mode='json', exclude={'workspace_id', 'shift_id', 'override_reason'}),
              'id': existing.id if existing else command_id(db), 'cancelled': False, 'locked': False,
              'type_revision': typ.revision, 'type_snapshot': known['snapshot', typ.id]}
+    known['override_shift'] = shift
     from packages.domain.candidate_evidence import candidate_evidence
     evidence = {pid: candidate_evidence(data, pid, shift)['exclusions'] for pid in moved}
     known['override_findings'] = [
@@ -1925,6 +1927,40 @@ def assignment_override_people(db, workspace, value, previous, existing, typ, kn
     return blocked
 
 
+def rules_broken_by_placement(db, workspace, person_id, known):
+    """Every mandatory rule this person's place on the session breaks, for the record of a reasoned decision only.
+
+    The admission above stops at the first kind of block it meets (leave hides a zero limit), and stays as it is:
+    this runs once the decision is admitted and only names rules. Leave and rotations are named by the admission."""
+    from packages.domain.proposal_reconciliation import comparison as compare_checks
+    data, shift = known['assignment_inputs'], known['override_shift']
+    seats = [{**p, 'id': p.get('id') or f'placement-{index}', 'shift_id': shift['id'],
+              **({'override_reason': None} if p['person_id'] == person_id else {})}
+             for index, p in enumerate(shift['participants'])]
+    if known.get('own_shifts') is None:
+        known['own_shifts'] = workspace_shifts(db, workspace.id)
+    others = [row for row in [*known['own_shifts'], *(r for r in data['shifts'] if r.get('workspace_id') != workspace.id)]
+              if row['id'] != shift['id']]
+    own = {row['id'] for row in known['own_shifts']} | {shift['id']}
+
+    def trial(participants):
+        return {**data, '_active_policies': data['policies'], 'shifts': [*others, {**shift, 'participants': participants}],
+                'focus_ids': sorted(own), 'quota_subjects': {person_id},
+                '_partial': {'shifts': {shift['id']}, 'people': {person_id}},
+                **({'_check_budget': check} if (check := db.info.get('_check_budget')) else {})}
+    before, after = trial([p for p in seats if p['person_id'] != person_id]), trial(seats)
+
+    def compute():
+        checks = [{'valid': not any(f['severity'] == 'error' for f in rows), 'findings': rows}
+                  for rows in (evaluate(t, explain_findings=False)['person_findings'] for t in (before, after))]
+        found = [(f['code'], f.get('rule_id')) for f in compare_checks(*checks)['new_or_worse_findings']
+                 if f.get('severity') == 'error' and f.get('person_id') == person_id
+                 and f['code'] not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}]
+        return [{'code': code, 'person_id': person_id, **({'rule_id': rule_id} if rule_id else {})}
+                for code, rule_id in dict.fromkeys(found)]
+    return command_compute(db, 'override_record', after, compute, options=['override_record', shift['id'], person_id])
+
+
 def zero_limit_blocked(checked):
     return {f['person_id'] for f in checked['person_findings'] if f['severity'] == 'error'
             and f['code'] in ZERO_LIMIT_FINDING_CODES}
@@ -1944,6 +1980,19 @@ def zero_limit_trial_results(db, trials):
                              'people': set().union(*(trial['_partial']['people'] for trial in trials))}}
     return command_compute(db, 'zero_limit_trials', combined, lambda: [evaluate(trial) for trial in trials],
                            options=[[trial['focus_ids'][0], sorted(trial['quota_subjects'])] for trial in trials])
+
+
+def require_session_setup(typ, definition, start, end, zone, service_ids, attributes):
+    """What a duty type asks of each of its sessions, whoever works it. `definition`: the type's, validated."""
+    require(configured_duration_matches(typ.definition, start, end, zone),
+            'CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a separate duty type for shorter duties')
+    require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
+            'Update this duty type to count session units per complete assignment')
+    s.validate_attributes(definition, attributes)
+    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes),
+            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
+    require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
 
 def write_shift(db, actor, workspace, value, existing=None, series_id=None, batch=None, *,
@@ -1997,15 +2046,7 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
     definition = known['definition', typ.id]
     require(all(p.start == value.start and p.end == value.end for p in value.participants),
             'FULL_ASSIGNMENT_REQUIRED', 'Every person must book the complete assignment; configure a separate shorter duty when needed')
-    require(configured_duration_matches(typ.definition, value.start, value.end, zone),
-            'CONFIGURED_DURATION_REQUIRED', 'Book the complete configured duration; configure a separate duty type for shorter duties')
-    require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
-            'Update this duty type to count session units per complete assignment')
-    s.validate_attributes(definition, value.attributes)
-    require(within_duty_duration_limit(value.start, value.end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
-    require(len(value.service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
-    require(definition.purpose != "staffed" or bool(value.service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
+    require_session_setup(typ, definition, value.start, value.end, zone, value.service_ids, value.attributes)
     reason = getattr(value, 'override_reason', None)
     reason = reason.strip() if reason is not None else None
     overridden = (assignment_override_people(db, workspace, value, previous, existing, typ, known,
@@ -2059,6 +2100,8 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
             elif finding.get('rule_id'):
                 blocker['rule_id'] = finding['rule_id']
             blockers.append(blocker)
+        for person_id in sorted(needs_reason):
+            blockers += [rule for rule in rules_broken_by_placement(db, workspace, person_id, known) if rule not in blockers]
         db.info.setdefault('_assignment_override_blockers', []).extend(blockers)
     if existing:
         row = existing
@@ -2191,6 +2234,37 @@ def prime_series_batch(db, actor, batch, series_rows):
         (m.Location, {row.location_id for row in series_rows}),
         (m.Service, {sid for definition in definitions for sid in definition.service_ids}),
         (m.Person, {pid for definition in definitions for pid in definition.default_person_ids})), saved_people=True)
+
+
+def series_left_out(db, actor, series, definition, occurrences):
+    """The recurring session by name with the reason its sessions cannot be written, or None. The fault is in its own
+    set-up, so all its sessions are left out together and nothing chosen with it is held back."""
+    typ = scoped(db, m.AssignmentType, series.assignment_type_id, actor)
+    type_definition = s.TypeDefinition.model_validate(typ.definition)
+    zone = db.get(m.Organisation, actor.organisation_id).timezone
+    try:
+        for occurrence in occurrences:
+            s.ShiftInput(assignment_type_id=typ.id, location_id=series.location_id, service_ids=definition.service_ids,
+                         start=occurrence['start'], end=occurrence['end'])
+            require_session_setup(typ, type_definition, occurrence['start'], occurrence['end'], zone,
+                                  definition.service_ids, definition.attributes)
+    except Problem as refusal:
+        code, message = refusal.code, refusal.message
+    except ValidationError as refusal:
+        code, message = 'SCHEMA_INVALID', validation_issues(refusal.errors())[0]['message'].removeprefix('Value error, ')
+    except ValueError as refusal:
+        code, message = 'VALUE_INVALID', safe_message(str(refusal))
+    else:
+        return None
+    return {'series_id': series.id, 'name': series.name, 'code': code, 'message': s.FINDING_MESSAGES.get(code, message)}
+
+
+def require_added(count, left_out):
+    """With nothing added at all, what was left out is the refusal."""
+    if left_out and not count:
+        named = '. '.join(f"{row['name']}: {row['message']}" for row in left_out[:3])
+        more = f'. And {len(left_out) - 3} more' if len(left_out) > 3 else ''
+        raise Problem(422, left_out[0]['code'], f'No sessions were added. {named}{more}', {'left_out': left_out})
 
 
 def selected_series(db, actor, ids):
@@ -2385,19 +2459,24 @@ def create_workspace(db, actor, command, settings):
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources, own_shifts=own_shifts,
                                         complete_own_shifts=own_shifts is not None,
                                         include_fairness=False, include_objectives=False, include_manifest=False)
-    skipped_people = []
+    skipped_people, left_out = [], []
     series_rows = selected_series(db, actor, value.series_ids)
     prime_series_batch(db, actor, batch, series_rows)
     for series in series_rows:
         require(series.active, 'SERIES_INACTIVE', 'Choose active recurring templates')
         definition = stored_series_definition(series.definition)
         start, end = max(workspace.starts_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
-        for occurrence in series_occurrences(template_data, series, definition, start, end):
+        occurrences = series_occurrences(template_data, series, definition, start, end)
+        if fault := series_left_out(db, actor, series, definition, occurrences):
+            left_out.append(fault)
+            continue
+        for occurrence in occurrences:
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision = series.revision
             row.occurrence_on = occurrence['occurrence_on']
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             setup['created'] += 1
+    require_added(setup['created'], left_out)
     flush_shift_batch(db, batch)
     require(setup['created'] <= MAX_SHIFTS, 'WORKSPACE_LIMIT', f'A rota supports at most {MAX_SHIFTS} sessions')
     if workspace.urgency == "urgent":
@@ -2425,6 +2504,7 @@ def create_workspace(db, actor, command, settings):
     workspace_value = attach_baseline(db, workspace, record(workspace, exclude=("validation",)), baseline=baseline)
     return {"workspace": workspace_value, "baseline": baseline_projection(baseline),
             "snapshot_hash": baseline.payload_hash, "validation": result, 'setup': setup, 'template_skipped': skipped_people,
+            'left_out': left_out,
             'overlaps': schedule.overlaps(db, workspace.department_id, workspace)}
 
 
@@ -3988,7 +4068,7 @@ def expand_series(db, actor, command):
     template_data = held.get('data')
     if template_data is None:
         template_data = domain_snapshot(db, workspace, edit_sources=edit_sources)
-    skipped_people, batch, created_ids = [], {'inputs': {'organisation': organisation}}, []
+    skipped_people, batch, created_ids, left_out = [], {'inputs': {'organisation': organisation}}, [], []
     series_rows = selected_series(db, actor, value.series_ids or [value.series_id])
     prime_series_batch(db, actor, batch, series_rows)
     series_ids = {r.id for r in series_rows}
@@ -4005,16 +4085,19 @@ def expand_series(db, actor, command):
         require(all(r.series_revision == series.revision for r in previous),
                 "SERIES_CHANGED", "The template changed. Use the reviewed following-occurrence update instead of duplicating old instances.", 409)
         existing = {r.occurrence_on for r in previous}
-        occurrences = series_occurrences(template_data, series, definition, start, end)
+        occurrences = [row for row in series_occurrences(template_data, series, definition, start, end)
+                       if row['occurrence_on'] not in existing]
+        if fault := series_left_out(db, actor, series, definition, occurrences):
+            left_out.append(fault)
+            continue
         for occurrence in occurrences:
             day = occurrence['occurrence_on']
-            if day in existing:
-                continue
             row = materialise_occurrence(db, actor, workspace, series, definition, occurrence, template_data, batch=batch)
             row.series_revision, row.occurrence_on = series.revision, day
             skipped_people.extend({'shift_id': row.id, **r} for r in row.template_skipped)
             created_ids.append(row.id)
             count += 1
+    require_added(count, left_out)
     flush_shift_batch(db, batch)
     require(count > 0, "NO_NEW_OCCURRENCES", "No new occurrences; existing series instances were not duplicated", 409)
     auto_closed = (_apply_automatic_closures_to_rows(db, workspace, shift_ids=created_ids)
@@ -4024,6 +4107,7 @@ def expand_series(db, actor, command):
                      external_snapshot=template_data, edit_sources=edit_sources,
                      session_count=len(before['shifts']) + count)
     result["created_count"] = count
+    result['left_out'] = left_out
     result['template_skipped'] = skipped_people
     if auto_closed:
         result['closed_shift_ids'] = [d['shift_id'] for d in auto_closed]
@@ -4034,6 +4118,20 @@ def expand_series(db, actor, command):
             for d in auto_closed
         }
     return result
+
+
+def replaced_sessions_words(rows, records, shown=5):
+    """Which sessions an update of their series would replace, and why each one asks first."""
+    def why(row):
+        people = len(records[row.id]["participants"])
+        return ', '.join(filter(None, (
+            'closed' if row.cancelled else 'changed by hand' if row.series_modified else '',
+            f"{people} {'person' if people == 1 else 'people'}" if people else '')))
+    rows = sorted(rows, key=lambda row: row.occurrence_on)
+    named = [f"{row.occurrence_on:%a} {row.occurrence_on.day} {row.occurrence_on:%b} ({why(row)})" for row in rows[:shown]]
+    more = f" and {len(rows) - shown} more" if len(rows) > shown else ''
+    return (f"This would replace {len(rows)} session{'s' if len(rows) != 1 else ''}: {'; '.join(named)}{more}. "
+            "Tick the box to replace them, or choose a later date.")
 
 
 def reconcile_series(db, actor, command):
@@ -4060,7 +4158,7 @@ def reconcile_series(db, actor, command):
     old_records = {r["id"]: r for r in before["shifts"]}
     touched = [r for r in selected.values() if r.series_modified or r.cancelled or old_records[r.id]["participants"]]
     require(not touched or value.replace_modified, "SERIES_MODIFIED",
-            "This slice contains manual changes, cancellations or assigned people. Explicitly acknowledge replacement before applying.", 409)
+            replaced_sessions_words(touched, old_records), 409)
     definition = stored_series_definition(series.definition)
     start, end = max(value.from_on, series.starts_on), min(workspace.ends_on, series.ends_on or workspace.ends_on)
     template_data = snapshots.take_precondition(db, workspace).get('data') or domain_snapshot(db, workspace)

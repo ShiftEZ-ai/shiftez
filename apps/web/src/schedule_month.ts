@@ -10,7 +10,7 @@ import {factsOf,markYou,troubleOn,dayNumber,weekdayOf,weekdayName,fixCount,dayCo
 import type {Row} from './types.js';
 
 export type MonthShow='names'|'diff'|'marks'|'rows';
-export interface MonthOptions{show:MonthShow;cells:'names'|'codes'|'counts';
+export interface MonthOptions{/** On paper: every line, none behind "+N more". */whole?:boolean;show:MonthShow;cells:'names'|'codes'|'counts';
   /** The days before and after that fill the first and last week, and their sessions as far as the page holds them. */around?:(day:string)=>Row[];
   /** A session's usual times (its duty type's): a line in "What differs" when it runs at others. */usual?:(session:Row)=>{start:string;end:string}|null}
 /** Lines a day card shows before "+N more". */
@@ -90,7 +90,7 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     if(day===b.today)markToday(key,card);
     if(o.show==='marks')card.append(groupMarks(day,list));
     else{
-      const {shown,hidden}=keepLines(o.show==='diff'?different(list):groupLines(day,list),MONTH_LINES[b.density],l=>l.urgent);
+      const {shown,hidden}=keepLines(o.show==='diff'?different(list):groupLines(day,list),o.whole?Infinity:MONTH_LINES[b.density],l=>l.urgent);
       card.append(...shown.map(l=>l.node));
       if(hidden.length){const more=overflowMore(hidden.length,['line','lines'],{of:`on ${formatDate(day,b.zone)}`,action:'open the day',cls:'wl-line wl-rest',as:'button'});
         more.tabIndex=-1;more.addEventListener('click',e=>{e.stopPropagation();b.open('day',day,b.days);});card.append(more);}

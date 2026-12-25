@@ -1,5 +1,6 @@
 /** Two drafts side by side, or one over the other: what each still has to fix, the sessions they differ in, and one press
  *  to work in the other one or merge it session by session. The page draws each grid; this says what differs. */
+import {mustWords,couldWords} from './fix_list.js';
 import {el,emptyLine,button,iconButton,icon,plural} from './dom.js';
 import {segment} from './view_settings.js';
 import {draftDifferences,scheduleFacts,type Difference} from './schedule_facts.js';
@@ -7,7 +8,7 @@ import type {DraftMarks,Marked} from './schedule_layout.js';
 import type {Row,WorkspaceData} from './types.js';
 
 export type CompareMode='side'|'overlay';
-export interface CompareSide{name:string;/** "Made by Auto-schedule", "Draft of A. Demo". */from?:string;data:WorkspaceData;/** The sessions the view's filters keep; unset, all of them. */shown?:readonly Row[]}
+export interface CompareSide{name:string;/** "Made by Auto-schedule", "Draft of A. Demo". */from?:string;data:WorkspaceData;/** Its counts, as the footer says them. */health?:{must:number;could:number}|null;/** The sessions the view's filters keep; unset, all of them. */shown?:readonly Row[]}
 export interface CompareOptions{mine:CompareSide;other:CompareSide;mode:CompareMode;only:boolean;zone:string;/** The days on screen, and how the period is said ("this week"). */days:readonly string[];period:string;
   setMode:(mode:CompareMode)=>void;setOnly:(only:boolean)=>void;close:()=>void;/** Open the other draft for editing. */open?:()=>void;/** Merge session by session (drafts.ts). */merge?:()=>void;
   /** Draws one draft's sessions as the open view does. */draw:(host:HTMLElement,side:'mine'|'other',sessions:readonly Row[],marks:DraftMarks)=>void}
@@ -42,10 +43,11 @@ export function compareLayout(host:HTMLElement,o:CompareOptions):Compared{
   const own=(d:WorkspaceData)=>d.shifts.filter(s=>!s.context),mine=[...o.mine.shown||own(o.mine.data)],other=[...o.other.shown||own(o.other.data)],found=compareDrafts(mine,other,dayOf);
   const shown=new Set(o.days),here=found.count(d=>shown.has(d)),all=found.count();
   const side=(x:CompareSide,facts:typeof mineFacts)=>{const list=own(x.data);
+    // The footer's own counts (causes, from the server) wherever the page has them: one rota never has two numbers.
     // Before a check nothing is known, and "0 to fix" would say otherwise.
-    const checked=!!x.data.workspace.validation,fix=facts.toFix(list),better=list.filter(s=>facts.of(s).state==='improve').length;
-    return el('span',{class:'wl-side'},el('b',{class:'truncate'},x.name),!checked?el('span',{class:'muted'},'Not checked yet'):el('span',{class:fix?'wl-fix':'wl-okay'},icon(fix?'alert':'check'),`${fix} to fix`),
-      checked&&better?el('small',{},`${better} could improve`):null,x.from?el('small',{},x.from):null);};
+    const checked=!!x.data.workspace.validation,fix=x.health?.must??facts.toFix(list),better=x.health?.could??list.filter(s=>facts.of(s).state==='improve').length;
+    return el('span',{class:'wl-side'},el('b',{class:'truncate'},x.name),!checked?el('span',{class:'muted'},'Not checked yet'):el('span',{class:fix?'wl-fix':'wl-okay'},icon(fix?'alert':'check'),mustWords(fix)),
+      checked&&better?el('small',{},couldWords(better)):null,x.from?el('small',{},x.from):null);};
   const toggle=el('input',{type:'checkbox',class:'switch',role:'switch',checked:o.only}) as HTMLInputElement,only=el('label',{class:'wl-only'},toggle,'Only what differs');
   toggle.addEventListener('change',()=>o.setOnly(toggle.checked));
   const act=[o.merge?button('Merge…',o.merge,'secondary small'):null,o.open?button(`Open ${o.other.name}`,o.open,'small'):null];

@@ -43,6 +43,8 @@
 .wl-line:hover{background:var(--hover)}
 .wl-line b{flex:0 1 auto;min-width:0;font-weight:500}
 .wl-line .wl-ico{width:var(--space-4);height:var(--space-4);border-radius:var(--r-xs);background:transparent;color:var(--muted)}
+.wl-ico:has(>.wl-code){width:auto;min-width:var(--space-5);padding-inline:var(--space-0-5)}
+.wl-line .wl-ico:has(>.wl-code){min-width:var(--space-6);justify-items:start;padding:0}
 .wl-line .wl-more{flex:none;color:var(--muted)}
 .wl-line:has(.wl-more.truncate) b{flex:none;max-width:100%}
 .wl-line .wl-more.truncate{flex:1 1 0;min-width:0}
@@ -67,10 +69,11 @@
 .wl-dh.on{background:var(--accent-soft);box-shadow:inset 0 calc(-1*var(--space-0-5)) 0 var(--accent)}
 .wl-hours-scroll{overflow-x:auto}
 .wl-hours-body{min-width:52rem}
-.wl-hr{display:grid;grid-template-columns:var(--wl-head,10rem) minmax(0,1fr);border-bottom:1px solid var(--line-soft)}
+.wl-hr{display:grid;grid-template-columns:var(--wl-head,12rem) minmax(0,1fr);border-bottom:1px solid var(--line-soft)}
 .wl-hr:last-child{border-bottom:0}
 .wl-rh{display:flex;flex-wrap:wrap;align-items:flex-start;align-content:flex-start;gap:var(--space-1) var(--space-2);padding:var(--space-2) var(--space-3);font-size:var(--text-sm);border-inline-end:1px solid var(--line-soft)}
 .wl-rh b{flex:1;min-width:0;font-weight:600}
+.wl-rh-name{-webkit-line-clamp:3;line-clamp:3}
 .wl-axis .wl-rh{padding-block:var(--space-1);color:var(--muted);font-size:var(--text-xs);align-items:center}
 .wl-ticks{position:relative;height:var(--space-6);color:var(--muted);font-size:var(--text-2xs);font-variant-numeric:tabular-nums}
 .wl-ticks span{position:absolute;top:var(--space-1);transform:translateX(-50%)}
@@ -104,6 +107,7 @@
 .wl-day-list{display:grid;gap:var(--space-2);margin:0 0 var(--space-4);padding:0;list-style:none}
 .wl-day-list li{display:grid;gap:var(--space-0-5)}
 .wl-day-list small{color:var(--muted)}
+.wl-session.spill .wl-bar-people{flex:none;width:max-content;max-width:var(--room)}
 .wl-bar-people>*{max-width:100%}
 .wl-bar-people :is(.team-box.row,.team-box.row>.tm-kids){flex-wrap:wrap}
 .wl-bar-people .team-box.row{flex:0 1 auto;border-color:color-mix(in srgb,var(--duty) 28%,var(--surface));background:var(--surface)}
@@ -205,12 +209,12 @@
 /* paper: a name is never cut, and nothing scrolls */
 .wl-paper .wl-hours-scroll{overflow:visible}
 .wl-paper :is(.pchip,.pchip-name,.wl-bar-word){overflow:visible;min-width:0;max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere;text-overflow:clip}
-.wl-paper .wl-session{flex-direction:column}
+.wl-paper .wl-session{flex-wrap:wrap}
 .wl-paper .wl-session time{display:flex;gap:var(--space-1)}
-.wl-paper .wl-bar-people{width:100%}
+.wl-paper .wl-bar-people{flex:1 1 min-content}
 .wl-paper .wl-year{grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr))}
 .wl-paper .wl-yc{white-space:nowrap}
-.wl-paper .wl-rh b{display:block;overflow:visible}
+.wl-paper .wl-rh b{flex:1 1 60%;display:block;overflow:visible}
 .wl-paper .wl-year-show{display:none}
 /* two drafts */
 .wl-two{margin-bottom:var(--space-6)}

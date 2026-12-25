@@ -1,15 +1,16 @@
 /** Coverage: places filled of places needed, one row for each duty, time and place inside the view's groups, one column
  *  for each day (or week, weekday …). A cell says what is wrong in words as well as colour, and opens its sessions. */
 import {el,button,withIcon,formatDate,formatTime,hoverCard,plural,popover,LEGEND_ORDER} from './dom.js';
+import {columnSizing} from './table_menu.js';
 import {wbIcon} from './wb_icons.js';
 import {coverageCell,coverageProjection,isWeekend,usualAbsenceWords} from './planner_logic.js';
 import {markToday,markWeekend} from './planner_week.js';
 import {dateMarks} from './date_sets.js';
-import {factsOf,troubleOn,fixCount,dayHead,dayHeadWords,dayNumbers,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,troubleOn,fixCount,dayHead,dayHeadWords,dayNumbers,weekdayName,type LayoutBoard,type Shown} from './schedule_layout.js';
 import type {Row} from './types.js';
 
 export interface CoverColumn{key:string;/** A day column draws the day's own head. */day?:string;head:string;sub?:string;label:string}
-export interface CoverageOptions{columns:readonly CoverColumn[];/** The column a session is in ('' is none shown). */columnOf:(session:Row)=>string;
+export interface CoverageOptions{columns:readonly CoverColumn[];/** On paper: no widths to drag. */still?:boolean;/** The column a session is in ('' is none shown). */columnOf:(session:Row)=>string;
   /** Closed groups, and what a press on a group does. */shut?:(group:string)=>boolean;toggle?:(group:string)=>void;place:(session:Row)=>string;totals?:boolean}
 export type CoverTone='bad'|'short'|'over'|'ok'|'unchecked'|'closed';
 export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/** What its name and card add when the numbers alone would not say it. */word:string}
@@ -67,9 +68,12 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   const total=(sessions:readonly Row[]|undefined,label:string,cls='',tag:'td'|'th'='td')=>{
     if(!sessions?.length)return el(tag,{class:cls});
     const sum=coverSum(b,sessions);return el(tag,{class:`wl-sum ${sum.tone==='bad'?'bad':''} ${cls}`.trim()},el('span',{'aria-hidden':'true'},sum.tone==='bad'?wbIcon('triangle-alert',12):null,sum.tone==='closed'?'':number(sum)),el('span',{class:'sr-only'},`${label}: ${words(sum)}`));};
+  // A dragged width is kept by the heading's first words, so a day has its weekday alone until the grips are on.
+  const heads:(()=>void)[]=[];
   table.append(el('thead',{},el('tr',{},el('th',{scope:'col',class:'wl-cover-first'},b.groupLabel||'Duty'),...o.columns.map(c=>{
     const th=el('th',{scope:'col',class:weak(c)?'weekend':''}),mine=inColumn.get(c.key)||[];
-    if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},...dayHead(b,c.day,n,{narrow:true}));
+    if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},weekdayName(c.day));
+      heads.push(()=>btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true})));
       btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(c.day===b.today)markToday(key,th);th.append(btn);const marks=dateMarks(b.data.date_set_markers?.[c.day]);if(marks)th.append(marks);}
     else th.append(el('b',{},c.head),c.sub?el('small',{},' '+c.sub):null as never);
     return th;}),o.totals?el('th',{scope:'col',class:'wl-cover-total'},'Total'):null)));
@@ -92,7 +96,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     }
   }
   if(o.totals&&groups.length)body.append(el('tr',{class:'wl-cover-all'},el('th',{scope:'row'},'All duties'),...o.columns.map(c=>total(inColumn.get(c.key),c.label,weak(c)?'weekend':'')),total(shown,'All duties')));
-  table.append(body);host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
+  table.append(body);if(!o.still)columnSizing(table,{reorder:false});heads.forEach(f=>f());host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
 }
 /** Columns of days, as every view names them. */
 export const dayColumns=(b:Pick<LayoutBoard,'days'|'zone'>):CoverColumn[]=>b.days.map(day=>({key:day,day,head:day,label:formatDate(day,b.zone)}));

@@ -3,7 +3,7 @@
 import {el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,LEGEND_ORDER} from './dom.js';
 import {serverNow} from './api.js';
 import {addDays,isClosed} from './planner_logic.js';
-import {ownDutyNotice,markToday} from './planner_week.js';
+import {ownDutyNotice,markToday,roving} from './planner_week.js';
 import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {sessionPeople} from './schedule_people.js';
@@ -59,13 +59,13 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   const spansOf=(day:string)=>b.sessions.map(s=>({s,from:minutes(s.start,day),to:minutes(s.end,day)})).filter(x=>x.to>0&&x.from<DAY&&(x.from>=0||b.days.length===1));
   const all=b.days.flatMap(spansOf),axis=hourAxis(all.map(x=>[x.from,x.to] as const),o.window);
   const lines=()=>axis.ticks.slice(1).map(t=>{const n=el('i',{class:'wl-tick','aria-hidden':'true'});n.style.setProperty('left',axis.at(t)+'%');return n;});
-  const scroll=el('div',{class:'wl-hours-scroll'}),table=el('div',{class:'wl-hours-body',role:'table','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});
+  const scroll=el('div',{class:'wl-hours-scroll'}),grid=el('div',{class:'wl-hours-body',role:'grid','aria-label':`Sessions by the hour, ${b.days.map(d=>formatDate(d,b.zone)).join(', ')}`});
   const nows:{line:HTMLElement;day:string}[]=[];
-  const track=(day:string,...kids:(Node|null)[])=>{const t=el('div',{class:'wl-track',role:'cell'},...lines(),...kids);
+  const track=(day:string,...kids:(Node|null)[])=>{const t=el('div',{class:'wl-track',role:'gridcell'},...lines(),...kids);
     if(!o.still){const line=el('span',{class:'wl-now','aria-hidden':'true'});line.hidden=true;t.append(line);nows.push({line,day});}return t;};
   for(const day of b.days){
     const spans=spansOf(day).filter(x=>x.to>axis.from&&x.from<axis.to),live=spans.filter(x=>!x.s.context&&!isClosed(x.s));
-    table.append(el('div',{class:'wl-hr wl-axis',role:'row'},el('div',{class:'wl-rh',role:'columnheader'},b.days.length>1?el('b',{},formatDate(day,b.zone)):b.groupLabel||'Sessions',dateMarks(b.data.date_set_markers?.[day])),
+    grid.append(el('div',{class:'wl-hr wl-axis',role:'row'},el('div',{class:'wl-rh',role:'columnheader'},b.days.length>1?el('b',{},formatDate(day,b.zone)):b.groupLabel||'Sessions',dateMarks(b.data.date_set_markers?.[day])),
       el('div',{class:'wl-ticks',role:'columnheader','aria-label':`${hourWords(axis.from)} to ${hourWords(axis.to)}`},...axis.ticks.map((t,i)=>{const n=el('span',{'aria-hidden':'true',class:i?i===axis.ticks.length-1&&axis.at(t)>97?'end':'':'first'},hourWords(t));n.style.setProperty('left',axis.at(t)+'%');return n;}))));
     if(live.some(x=>facts.of(x.s).known)){
       const steps=onDuty(live.map(x=>{const f=facts.of(x.s);return {from:x.from,to:x.to,have:f.have,need:f.need,open:f.open};}),axis.from,axis.to),top=Math.max(1,...steps.flatMap(s=>[s.have,s.need]));
@@ -78,21 +78,21 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
       row.prepend(chart);row.classList.add('wl-duty-row');
       key.mark(chart,'duty-need',el('span',{class:'wl-need-key','aria-hidden':'true'}),'Places needed',LEGEND_ORDER.state+0.6);
       hoverCard(row,()=>[el('strong',{},'On duty'),...steps.filter(s=>s.have||s.need).map(s=>el('p',{class:s.short?'err':''},`${hourWords(s.from)}–${hourWords(s.to)} · ${s.have} of ${s.need}${s.short?` · ${s.short} short`:''}`))]);
-      table.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},el('b',{},'On duty')),row));
+      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},el('b',{},'On duty')),row));
     }
     const at=new Map(spans.map(x=>[x.s,x]));
     for(const {shown,sessions} of b.groups(spans.map(x=>x.s))){
       const lanes=packLanes(sessions.map(s=>at.get(s)!)),fix=facts.toFix(sessions.filter(s=>!s.context));
-      const bars=lanes.map(lane=>el('div',{class:'wl-lane'},...lane.map(({s,from,to})=>{
+      const bars=lanes.map(lane=>el('div',{class:'wl-lane'},...lane.map(({s,from,to},n)=>{
         const f=facts.of(s),type=b.duty(s),times=`${formatTime(s.start,b.zone)}–${formatTime(s.end,b.zone)}`,published=!!s.context,d=published?undefined:differ?.get(String(s.id));
         const change=d?d.only==='this'?'New':'Changed':'',notice=ownDutyNotice(s,b.ctx.me.person_id,published||b.data.workspace.status==='published');
         const said=[published?'Published':'',type.name,times,shown.name,f.state==='closed'?'closed':troubleOn(b,f),change.toLowerCase(),notice].filter(Boolean).join(', ');
-        const wide=axis.at(to)-axis.at(from),head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
+        const wide=axis.at(to)-axis.at(from),free=axis.at(lane[n+1]?.from??axis.to)-axis.at(from),spill=wide<11&&free>wide+4&&!o.still,head=el(o.still?'span':'button',{...(o.still?{}:{type:'button','aria-label':said,'data-details':'session:'+s.id}),class:'wl-bar-open'},
           type.icon()?el('span',{class:'wl-ico','aria-hidden':'true'},type.icon()):null,show.time&&wide>11?el('time',{},el('span',{},formatTime(s.start,b.zone)),el('span',{},formatTime(s.end,b.zone))):null);
         head.addEventListener('click',()=>b.open('session',String(s.id),sessions.map(x=>String(x.id))));
-        const bar=el('div',{class:`wl-session duty-${b.tint(s)} ${f.state==='closed'?'closed':f.state==='fix'&&!published?'bad':''} ${published?'under':''}`.trim(),'data-session':String(s.id)},head,
-          el('div',{class:'wl-bar-people'},notice?el('strong',{},notice):null,...(props?itemNodes(itemParts(b.ctx,s,'',b.zone,props,{only:words}),key,()=>'wl-bar-word truncate'):[]),f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...(show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:wide<9}):[]),change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
-        bar.style.setProperty('--at',axis.at(from).toFixed(2)+'%');bar.style.setProperty('--long',Math.max(1.5,wide).toFixed(2)+'%');
+        const bar=el('div',{class:`wl-session duty-${b.tint(s)} ${f.state==='closed'?'closed':f.state==='fix'&&!published?'bad':''} ${published?'under':''}${spill?' spill':''}`.trim(),'data-session':String(s.id)},head,
+          el('div',{class:'wl-bar-people'},f.must.length>1&&!published?fixCount(key,f.must.length):null,notice?el('strong',{},notice):null,...(props?itemNodes(itemParts(b.ctx,s,'',b.zone,props,{only:words}),key,()=>'wl-bar-word truncate'):[]),f.state==='closed'?el('span',{class:'wl-closed'},'Closed'):null,...(show.people&&f.state!=='closed'?sessionPeople(b,s,{still:o.still,narrow:wide<9&&!spill}):[]),change?key.mark(badge(change,'info'),'diff',badge('Changed','info'),'Differs from published',LEGEND_ORDER.layer):null));
+        bar.style.setProperty('--at',axis.at(from).toFixed(2)+'%');bar.style.setProperty('--long',Math.max(1.5,wide).toFixed(2)+'%');if(spill)bar.style.setProperty('--room',(free/Math.max(1.5,wide)*100-8).toFixed(0)+'%');  // what does not fit runs on into free time
         key.mark(bar,'c:'+type.key,el('span',{class:`wl-ico duty-${type.hue}`,'aria-hidden':'true'},type.icon()||''),type.name,LEGEND_ORDER.colour);
         if(under.length&&!published)key.mark(bar,'draft',el('span',{class:'wl-session key','aria-hidden':'true'}),'Draft',LEGEND_ORDER.layer);
         if(published)key.mark(bar,'under',el('span',{class:'wl-session under key','aria-hidden':'true'}),'Published',LEGEND_ORDER.layer);
@@ -100,10 +100,10 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
           el('ul',{class:'hc-people'},...(s.participants as Row[]).map(p=>el('li',{},[b.fullName(String(p.person_id)),p.team_lead?'team lead':'',p.supervisor_person_id?`with ${b.fullName(String(p.supervisor_person_id))}`:'',p.overtime?'overtime':'',f.away.has(String(p.person_id))?'away':''].filter(Boolean).join(' · ')))),
           el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
         return bar;})));
-      table.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'clamp-2'},shown.name),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(sessions.length,'session')},String(sessions.length))),track(day,el('div',{class:'wl-lanes'},...bars))));
+      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'clamp-2 wl-rh-name'},shown.name),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(sessions.length,'session')},String(sessions.length))),track(day,el('div',{class:'wl-lanes'},...bars))));
     }
   }
-  scroll.append(table);root.append(scroll);host.replaceChildren(root);
+  scroll.append(grid);root.append(scroll);host.replaceChildren(root);if(!o.still)roving(grid,scroll);
   // The Now line moves each minute while the view is open.
   const place=()=>{const now=toLocal(new Date(serverNow()).toISOString(),b.zone),m=Number(now.slice(11,13))*60+Number(now.slice(14,16));
     for(const {line,day} of nows){const x=now.slice(0,10)===day?m:now.slice(0,10)===addDays(day,1)?m+DAY:-1;line.hidden=x<axis.from||x>axis.to;

@@ -719,7 +719,7 @@ def _legacy_history(db, data, policies):
 
     def total(keys, pid, intervals, rule=None, pairs=False):
         keys, intervals = tuple(sorted(set(keys))), tuple(intervals)
-        weekend = (rule.get('weekend_start', 4), rule.get('weekend_days', 2)) if rule else None
+        weekend = (rule.get('weekend_start', s.WEEKEND_START_DEFAULT), rule.get('weekend_days', s.WEEKEND_DAYS_DEFAULT)) if rule else None
         signature = (keys, pid, intervals, weekend, pairs)
         if signature not in cache:
             rows = (row for key in keys for row in indexed.get((key, pid), ()) if any(start <= row[0] < end for start, end in intervals))
@@ -1488,7 +1488,7 @@ def groups(data, rows, field, first, last, per_group=None):
     return result
 
 
-SESSION_LIMIT = 500
+SESSION_LIMIT = s.FAIRNESS_SESSIONS_LIMIT
 
 
 def sessions(db, actor, person_id, other_person_id=None, metric='duties', pairing='present', type_ids=None, service_ids=None,

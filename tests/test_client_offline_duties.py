@@ -315,13 +315,15 @@ def test_offline_restart_screen_renders_duties_sync_time_clear_and_retry(client_
     api_url = json.dumps((client_modules / 'api.js').as_uri())
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())
     off_url = json.dumps((client_modules / 'offline_duties.js').as_uri())
+    brand_url = json.dumps((client_modules / 'brand.js').as_uri())
 
     script = FORM_HARNESS + STORAGE_SHIM + f"""
 const api = await import({api_url});
 const dom = await import({dom_url});
 const off = await import({off_url});
 const {{ApiError}} = api;
-const {{el, button, note, bootEmblem, brandShort}} = dom;
+const {{el, button, note, brandShort}} = dom;
+const {{brandLogo}} = await import({brand_url});
 const {{clearOfflineDuties, isOfflineReachFailure, offlineDutiesScreen, readOfflineDuties, saveOfflineDuties}} = off;
 
 const titles = [];

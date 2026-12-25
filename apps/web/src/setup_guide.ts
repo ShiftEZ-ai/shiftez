@@ -1,5 +1,5 @@
-import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural} from './dom.js';import {openFiltered} from './table_view.js';
-import {closeDock} from './side_panel.js';
+import {CAPABILITY,el,icon,button,closeDialog,grants,type Capability,type IconName,type Permission,emptyLine,unavailableNote,departmentToday,footerStatus,plural,namesWords,notify} from './dom.js';import {openFiltered} from './table_view.js';
+import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
@@ -130,6 +130,24 @@ export function missingSetup(ctx:Context,kind:string,prefix=''):HTMLElement|null
   return node;
 }
 
+/** A recurring session the server left out of a rota: its own set-up doesn't fit its duty type (planning.py series_left_out). */
+export type LeftOut={series_id:string;name:string;code:string;message:string};
+/** Each one by name with the reason, and the way to repair it: its record for who may change it, else who can. */
+export function leftOutList(ctx:Context,rows:readonly LeftOut[]):HTMLElement{
+  const mayOpen=!!ctx.setup?.can?.('recurring_series');
+  const node:HTMLElement=el('div',{class:'left-out'},el('strong',{},`${plural(rows.length,'recurring session')} can’t be added`),
+    el('ul',{},...rows.map(r=>el('li',{},`${r.name} · ${r.message}. `,
+      mayOpen?button('Open',()=>closeAndGo(node,()=>ctx.navigate('configuration/recurring_series?open='+encodeURIComponent(r.series_id))),'link-button',{'aria-label':`Open ${r.name}`}):null))),
+    mayOpen?null:el('p',{class:'hint'},'An admin can correct this in Configuration › Recurring sessions.'));
+  return node;
+}
+/** Says what a save added. Anything left out keeps the message on screen, with the reasons one press away; its Undo stays. */
+export function notifyAdded(ctx:Context,message:string,left:readonly LeftOut[]=[]):void{
+  if(!left.length){notify(message);return;}
+  notify(`${message} Not added: ${namesWords(left.map(r=>r.name))}.`,'warning',undefined,undefined,
+    {label:'See why',run:()=>dockPanel({key:'left-out',title:'Not added to the rota',build:({body})=>{body.append(leftOutList(ctx,left));}})},{undoOnWarning:true,stay:true});
+}
+
 /** Next step shown inside an open picker when empty (replacing "Nothing to choose yet"), permission-gated and closing
  *  any enclosing picker, dialog or docked panel cleanly on navigation. */
 export function pickerEmpty(ctx:Context,kind:string,o:{lead?:string;always?:boolean;actionLabel?:string}={}):HTMLElement|null{
@@ -218,6 +236,8 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
   const part=(name:string,items:HTMLElement[],cls='')=>items.length?[el('h3',{class:'setup-part'},name),el('ol',{class:'setup-list'+cls,'aria-label':name},...items)]:[];
   const list=el('div',{class:'setup-steps'},...part('Next',lists.next),...part('After that',lists.todo),...part('Optional',lists.optional),...part('Done',lists.done,' setup-done'));
   const ready=done===required.length,fixes=health.length;
+  // Without ranks, services or people nobody was looked at (dataHealth leaves it to their steps), so nothing is claimed about them.
+  const checked=['roles','services','people'].every(id=>steps.some(s=>s.id===id&&s.count>0));
   const healthNote=unavailable?unavailableNote(unavailable.what,unavailable.error,{retry:unavailable.retry,what:unavailable.what,compact:true,stale:!!unavailable.hasLast}):null;
   const heroTitle=ready?(fixes?`Ready to plan · ${fixes} ${fixes===1?'thing':'things'} to fix${unavailable?' · check incomplete':''}`:unavailable?'Ready to plan · Data health incomplete':'Ready to plan'):'Set up your department';
   target.append(el('div',{class:'setup-layout'},
@@ -225,6 +245,7 @@ export function setupGuidePage(target:HTMLElement,steps:SetupStep[],health:Healt
     el('aside',{class:'setup-aside'},el('section',{class:'panel setup-health'},el('h3',{},'Data health'),
       ...(healthNote?[healthNote]:[]),
       fixes?el('ul',{class:'health-list'},...health.map(i=>el('li',{},el('div',{},el('strong',{},`${i.count} · ${i.title}`),i.detail?el('small',{class:'muted'},i.detail):null),i.fix?button(i.fixLabel,i.fix,'secondary small'):el('small',{class:'muted'},i.ownerNote||'An admin fixes this'))))
-        :healthNote?'':emptyLine('Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'))))
+        :healthNote?'':emptyLine(checked?'Nothing missing today: everyone has a rank and a clinic and no rule is waiting.'
+          :'No rule is waiting. People without a rank or clinic show here once there are ranks, services and people.'))))
     ,footerStatus(el('span',{class:'muted'},setupFooterText(steps))));
 }

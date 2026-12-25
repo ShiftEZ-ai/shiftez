@@ -55,8 +55,9 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
           document.body.append(list);
           candidateList({result,list,search:document.createElement('input'),code:()=>'',replace:false,assign:()=>{}});
         }""", result)
-        row = page.locator('#fill-reasons-fixture .wk-blocked li').filter(has_text=name)
-        expect(row.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
+        group = page.locator('#fill-reasons-fixture .wk-blocked-group').filter(has_text=name)
+        row = group.locator('li').filter(has_text=name)
+        expect(group.locator('.wk-blocked-cause')).to_have_text('Scheduled participation exceeds the configured maximum')
         # The others open from the button, with the keyboard too (#4645).
         more = row.get_by_role('button', name=re.compile(rf'^\d+ more reasons? for {re.escape(name)}: show all \d+$'))
         more.focus()
@@ -64,6 +65,10 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
         opened = page.get_by_role('dialog').filter(has_text='Reasons')
         expect(opened.get_by_role('listitem').first).to_have_text('Scheduled participation exceeds the configured maximum')
         expect(opened.get_by_role('listitem').nth(1)).to_contain_text('11 times')
+        page.keyboard.press('Escape')
+        expect(opened).to_have_count(0)
+        more.dispatch_event('click')  # what a tap sends
+        expect(opened.get_by_role('listitem').first).to_be_visible()
         page.keyboard.press('Escape')
         expect(row.get_by_role('button', name=f'Break rule and assign {name}', exact=True)).to_have_count(0)
     finally:

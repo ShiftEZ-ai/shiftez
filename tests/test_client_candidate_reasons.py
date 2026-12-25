@@ -19,7 +19,9 @@ def test_every_reason_is_in_words_before_break_rule_and_assign(client_modules):
     run_dom(client_modules, SETUP + r"""
 const {list}=show([person('A','blocked',[leave,rule('X_ONE','First limit'),rule('X_TWO','Second limit'),rule('X_ADVICE','Some advice','warning')],{override_allowed:true})]);
 const row=list.querySelector('.wk-blocked').querySelectorAll('li')[0];
-assert.equal(row.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
+// Said once, by the group's heading.
+assert.equal(row.querySelector('.wk-blocked-cause'),null);
+assert.equal(list.querySelector('.wk-blocked-cause').textContent,'Recorded leave or unavailability at this time.');
 const also=row.querySelector('.wk-blocked-also');
 assert.deepEqual(also.querySelectorAll('small').map(n=>n.textContent),['Also: First limit','Also: Second limit','Warning: Some advice']);
 assert.equal(row.querySelector('[data-tip]'),null);

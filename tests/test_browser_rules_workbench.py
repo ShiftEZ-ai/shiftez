@@ -408,3 +408,18 @@ def test_a_link_opens_its_view_and_the_keyboard_keeps_its_place(browser, live_se
         assert errors == []
     finally:
         context.close()
+
+
+def test_a_message_above_the_page_leaves_the_columns_the_rest_of_the_window(browser, live_server, h):
+    flag(h, legacy=False)
+    workload(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        page.route('**/api/rules-explained**', lambda route: route.fulfill(status=503, json={'error': {'code': 'UNAVAILABLE', 'message': 'Synthetic'}}))
+        navigate(page, 'rules/workload_limit?look=new')
+        expect(page.get_by_text('The list is grouped by family.')).to_be_visible()
+        heading, columns = (page.locator(x).bounding_box() for x in ('.wr-head h2', '.wr-cols'))
+        assert columns['height'] > 500
+        assert heading['y'] > columns['y'] and columns['y'] + columns['height'] < 900
+    finally:
+        context.close()

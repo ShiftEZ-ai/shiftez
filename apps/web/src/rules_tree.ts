@@ -266,6 +266,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const attentionCount=attentionLineCount;
   /** One number for actionable items needing attention, matching the Needs attention view. */
   const attentionTotal=()=>attentionCount(issues())+new Set((data.rule_notices||[]).filter(n=>!runsOut(n)).map(n=>n.rule_id)).size;  // a limit the app ends is an issue of its own
+  /** How many issues these are to the reader: on the new page the same one at several clinics is one. */
+  const countOf=(list:Issue[])=>bench?bench.tally(list):list.length;
   /** Acknowledge issues for everyone (or take that back), with Undo; the page reads them again from the server. */
   async function ack(list:Issue[],on:boolean,note=''){
     if(!list.length)return false;
@@ -282,7 +284,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       finally{picked.clear();await refresh();
         if(failed)cells().forEach(c=>c.replaceChildren(failedMark(conflict(failed)?undefined:()=>void send(acknowledging,text,restoreNotes))));}};
     if(!await send(on,note))return false;
-    notify(on?`${plural(list.length,'issue')} acknowledged for everyone.`:`${plural(list.length,'acknowledgement')} taken back.`,'success',{label:'Undo',run:()=>void send(!on,'',!on)});
+    notify(on?`${plural(countOf(list),'issue')} acknowledged for everyone.`:`${plural(countOf(list),'acknowledgement')} taken back.`,'success',{label:'Undo',run:()=>void send(!on,'',!on)});
     return true;
   }
   /** Ask for a note (required when keeping overlapping lines), then acknowledge. */
@@ -293,7 +295,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
         async reason=>{await ack(list,true,reason);},'Keep both',undefined,false);
       return;
     }
-    confirmAction(`Acknowledge ${plural(list.length,'issue')}`,hasOverlap
+    confirmAction(`Acknowledge ${plural(countOf(list),'issue')}`,hasOverlap
       ?'Give a reason to keep overlapping lines. Everyone who opens Rules sees them as acknowledged, with your name and reason, until their lines change. The rules and rota checks do not change.'
       :'Everyone who opens Rules sees them as acknowledged, with your name and note, until their lines change. The rules and rota checks do not change.',
       async reason=>{await ack(list,true,!hasOverlap&&reason===routineReason('')?'':reason);},'Acknowledge',undefined,!hasOverlap);
@@ -858,7 +860,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       :notices.length?'':empty('Nothing needs attention',applied.size?'The remaining fixes are staged locally. Propose them for approval; the rules in force have not changed.':'No outstanding issues. Acknowledged issues remain in the Acknowledged view.',null,'check'));
     if(body.isConnected)closeOrphanPopover();
     // Every issue picked, also one a search or filter hides now: the bar's count and its actions agree.
-    const chosenIssues=()=>shown.filter(x=>picked.has(x.id)),tally=()=>bench?bench.tally(chosenIssues()):picked.size;
+    const chosenIssues=()=>shown.filter(x=>picked.has(x.id)),tally=()=>countOf(chosenIssues());
     const detail=[...new Set(chosenIssues().map(x=>KINDS[shownKind(x)]?.label))].join(' · ');
     if(s.mode==='acknowledged'){bar.show(picked.size&&canEdit?{count:tally(),noun:['issue','issues'],detail,clear:()=>{picked.clear();draw();},actions:[
       {label:'Take back',icon:'reset',run:()=>void ack(chosenIssues(),false)}]}:null);return;}
@@ -869,7 +871,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** Draft fixes and shared acknowledgements have different effects; confirm their actual union before changing either. */
   function applyRecommended(chosen:Issue[]){
     const ready=chosen.filter(x=>{const e=byId.get(x.catalogue_id);return e&&editable(e)&&x.fixes[0].kind!=='resolve'&&x.fixes[0].recommended;});
-    const keep=ready.filter(x=>!x.fixes[0].ops.length),edits=ready.filter(x=>x.fixes[0].ops.length),skipped=chosen.length-ready.length;
+    const keep=ready.filter(x=>!x.fixes[0].ops.length),edits=ready.filter(x=>x.fixes[0].ops.length),skipped=countOf(chosen.filter(x=>!ready.includes(x)));
     const left=skipped?`${plural(skipped,'issue')} must be opened individually (a draft rota, a rule awaiting approval, or a choice only you can make).`:'';
     if(!ready.length){notify(left||'No recommended fixes selected.','info');return;}
     const run=async(note='')=>{
@@ -881,7 +883,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     };
     const overlapKeep=keep.some(x=>x.kind==='both'||x.kind==='duplicate');
     if(keep.length)confirmAction('Apply recommended fixes',[
-      `${plural(keep.length,'issue')} will be acknowledged for everyone now, with your name and ${overlapKeep?'required reason':'optional note'}.`,
+      `${plural(countOf(keep),'issue')} will be acknowledged for everyone now, with your name and ${overlapKeep?'required reason':'optional note'}.`,
       edits.length?`${plural(edits.length,'fix')} will be staged locally and must be proposed for independent approval.`:'No rule change will be proposed.',left].filter(Boolean).join(' '),
       reason=>run(!overlapKeep&&reason===routineReason('')?'':reason),'Apply',undefined,!overlapKeep);
     else void run();

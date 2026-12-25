@@ -4,6 +4,8 @@
 :is(.wr,.wr-settle-count,.titlebar,.topbar) .wb-icon,.wr-settle-count .wb-icon{stroke-width:1.9}
 :has(>.wr){display:flex;flex-direction:column}
 :has(>.wr)>:not(.wr){flex:none}
+/* The page fills the window also under a message: its columns scroll, not the page. */
+@media screen{.page.page-contained:where(:has(.wr)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}}
 .wr{container:wr/inline-size;flex:1 0 320px;display:flex;flex-direction:column;gap:var(--space-3);height:0;min-height:0;min-width:0;font-size:var(--wr-text,var(--text-sm))}
 .wr-grow{flex:1}
 .wr-tool{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1-5);flex:none;min-width:30px;height:30px;padding:0 var(--space-1-5);border:0;border-radius:var(--radius-sm);background:transparent;color:var(--ink-2);font:inherit;font-weight:550;cursor:pointer}

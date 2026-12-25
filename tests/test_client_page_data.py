@@ -1,0 +1,178 @@
+"""What the interactive schedule page holds: only the parts that are on and that this reader is offered, and none of a record's
+ids, notes or reasons. Each part switched off is absent from the file's data, not hidden in it. Synthetic names only."""
+import base64
+import hashlib
+import json
+import re
+
+import pytest
+
+from .export_layout_support import days, people, run, schedule, session
+
+# What each part says, in words no other part has.
+SAID = {'title': 'Own title', 'period': 'Own period', 'status': 'Own status|closed|published', 'printed_by': 'Own author', 'filters': 'Own filter', 'time': '03:17|11:41', 'hours': r'8\.4', 'duty': 'Dutyname',
+        'code': 'CODEX', 'service': 'Servicename', 'location': 'Placename', 'people': 'Person 0', 'rank': 'Rankname', 'programme': 'Programmename', 'tags': 'Tagname', 'lead': '"m":"[A-Z]*L', 'overtime': '"m":"[A-Z]*O',
+        'supervisor': '"m":"[A-Z]*[ST]|"s":[0-9]+}', 'open': '"o":2', 'places': r'"q":\[', 'away': '"away"', 'rotations': 'Rotationname', 'targets': 'Goalperiod'}
+TEAM = {'rank', 'programme', 'tags', 'away', 'rotations', 'targets', 'places', 'open'}
+OF_PEOPLE = {'rank', 'programme', 'tags', 'lead', 'overtime', 'supervisor', 'away', 'rotations', 'targets'}
+CODE = """const src = {...input.src, name: id => input.src.schedule.people[id].display_name, away: new Map(input.away.map(([id, d]) => [id, new Set(d)]))};
+    return [PAGE_PARTS, input.cases.map(([on, team]) => { const {page, leftOut} = pageData(src, on || PAGE_PARTS, team); return {text: embedded(page), page, closed: leftOut.closed}; })];"""
+
+
+def source(**more):
+    who, period = people(20), days('2026-12-07', 5)
+    for p in who.values():
+        p.update({'pager': 'SECRET-pager', 'staff_number': 'SECRET-number', 'email': 'SECRET-mail', 'tags': [{'id': 'SECRET-tag-id', 'name': 'Tagname', 'colour': 'teal'}]})
+    dims = {'rank': ['Rankname'], 'programme': ['Programmename'], 'tag': ['Tagname']}
+    team = [{'person_id': 'p018', 'participation': 'supervisor', 'team_lead': True, 'overtime': True, 'override_reason': 'SECRET-override', 'dims': dims},
+            {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'dims': dims}]
+    said = {'start': '03:17', 'hours': 8.4, 'type_name': 'Dutyname', 'type_code': 'CODEX', 'service_name': 'Servicename', 'location_name': 'Placename', 'notes': 'SECRET-note'}
+    sessions = [session(0, period[0], team, cover='short', **said), session(1, period[1], team, closed=True, closed_reason='SECRET-reason', **said), session(2, period[2], team, context=True, publication_id='SECRET-publication', **said)]
+    return {'src': {'schedule': schedule(sessions, who, period), 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': ['Own filter'],
+                    'made': '7 Dec 2026, 03:00', 'revision': 14, 'rotations': [{'person_id': p, 'first': period[3], 'last': '2027-02-01', 'name': 'Rotationname', 'hue': 'sky'} for p in ('p018', 'p001')],
+                    'targets': [{'person_id': p, 'have': 40, 'amount': 38, 'period': 'Goalperiod'} for p in ('p018', 'p001')], **more},
+            'away': [['p019', [period[2], period[3], '2027-01-01']], ['p001', [period[0]]]]}
+
+
+def built(client_modules, cases, **more):
+    return run(client_modules, CODE, {**source(**more), 'cases': cases}, pageData='page_data', embedded='page_data', PAGE_PARTS='page_data')
+
+
+def test_each_part_switched_off_is_not_in_the_file(client_modules):
+    """Once each with every other on. With all on, every one is there to find, so no case passes for want of its word."""
+    parts = list(SAID)
+    offered, (every, *without) = built(client_modules, [[None, True]] + [[[p for p in parts if p != off], True] for off in parts])
+    assert set(offered) == set(parts), 'a part this table does not have'
+    assert not [k for k in parts if not re.search(SAID[k], every['text'])], [k for k in parts if not re.search(SAID[k], every['text'])]
+    for off, out in zip(parts, without):
+        for gone in {off, *(OF_PEOPLE if off == 'people' else ())}:
+            assert not re.search(SAID[gone], out['text']), (off, gone)
+        for word in ('SECRET', 'p018', 'p019', 's0', 'Person 001'):
+            assert word not in out['text'], (off, word)
+    # Nothing on: the days, whose day it is and that it is a draft are all that is left.
+    _, (none,) = built(client_modules, [[[], True]])
+    assert none['page'] == {'v': 1, 'draft': True, 'made': '7 Dec 2026, 03:00', 'rev': 14, 'days': days('2026-12-07', 5), 'weekend': [5, 6], 'week': 0, 'kinds': [], 'services': [], 'places': [], 'people': [],
+                            'sessions': [{'d': 0}, {'d': 2}]}
+
+
+def test_a_reader_without_the_team_is_never_given_what_only_planners_see(client_modules):
+    """Even when the parts are asked for and the data is at hand: what a role is not offered cannot be switched on."""
+    _, (planner, staff) = built(client_modules, [[None, True], [None, False]])
+    for part in SAID:
+        assert bool(re.search(SAID[part], staff['text'])) is (part not in TEAM), part
+    assert re.search(SAID['targets'], planner['text']) and 'Person 018' in staff['text']
+
+
+def test_a_closed_session_is_left_out_and_counted_where_nothing_may_say_it_is_closed(client_modules):
+    _, (on, off) = built(client_modules, [[None, True], [[p for p in SAID if p != 'status'], True]])
+    assert ([s.get('x') for s in on['page']['sessions']], on['closed']) == ([None, 'closed', 'published'], 0)
+    assert ([s.get('x') for s in off['page']['sessions']], off['closed']) == ([None, None], 1)
+    assert 'w' not in on['page']['sessions'][1]  # who was on a closed session is not said
+
+
+def test_only_people_on_the_page_and_only_its_days(client_modules):
+    """Away, rotations and targets of someone with no session here, and days outside the range, stay out."""
+    _, (out,) = built(client_modules, [[None, True]])
+    page = out['page']
+    assert [p['n'] for p in page['people']] == ['Person 018 Sample', 'Person 019 Sample']
+    assert page['away'] == [[1, 2, 3]] and page['rot'] == [[0, 3, 4, 'Rotationname', 'sky']] and page['goal'] == [[0, 40, 38, 'Goalperiod']]
+    assert '2027' not in out['text']
+
+
+@pytest.mark.parametrize('bad', ['</script><script>alert(1)</script>', '<!--<script>', ']]>', 'line\u2028and\u2029end', '&lt;b&gt;', '"\\\'`${x}', 'سلمى \u202eevil'])
+def test_no_name_can_end_the_script_it_is_in(client_modules, bad):
+    who = people(1); who['p000']['display_name'] = bad
+    data = schedule([session(0, '2026-12-07', ['p000'], type_name=bad, service_name=bad, location_name=bad)], who, ['2026-12-07'])
+    _, (out,) = built(client_modules, [[None, True]], schedule=data, title=bad, department=bad)
+    assert not re.search('[<>&\u2028\u2029]', out['text'])
+    read = json.loads(out['text'])
+    assert read == out['page'] and read['people'][0]['n'] == read['title'] == read['places'][0] == bad
+
+
+def test_every_session_stands_under_its_own_day(client_modules):
+    """A month with nights, and a zone where the day in UTC is another: each row has the day the Schedule gave it, in order."""
+    period = days('2026-12-01', 31)
+    who = people(6)
+    data = schedule([session(i, d, [f'p{i % 6:03}'], start=('20:00', '00:30', '08:00')[i % 3], hours=10, zone='Asia/Riyadh') for i, d in enumerate(period)], who, period, zone='Asia/Riyadh')
+    _, (out,) = built(client_modules, [[None, True]], schedule=data)
+    page = out['page']
+    assert [page['days'][s['d']] for s in page['sessions']] == period and [s['a'] for s in page['sessions'][:3]] == ['20:00', '00:30', '08:00']
+    assert [bool(page['kinds'][s['k']].get('night')) for s in page['sessions'][:3]] == [True, False, False]
+
+
+FILE = """const {page} = pageData({...input.src, name: id => input.src.schedule.people[id].display_name}, PAGE_PARTS, true);
+    const read = f => readFileSync(new URL(f, input.modules), 'utf8');
+    return pageFile(page, input.title, {css: '.x{}', tokens: '', font: '', program: joined(read('csv_text.js'), read('schedule_page.js'))}).then(file => ({file, holds: pageHolds(page)}));"""
+
+
+def test_the_file_is_closed_and_runs_only_its_own_program(client_modules):
+    """One script by its hash and no address at all; the program imports nothing at run time and writes no markup from data."""
+    hostile = '</title><script>alert(1)</script>'
+    who = people(1); who['p000']['display_name'] = hostile
+    data = schedule([session(0, '2026-12-07', ['p000'])], who, ['2026-12-07'])
+    out = run(client_modules, FILE, {**source(schedule=data), 'title': hostile, 'modules': (client_modules / 'x').as_uri()}, pageData='page_data', pageHolds='page_data', PAGE_PARTS='page_data', pageFile='page_file', joined='page_file')
+    file = out['file']
+    scripts = re.findall(r'<script type="([^"]+)"[^>]*>(.*?)</script>', file, re.S)
+    assert [kind for kind, _ in scripts] == ['application/json', 'module'] and file.count('<script') == 2 and file.count('</script') == 2
+    program = scripts[1][1]
+    digest = base64.b64encode(hashlib.sha256(program.encode()).digest()).decode()
+    policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', file)[1]
+    assert policy == f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; font-src data:; base-uri 'none'; form-action 'none'"
+    assert not re.search(r'(?m)^\s*(import|export)\b|\bimport\(', program) and 'csvText' in program
+    assert not re.search(r'innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\b|new Function|\bfetch\b|XMLHttpRequest|WebSocket|sendBeacon|\.src\s*=|importScripts', program)
+    assert [u for u in re.findall(r'https?://[^\s"\'`<>)]+', file) if u != 'http://www.w3.org/2000/svg'] == []
+    assert out['holds']['counts'] == ['1 person', '1 session', '1 day'] and 'names' in out['holds']['holds']
+
+
+def test_saved_views_are_kept_apart_by_department_under_a_mark_that_names_no_one(client_modules):
+    """Pages opened from disk may share one browser store: each department's page has its own mark, and no id is in the file."""
+    code = """const {page} = pageData({...input.src, name: String}, ['people'], false), parts = {css: '', tokens: '', font: '', program: ''};
+        return Promise.all(input.scopes.map(scope => pageFile(page, 'Week', parts, scope)));"""
+    scopes = ['org-1 dep-1', 'org-1 dep-1', 'org-1 dep-2', 'org-2 dep-1', '']
+    files = run(client_modules, code, {'src': source()['src'], 'scopes': scopes}, pageData='page_data', pageFile='page_file')
+    marks = [json.loads(re.search(r'id="page-data">(.*?)</script>', file, re.S)[1]).get('store') for file in files]
+    assert marks[0] == marks[1] and len({*marks}) == 4 and marks[4] is None and all(len(m) == 12 for m in marks[:4])
+    assert not any(x in file for file in files for x in ('org-1', 'org-2', 'dep-1', 'dep-2'))
+
+
+def test_the_window_says_what_the_file_holds_and_no_more(client_modules):
+    code = """const src = {...input.src, name: id => input.src.schedule.people[id].display_name, away: new Map(input.away.map(([id, d]) => [id, new Set(d)]))};
+        return input.cases.map(on => pageHolds(pageData(src, on, true).page));"""
+    every, few = run(client_modules, code, {**source(), 'cases': [list(SAID), ['people', 'duty']]}, pageData='page_data', pageHolds='page_data')
+    assert every['counts'] == ['2 people', '3 sessions', '5 days'] and few['counts'] == every['counts'][:1] + ['2 sessions', '5 days']
+    for word in ('names', 'times', 'hours', 'tags', 'leave days', 'rotations', 'hours targets', 'overtime'):
+        assert word in every['holds']
+    assert few['holds'] == ['names', 'duties'] and few['says'] == [] and every['says'] == ['Filters name: Own filter']
+    # A place to fill and a location are two things, and never share a word.
+    assert {'locations', 'open places', 'places filled'} <= set(every['holds']) and 'places' not in every['holds']
+
+
+def test_two_people_of_one_name_are_told_apart_and_no_contact_is_in_a_name(client_modules):
+    who = people(3)
+    for p in who.values():
+        p.update({'display_name': 'Same Name', 'pager': '5551', 'staff_number': '777'})
+    who['p002']['display_name'] = 'Other Name'
+    names = run(client_modules, 'const n = pageNames(input); return ["p000", "p001", "p002"].map(n);', schedule([session(0, '2026-12-07', list(who))], who, ['2026-12-07']), pageNames='page_data')
+    assert names == ['Same Name (1)', 'Same Name (2)', 'Other Name']
+
+
+def test_someone_whose_record_is_gone_is_named_as_on_the_screen_never_by_an_id(client_modules):
+    """On a draft, a person who has left since: the screen's words for one without a record, two of them told apart."""
+    data = schedule([session(0, '2026-12-07', ['p000', 'gone-1', 'gone-2'])], people(1), ['2026-12-07'])
+    text = run(client_modules, 'return embedded(pageData({...input, name: pageNames(input.schedule)}, PAGE_PARTS, true).page);',
+               {**source()['src'], 'schedule': data, 'rotations': [], 'targets': []}, pageData='page_data', pageNames='page_data', embedded='page_data', PAGE_PARTS='page_data')
+    assert [p['n'] for p in json.loads(text)['people']] == ['A', 'Unavailable record (1)', 'Unavailable record (2)'] and 'gone-' not in text
+
+
+@pytest.mark.parametrize('team', [True, False])
+def test_the_window_says_what_goes_in_though_no_box_would_lead_one_to_expect_it(client_modules, team):
+    """Someone away on a duty is marked with Leave days off, or the file would say they work; a filter names a location with
+    Location off. Both are said, and neither where it is not in the file."""
+    data = schedule([session(0, '2026-12-07', [{'person_id': 'p018', 'absent': True}, 'p019'], location_name='Placename')], people(20), ['2026-12-07'])
+    src = {**source()['src'], 'schedule': data, 'filters': ['Location: Placename', 'Rank: Rankname'], 'rotations': [], 'targets': []}
+    code = "return input.cases.map(on => { const {page} = pageData({...input.src, name: String}, on, input.team); return [page, pageHolds(page)]; });"
+    (both, said), (marked, one), (neither, none) = run(client_modules, code, {'src': src, 'team': team, 'cases': [['people', 'filters'], ['people', 'location'], ['time', 'location']]}, pageData='page_data', pageHolds='page_data')
+    away = 'Marks who is away on a duty, never why'
+    assert said['says'] == [away, 'Filters name: Location: Placename · Rank: Rankname'] and both['places'] == [] and 'away' not in both
+    assert [w.get('m') for w in both['sessions'][0]['w']] == ['A', None]
+    assert one['says'] == [away] and 'filters' not in marked and none['says'] == [] and 'w' not in neither['sessions'][0]

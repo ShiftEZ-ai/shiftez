@@ -314,6 +314,7 @@ FORMATS_BY_WRITER = {
     "web/src/pwa:TAB_ALERTS": platform("Device notification preference"),
     "web/src/rotation_board:KEY": scoped("departments"),
     "web/src/rules_tree:key": scoped("departments"),
+    "web/src/schedule_page:KEY": scoped("departments"),
     "web/src/sheet:LAST_TYPE": scoped("sessions"),
     "web/src/side_panel:storeKey": platform("Panel widths"),
     "web/src/signin_recovery:KEY": platform("Sign-in recovery"),

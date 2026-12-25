@@ -1,7 +1,7 @@
 /** Print presets: built-in ones defined here, and saved ones (personal or shared with the department) kept as saved views
  *  of the collection "schedule_print" with `definition.print`. The one
  *  place that resolves them; table_view.ts reads and saves them, schedule_export.ts draws the dialog and the pages. */
-import {PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
+import {PRINT_PAGE_ASKED,PRINT_PAGE_PARTS,PRINT_IMAGE_DPI,PRINT_IMAGE_DPI_DEFAULT,PRINT_SETS_LIMIT,type PrintGroups,type PrintSettings,type TableViewDefaults} from './generated.js';
 import {ownDefault} from './dom.js';
 import {normaliseLayout,sameLayout,type Layout} from './export_layout.js';
 
@@ -10,6 +10,8 @@ import {normaliseLayout,sameLayout,type Layout} from './export_layout.js';
  *  `layout`: what the export draws; null is the view as on screen, as every preset saved before it reads. */
 export type Print=Required<Omit<PrintSettings,'wrap'|'groups'|'layout'>>&{groups:Required<PrintGroups>|null;layout:Layout|null};
 export type Include=Print['include'][number];
+export type PageChoice=keyof typeof PRINT_PAGE_PARTS;
+const PAGE_KEYS=Object.keys(PRINT_PAGE_PARTS) as PageChoice[];
 export const PRINT_KEY='schedule_print';
 /** A saved preset as the saved-views API returns it. */
 export type Preset={id:string;revision:number;name:string;definition:{print?:PrintSettings|null};scope?:'personal'|'department';can_edit?:boolean;
@@ -19,7 +21,7 @@ export const INCLUDES:[Include,string][]=[['title','Title'],['period','Period'],
 
 export const STANDARD:Print={schema_version:1,paper:'a4',orientation:'landscape',scale:'fit_width',scale_percent:null,margins:'normal',colour:'colour',
   text_size:'normal',include:['title','period','status','key','page_numbers','printed_by'],repeat_headers:true,page_break:'none',range:'view',view_id:null,format:'print',
-  image_dpi:null,groups:null,layout:null};
+  image_dpi:null,groups:null,layout:null,page:null};
 /** The image quality a setting means: absent or null is the generated default. */
 export const dpiOf=(s:Pick<PrintSettings,'image_dpi'>):number=>s.image_dpi??PRINT_IMAGE_DPI_DEFAULT;
 /** Built-in presets. The first is the built-in default (the one a `null` default chooses). */
@@ -46,7 +48,7 @@ export function normalise(p?:PrintSettings|null):Print{
     format,
     // The default is stored as absent (null), so older presets and an explicit default read and compare the same.
     image_dpi:Object.hasOwn(PRINT_IMAGE_DPI,String(dpi))&&dpi!==PRINT_IMAGE_DPI_DEFAULT?dpi as Print['image_dpi']:null,
-    groups:format==='png'?groupsOf(s.groups):null,layout:normaliseLayout(s.layout)};
+    groups:format==='png'?groupsOf(s.groups):null,layout:normaliseLayout(s.layout),page:Array.isArray(s.page)?PAGE_KEYS.filter(k=>s.page!.includes(k)):null};
 }
 /** Stored groups as the API accepts them (images only): unique view ids in order, within the set limit; else none. */
 function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
@@ -56,7 +58,9 @@ function groupsOf(g:PrintGroups|null|undefined):Print['groups']{
 }
 /** Two settings print the same (key order and include order aside). */
 export const samePrint=(a:PrintSettings,b:PrintSettings)=>{const x=normalise(a),y=normalise(b);
-  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):k==='layout'?sameLayout(x.layout,y.layout):x[k]===y[k]);};
+  return (Object.keys(x) as (keyof Print)[]).every(k=>k==='include'?x.include.join()===y.include.join():k==='groups'?JSON.stringify(x.groups)===JSON.stringify(y.groups):k==='layout'?sameLayout(x.layout,y.layout):k==='page'?pagePartsOf(x).join()===pagePartsOf(y).join():x[k]===y[k]);};
+/** The parts chosen for the interactive page: until chosen, all but those that say most of a person. */
+export const pagePartsOf=(p:Pick<PrintSettings,'page'>):PageChoice[]=>p.page?[...p.page]:PAGE_KEYS.filter(k=>!(PRINT_PAGE_ASKED as readonly string[]).includes(k));
 /** Apply a preset's page, layout and appearance settings while preserving the user's current What, Range and Format. */
 export const applyPreset=(current:Print,preset:PrintSettings):Print=>normalise({
   ...normalise(preset),

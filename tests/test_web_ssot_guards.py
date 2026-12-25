@@ -624,7 +624,9 @@ def test_one_collator_orders_every_list_and_choices_by_name():
     collator (dom.ts `collator`) and one comparison of choices by name (`byLabel`). A second collator, or choices
     sorted by their label another way, is a second order."""
     every = [(p, p.read_text(encoding='utf-8')) for p in sorted(SRC.glob('*.ts')) if p.name != 'generated.ts']
-    assert [p.name for p, text in every for _ in range(text.count('Intl.Collator('))] == ['dom.ts']
+    # schedule_page.ts is the program inside a saved page: it cannot load dom.ts, so it holds the same collator again.
+    found = {p.name: re.findall(r'Intl[.]Collator[(]([^)]*)[)]', text.replace(' ', '')) for p, text in every if 'Intl.Collator(' in text}
+    assert found == dict.fromkeys(('dom.ts', 'schedule_page.ts'), ['undefined,{numeric:true}']), found
     other = [f'{p.name}:{line_of(text, m.start())}' for p, text in every for m in re.finditer(r'label[.]localeCompare', text)]
     assert not other, other
     forms = (SRC / 'forms.ts').read_text(encoding='utf-8')

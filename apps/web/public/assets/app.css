@@ -6107,6 +6107,7 @@ button.tl-ag-item{cursor:pointer}
 .export-tabular-list strong{color:var(--ink)}
 .export-tabular-facts{margin:0;padding-top:var(--space-2-5);border-top:1px solid var(--line-soft);display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--space-1-5) var(--space-3-5);font-size:var(--text-sm)}
 .export-tabular-facts>div{display:contents}
+.export-page-counts{display:flex;gap:var(--space-8)}.export-page-counts strong{display:block;font-size:var(--text-5xl);line-height:1.1;letter-spacing:-.02em}.export-page-counts span{color:var(--muted)}.export-page-holds{display:flex;flex-wrap:wrap;gap:var(--space-1-5)}
 .export-tabular-facts dt{color:var(--muted);font-weight:600}
 .export-tabular-facts dd{margin:0;color:var(--ink);min-width:0;overflow-wrap:break-word}
 .export-pair{display:grid;grid-template-columns:1fr 1fr;gap:var(--space-2)}

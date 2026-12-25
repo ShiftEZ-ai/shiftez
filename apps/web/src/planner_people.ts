@@ -116,6 +116,9 @@ export function leaveLayer(ctx:Context,data:WorkspaceData,key:Legend,zone:string
  *  line, so its duty button (the chip, or the "+n" that folds the day) also says the protected time and carries the PT
  *  corner, and the cell's `data-pt` gives its words to the chip's card and the "+n" list; with no duty, PT beside a
  *  rotation names both (app.css shows which on wide and narrow cells). */
+/** Rotations and protected time of every person the reader may see (the server's pages hold up to 200), by person. */
+export const timelineItems=(start:string,end:string,offset=0,into=new Map<string,TimelineItem[]>()):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
+  .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?timelineItems(start,end,offset+r.people.length,into):into;});
 export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
   // The person timeline answers staff (themselves) and team readers; another role draws no rotations.
   const mayRead=on&&!!days.length&&ctx.permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.ADMIN,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
@@ -150,15 +153,12 @@ export function rotationLayer(ctx:Context,key:Legend,days:string[],on:boolean){
       const both=words+' · '+rot.getAttribute('aria-label');
       pt.dataset.own=words;pt.setAttribute('aria-label',both);pt.dataset.tip=both;rot.setAttribute('aria-hidden','true');
     }};
-  // Every page of people the reader may see (the server's pages hold up to 200).
-  const page=(offset:number,into:Map<string,TimelineItem[]>):Promise<Map<string,TimelineItem[]>>=>get<TimelineResponse>(`/api/timeline?start=${start}&end=${end}&layers=rotation,protected_time&limit=200&offset=${offset}`)
-    .then(r=>{for(const p of r.people)into.set(p.id,p.items);return r.has_more&&r.people.length?page(offset+r.people.length,into):into;});
   // A failed read says so beside the grid with Retry; it is never cached. A session change or a page left stays silent.
   const status=el('div',{class:'pg-rot-status'});
   let landed:(ids:Set<string>)=>void=()=>{};
   const ptDrawn=new Promise<Set<string>>(r=>{landed=r;});
   const read=()=>{status.replaceChildren();
-    if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:page(0,new Map())};
+    if(rotationCache?.key!==cacheKey)rotationCache={key:cacheKey,read:timelineItems(start,end)};
     const held=rotationCache;
     void held.read.then(m=>{items=m;
       landed(new Set([...m.values()].flat().filter(x=>x.kind==='protected_time'&&x.source==='availability').map(x=>x.id)));for(const [cell,pid,d,one] of cells)mark(cell,pid,d,one);},

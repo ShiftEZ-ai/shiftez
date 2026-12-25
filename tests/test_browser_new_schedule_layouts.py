@@ -33,7 +33,8 @@ def test_each_layout_draws_the_rota_and_opens_what_is_pressed(browser, live_serv
         widths = days.evaluate_all('l => l.map(x => Math.round(x.getBoundingClientRect().width))')
         assert max(widths) - min(widths) <= 1, widths
         days.nth(1).locator('.dt-resize').press('ArrowRight')
-        show_new(page, 'schedule/coverage/2026-10-14' + edit)
+        show_new(page, 'schedule/month/2026-10-14' + edit)
+        show_new(page, 'schedule/coverage/2026-10-21' + edit)  # another week: the same weekday
         expect(days.nth(1)).to_have_attribute('style', re.compile(r'--dt-w: \d+px'))
         show_new(page, 'schedule/year/2026-10-14' + edit)
         expect(page.locator('#schedule-view .wl-host')).to_contain_text('October')
@@ -76,6 +77,7 @@ def test_two_drafts_are_drawn_beside_and_over_each_other(browser, live_server, h
         expect(page.locator('#schedule-view').get_by_role('heading', name='Sessions', exact=True)).to_be_visible()
         two.get_by_role('radio', name='Overlay', exact=True).click()
         expect(two.locator('.wk-grid')).to_have_count(1)
+        expect(two.get_by_role('radio', name='Overlay', exact=True)).to_be_focused()
         two.get_by_role('switch', name='Only what differs').uncheck()
         expect(two.locator('.wk-grid')).to_have_count(1)
         two.get_by_role('button', name='Close comparison').click()

@@ -19,6 +19,9 @@ export interface YearOptions{year:number;show:YearShow;setShow:(show:YearShow)=>
 export const YEAR_SHOWS:[YearShow,string][]=[['fix','To fix'],['fill','Filled'],['away','Away']];
 
 /** What one day says for the question asked. `level` 0 (quiet) … 4 (strong); `count` is written on the day. */
+/** The entries a day's numbers add up: in the edited draft's own dates that draft alone, never with what it replaces. */
+export const counted=(data:YearDays,day:string,list:readonly DayEntry[],edited:string|undefined):readonly DayEntry[]=>{
+  const s=edited?data.sources.find(x=>x.id===edited):undefined;return s&&day>=s.starts_on&&day<s.ends_on?list.filter(e=>e.source===edited):list;};
 export interface YearDay{tone:'none'|'bad'|'better'|'short'|'ok'|'unchecked'|'count';level:number;count:number;words:string}
 export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unchecked=false):YearDay{
   if(show==='away')return {tone:away?'count':'none',level:Math.min(4,Math.ceil(away/2)),count:away,words:away?`${away} away`:'nobody away'};
@@ -27,7 +30,8 @@ export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unche
   if(show==='fix'){
     // Sessions, as every other layout counts them; an older server says only how many findings there are.
     const n=sum(e=>e.sessions_to_fix??Math.min(e.sessions,Math.max(e.errors,e.places_open_mandatory??0)));
-    return n?{tone:'bad',level:4,count:n,words:`${n} to fix`}:unchecked?{tone:'unchecked',level:0,count:0,words:'not checked yet'}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
+    const errors=sum(e=>e.errors);  // of the day itself, on no session
+    return n?{tone:'bad',level:4,count:n,words:`${n} to fix`}:errors?{tone:'bad',level:4,count:0,words:mustWords(errors)}:unchecked?{tone:'unchecked',level:0,count:0,words:'not checked yet'}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
   }
   const need=sum(e=>e.places_needed??0),have=sum(e=>e.places_filled??0);
   if(!need)return {tone:unchecked?'unchecked':'ok',level:0,count:0,words:unchecked?'not checked yet':plural(sum(e=>e.sessions),'session')};
@@ -58,7 +62,7 @@ export function daySummary(data:YearDays,day:string,o:{drafts:readonly string[];
 /** Returns how many days need attention: something to fix, to improve or an open place. */
 export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOptions):{attention:number;tools?:HTMLElement}{
   const key=b.legend,sources=new Map(data.sources.map(s=>[s.id,s])),buttons=new Map<string,HTMLElement>();
-  const entries=(day:string)=>dayEntries(data,day,o.drafts);
+  const entries=(day:string)=>dayEntries(data,day,o.drafts),numbers=(day:string)=>counted(data,day,entries(day),o.drafts[0]);
   const months=Array.from({length:12},(_,i)=>`${o.year}-${String(i+1).padStart(2,'0')}`),everyDay=months.flatMap(daysOfMonth);
   const show=o.checks===false&&o.show!=='away'?'fill':o.show;
   const narrow=Array.from({length:7},(_,i)=>new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,1+(b.weekStart+i)%7))));
@@ -66,7 +70,7 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
   const swatch=(cls:string)=>el('span',{class:'wl-yswatch '+cls,'aria-hidden':'true'}),entry=(n:HTMLElement,k:string,cls:string,words:string,order:number)=>key.mark(n,'y:'+k,swatch(cls),words,LEGEND_ORDER.state+order);
   const root=el('div',{class:'wl-year'});
   for(const month of months){
-    const days=daysOfMonth(month),fix=days.reduce((n,d)=>n+yearDay(entries(d),'fix',0).count,0);
+    const days=daysOfMonth(month),fix=days.reduce((n,d)=>n+yearDay(numbers(d),'fix',0).count,0);
     const rotas=data.sources.filter(s=>(s.kind==='published'||s.kind==='draft')&&s.starts_on<=days.at(-1)!&&(s.in_force_until||s.ends_on)>days[0]);
     const open=el('button',{type:'button',class:'wl-ym-name','aria-label':`${monthName(month)}, open the month`},monthName(month));
     open.addEventListener('click',()=>b.go(days.includes(b.today)?b.today:days[0],'month'));
@@ -75,7 +79,7 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
       ...Array.from({length:(weekdayOf(days[0])-b.weekStart+7)%7},()=>el('span',{'aria-hidden':'true'})));
     for(const day of days){
       const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return s.kind==='draft'&&!s.checked;}),marks=data.date_set_markers?.[day];
-      const x=yearDay(list,show,b.away?.(day)||0,unchecked);
+      const x=yearDay(numbers(day),show,b.away?.(day)||0,unchecked);
       const state=list.length>1?'both':list.length&&sources.get(list[0].source)!.kind==='draft'?'draft':'',planned=!list.length?'':state==='both'?'two rotas':state||'published';
       const cell=el('button',{type:'button',class:`wl-yc ${x.tone} l${x.level}${state?' '+state:''}${day===b.today?' today':''}${marks?.length?' marked':''}`,'data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{}),
         'aria-label':[formatDate(day,b.zone),day===b.today?'today':'',marks?.length?dateMarkWords(marks):'',planned,x.words].filter(Boolean).join(', ')},dayNumber(day),x.count&&(x.tone==='bad'||x.tone==='count'&&x.count>4)?el('i',{'aria-hidden':'true'},x.count>99?'99+':String(x.count)):null);

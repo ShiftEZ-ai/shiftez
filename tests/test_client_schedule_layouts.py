@@ -28,6 +28,7 @@ def test_a_month_starts_on_the_chosen_weekday_and_steps_over_hidden_ones(client_
 @pytest.mark.parametrize(('entry', 'show', 'unchecked', 'said'), [
     ({'errors': 5, 'sessions_to_fix': 2}, 'fix', False, ['bad', 2, '2 to fix']),
     ({'errors': 5}, 'fix', False, ['bad', 3, '3 to fix']),  # an older server counts findings, never more than sessions
+    ({'errors': 1, 'sessions_to_fix': 0}, 'fix', False, ['bad', 0, '1 must fix']),  # of the day, on no session
     ({'errors': 0}, 'fix', False, ['ok', 0, 'nothing to fix']),
     ({'errors': 0}, 'fix', True, ['unchecked', 0, 'not checked yet']),
     ({'errors': 0, 'places_needed': 4, 'places_filled': 3}, 'fill', False, ['short', 1, '3 of 4 places filled']),
@@ -38,6 +39,13 @@ def test_a_day_of_the_year_answers_one_question(client_modules, entry, show, unc
                              '(()=>{const d=m.yearDay([input.entry],input.show,0,input.unchecked);return [d.tone,d.count,d.words];})()',
                              {'entry': {'source': 'r', 'sessions': 3, 'warnings': 0, **entry}, 'show': show, 'unchecked': unchecked})
     assert got == said
+
+
+def test_a_draft_day_never_adds_what_it_replaces(client_modules):
+    data = {'sources': [{'id': 'p', 'kind': 'published', 'starts_on': '2027-03-01', 'ends_on': '2027-04-01'},
+                        {'id': 'd', 'kind': 'draft', 'starts_on': '2027-03-08', 'ends_on': '2027-03-15'}]}
+    said = "['2027-03-07','2027-03-08','2027-03-15'].map(d=>m.counted(input,d,[{source:'p'},{source:'d'}],'d').length)"
+    assert run_with_listeners(client_modules, 'schedule_year.js', said, data) == [2, 1, 2]
 
 
 def test_the_next_rota_starts_in_the_first_month_nobody_has_planned(client_modules):
@@ -54,6 +62,9 @@ def test_hours_fit_the_day_and_night_work_keeps_its_scale(client_modules):
     wide = '(()=>{const a=m.hourAxis(input),w=t=>+(a.at(t+60)-a.at(t)).toFixed(3);return [w(600),w(1500)];})()'
     day, night = run_with_listeners(client_modules, 'schedule_hours.js', wide, [[480, 960], [1320, 1920], [0, 360]])
     assert day == night
+    # The view's own hours are kept as they are.
+    assert run_with_listeners(client_modules, 'schedule_hours.js', 'input.map(w=>{const a=m.hourAxis([[540,780]],w);return [a.from,a.to];})',
+                              [{'start': '07:00', 'end': '10:00'}, {'start': '20:00', 'end': '08:00'}]) == [[420, 600], [1200, 1920]]
     # One night beside the day's work, or a long evening: the empty night is drawn shorter so the day keeps its room.
     for spans in ([[480, 960], [1020, 1560]], [[0, 360], [480, 960], [540, 780], [1200, 1800]]):
         day, night = run_with_listeners(client_modules, 'schedule_hours.js', wide, spans)

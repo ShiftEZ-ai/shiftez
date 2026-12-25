@@ -215,7 +215,7 @@ export function gripHeadingName(h:Element,label=h.textContent?.trim()||''){
  *  reordered (moving a matrix's days would misread it). */
 type Sizing={reset:(key:string)=>(()=>void)|undefined;move:(key:string)=>{left:boolean;right:boolean;go:(by:-1|1)=>void}|undefined};
 const sizings=new WeakMap<HTMLTableElement,Sizing>();
-export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keeps the widths under this name, whatever columns are drawn (days that change with the period). */store?:string}={}):Sizing{
+export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keeps the widths under this name, whatever columns are drawn (days that change with the period). */store?:string;/** What each heading's grip is called, where the headings alone repeat (one Wed a week). */names?:readonly string[]}={}):Sizing{
   const had=sizings.get(table);if(had)return had;
   const head=table.tHead?.rows[0];
   const none:Sizing={reset:()=>undefined,move:()=>undefined};
@@ -240,7 +240,7 @@ export function columnSizing(table:HTMLTableElement,o:{reorder?:boolean;/** Keep
   const setOrder=(order:string[])=>{kept.o=order.join()===cols.map(c=>c.key).join()?[]:order;write();arrange(order);};
   for(const c of cols){
     gripHeadingName(c.th,c.label);
-    c.th.append(columnGrip({label:`${c.label} column`,width:()=>kept.w[c.key],keep:w=>{if(w)kept.w[c.key]=w;else delete kept.w[c.key];write();},size:w=>sizeColumn(table,c.key,w)}));
+    c.th.append(columnGrip({label:`${o.names?.[at.get(c.th)!]||c.label} column`,width:()=>kept.w[c.key],keep:w=>{if(w)kept.w[c.key]=w;else delete kept.w[c.key];write();},size:w=>sizeColumn(table,c.key,w)}));
     if(kept.w[c.key])sizeColumn(table,c.key,kept.w[c.key]);
     if(reorder){c.th.dataset.reorder='';headerReorder(c.th,to=>{const k=keys(),from=k.indexOf(c.key),at=k.indexOf(to.dataset.col!);if(from<0||at<0)return;k.splice(from,1);k.splice(at,0,c.key);setOrder(k);});}
   }

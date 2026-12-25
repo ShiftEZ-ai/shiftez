@@ -74,7 +74,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     const th=el('th',{scope:'col',class:weak(c)?'weekend':''}),mine=inColumn.get(c.key)||[];
     if(c.day){const n=dayNumbers(b,mine),btn=el('button',{type:'button',class:'wl-dh','data-details':'day:'+c.day,'aria-label':dayHeadWords(b,c.day,n)},weekdayName(c.day));
       heads.push(()=>btn.replaceChildren(...dayHead(b,c.day!,n,{narrow:true})));
-      btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(c.day===b.today)markToday(key,th);th.append(btn);const marks=dateMarks(b.data.date_set_markers?.[c.day]);if(marks)th.append(marks);}
+      btn.addEventListener('click',()=>b.open('day',c.day!,b.days));if(c.day===b.today)markToday(key,th);th.append(btn);heads.push(()=>{const marks=dateMarks(b.data.date_set_markers?.[c.day!]);if(marks)btn.after(marks);});}
     else th.append(el('b',{},c.head),c.sub?el('small',{},' '+c.sub):null as never);
     return th;}),o.totals?el('th',{scope:'col',class:'wl-cover-total'},'Total'):null)));
   const body=el('tbody',{});
@@ -96,7 +96,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     }
   }
   if(o.totals&&groups.length)body.append(el('tr',{class:'wl-cover-all'},el('th',{scope:'row'},'All duties'),...o.columns.map(c=>total(inColumn.get(c.key),c.label,weak(c)?'weekend':'')),total(shown,'All duties')));
-  table.append(body);if(!o.still)columnSizing(table,{reorder:false,store:'coverage'});heads.forEach(f=>f());host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
+  table.append(body);if(!o.still)columnSizing(table,{reorder:false,store:'coverage',names:[b.groupLabel||'Duty',...o.columns.map(c=>c.label)]});heads.forEach(f=>f());host.replaceChildren(el('div',{class:'wl-cover-scroll',tabindex:0,role:'region','aria-label':'Coverage'},table));
 }
 /** Columns of days, as every view names them. */
 export const dayColumns=(b:Pick<LayoutBoard,'days'|'zone'>):CoverColumn[]=>b.days.map(day=>({key:day,day,head:day,label:formatDate(day,b.zone)}));

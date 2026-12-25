@@ -216,6 +216,8 @@
 .wl-paper .wl-session time span+span::before{content:'–'}
 .wl-paper .wl-hr{--wl-head:10.5rem}
 .wl-paper .wl-lanes{gap:var(--space-0-5);padding-block:var(--space-1);min-height:0}
+.wl-paper .wl-line{align-items:flex-start;min-height:0;height:auto}
+.wl-paper .wl-line :is(b,.wl-more){overflow:visible;white-space:normal;overflow-wrap:anywhere}
 .wl-paper .wl-year{grid-template-columns:repeat(auto-fit,minmax(11.5rem,1fr))}
 .wl-paper .wl-yc{white-space:nowrap}
 .wl-paper .wl-rh b{flex:1 1 45%;min-width:min-content;display:block;overflow:visible}

@@ -30,6 +30,7 @@ TOP_BAR = '''() => {
     ('rules', '#main .dt-toolbar', '#main .rt-body'),
     ('calendar', '#main .planner-toolbar', '#main #schedule-view'),
 ])
+@pytest.mark.todays_rules
 def test_toolbar_spans_its_list_with_one_gap(browser, live_server, h, route, bar, listed):
     leave(h, 'coordinator')
     h.shift(h.workspace('Toolbar layout rota'))

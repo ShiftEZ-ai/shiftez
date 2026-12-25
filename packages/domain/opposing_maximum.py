@@ -5,6 +5,7 @@ count, or that an approved exception allows, stays free. Two maxima that are imp
 """
 from collections import defaultdict
 from datetime import timedelta
+from functools import cached_property
 import json
 from zoneinfo import ZoneInfo
 
@@ -29,14 +30,15 @@ class OpposingMaximum:
     def __init__(self, data, capacity):
         self.data, self.capacity = data, capacity
         self.zone = ZoneInfo(data['organisation']['timezone'])
-        self.quota_rows, self.ceilings, self.applies = {}, {}, {}
+        self.maxima, self.quota_rows, self.ceilings, self.applies = {}, {}, {}, {}
+        self.preparation = {}  # Who each maximum covers, worked out once for everybody.
 
     def find(self, policy, pid, a, b, amount, possible, credits, catalogue=None):
         """The tightest single maximum below `amount`, as (what is possible under it, its facts), or None.
 
         `credits` holds what each session the person can still have, or keeps, gives the minimum."""
         best = None
-        for limit in self._limits(policy, pid, a, b, catalogue):
+        for limit in self._limits(policy, pid, a, b, amount, catalogue):
             self.data.get('_check_budget', lambda: None)()
             if all(cap + 1e-9 >= amount for _, _, _, cap in limit):
                 continue
@@ -45,7 +47,7 @@ class OpposingMaximum:
                 best = found
         return best
 
-    def _limits(self, policy, pid, a, b, catalogue):
+    def _limits(self, policy, pid, a, b, amount, catalogue):
         """Each maximum line for this person as its separate periods that meet [a, b): (policy, start, end, amount)."""
         rule = policy['definition']['rule']
         for rows in self._quotas(pid, rule['metric'], catalogue):
@@ -59,8 +61,10 @@ class OpposingMaximum:
             if chosen:
                 yield chosen
         kind, field = _CEILINGS.get(rule['metric'], (None, None))
-        for ceiling in self._ceilings(kind, policy['department_id']):
+        for ceiling in self._ceilings(kind, pid, policy['department_id']):
             cap = ceiling['definition']['rule']
+            if cap[field] + 1e-9 >= amount:
+                continue
             if cap['window'] == 'rolling' or not cap.get('include_overtime', True) and rule['overtime'] != 'exclude':
                 continue
             from .validation import workload_windows
@@ -69,21 +73,15 @@ class OpposingMaximum:
 
     def _quotas(self, pid, metric, catalogue):
         """The quota report decides whom a maximum covers and what it amounts to, as everywhere else."""
-        from .quotas import applicable_policies, evaluate_quotas, period_bounds
+        from .quotas import evaluate_quotas, period_bounds
         key = pid, metric
         if key not in self.quota_rows:
-            if catalogue is None:
-                catalogue = applicable_policies(self.data)
-            metrics = _QUOTA_METRICS.get(metric, (metric,))
-            maxima = [p for p in catalogue if p['definition']['severity'] == 'mandatory'
-                      and p['definition']['rule']['comparison'] == 'maximum' and p['definition']['rule']['metric'] in metrics]
+            by_person = self._maxima(metric, catalogue)
+            maxima = by_person.get(None, []) + by_person.get(pid, [])
             lines = defaultdict(list)
             if maxima:
                 # No bookings: this asks for the obligations only, never for a second verdict on the rota.
-                empty = {**self.data, '_quota_policies': maxima, 'quota_subjects': {pid}, 'quota_dates': None,
-                         '_quota_person_shifts': None, '_quota_cache': {}, '_quota_participant_count': 0,
-                         'shifts': [{**s, 'participants': []} for s in self.data['shifts']]}
-                report = evaluate_quotas(empty, lambda *_, **__: None, None, lambda *_: None, include_evaluation_policy=True)
+                report = evaluate_quotas({**self.unbooked, '_quota_policies': maxima, 'quota_subjects': {pid}}, lambda *_, **__: None, None, lambda *_: None, include_evaluation_policy=True)
                 for row in (report or {}).get('rows', ()):
                     source = row['_evaluation_policy']
                     if row['status'] != 'unresolved':
@@ -92,13 +90,39 @@ class OpposingMaximum:
             self.quota_rows[key] = [sorted(rows, key=lambda row: (row[1], row[2])) for _, rows in sorted(lines.items())]
         return self.quota_rows[key]
 
-    def _ceilings(self, kind, department_id):
+    @cached_property
+    def unbooked(self):
+        return {**self.data, 'quota_dates': None, '_quota_person_shifts': None, '_quota_cache': self.preparation,
+                '_quota_participant_count': 0, 'shifts': [{**s, 'participants': []} for s in self.data['shifts']]}
+
+    def _maxima(self, metric, catalogue):
+        """The mandatory maxima of this unit by the person they name; None holds those that name nobody."""
+        from .quotas import applicable_policies
+        from .validation import named_people
+        if metric not in self.maxima:
+            metrics = _QUOTA_METRICS.get(metric, (metric,))
+            found = self.maxima[metric] = defaultdict(list)
+            for policy in applicable_policies(self.data) if catalogue is None else catalogue:
+                definition = policy['definition']
+                if (definition['severity'] == 'mandatory' and definition['rule']['comparison'] == 'maximum'
+                        and definition['rule']['metric'] in metrics):
+                    named = named_people(definition['scope'])
+                    for person in (None,) if named is None else named:
+                        found[person].append(policy)
+        return self.maxima[metric]
+
+    def _ceilings(self, kind, pid, department_id):
         from .conditions import counting_views
+        from .validation import named_people
         if kind not in self.ceilings:
-            self.ceilings[kind] = counting_views(self.data, [
-                p for p in self.capacity.policies if p['definition']['rule']['kind'] == kind
-                and p['definition']['severity'] == 'mandatory' and p['definition']['rule'].get('group_by', 'all') == 'all'])
-        return [p for p in self.ceilings[kind] if p['department_id'] == department_id]
+            found = self.ceilings[kind] = defaultdict(list)
+            for policy in counting_views(self.data, [
+                    p for p in self.capacity.policies if p['definition']['rule']['kind'] == kind
+                    and p['definition']['severity'] == 'mandatory' and p['definition']['rule'].get('group_by', 'all') == 'all']):
+                named = named_people(policy['definition']['scope'])
+                for person in (None,) if named is None else named:
+                    found[person].append(policy)
+        return [p for who in (None, pid) for p in self.ceilings[kind].get(who, ()) if p['department_id'] == department_id]
 
     def _credit(self, maximum, pid, shift, lo, hi):
         """What the session uses of this maximum in its period [lo, hi), or None when it may use nothing."""

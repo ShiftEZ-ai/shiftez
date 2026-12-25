@@ -918,8 +918,8 @@ def test_legacy_pending_event_child_without_occurrence_pin_keeps_strict_master_r
 def test_the_deployment_decides_which_addresses_its_mail_account_sends_as(h, monkeypatch, allowlist, sent):
     from types import SimpleNamespace
     config = SimpleNamespace(sender_address='invites@example.test', smtp_username='synthetic-sender', timeout_seconds=5)
-    monkeypatch.setenv('FMUC_SMTP_HOST', 'approved-relay.example.test')
-    monkeypatch.setenv('FMUC_SMTP_PASSWORD', 'synthetic-private-password')
+    monkeypatch.setenv('ROTA_SMTP_HOST', 'approved-relay.example.test')
+    monkeypatch.setenv('ROTA_SMTP_PASSWORD', 'synthetic-private-password')
     reached = []
     class Relay:
         def __init__(self, *args, **kwargs):

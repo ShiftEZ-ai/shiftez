@@ -1292,11 +1292,7 @@ def keep_session_edit(db, actor, group, shift, reason):
 def _finish_session_edits(db, actor, groups):
     from . import planning
     from apps.api.serialization import compact_reply
-    # Every rota's edits are written before any rota is checked: one check may read another rota of the batch, whose
-    # revision already counts the edits still held back.
-    for group in groups.values():
-        planning.flush_session_edits(db, group)
-    for group in groups.values():
+    for group in _written_rotas(db, groups, planning.flush_session_edits):
         replies = [reply.value for reply in group['replies']]
         if not replies:
             continue
@@ -2573,8 +2569,8 @@ def _session_edits(value, items):
 
 
 def _checks_each_duty(db, actor, value, items):
-    """Whether a batch of session edits keeps one save and check per duty, asked once before the first of them: a rota of
-    the batch is context for another one of it, or this editor's authority covers only a part of a rota."""
+    """Whether a batch of session edits keeps one save and check per duty, asked once before the first of them: this
+    editor's authority covers only a part of one of its rotas."""
     if not _session_edits(value, items):
         return False
     from .planning_groups import unrestricted
@@ -2582,28 +2578,12 @@ def _checks_each_duty(db, actor, value, items):
     named = {ident for item in items for _, payload in _intended_commands(item, value)
              for ident in ((_workspace_source(item) or {}).get('workspace_id'), item.get('target_id'), payload.get('workspace_id'))
              if isinstance(ident, str)}
-    rotas = list(db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
-        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))))
+    rotas = db.scalars(select(m.Workspace).options(defer(m.Workspace.validation)).where(
+        m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named))).all()
     try:
-        if not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas):
-            return True
+        return not all(unrestricted(db, actor, access_record(db, rota)) for rota in rotas)
     except Problem:
         return True  # The row that names this rota is refused in its own words.
-    return len(rotas) > 1 and _linked_rotas(db, actor, rotas)
-
-
-def _linked_rotas(db, actor, rotas):
-    """Whether one of these rotas is the context draft of another, directly or through drafts between them."""
-    chosen, seen = {rota.id for rota in rotas}, set()
-    ahead = {rota.context_draft_id for rota in rotas if rota.context_draft_id}
-    while ahead:
-        if ahead & chosen:
-            return True
-        seen |= ahead
-        ahead = set(db.scalars(select(m.Workspace.context_draft_id).where(
-            m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(ahead),
-            m.Workspace.context_draft_id.is_not(None)))) - seen
-    return False
 
 
 def _shares_checks(db, value, items):

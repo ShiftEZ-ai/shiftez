@@ -29,7 +29,7 @@ from apps.api.services import duty_reminders, generation_sequence, published_cov
 from apps.api.services.common import may_name_swap
 from apps.api.services.recovery_wait import KEY as RECOVERY_WAIT, recovery_wait
 from apps.api import live
-from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, allow_long_idle,
+from apps.api.db import (DatabaseCommitUnconfirmed, DatabaseWriteDeferred, DatabaseWriteTimeout, PreparedJson, allow_long_idle,
                          bind_organisation, is_transient_database_error, make_engine, retry_write, transaction)
 from apps.api.logging_setup import configure_logging
 from apps.api.settings import Settings, env_alias
@@ -2057,10 +2057,11 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
             error = 'STALE_INPUTS'
         else:
             # The same inputs can have newer counters after an access change.
-            if manifest := result.get('input_manifest'):
+            if (manifest := result.get('input_manifest')) and manifest.get('dirty_hint') != current_manifest['dirty_hint']:
                 result = {**result, 'input_manifest': {**manifest, 'dirty_hint': current_manifest['dirty_hint']}}
             workspace.validation = result
-            result = {**result, 'checked_revision': workspace.revision}
+            result = (result.adding('checked_revision', workspace.revision) if isinstance(result, PreparedJson)
+                      else {**result, 'checked_revision': workspace.revision})
             # A current-rota check queued only an intent token; record the inputs it checked, so readers comparing a
             # job with the rota's fingerprint (panel, history, Home) see a fresh check as current.
             if job.input_snapshot.get('validation_basis') == 'current':
@@ -3512,6 +3513,11 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
                 from apps.api.serialization import job_read_metadata, job_result_projection
                 feasibility_projection = (job_read_metadata(claim['input'], result),
                                           job_result_projection('feasibility', result))
+            if claim['kind'] == 'validation' and result is not None and not error:
+                try:  # large checks are walked and encoded here once, not twice while every other save waits
+                    result = PreparedJson(result)
+                except Problem:
+                    pass  # the finish refuses the same formats and records why
             delay = .1
             while time.monotonic() < lease_deadline:
                 show_alive()

@@ -12,6 +12,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import cache
 from hashlib import sha256
+import json
 import logging
 import os
 from pathlib import Path
@@ -527,6 +528,31 @@ def require_compatible_formats(value):
         require_compatible_overtime_lines(value)
 
 
+class PreparedJson(dict):
+    """A JSON object whose formats were checked and whose text was encoded before the writer was taken.
+
+    Nothing may change it, or anything inside it, afterwards. A changed copy ({**value, ...}) is an ordinary dict,
+    checked and encoded at its flush."""
+    __slots__ = ('text',)
+
+    def __init__(self, value, text=None):
+        super().__init__(value)
+        if text is None:
+            require_compatible_formats(value)
+            text = json.dumps(value)
+        self.text = text
+
+    def adding(self, key, value):
+        """This object with one more plain value, without encoding the rest again."""
+        if key in self or not self:
+            return {**self, key: value}
+        return PreparedJson({**self, key: value}, f'{self.text[:-1]}, {json.dumps(key)}: {json.dumps(value)}}}')
+
+
+def encode_json(value):
+    return value.text if type(value) is PreparedJson else json.dumps(value)
+
+
 @event.listens_for(Session, 'before_flush')
 def guard_supervision_formats(session, _flush_context, _instances):
     # Inspect changed JSON only. A retained future record remains readable,
@@ -540,6 +566,8 @@ def guard_supervision_formats(session, _flush_context, _instances):
     inspected = session.info.get('_inspected_sessions')
 
     def require_compatible(value):
+        if type(value) is PreparedJson:
+            return
         if inspected is not None and isinstance(value, dict) and value.get('shifts') is inspected:
             value = {**value, 'shifts': None}
         require_compatible_formats(value)
@@ -1564,7 +1592,7 @@ def make_engine(url: str, *, settings: Settings | None = None, long_statements: 
         options["pool_size"] = settings.db_pool_size
         options["max_overflow"] = settings.db_max_overflow
     # Logged database errors must not carry bound values (names, private reasons, token hashes).
-    engine = create_engine(url, hide_parameters=True, **options).execution_options(rota_write_settings=settings)
+    engine = create_engine(url, hide_parameters=True, json_serializer=encode_json, **options).execution_options(rota_write_settings=settings)
 
     @event.listens_for(engine, "checkout")
     def refuse_quarantined(dbapi_connection, _record, _proxy):

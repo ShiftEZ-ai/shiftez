@@ -16,7 +16,7 @@ import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
-import {aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
+import {helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
@@ -150,7 +150,7 @@ import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js'
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
-import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,aboutOf,effectOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
+import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
 import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
@@ -8825,24 +8825,16 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   // Programme leads read rotation types (department-wide) but only coordinators change them.
   const creates=catalogueKind!=='rotation_types'||catalogueEditable(catalogueKind);
   const create=createLabel(catalogueKind);
-  // Configuration's sections carry no tagline: what a kind is for is said once, in its empty state (C-01). Programmes
-  // keep theirs above a list (P findings, their lane), never twice above an empty state.
-  // No tagline under a section's name (AGENTS §2): what a kind is for is contextual help beside it; what it changes in
-  // scheduling (effectOf, e.g. calendar entries never create leave) stays visible. Empty states say both.
-  const head=sectionHead(kindLabel(catalogueKind),items.length?effectOf(catalogueKind):'',creates&&items.length?formButton(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'):null,
+  // No tagline under a section's name: what a kind is for is behind the "?" beside it, with or without records; what it
+  // changes in scheduling (effectOf, e.g. calendar entries never create leave) stays visible above the list.
+  const head=sectionHead(helpHeading(el('h2',{},kindLabel(catalogueKind)),helpOf(catalogueKind,!items.length)),items.length?effectOf(catalogueKind):'',creates&&items.length?formButton(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'):null,
     catalogueKind==='leave_types'&&items.length&&permits(CAPABILITY.ADMIN)?formButton('Leave allowances',()=>leaveAllowanceSettings(ctx()),'secondary'):null);
-  const about=aboutOf(catalogueKind);
-  if(items.length&&about){
-    const heading=head.querySelector('h2')!,title=el('div',{class:'page-title'});
-    heading.replaceWith(title);
-    title.append(heading,helpButton('About '+kindLabel(catalogueKind),about,'field-help'));
-  }
   target.append(head);
-  // One empty state everywhere (C-03): what is missing, why it matters, and the one action that adds it.
+  // One empty state everywhere (C-03): what is missing and the one action that adds it; a line only where the name does not say what it is.
   // A kind that needs another first (a recurring session needs a duty type) offers that step instead of a Create that
   // could never be saved (C-28).
   if(!items.length){const missing=(CONFIG_KINDS[catalogueKind]?.needs||[]).map(k=>missingSetup(ctx(),k)).find(Boolean);
-    target.append(empty('No '+kindLabel(catalogueKind).toLowerCase()+' yet',purposeOf(catalogueKind),
+    target.append(empty('No '+kindLabel(catalogueKind).toLowerCase()+' yet',emptyLineOf(catalogueKind),
     missing||(creates?withIcon(formButton(create,()=>catalogueForm(ctx(),catalogueKind,undefined,createPreset),'primary'),'plus'):null),'grid'),
     footerStatus(el('span',{class:'muted'},plural(0,singularOf(catalogueKind),kindLabel(catalogueKind).toLowerCase()))));return;}
   const titleFor=(row:Row)=>catalogueKind==='mentorships'?name('people',row.person_id)+' · with '+name('people',row.mentor_id)+(row.strength==='required'?' · required':''):catalogueKind==='programme_memberships'?name('people',row.person_id)+' · '+name('programmes',row.programme_id):catalogueKind==='rotations'?name('people',row.person_id)+' · '+name('cohorts',row.cohort_id):labelOf(row);

@@ -253,20 +253,21 @@ def _choices(rule, k, key, need, others, limits):
     return out
 
 
-def _at_most(others):
+def _at_most(others, numbers):
     """"lines 12, 40 at most 2, line 41 at most 3": each number once, with its lines."""
     by = {}
     for limit, n in others:
-        by.setdefault(limit, []).append(n + 1)
+        by.setdefault(limit, []).append(numbers[n])
     return ', '.join(f"line{'s' if len(at) > 1 else ''} {', '.join(map(str, at[:NAMED_LINES]))}"
                      + (f' and {len(at) - NAMED_LINES} more' if len(at) > NAMED_LINES else '') + f' at most {limit:g}'
                      for limit, at in by.items())
 
 
-def cannot_be_met(policy, data, today):
-    """[{line, number, need, others: [{line, limit}], first_day, message, choices}] in line order: each line that needs
+def cannot_be_met(policy, data, today, numbers=None):
+    """[{line, number, need, others: [{line, limit}], first_day, later, message, choices}] in line order: each line that needs
     people (its `number`: min or target) once, with every line that allows fewer, the strictest first. A choice carries all
-    the lines it changes: [{line, number, from, to, numbers}]. Reads only: `data` holds the time zone, places and date sets."""
+    the lines it changes: [{line, number, from, to, numbers}]. `later`: a line has yet to begin, so it is so only from
+    `first_day` on, and the message says that day. `numbers`: how the message numbers the lines (None: 1, 2, 3 …). Reads only: `data` holds the time zone, places and date sets."""
     from .rule_lines import _entry
     rule, places = policy['definition']['rule'], data.get('locations') or {}
     kinds = {slot['kind'] for slots in (_entry(rule) or {'numbers': {}})['numbers'].values() for slot in slots}
@@ -276,15 +277,16 @@ def cannot_be_met(policy, data, today):
     known = {'organisation': data.get('organisation') or {}, 'locations': {ident: {'parent_id': place.get('parent_id')} for ident, place in places.items()},
              'date_sets': data.get('date_sets') if 'date_set_ids' in text else None}
     starts = _day(policy.get('starts_on'))  # one that is past is the same as none
-    return json.loads(_answer(text, json.dumps([policy.get('department_id'), starts if starts and starts > today else None, policy.get('ends_on'), today, known],
+    return json.loads(_answer(text, json.dumps([policy.get('department_id'), starts if starts and starts > today else None, policy.get('ends_on'), today, known, numbers],
                                                sort_keys=True, default=str)))
 
 
 @lru_cache(maxsize=64)
 def _answer(text, rest):
     """The answer to everything it depends on: the check, Needs attention and the explained view of one rule share it."""
-    _, starts, ends, today, data = json.loads(rest)  # the department owns the answer (tenancy.py)
+    _, starts, ends, today, data, numbers = json.loads(rest)  # the department owns the answer (tenancy.py)
     rule, out = _Rule({'definition': {'rule': json.loads(text)}, 'starts_on': starts, 'ends_on': ends}, data, _day(today)), []
+    numbers = numbers or [n + 1 for n in range(len(rule.lines))]
     on = [n for n in range(len(rule.lines)) if rule.ends[n] is None or rule.ends[n] > rule.today]
     limits = sorted((most[1], n, most[0]) for n in on if (most := rule.bound(n, 'max')))
     for k in on if limits else ():
@@ -294,9 +296,12 @@ def _answer(text, rest):
                      and MAXIMUM_OF.get(least[0]) == kind and (day := rule.once(rule.meet, k, n))] if least else []
             if found:
                 others, wants = [(limit, n) for limit, n, _ in found], 'at least' if key == 'min' else 'prefers'
+                first = min(day for *_, day in found)
+                later = all(any((rule.starts[x] or rule.today) > rule.today for x in (k, n)) for _, n, _ in found)
+                since = f' from {first.day} {first:%b %Y}' if later else ''
                 out.append({'line': k, 'number': key, 'need': least[1], 'others': [{'line': n, 'limit': limit} for limit, n in others],
-                            'first_day': min(day for *_, day in found).isoformat(),
-                            'message': f'Cannot be met: line {k + 1} {wants} {least[1]:g}; {_at_most(others)}',
+                            'first_day': first.isoformat(), 'later': later,
+                            'message': f'Cannot be met{since}: line {numbers[k]} {wants} {least[1]:g}; {_at_most(others, numbers)}',
                             'choices': _choices(rule, k, key, least[1], others, limits)})
                 break
     return json.dumps(out)

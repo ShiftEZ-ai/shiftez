@@ -892,7 +892,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
   function what(x:Issue):string{
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
-    if(x.kind==='impossible')return `Cannot be met: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
+    if(x.kind==='impossible')return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
     if(x.kind==='duplicate')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} are the same line (who, where, days and what they count)`;

@@ -118,8 +118,25 @@ def test_nothing_is_said_when_both_can_be_met_or_it_is_not_proven(name):
 
 def test_the_sentence_names_both_lines_and_their_numbers():
     [one] = cannot_be_met(rule(line('least', least=3, starts_on='2027-01-01'), line('most', most=1)), DATA, TODAY)
-    assert one['message'] == 'Cannot be met: line 1 at least 3; line 2 at most 1'
-    assert (one['need'], one['others'], one['first_day']) == (3, [{'line': 1, 'limit': 1}], '2027-01-01')
+    assert one['message'] == 'Cannot be met from 1 Jan 2027: line 1 at least 3; line 2 at most 1'  # line 1 has yet to begin
+    assert (one['need'], one['others'], one['first_day'], one['later']) == (3, [{'line': 1, 'limit': 1}], '2027-01-01', True)
+
+
+def test_a_day_is_named_only_while_a_line_has_yet_to_begin():
+    pair = line('least', least=3, starts_on='2027-01-01'), line('most', most=1)
+    assert cannot_be_met(rule(*pair), DATA, date(2027, 1, 1))[0]['message'] == 'Cannot be met: line 1 at least 3; line 2 at most 1'
+    [both] = cannot_be_met(rule(line('least', least=3), line('most', most=1, starts_on='2027-01-01'), line('now', most=2)), DATA, TODAY)
+    assert both['message'] == 'Cannot be met: line 1 at least 3; line 2 at most 1, line 3 at most 2' and not both['later']  # line 3 holds today
+    [issue] = attention([rule(*pair)], {uid('least'): {'a'}, uid('most'): {'a'}}, TODAY, data=DATA)
+    assert issue['facts'] == {'number': 'min', 'need': 3, 'limits': [1], 'from': '2027-01-01'}
+
+
+def test_the_sentence_numbers_the_lines_as_they_were_sent():
+    """A rule read without a copy of its second line: what is said still counts the lines a person sees."""
+    pair = rule(line('least', least=3), line('most', most=1))
+    [one] = cannot_be_met(pair, DATA, TODAY, numbers=[1, 3])
+    assert one['message'] == 'Cannot be met: line 1 at least 3; line 3 at most 1' and one['others'] == [{'line': 1, 'limit': 1}]
+    assert cannot_be_met(pair, DATA, TODAY)[0]['message'].endswith('line 2 at most 1')  # one answer is never given for the other
 
 
 def changes(choice):

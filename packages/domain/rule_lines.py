@@ -2683,7 +2683,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, d
         for x in cannot_be_met(row, data or {}, today):
             # A person decides which number is right, so neither is recommended.
             at = [x['line'], *(o['line'] for o in x['others'])]
-            out.append(issue('impossible', at, {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']]}, fixes=[
+            out.append(issue('impossible', at, {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']], **({'from': x['first_day']} if x['later'] else {})}, fixes=[
                 _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
                      lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
                 for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))

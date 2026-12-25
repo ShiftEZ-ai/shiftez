@@ -134,7 +134,7 @@ def test_a_very_long_rank_or_tag_wraps_whole_inside_the_card(browser, live_serve
             page.emulate_media(color_scheme=scheme)
             card.screenshot(path=os.path.join(shots, f'{place}-{scheme}.png'))
     try:
-        for width in (1440, 1024, 390):
+        for width in (1440, 1024, 390, 320):
             page.set_viewport_size({'width': width, 'height': 900})
             navigate(page, 'people')
             page.get_by_label('Search people', exact=True).fill(TRAINEE)

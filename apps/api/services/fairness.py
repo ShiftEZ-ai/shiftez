@@ -386,7 +386,8 @@ def clinic_union(keys):
 
 def issued_places(snapshot):
     """The places a publication was checked with; None when it did not record any."""
-    return (checked_lists(snapshot) or {}).get('locations') or snapshot.get('locations')
+    kept = (checked_lists(snapshot) or {}).get('locations')
+    return {**(snapshot.get('locations') or {}), **kept} if kept else snapshot.get('locations')
 
 
 def published_snapshots(db, department_id, start, end):

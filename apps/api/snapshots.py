@@ -2127,7 +2127,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if current_openings and not operational and workspace.status == 'approved':
         # The publish check: what it uses is what the publication keeps.
         from .publication_rules import checked_sources, moved_lists
-        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists)}
+        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists, result, workspace.department_id)}
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,

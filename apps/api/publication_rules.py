@@ -76,16 +76,26 @@ def _entries(publication):
     return sorted(own) + sorted(names((checked_lists(publication.snapshot) or {}).get('date_sets')) - own)
 
 
-def moved_lists(lists):
-    """What the publication keeps of the lists its mandatory limits were checked on: those that moved since the draft."""
-    if not lists or not lists[1]:
-        return None
+def moved_lists(lists, drafts, department_id):
+    """What the publication keeps of the lists its mandatory limits were checked on: those of its own department (or of
+    no department) that moved since the draft. `drafts`: the draft's rows by kind, for an entry that is gone today."""
     from packages.domain.input_manifest import FIELDS
-    inputs, changes, _ = lists
-    # What a check reads of a row, and its name for the finding. Whom a tag holds stays by id; nobody's own row is kept.
-    return {'lists': {kind: {ident: {key: json_value(row[key]) for key in ('name', *FIELDS[kind]) if key in row}
-                             for ident, row in rows.items()} for kind, rows in inputs.items() if kind in FIELDS},
-            'moved': {kind: sorted(idents) for kind, idents in changes.items()}}
+    kept, moved = {}, {}
+    for kind, idents in (lists[1] if lists else {}).items():
+        rows, before = lists[0][kind], drafts.get(kind) or {}
+
+        def own(ident):
+            row = rows.get(ident) or before.get(ident) or {}
+            return 'department_id' in row and row['department_id'] in (None, department_id)
+        if not (mine := {ident for ident in idents if own(ident)}):
+            continue
+        # What a check reads of a row, and its name for the finding. Whom a tag holds stays by id; nobody's own row is kept.
+        kept[kind] = {ident: {key: json_value(row[key]) for key in ('name', *FIELDS[kind]) if key in row}
+                      for ident, row in rows.items() if own(ident)}
+        if kind == 'tags':  # an older rule names a tag by its name
+            mine |= {view[ident]['name'].lower() for view in lists[2] for ident in mine & view.keys()}
+        moved[kind] = sorted(mine)
+    return {'lists': kept, 'moved': moved} if moved else None
 
 
 def checked_lists(snapshot):
@@ -104,6 +114,10 @@ def bind_checked_lists(result, kept, *, operational):
     # An operational check reads present ranks and skills for every rota.
     lists = json_value({kind: rows for kind, rows in lists.items() if not (operational and kind in _ISSUED_QUALIFICATION_DEFINITIONS)})
     moved = {kind: set(idents) for kind, idents in moved.items() if kind in lists}
+    # Another department's entries are not kept: they are read as the draft held them.
+    department = result['workspace']['department_id']
+    lists = {kind: {**{ident: row for ident, row in (result.get(kind) or {}).items() if row.get('department_id', department) != department}, **rows}
+             for kind, rows in lists.items()}
     if 'tags' in lists:
         lists['_safety_person_tags'] = {ident: {'tags': row.get('tags') or []} for ident, row in result['people'].items()}
     bind_todays_lists(result, (lists, moved, (result.get('tags') or {}, lists.get('tags') or {})))

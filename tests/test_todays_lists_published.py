@@ -4,6 +4,7 @@ Today's lists let go of a limit after the draft was made, so the draft is clean 
 published rota afterwards must hear the same: nothing. The lists are kept with the publication, as they were then.
 """
 import copy
+from datetime import date
 import json
 
 import pytest
@@ -442,3 +443,62 @@ def test_a_neighbouring_rota_counts_a_published_duty_in_the_old_and_the_new_area
                      people=[h.seed['people'][1]])['workspace']
     held = h.snapshot(beside)['place_capacity']['duties']
     assert duties & held.keys() and all(area in held[ident]['resources'] for ident in duties & held.keys())
+
+
+@pytest.mark.parametrize('own_list', ['stays as it is', 'changes too'])
+def test_a_publication_keeps_the_lists_of_its_own_department(h, own_list):
+    """Another department changes a tag on its people, a rank and a date set between our draft and our Publish."""
+    from .governance_support import other_department_person
+    person = other_department_person(h)
+    names = ('Synthetic elsewhere group', 'Synthetic elsewhere days', 'Synthetic elsewhere rank')
+    with transaction(h.app.state.engine, write=True) as db:
+        department = db.query(m.Membership).filter_by(person_id=person).one().department_id
+        tag, dates = m.Tag(department_id=department, name=names[0], labels=['people']), m.DateSet(department_id=department, name=names[1], entries=[])
+        db.add_all([tag, dates])
+        db.flush()
+        tag_id, dates_id = tag.id, dates.id
+        rank = db.query(m.Category).filter_by(department_id=department).one()
+        rank_id = rank.id
+    scope, leave, _ = list_entry(h, 'rank')
+    rules = {rule_for(h, LIMITS['duties'], scope)['id']}
+    if own_list == 'stays as it is':
+        leave()
+    made = draft(h, 'Synthetic rota', DAYS)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.TagMember(department_id=department, tag_id=tag_id, kind='people', member_id=person))
+        db.get(m.DateSet, dates_id).entries = [{'name': 'Synthetic elsewhere day', 'first_day': '2026-10-05', 'last_day': '2026-10-09'}]
+        db.get(m.Category, rank_id).ends_on = date(2026, 10, 2)
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    if own_list == 'changes too':
+        leave()
+    made = publish(h, made)
+    with transaction(h.app.state.engine) as db:
+        row = db.query(m.Publication).filter_by(workspace_id=made['id']).one()
+        stored = json.dumps([row.snapshot, row.validation, db.get(m.Workspace, made['id']).validation], default=str)
+    assert not [text for text in (*names, 'Synthetic elsewhere day', tag_id, dates_id, rank_id, person) if text in stored]
+    kept = publication(h, made)[1]['fairness_qualification'].get('checked_lists')
+    assert (kept and set(kept['lists'])) == ({'categories'} if own_list == 'changes too' else None)
+    assert read_everywhere(h, made, rules) == NOTHING
+
+
+def test_only_rows_of_the_own_department_or_of_none_are_kept():
+    """No list belongs to the whole organisation today. One that did would be kept, and count when it is read back."""
+    from apps.api.publication_rules import bind_checked_lists, moved_lists
+    row = lambda ident, department, **more: {'id': ident, 'department_id': department, 'name': ident, 'ends_on': None, 'active': True, **more}
+    before = {'categories': {'ours': row('ours', 'us'), 'all': row('all', None), 'theirs': row('theirs', 'them'), 'gone': row('gone', 'us')},
+              'tags': {'tag': row('tag', 'them', members={}), 'old': {'id': 'old', 'name': 'unknown owner', 'members': {}}}}
+    today = {'categories': {'ours': row('ours', 'us', ends_on='2026-10-01'), 'all': row('all', None, ends_on='2026-10-01'),
+                            'theirs': row('theirs', 'them', ends_on='2026-10-01')},
+             'tags': {'tag': row('tag', 'them', members={'people': ['somebody']})}}
+    changes = {'categories': {'ours', 'all', 'theirs', 'gone'}, 'tags': {'tag', 'old', 'unknown owner'}}
+    kept = moved_lists((today, changes, (before['tags'], today['tags'])), before, 'us')
+    assert kept['moved'] == {'categories': ['all', 'gone', 'ours']} and set(kept['lists']['categories']) == {'all', 'ours'}
+    assert moved_lists((today, {'categories': {'theirs'}}, (before['tags'], today['tags'])), before, 'us') is None
+    assert moved_lists(None, before, 'us') is None
+    limit = {'id': 'rule', 'status': 'active', 'active': True, 'definition': {'severity': 'mandatory', 'rule': {'kind': 'max_duties', 'maximum': 1, 'window': 'week'},
+             'scope': {'conditions': {'match': 'all', 'conditions': [{'field': 'category_ids', 'op': 'any', 'values': ['all']}]}}}}
+    result = {'workspace': {'department_id': 'us'}, 'policies': [limit], 'people': {}, **before}
+    bind_checked_lists(result, kept, operational=False)
+    assert result['policies'][0]['_todays_lists'] is True
+    read = result['_current_safety_scope_inputs']['categories']
+    assert read['all']['ends_on'] == '2026-10-01' and read['theirs'] == before['categories']['theirs'] and 'gone' not in read

@@ -100,7 +100,7 @@ def test_audit_export_csv_matches_actor_action_dates_and_permitted_history(brows
                            # SW3-D-22 (BE-23): the CSV says what changed in the on-screen sentence, not a raw id.
                            'action': event['action'], 'what_changed': event['summary'],
                            'reason': "'" + reason if reason.startswith('=') else reason,
-                           'self_approved': 'no', 'reference': event['correlation_id']})
+                           'self_approved': 'no', 'reference': event['correlation_id'], 'values': ''})
         assert parsed == wanted
         assert not any('g10-excluded-' in value for row in parsed for value in row.values())
         expect(button).to_be_focused()

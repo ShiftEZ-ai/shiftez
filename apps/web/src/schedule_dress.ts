@@ -53,11 +53,14 @@ function fixList(b:LayoutBoard,sessions?:readonly Row[]){
   const h=b.hooks,w=b.data.workspace;if(!h?.editable||h.open||w.status==='published')return undefined;
   return ()=>{if(!h.fixList?.(sessions?.length===1?{shift:String(sessions[0].id)}:undefined))b.ctx.navigate(routeHash('schedule',['issues'],{draft:w.id}).slice(1));};
 }
+/** A day's issues: what the check found, and somebody away or in two places on a session it has no finding for. */
+export const dayIssues=(b:LayoutBoard,sessions:readonly Row[]):Issue[]=>[...sessions.flatMap(s=>{const f=factsOf(b).of(s);
+  return !s.context&&f.state==='fix'&&!f.must.length&&f.trouble?[{severity:'error' as const,words:troubleOn(b,f),where:`${b.duty(s).name} ${timesOf(b,s)}`,shift:String(s.id)}]:[];}),...issuesOf(b,sessions)];
 /** The marker of a day, a row or a session: its card lists the issues, a press keeps the list open with Fix or Why.
  *  Beside a day or a row it says how many sessions are to fix, as their other marks do. */
 export function issuesMark(b:LayoutBoard,sessions:readonly Row[],title:string,o:{inside?:boolean;words?:boolean;person?:string}={}):HTMLElement|null{
   if(!b.hooks)return null;
-  const fix=fixList(b,sessions),n=issueMarker(issuesOf(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
+  const fix=fixList(b,sessions),n=issueMarker(o.words?dayIssues(b,sessions):issuesOf(b,sessions,o.person),{title,key:b.legend,...(fix?{act:fix,...(sessions.length>1?{all:fix}:{})}:{}),...(o.inside?{inside:true}:{})});if(!n)return null;
   const must=factsOf(b).toFix(sessions);
   if(must&&!o.person){n.querySelector('.iss-n')?.remove();if(must>1||!o.inside)n.append(el('span',{class:'iss-n','aria-hidden':'true'},String(must)));if(o.words)n.append(el('span',{class:'wl-fix-words','aria-hidden':'true'},'to fix'));}
   return n;

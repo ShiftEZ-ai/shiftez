@@ -558,17 +558,22 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
         if found is None:
             return {}
         # The check lifts a limit only where the exception holds its whole counting period.
-        rule, lo, hi = copy['definition']['rule'], a, b
+        rule, end, lo, hi = copy['definition']['rule'], max(b, until.get(id(copy), b)), a, b
         if rule['kind'] in ('max_hours', 'max_duties'):
+            # A duty counts in the period it begins in, its hours in every period they reach.
+            reach = end if rule['kind'] == 'max_hours' else b
             if rule['window'] == 'rolling':  # forward from a duty's start and back from its end, by the clock
                 days = timedelta(days=rule['window_days'])
-                lo, hi = local_midnight(day - days, zone), local_midnight(day + timedelta(days=1) + days, zone)
-            else:  # a duty counts in the period it begins in, or whose hours it takes
-                (lo, hi), = workload_windows(a, b, rule, zone, data['organisation']['week_start'])
+                lo, hi = min(a - days, local_midnight(day - days, zone)), max(reach + days, local_midnight(day + timedelta(days=1) + days, zone))
+            else:
+                periods = workload_windows(a, reach, rule, zone, data['organisation']['week_start'])
+                lo, hi = min(p[0] for p in periods), max(p[1] for p in periods)
         elif rule['kind'] == 'restriction':
-            hi = max(b, until.get(id(copy), b))
-        elif rule['kind'] != 'block_quota':
-            # Days in a row, a pair of duties, …: how far it reaches depends on the duties. (A quota's is its whole block.)
+            hi = end
+        elif rule['kind'] == 'block_quota' and rule.get('ends_on') and not rule.get('repeat'):
+            lo, hi = (local_midnight(date.fromisoformat(str(rule[key])), zone) for key in ('starts_on', 'ends_on'))
+        else:
+            # Days in a row, a pair of duties, …: how far it reaches depends on the duties.
             lo = hi = None
         whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
         return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}

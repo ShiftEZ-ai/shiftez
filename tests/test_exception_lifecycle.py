@@ -317,23 +317,55 @@ def test_an_exception_whose_rule_changed_reads_stale_to_every_reader(h):
     assert row(h, 'coordinator', withdrawn)['stale'] is False
 
 
-@pytest.mark.parametrize('window,starts,ends', [
-    ({'window': 'day'}, '2026-10-06', '2026-10-07'),
-    ({'window': 'week'}, '2026-10-05', '2026-10-08'), ({'window': 'week'}, '2026-10-04', '2026-10-11'),
-    ({'window': 'rolling', 'window_days': 2}, '2026-10-06', '2026-10-07'),
-    ({'window': 'rolling', 'window_days': 2}, '2026-10-05', '2026-10-08'),
-    ({'window': 'rolling', 'window_days': 2}, '2026-10-04', '2026-10-09')])
-def test_an_exception_lifts_a_limit_here_exactly_when_the_check_does(h, window, starts, ends):
-    """Two duties on Tuesday 6 October break "at most 1" however it counts."""
-    policy = h.policy({'kind': 'max_duties', 'maximum': 1, **window}, exception=True)
-    w = h.shift(h.workspace(), start='2026-10-06T08:00:00+02:00', end='2026-10-06T10:00:00+02:00')['workspace']
-    w = h.shift(w, start='2026-10-06T12:00:00+02:00', end='2026-10-06T14:00:00+02:00')['workspace']
+def lifted_as_checked(h, policy, day, starts, ends, duties):
+    """The exception's `whole` here, which must be true only if the check lifts every finding of the rule."""
+    w = h.workspace(start='2026-09-28', end='2026-11-02')
+    for start, end in duties:
+        w = h.shift(w, start=start, end=end)['workspace']
     exc = request(h, policy, starts, ends)
     h.command('approver', 'exception.approve', {'reason': REASON}, exc['id'], exc['revision'])
     person = next(n for n, pid in enumerate(h.seed['people']) if pid == exc['person_id'])
-    codes = {f['code'] for f in evaluate(h.snapshot(w))['findings'] if f['rule_id'] == policy['id'] and f['person_id'] == exc['person_id']}
-    assert codes in ({'MAX_DUTIES'}, {'RULE_EXCEPTION'}, {'MAX_DUTIES', 'RULE_EXCEPTION'}), codes
-    assert applies(h, policy, '2026-10-06', person)['exception']['whole'] is (codes == {'RULE_EXCEPTION'})
+    codes = {f['code'] for f in evaluate(h.snapshot(w))['findings'] if f['person_id'] == exc['person_id']}
+    codes &= {'MAX_DUTIES', 'MAX_HOURS', 'QUOTA_ABOVE_MAXIMUM', 'RULE_EXCEPTION'}  # a catalogue line's finding names the line
+    assert codes
+    whole = applies(h, policy, day, person)['exception']['whole']
+    assert whole is (codes == {'RULE_EXCEPTION'}), codes
+    return whole
+
+
+TUESDAY = [('2026-10-06T08:00:00+02:00', '2026-10-06T10:00:00+02:00'), ('2026-10-06T12:00:00+02:00', '2026-10-06T14:00:00+02:00')]
+
+
+@pytest.mark.parametrize('window,starts,ends,whole', [
+    ({'window': 'day'}, '2026-10-06', '2026-10-07', True),
+    ({'window': 'week'}, '2026-10-05', '2026-10-08', False), ({'window': 'week'}, '2026-10-04', '2026-10-12', True),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-06', '2026-10-07', False),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-05', '2026-10-08', False),
+    ({'window': 'rolling', 'window_days': 2}, '2026-10-04', '2026-10-09', True)])
+def test_an_exception_lifts_a_limit_here_exactly_when_the_check_does(h, window, starts, ends, whole):
+    """Two duties on Tuesday 6 October break "at most 1" however it counts."""
+    policy = h.policy({'kind': 'max_duties', 'maximum': 1, **window}, exception=True)
+    assert lifted_as_checked(h, policy, '2026-10-06', starts, ends, TUESDAY) is whole
+
+
+@pytest.mark.parametrize('ends,whole', [('2026-10-10', False), ('2026-10-11', True)])
+def test_an_exception_lifts_hours_only_with_every_day_the_night_reaches(h, ends, whole):
+    """Friday 9 October 20:00 to Saturday 06:00: a limit for Saturdays is Friday's answer for that duty."""
+    policy = h.policy({'kind': 'max_hours', 'hours': 5, 'window': 'day'}, scope={'weekdays': [5]}, exception=True)
+    assert lifted_as_checked(h, policy, '2026-10-09', '2026-10-09', ends, [('2026-10-09T20:00:00+02:00', '2026-10-10T06:00:00+02:00')]) is whole
+
+
+@pytest.mark.parametrize('starts,ends,whole', [('2026-10-06', '2026-10-07', False), ('2026-10-01', '2026-11-01', True)])
+def test_an_exception_lifts_a_catalogue_quota_only_for_its_whole_block(h, starts, ends, whole):
+    from .test_rule_catalogue_v2_api import proposed
+    h.policy({'kind': 'block_quota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'metric': 'duties',
+              'comparison': 'maximum', 'amount': 1}, exception=True)
+    change = proposed(h)
+    h.command('approver', 'rule.catalogue.activate', {'reason': REASON}, change['id'], change['revision'])
+    with transaction(h.app.state.engine) as db:
+        [policy] = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.status == 'active')) if p.definition.get('exception_allowed')]
+    assert policy['definition']['rule']['kind'] == 'catalogue'
+    assert lifted_as_checked(h, policy, '2026-10-06', starts, ends, TUESDAY) is whole
 
 
 def test_a_new_version_of_the_rule_makes_its_waiting_exception_stale(h):

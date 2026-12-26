@@ -6,7 +6,12 @@ from datetime import date, datetime, timedelta
 from math import ceil
 from zoneinfo import ZoneInfo
 
-from packages.contracts.schemas import DUTY_RUN_MAX_DAYS, DUTY_RUN_MAX_REST_HOURS, MAX_DUTY_DURATION_MINUTES
+from packages.contracts.schemas import (
+    DUTY_RUN_MAX_DAYS,
+    DUTY_RUN_MAX_REST_HOURS,
+    MAX_DUTY_DURATION_MINUTES,
+)
+
 from .time import aware, duration_hours, local_midnight
 
 CAP = 'max_consecutive_duty_days'
@@ -74,23 +79,44 @@ def _touching_date_ranges(first, second):
                 or (second_end and first_start and first_start > second_end))
 
 
+def _same_handover_source(first, second):
+    """Match copies of one authored line, with a safe fallback for legacy rows without a source id.
+
+    Materialized versioned rules carry ``_catalogue_source_id``. Older snapshots do not, so their stable policy id
+    is the only source identity available. A missing id on one side never matches a versioned row on the other side.
+    """
+    first_source, second_source = first.get('_catalogue_source_id'), second.get('_catalogue_source_id')
+    if first_source is not None or second_source is not None:
+        return first_source is not None and first_source == second_source
+    return first.get('id') == second.get('id')
+
+
 def _handover_policies(data, policy):
-    """Find same-source safety-line copies whose dated windows touch this copy's window."""
+    """Find every copy in the unbroken same-source, same-scope dated chain containing ``policy``."""
     rule = policy['definition']['rule']
     types = set(rule['assignment_type_ids'])
     source_scope = _source_scope(policy)
-    source_id = policy.get('_catalogue_source_id')
     candidates = []
     for candidate in data.get('policies') or ():
         candidate_rule = candidate.get('definition', {}).get('rule', {})
-        if (source_id is not None and candidate.get('_catalogue_source_id') != source_id
+        if (not _same_handover_source(policy, candidate)
                 or candidate_rule.get('kind') != rule['kind']
                 or set(candidate_rule.get('assignment_type_ids', ())) != types
                 or _source_scope(candidate) != source_scope
-                or not _touching_date_ranges(policy, candidate)):
+                ):
             continue
         candidates.append(candidate)
-    return tuple(candidates) or (policy,)
+    chain = [policy]
+    while True:
+        expanded = False
+        for candidate in candidates:
+            if candidate in chain:
+                continue
+            if any(_touching_date_ranges(candidate, current) for current in chain):
+                chain.append(candidate)
+                expanded = True
+        if not expanded:
+            return tuple(chain)
 
 
 def checks(data, policy, pid, duties):
@@ -130,7 +156,12 @@ def checks(data, policy, pid, duties):
         previous = day
         if len(recent) < width:
             continue
+        current_applies_last = any(
+            policy_applies(data, policy, pid, duties[index].shift, duties[index].start, duties[index].end)
+            for index in group)
         if cap:
+            if not current_applies_last:
+                continue
             yield tuple(recent), (), None
             continue
 
@@ -143,6 +174,8 @@ def checks(data, policy, pid, duties):
         earlier_days = tuple(recent)[:-1]
         for end, last in sorted(by_end.items()):
             check_budget()
+            if not current_applies_last:
+                continue
             later = following_day + tuple(index for index in group if duties[index].end > end)
             continuing = set(later)
             work = []

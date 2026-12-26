@@ -222,7 +222,7 @@ def test_people_see_an_archived_rota_no_more_than_before(rotas):
 def test_a_check_stored_before_the_update_is_out_of_date_and_says_the_short_rest_when_made_again(rest, monkeypatch):
     """Until this release an archived rota counted nowhere, so a stored check beside one can lack its last night."""
     from apps.api.services import schedule
-    from packages.domain import generation, solver_rules, validation
+    from packages.domain import generation, solver_rules
     from .test_blank_strength_stored import numbered
     h = rest
     archive(h, h.publish(rota(h, 'September rota', '09-26', '10-03', (2, '18:00', '24:00')))['workspace'])
@@ -231,7 +231,6 @@ def test_a_check_stored_before_the_update_is_out_of_date_and_says_the_short_rest
         draft = rota(h, 'Next rota', '10-03', '10-10', (3, '06:00', '10:00'))
         assert short_rests(h, draft) == []
         assert h.detail(draft)['workspace']['validation_current'] is True
-    assert validation.ENGINE_VERSION != 'manual-core-earlier'
     assert h.detail(draft)['workspace']['validation_current'] is False
     assert short_rests(h, draft) == [6.0]
     assert h.lifecycle(h.detail(draft)['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'

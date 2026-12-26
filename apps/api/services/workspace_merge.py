@@ -1,4 +1,5 @@
 """Authorized, fingerprint-bound three-way merge through the ordinary planning writer."""
+from copy import deepcopy
 from datetime import date
 
 from sqlalchemy import insert, select
@@ -58,16 +59,52 @@ def admit(db, actor, source, target):
             'MERGE_TARGET_INVALID', 'Merge a sandbox into the department rota', 409)
     require(source.starts_on == target.starts_on and source.ends_on == target.ends_on,
             'MERGE_PERIOD', 'Draft and rota must cover the same period', 409)
-    fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == source.id))
-    require(fork is not None and fork.source_workspace_id == target.id, 'FORK_BASE_REQUIRED',
-            'This draft has no mergeable base for this rota', 409)
+    fork, _ = merge_chain(db, source, target)
     return fork
+
+
+def merge_chain(db, source, target):
+    """Return the first-copy fork and the intermediate copies leading to it.
+
+    Each copy records a map from its new session ids to its parent's ids. The
+    root fork remains the three-way base for the merge, while the maps let a
+    later copy be compared with that same first copy.
+    """
+    current, chain, seen = source, [], set()
+    while True:
+        require(current.id not in seen, 'FORK_BASE_REQUIRED',
+                'This draft has no mergeable base for this rota', 409)
+        seen.add(current.id)
+        fork = db.scalar(select(m.WorkspaceForkBase).where(m.WorkspaceForkBase.workspace_id == current.id))
+        require(fork is not None, 'FORK_BASE_REQUIRED',
+                'This draft has no mergeable base for this rota', 409)
+        if fork.source_workspace_id == target.id:
+            return fork, chain
+        chain.append(fork)
+        current = db.get(m.Workspace, fork.source_workspace_id)
+        require(current is not None and current.department_id == source.department_id,
+                'FORK_BASE_REQUIRED', 'This draft has no mergeable base for this rota', 409)
+
+
+def first_copy_content(source_content, chain):
+    """Rename a final copy's sessions to the ids used by the first copy."""
+    if not chain:
+        return source_content
+    mapped = deepcopy(source_content)
+    maps = [fork.session_map or {} for fork in chain]
+    for row in mapped.get('shifts', []):
+        sid = row['id']
+        for session_map in maps:
+            sid = session_map.get(sid, sid)
+        row['id'] = sid
+    return mapped
 
 
 def prepare(db, actor, source, target):
     fork = admit(db, actor, source, target)
+    _, chain = merge_chain(db, source, target)
     content = workspace_content(db, target)
-    source_content = workspace_content(db, source)
+    source_content = first_copy_content(workspace_content(db, source), chain)
     data = domain_snapshot(db, target)
     versions = groups.load_groups(db, actor.department_id, starts_on=target.starts_on, ends_on=target.ends_on)
     resolver = GroupResolver(data, versions)
@@ -115,7 +152,7 @@ def prepare(db, actor, source, target):
         'fork_base_id': fork.id, 'bundles': bundles}
     # Sessions and adjustments, as the preview counts them; the people of one session are one change.
     already = len({key if len(key) == 2 and isinstance(key[1], tuple) else key[0] for key in settled})
-    return content, data, bundles, snapshot_hash(binding), fork, already
+    return content, data, bundles, snapshot_hash(binding), fork, already, chain
 
 
 def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
@@ -204,7 +241,7 @@ def preview(db, actor, command):
     target = scoped(db, m.Workspace, command.target_id, actor)
     expected(target, command.expected_revision)
     source = scoped(db, m.Workspace, value.source_workspace_id, actor)
-    content, data, bundles, binding, fork, already = prepare(db, actor, source, target)
+    content, data, bundles, binding, fork, already, _ = prepare(db, actor, source, target)
     # Each bundle's first choice is the careful one: what fits is merged, what is contested stays the rota's.
     choices = {b['id']: value.choices[b['id']] if value.choices.get(b['id']) in b['allowed_choices'] else b['allowed_choices'][0]
                for b in bundles}
@@ -239,7 +276,7 @@ def apply(db, actor, command):
     require(proposal.status == 'preview' and proposal.target_workspace_id == target.id,
             'MERGE_STATE', 'Choose an unused preview for this rota', 409)
     source = scoped(db, m.Workspace, proposal.source_workspace_id, actor)
-    before, data, bundles, binding, *_ = prepare(db, actor, source, target)
+    before, data, bundles, binding, _, _, chain = prepare(db, actor, source, target)
     require(binding == proposal.payload['binding'], 'MERGE_STALE',
             'The draft, rota or scheduling inputs changed; preview the merge again', 409)
     by_id = {b['id']: b for b in bundles}
@@ -287,7 +324,8 @@ def apply(db, actor, command):
     shifts = selected_shifts(db, target, touched)
     remove_participants(db, [(c['shift_id'], c['person_id']) for c in changes])
     planned_assignments = {(row['id'], p['person_id']): p for row in check['data']['shifts'] for p in row['participants']}
-    rows, authors = [], {actor.identity_id}
+    rows, authors = [], {actor.identity_id, *(workspace.created_by for workspace in
+        [source, *[scoped(db, m.Workspace, fork.source_workspace_id, actor) for fork in chain]])}
     for b in active:
         if b.get('yours') and b.get('field'):
             authors.add(b['yours'].get('by'))

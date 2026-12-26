@@ -182,3 +182,39 @@ def test_bounded_greedy_keeps_a_rest_continuation_at_a_dated_handover(h):
     assert result['validation']['valid'], result
     assert not [f for f in result['validation']['findings'] if f['code'] == 'REST_AFTER_DUTY_RUN']
     assert data == original
+
+
+@pytest.mark.parametrize('kind, settings, shifts, code', [
+    ('max_consecutive_duty_days', {'maximum': 2},
+     [('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', 'type'),
+      ('2026-10-07T08:00:00+02:00', '2026-10-07T12:00:00+02:00', 'type'),
+      ('2026-10-08T08:00:00+02:00', '2026-10-08T12:00:00+02:00', 'type')],
+     'CONSECUTIVE_DUTY_DAYS'),
+    ('rest_after_duty_run', {'run_days': 1, 'hours': 12},
+     [('2026-10-06T20:00:00+02:00', '2026-10-07T08:00:00+02:00', 'type'),
+      ('2026-10-07T12:00:00+02:00', '2026-10-07T16:00:00+02:00', 'other')],
+     'REST_AFTER_DUTY_RUN'),
+])
+def test_mandatory_duty_run_keeps_current_policy_across_next_day_split(kind, settings, shifts, code):
+    person, department = 'person', 'department'
+    rule = {'kind': kind, 'assignment_type_ids': ['type'], **settings}
+    first = {'id': 'policy', '_catalogue_source_id': 'policy:1', 'status': 'active', 'active': True,
+             'department_id': department, 'starts_on': '2026-10-01', 'ends_on': '2026-10-07',
+             'template_line': {'id': 'line-1'}, 'definition': {'scope': {}, 'severity': 'mandatory', 'rule': rule}}
+    second = {**first, 'starts_on': '2026-10-07', 'ends_on': '2026-10-14',
+              'template_line': {'id': 'line-2'}}
+    data = {'organisation': {'timezone': 'Europe/Athens'},
+            'types': {'type': {'department_id': department}, 'other': {'department_id': department}},
+            'policies': [first, second]}
+    entries, focus = [], set()
+    for index, (start, end, assignment_type_id) in enumerate(shifts):
+        session_id = f'shift-{index}'
+        shift = {'id': session_id, 'assignment_type_id': assignment_type_id}
+        entries.append((shift, {}, aware(start), aware(end)))
+        focus.add(session_id)
+    findings = []
+    evaluate_duty_run(data, first, person, entries, focus, lambda *finding: findings.append(finding))
+    assert [finding[0] for finding in findings] == [code]
+    assert data == {'organisation': {'timezone': 'Europe/Athens'},
+                    'types': {'type': {'department_id': department}, 'other': {'department_id': department}},
+                    'policies': [first, second]}

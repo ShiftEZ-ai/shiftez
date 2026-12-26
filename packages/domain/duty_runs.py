@@ -83,8 +83,7 @@ def _handover_policies(data, policy):
     candidates = []
     for candidate in data.get('policies') or ():
         candidate_rule = candidate.get('definition', {}).get('rule', {})
-        if (candidate.get('id') != policy.get('id')
-                or source_id is not None and candidate.get('_catalogue_source_id') != source_id
+        if (source_id is not None and candidate.get('_catalogue_source_id') != source_id
                 or candidate_rule.get('kind') != rule['kind']
                 or set(candidate_rule.get('assignment_type_ids', ())) != types
                 or _source_scope(candidate) != source_scope

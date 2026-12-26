@@ -25,6 +25,13 @@ ENDED = {'give': 'give-away ended', 'exchange': 'swap ended'}
 READERS = ('staff', 'staff_two', 'approver')
 
 
+@pytest.fixture(autouse=True)
+def sign_ins_stay(monkeypatch):
+    """These tests move the clock by days. Every ten minutes the worker also removes sign-ins that are over by that clock,
+    which would sign the readers out at random."""
+    monkeypatch.setattr(worker, 'prune_security_state', lambda _engine, **_settings: 0)
+
+
 def agree(h, publication, first, second, kind='exchange'):
     """The first person's duty, for the second person's or given away: agreed by both."""
     row = h.command('staff', 'swap.offer', {**payload(publication, first, kind), 'recipient_person_id': h.seed['people'][1]})['swap']
@@ -547,7 +554,9 @@ def agreed_before_the_update(h, monkeypatch, *, prepare=True, expired=True):
     publication, first, second, _ = _base_source_pair(h)
     agreed_by_an_earlier_release(monkeypatch)
     row = agree(h, publication, first, second)
-    audience_ready(h)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(worker, 'watch_agreed_swaps', lambda _engine: 0)  # its worker knew nothing of this
+        audience_ready(h)
     if not expired:
         return row, publication, first, second
     later = expiry(h, row['id']) + timedelta(hours=1)
@@ -1095,7 +1104,9 @@ def reminded(h, monkeypatch, row, first):  # noqa: F811
     freeze_clock(monkeypatch, lambda: due)
     audience_ready(h)
     assert watched(h) <= 1 and watched(h) == 0
-    roles = [role for role in ('approver', 'approver_two', 'both_roles', 'coordinator') if role in h.seed['identities']]
+    with transaction(h.app.state.engine) as db:
+        roles = [role for role in ('approver', 'approver_two', 'both_roles', 'coordinator')
+                 if role in h.seed['identities'] and not db.get(m.Identity, h.seed['identities'][role]).disabled]
     found = {role: [item['message'] for item in notices(h, role) if 'still waits' in item['title']] for role in roles}
     assert all(len(messages) <= 1 for messages in found.values())
     return {role: messages[0] for role, messages in found.items() if messages}

@@ -11,7 +11,7 @@ from apps.worker import main as worker
 from .clock_support import freeze_clock
 from .governance_support import identity, transition
 from .test_agreed_swap_continuation import (agreed_by_an_earlier_release, all_hear, done_notices, expiry, newest, notices,
-                                            waiting_notices, watched)
+                                            sign_ins_stay, waiting_notices, watched)  # noqa: F401
 from .test_block_quotas import quota
 from .test_open_swaps import audience_ready
 from .test_published_changes import change

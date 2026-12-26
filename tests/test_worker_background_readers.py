@@ -175,8 +175,10 @@ def test_starting_up_names_an_organisation_first(h, runtime):  # noqa: F811
     seen.check('start')
 
 
-def agreed_give_away(h):
+def agreed_give_away(h, monkeypatch):
     """The first person's duty for the second one, agreed and in review, and the duty of a third person."""
+    day_before = m.now() - timedelta(days=1)  # an offer runs for a day and has to end before the duty begins
+    freeze_clock(monkeypatch, lambda: day_before)
     publication, first, _, source = _build_source_pair(h, third=True)
     row = give(h, publication, first, recipient=h.seed['people'][1])
     row = transition(h, transition(h, row, 'accept', 'staff_two')['swap'], 'confirm')['swap']
@@ -189,7 +191,7 @@ def agreed_give_away(h):
 def test_an_agreed_swap_is_carried_on_and_watched_in_its_organisation(h, runtime, monkeypatch):  # noqa: F811
     """The worker's own login checks it, prepares its change again and reminds its approver."""
     engine = runtime.worker_engine
-    publication, row, duties = agreed_give_away(h)
+    publication, row, duties = agreed_give_away(h, monkeypatch)
     work(h, engine)
     change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])
     soon = aware(duties[0]['start']) - timedelta(hours=1)
@@ -207,7 +209,7 @@ def test_an_agreed_swap_is_carried_on_and_watched_in_its_organisation(h, runtime
 @pytest.mark.postgres
 def test_swaps_that_ended_earlier_are_told_in_their_organisation(h, runtime, monkeypatch):  # noqa: F811
     engine = runtime.worker_engine
-    publication, _, duties = agreed_give_away(h)
+    publication, _, duties = agreed_give_away(h, monkeypatch)
     with monkeypatch.context() as earlier:
         earlier.setattr(published_changes, 'continue_swaps', lambda *_args: None)
         change_published_by_a_person(h, publication, duties[2]['participants'][0]['id'], person_id=h.seed['people'][0])

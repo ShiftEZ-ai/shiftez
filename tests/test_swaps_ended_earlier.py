@@ -10,7 +10,7 @@ from apps.api.db import transaction
 from apps.api.services import published_changes
 from apps.worker import main as worker
 from .clock_support import freeze_clock
-from .test_agreed_swap_continuation import agree, begins, expiry, notices, third_duty, unrelated_change
+from .test_agreed_swap_continuation import agree, begins, expiry, notices, sign_ins_stay, third_duty, unrelated_change  # noqa: F401
 from .test_open_offer_continuation import change_published_by_a_person, give, published_shifts
 from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swaps_sqlite_pool, audience_ready, both, h, payload,  # noqa: F401
                               pg)

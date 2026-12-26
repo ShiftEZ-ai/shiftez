@@ -1366,8 +1366,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     # candidate path has one person, so it can afford the covered pass that adds every
     # independent leave, rest, limit, and skill finding.
     collect_all_reasons = len(named) == 1
-    # Qualification findings stay complete. A missing programme makes the rank and clinic checks
-    # downstream of that programme meaningless, while independent capability or approval findings remain.
+    # Qualification findings stay complete so each missing record is visible, including
+    # programme, membership, rank, clinic eligibility, skill, and approval evidence.
     def shown_qualification_failures(failures):
         return list(failures or ())
 

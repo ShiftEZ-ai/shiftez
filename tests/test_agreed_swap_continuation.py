@@ -118,11 +118,12 @@ def test_two_agreed_swaps_of_one_rota_are_both_published(both):  # noqa: F811
     assert newest(h, swap['id'])['status'] == 'published'
 
 
-def test_an_agreed_swap_that_a_coordinator_prepares_waits_for_them_as_before(both):  # noqa: F811
+@pytest.mark.parametrize('kind', ['exchange', 'give'])
+def test_an_agreed_swap_that_a_coordinator_prepares_waits_for_them_as_before(both, kind):  # noqa: F811
     h = both  # noqa: F811
     swap_automation(h, prepare=False, publish=False)
     publication, first, second, _ = _base_source_pair(h)
-    row = agree(h, publication, first, second)
+    row = agree(h, publication, first, second, kind)
     unrelated_change(h, publication)
     audience_ready(h)
     swap = newest(h, row['id'])

@@ -1032,17 +1032,9 @@ def worked_before(db, publication):
     return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
 
 
-def _taken_over_changes(db, publication):
-    """An archived rota was changed before it came back: against what each person last knew, its worked days."""
-    previous = db.get(m.Publication, publication.supersedes_id)
-    moment = worked_before(db, previous)
-    known = [row for row in previous.snapshot['shifts'] if aware(row['start']) < moment]
-    return personal_shift_changes(known, publication.snapshot['shifts'], previous.snapshot, publication.snapshot)
-
-
 def on_published(db, actor, workspace, publication, row, reason):
     if not workspace.base_publication_id:
-        return _taken_over_changes(db, publication) if publication.supersedes_id else {}
+        return {}  # In place of an archived rota: its people are found when the notice is sent (last_word).
     person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
     if row:
         remaining = draft_changes(row)
@@ -1107,20 +1099,26 @@ def personal_changes(db, previous, publication):
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
 
 
+def duty_entries(shifts, snapshot):
+    """(person, session, the duty as a notice names it) for everybody in the sessions that take place."""
+    for shift in shifts:
+        if shift.get('cancelled') or shift.get('closed'):
+            continue
+        service_ids = sorted(shift['service_ids'])
+        for person in shift['participants']:
+            entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+            entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
+                         segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
+                         services=[snapshot['services'][sid]['name'] for sid in service_ids])
+            yield person['person_id'], shift, entry
+
+
 def personal_shift_changes(before, after, before_snapshot, after_snapshot):
     result = {}
     for change in delta(before, after):
         for side, key, snapshot in (('before', 'removed', before_snapshot), ('after', 'added', after_snapshot)):
-            shift = change[side]
-            if not shift or shift.get('cancelled') or shift.get('closed'):
-                continue
-            service_ids = sorted(shift['service_ids'])
-            for person in shift['participants']:
-                entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
-                entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
-                             segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
-                             services=[snapshot['services'][sid]['name'] for sid in service_ids])
-                result.setdefault(person['person_id'], {'removed': [], 'added': []})[key].append(entry)
+            for pid, _, entry in duty_entries([change[side]] if change[side] else [], snapshot):
+                result.setdefault(pid, {'removed': [], 'added': []})[key].append(entry)
     return {pid: change for pid, change in result.items() if change['removed'] != change['added']}
 
 

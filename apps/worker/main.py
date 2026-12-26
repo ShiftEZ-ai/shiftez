@@ -26,6 +26,7 @@ from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import last_word
 from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.organisation_pause import not_paused
@@ -380,14 +381,16 @@ def recipients_of(db, event, publication, roles, identities=None):
             return set()
         return audiences.recipients(db, event.department_id, content.audience, day)
     if publication:
-        from apps.api.services.notification_audience import publication_audience
+        from apps.api.services.notification_audience import named_audience, publication_audience
+        only_named = event.payload.get('withdrawn') or event.payload.get('back')
         person_changes = (set(event.payload['person_changes'])
-                          if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
-        if event.payload.get('withdrawn') or event.payload.get('back'):
-            # An archived rota, or one that is back: only the people whose duties these are, whoever published it.
-            named = {iid: i for iid, i in identities.items() if i.person_id in person_changes}
-            return publication_audience(db, publication, roles, named, person_changes=person_changes, event=event).identities
-        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
+                          if only_named or event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+        if only_named:
+            return named_audience(db, publication, roles, person_changes, identities, event=event)
+        # Whoever published it knows, unless they were sent since that it is gone.
+        by = db.get(m.Identity, publication.published_by) if event.payload.get('from_told') else None
+        knows = by is None or by.person_id not in event.payload['person_changes']
+        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by if knows else None,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap":
         people = set(event.payload.get("person_ids", []))
@@ -595,6 +598,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                             m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
                         recipients[event.department_id] = (roles, identities)
                     roles, identities = recipients[event.department_id]
+                    last_word.settle(db, event)
                     deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)
                     if event.payload.get('withdrawn'):
                         on_final(db, event)

@@ -8,20 +8,23 @@ fairness goal looks back further. Of an archived rota it reads only the days tha
 Checks in other departments change too where somebody works in both. Neither those rotas nor that fact is said here: a
 planner is shown the memberships of their own department only, so it would tell them who works elsewhere."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import defer
 
 from apps.api import models as m
+from apps.api.auth import department_roles
 from apps.api.snapshots import SNAPSHOT_WINDOW_PADDING, domain_snapshot, snapshot_window
 from packages.domain.duty_runs import context_padding
 from packages.domain.fairness import balance_goals
 from packages.domain.patterns import duty_alternation_policies
-from packages.domain.time import aware
-from . import schedule
+from packages.domain.time import aware, local_midnight
+from . import last_word, schedule
 from .common import UNDO_GRACE_SECONDS, neutral_rota_name, outbox, rota_names
 from .fairness import history_start
+from .notification_audience import named_audience
 from .workspace_access import visible_ids
 
 FAR_ROTAS = 12  # Rotas beyond the days every check reads: each needs its own rules, so only the nearest are read.
@@ -40,19 +43,38 @@ def first_day_read(db, workspace):
     return min(first, history) if history else first
 
 
-def extent(db, workspace):
-    """How many duties of this published rota have begun, how many are to come, and for how many people. `on_duty`: how
-    many people are on duty in it now; they leave the schedule without a notice, so the planner is told to tell them.
+def _hear(db, actor, publication, people):
+    """(How many of these people get the withdrawal, as the worker sends it: never the person archiving; how many have no
+    sign-in here that could get it)."""
+    event = SimpleNamespace(department_id=publication.department_id,
+                            payload={'actor_id': actor.identity_id, 'publication_id': publication.id})
+    roles = department_roles(db, publication.department_id)
+    identities = {identity.id: identity for identity in db.scalars(select(m.Identity).where(
+        m.Identity.id.in_(list(roles)), m.Identity.disabled.is_(False)))}
+    told = named_audience(db, publication, roles, people, identities, event=event, audit=False) - {actor.identity_id}
+    return len(told), len(set(people) - {identity.person_id for identity in identities.values()})
 
-    A duty belongs to the people until it begins: tonight's is still to come, and whoever has it is told. One that is
-    running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""
+
+def extent(db, actor, workspace):
+    """How many duties this published rota still holds have begun, how many are to come, and how many people will be told,
+    found as the worker finds them: also somebody who lost a duty in a change that nobody read yet. `on_duty`: how many people are on duty in it now; they leave the schedule without a notice, so
+    the planner is told to tell them.
+
+    A duty belongs to the people until their part of it begins: tonight's is still to come, and whoever has it is told. One
+    that is running is worked. Its day stays with the archived rota either way (`schedule.kept_until`)."""
     A, S = m.Assignment, m.Shift
     moment = m.now()
-    rows = db.execute(select(A.person_id, S.start, A.start, A.end).join(S, S.id == A.shift_id).where(
+    publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
+    rows = db.execute(select(A.person_id, A.start, A.end, S.start).join(S, S.id == A.shift_id).where(
         S.workspace_id == workspace.id, S.cancelled.is_(False))).all()
-    coming = [pid for pid, begins, _, _ in rows if aware(begins) >= moment]
-    return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': len(set(coming)),
-            'on_duty': len({pid for pid, _, start, end in rows if aware(start) <= moment < aware(end)})}
+    end = local_midnight(schedule.until(publication), schedule.zone_of(db, workspace.department_id)) if publication else None
+    # A newer rota can have taken its later days: those duties are no longer this one's.
+    rows = [(pid, start, stop) for pid, start, stop, first in rows if end is None or aware(first) < end]
+    coming = [pid for pid, start, _ in rows if aware(start) >= moment]
+    told = last_word.differences(db, publication, first=moment, gone=True)[0] if publication and moment < end else {}
+    people, no_sign_in = _hear(db, actor, publication, told) if told else (0, 0)
+    return {'worked': len(rows) - len(coming), 'coming': len(coming), 'people': people, 'no_sign_in': no_sign_in,
+            'on_duty': len({pid for pid, start, end in rows if aware(start) <= moment < aware(end)})}
 
 
 def final_at(workspace):
@@ -84,28 +106,31 @@ def withdrawn_key(publication_id):
 
 
 def tell_withdrawn(db, actor, workspace):
-    """The people whose duties to come are withdrawn hear it once, as for any change of their published duties, and nobody
-    else does. An Undo before that tells nobody. Written also where nobody has a duty to come: sending it is what makes
-    the archive final (`is_final`)."""
-    from .published_changes import personal_shift_changes
+    """Whoever was sent a duty that is withdrawn now hears it once, as for any change of their published duties, and nobody
+    else does (`last_word`). An Undo before that tells nobody. Written also where nobody has a duty to come: sending it is
+    what makes the archive final (`is_final`)."""
     publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == workspace.id, m.Publication.current.is_(True)))
     if publication is None:
         return False
-    snapshot = schedule.in_force_snapshot(db, publication)
-    coming = [row for row in snapshot['shifts'] if aware(row['start']) >= aware(workspace.archived_at)]
-    changes = personal_shift_changes(coming, [], snapshot, snapshot)
     return outbox(db, actor, withdrawn_key(publication.id) + str(workspace.revision), 'publication', {
         'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
-        # Only the people named here are told, not everybody on the rota.
-        'supersedes_id': publication.id, 'person_changes': changes, 'withdrawn': True}, at=final_at(workspace))
+        'supersedes_id': publication.id, 'person_changes': {}, 'from_told': True, 'withdrawn': True,
+        'archived_at': aware(workspace.archived_at).isoformat(), 'until': schedule.until(publication).isoformat()}, at=final_at(workspace))
 
 
 def withheld(db, event):
-    """A publication notice of a rota that is archived meanwhile is not sent: only that its duties are withdrawn is."""
+    """A publication notice of a rota that is archived meanwhile, this version or a newer one, is not sent: only that its
+    duties are withdrawn is."""
     if event.kind != 'publication' or event.payload.get('withdrawn'):
         return False
-    return db.scalar(select(m.Workspace.archived_at).join(m.Publication, m.Publication.workspace_id == m.Workspace.id).where(
-        m.Publication.id == event.payload.get('publication_id'))) is not None
+    P, ident = m.Publication, event.payload.get('publication_id')
+    while ident:
+        archived_at, current = db.execute(select(m.Workspace.archived_at, P.current).join(P, P.workspace_id == m.Workspace.id)
+                                          .where(P.id == ident)).one_or_none() or (None, True)
+        if archived_at is not None:
+            return True
+        ident = None if current else db.scalar(select(P.id).where(P.supersedes_id == ident).limit(1))
+    return False
 
 
 def unanswered(db, actor):
@@ -113,7 +138,7 @@ def unanswered(db, actor):
     is open or still to come reads. Until somebody answers they count as worked.
     shortcut: looks at the days every check reads; a limit or goal over a longer time can reach further back."""
     W = m.Workspace
-    asked = [p for p in schedule.worked_publications(db, [actor.department_id], light=True)]
+    asked = schedule.worked_publications(db, actor.department_id)
     if not asked:
         return []
     today = m.now().astimezone(ZoneInfo(schedule.zone_of(db, actor.department_id))).date()

@@ -303,7 +303,7 @@ def archive(db, actor, command):
             on_reviewed(db, actor, workspace, command.payload['reason'])
         workspace.archived_at = workspace.archived_by = workspace.archive_reason = workspace.archive_state = None
         workspace.revision += 1
-        db.info.pop('_worked_publications', None)
+        schedule.forget_archived(db)
         db.flush()
         if restored is not None:
             # Later publications rebuilt while this rota was archived left it out of their goal receipts.
@@ -322,7 +322,7 @@ def archive(db, actor, command):
     archive_workspace(db, actor, workspace, access, command.payload['reason'], worked=getattr(value, 'worked', True))
     from .archive_effect import extent
     # Counted again now for the history: the dialog may have been open for a while.
-    return {**({'worked': value.worked, 'on_duty': extent(db, workspace)['on_duty']} if workspace.status == 'published' else {}),
+    return {**({'worked': value.worked, 'on_duty': extent(db, actor, workspace)['on_duty']} if workspace.status == 'published' else {}),
             'workspace': {**record(workspace, exclude=('validation',)),
                           'has_baseline': _has_baseline(db, workspace),
                           'allowed_actions': allowed_actions(db, actor, workspace)}}
@@ -351,7 +351,7 @@ def say_worked(db, actor, workspace, worked):
             'Only an archived published rota can be marked as worked or not worked', 409)
     workspace.archive_state = {**(workspace.archive_state or {}), 'worked': worked}
     workspace.revision += 1
-    db.info.pop('_worked_publications', None)
+    schedule.forget_archived(db)
     # The archive state is no check input of its own; what counts for people is.
     from apps.api.db import bump_snapshot_input_revisions
     bump_snapshot_input_revisions(db, {actor.organisation_id})
@@ -373,7 +373,7 @@ def archive_workspace(db, actor, workspace, access, reason, *, worked=True):
     workspace.archive_state = state
     workspace.archived_at, workspace.archived_by = m.now(), actor.identity_id
     workspace.archive_reason = reason
-    db.info.pop('_worked_publications', None)
+    schedule.forget_archived(db)
     from .generation_resume import clear_generation_resume
     clear_generation_resume(db, workspace_id=workspace.id)
     workspace.revision += 1
@@ -4680,7 +4680,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         from .common import neutral_rota_name
         outbox(db, actor, "publication:" + publication.id, "publication",
                {"publication_id": publication.id, "sequence": sequence, "workspace_name": neutral_rota_name(workspace.name),
-                "supersedes_id": publication.supersedes_id, 'person_changes': person_changes})
+                "supersedes_id": publication.supersedes_id, 'person_changes': person_changes,
+                **({'from_told': True} if publication.supersedes_id and not workspace.base_publication_id else {})})
         # Other rotas planned for these days are now out of date: they overlap a published rota without a decision.
         outdated = schedule.overlaps(db, workspace.department_id, workspace)["drafts"]
         return {"workspace": record(workspace), "publication_id": publication.id, "sequence": sequence,

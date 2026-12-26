@@ -6,7 +6,7 @@
 /* ---- controls ---- */
 .wb-ib{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1-5);min-width:32px;height:32px;flex:none;padding:0;border:0;border-radius:var(--radius-md);background:none;color:var(--ink-2);font-size:var(--text-sm)}
 .wb-ib.small{min-width:26px;height:26px;border-radius:var(--radius-sm);color:var(--muted)}
-.wb-ib.off{color:var(--faint)}
+.wb-ib.off{color:var(--muted)}
 .wb-ib.boxed{background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--ink-2))}
 .wb-b{display:inline-flex;align-items:center;justify-content:center;gap:var(--space-1-5);height:32px;padding:0 var(--space-3);border:1px solid var(--control-line);border-radius:var(--radius-md);background:var(--surface);color:var(--ink);font-size:var(--text-sm);font-weight:600;white-space:nowrap}
 .wb-b.primary{border-color:transparent;background:var(--accent);color:var(--accent-ink)}
@@ -43,7 +43,7 @@
 .wb-order-row>.wb-icon{color:var(--muted)}
 .wb-order-name{flex:1;min-width:0}
 .wb-order-name>small{display:block;overflow:hidden;color:var(--muted);font-size:var(--text-xs);text-overflow:ellipsis}
-.wb-grip{display:inline-grid;place-items:center;width:24px;height:26px;flex:none;padding:0;border:0;border-radius:var(--radius-sm);background:none;color:var(--faint);cursor:grab}
+.wb-grip{display:inline-grid;place-items:center;width:24px;height:26px;flex:none;padding:0;border:0;border-radius:var(--radius-sm);background:none;color:var(--muted);cursor:grab}
 .wb-mark{display:inline-grid;place-items:center;width:24px;height:24px;flex:none;border-radius:var(--radius-sm);background:var(--duty-bg);color:var(--duty-ink)}
 .wb-mark.dot{width:10px;height:10px;border-radius:var(--radius-full);background:var(--duty)}
 .wb-hues{display:flex;flex-wrap:wrap;gap:var(--space-1-5)}
@@ -129,7 +129,8 @@
 .wb-tab:hover{color:var(--ink-2)}
 .wb-tab[aria-selected=true]{color:var(--ink);font-weight:640;box-shadow:inset 0 -2px 0 var(--accent)}
 .wb-tab[aria-selected=true]>.wb-icon:first-child{color:var(--accent)}
-.wb-tab.is-open{background:none;outline:0}
+.wb-tab.is-open{background:none}
+.wb-tab.is-open:not(:focus-visible){outline:0}
 .wb-tab:focus-visible{outline-offset:-2px}
 .wb-tab.is-open::before{background:var(--hover)}
 .wb-tab.over::before{box-shadow:0 0 0 2px var(--accent)}

@@ -384,6 +384,7 @@ def test_a_refused_line_says_why_where_it_is_marked_and_holds_propose(browser, l
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_two_refused_lines_each_say_why(browser, live_server, h):
     """Lines 1 and 3 hold a number above its limit: both are marked with their own reason, and the count says both."""
     from .test_browser import route_fetch

@@ -77,6 +77,8 @@ export const linkButton=(label:string,run:()=>void,attrs:Record<string,unknown>=
  *  rule's findings is left out: it is settled, or was accepted, there. */
 export function ownClashes(list:RuleList,e:Entry):{sentence:string;lines:{id:string;n:number}[]}[]{
   const own=list.conflicts(e).filter(c=>!c.others.length);if(!own.length||list.changes(e))return [];
-  const pair=(ids:string[])=>[...ids].sort().join(),told=new Set(list.data.attention.filter(x=>x.catalogue_id===e.id&&['both','duplicate','impossible'].includes(x.kind)).map(x=>pair(x.line_ids))),said=new Map<string,Map<string,number>>();
+  const pair=(ids:string[])=>[...ids].sort().join(),named=list.data.attention.filter(x=>x.catalogue_id===e.id&&['both','duplicate','impossible','weaker'].includes(x.kind)).map(x=>x.line_ids);
+  // Such a finding names one line, then each line it stands against.
+  const told=new Set(named.flatMap(([one,...others])=>[pair([one,...others]),...others.map(o=>pair([one,o]))])),said=new Map<string,Map<string,number>>();
   for(const c of own)if(!told.has(pair(c.lines.map(l=>l.id)))){const ls=said.get(c.sentence)||new Map<string,number>();for(const l of c.lines)ls.set(l.id,l.n);said.set(c.sentence,ls);}
   return [...said].map(([sentence,ls])=>({sentence,lines:[...ls].map(([id,n])=>({id,n})).sort((a,b)=>a.n-b.n)}));}

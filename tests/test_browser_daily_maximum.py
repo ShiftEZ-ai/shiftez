@@ -18,6 +18,7 @@ def workload(h):
     return next(e for e in h.get('coordinator', '/api/rules/catalogue?version=2')['entries'] if e['id'] == 'workload_limit')
 
 
+@pytest.mark.todays_rules
 def test_yes_puts_the_maximum_on_its_own_line_for_approval(browser, live_server, h):
     flag(h, legacy=False)
     today = date.fromisoformat(h.get('coordinator', '/api/rules/catalogue?version=2')['day'])

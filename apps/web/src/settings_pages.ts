@@ -35,7 +35,6 @@ export interface Page{kind:string;/** Named in the dialog, the notice and the co
   /** Whether what was read has changed since, when it is not the department or organisation. */moved?:()=>Promise<boolean>;
   /** Below the rows: records the page also shows, and what the footer counts of them. */below?:Node[];/** An Undo that only those records show: they are drawn again, the settings above stay as they are. */undone?:(done:Undone)=>Promise<boolean>;count?:Node;
   /** The command that saves it. */command:string;/** The department and organisation its values were read from. */base:Base;send:(now:Values,reason:string)=>Promise<Row>;at:(string|null|undefined)[]}
-const saveImpact=(scope:string,detail:string)=>[scope,'Drafts are checked again. Published rotas keep their dates and timezone.',detail].filter(Boolean).join(' ');
 type DrawnRows=ReturnType<typeof settingRows>;
 export type Revision=ReturnType<typeof drawnBase>;
 export interface Base{dept:Revision;/** Only where its save is checked against it. */org?:Revision}
@@ -173,7 +172,7 @@ export async function departmentSection(target:HTMLElement,kind:string,host:Sett
   if(!current())return;
   const saved=drawn.limits?savedSettings(dept,org,drawn.limits):read;
   draw(target,host,{kind,what:'department settings',title:'Save department settings',confirm:'Save settings',done:'Department settings saved.',
-    says:saveImpact('','Opening hours keep their own timezone.'),
+    says:'Drafts are checked again. Published rotas keep their dates and timezone; opening hours keep their own timezone.',
     saved,...drawn,command:'department.settings',base,
     send:(now,reason)=>command('department.settings',settingsPayload(saved,now,base.dept.revision,reason),base.dept.id,base.org.revision),at:[dept.updated_at,org.updated_at]});
 }
@@ -198,7 +197,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})],
     ['clear_leaver_absence_notes',switchControl(d('clear_leaver_absence_notes'),saved.clear_leaver_absence_notes)]]:[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
-    says:saveImpact('Applies to every department.','Changes to the name, timezone or week trigger that draft check.'),saved,entries:[...own,...rest],
+    says:'Applies to every department. Drafts are checked again after a change to the name, timezone or week. Published rotas keep their dates and timezone.',saved,entries:[...own,...rest],
     below:lists?[lists.root]:[],undone:lists?.undone,
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.

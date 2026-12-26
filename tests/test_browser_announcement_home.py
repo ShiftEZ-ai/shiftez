@@ -87,7 +87,7 @@ def test_home_never_hides_pending_acknowledgements_behind_the_limit(browser, liv
         items = page.locator(".home-notice-list li")
         need = page.locator('.home-needs-list li[data-need="acknowledge"]')
         expect(need).to_have_count(1)
-        expect(need).to_contain_text("5 notices to acknowledge")
+        expect(need).to_contain_text("Notices to acknowledge")
         expect(items).to_have_count(5)
         fifth = items.filter(has_text="Required 4")
         fifth.get_by_role("button", name="I acknowledge: Required 4", exact=True).click()

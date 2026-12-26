@@ -147,6 +147,20 @@ def test_expired_lease_is_reclaimed_once(pg, validation_job, monkeypatch):
         assert (job.status, job.attempts, job.worker_id) == ('running', second['attempt'], 'next-test-worker')
 
 
+def test_orphaned_running_job_without_lease_markers_is_reclaimed(pg, validation_job, monkeypatch):
+    """A partial claim must not occupy a slot forever when both lease markers are absent."""
+    engine = pg.app.state.engine
+    with Session(engine) as db, db.begin():
+        job = db.get(m.Job, validation_job)
+        job.status, job.attempts, job.worker_id = 'running', 1, 'orphaned-worker'
+        job.started_at = job.heartbeat_at = None
+
+    monkeypatch.setattr(worker, 'WORKER_ID', 'recovery-worker')
+    claim = worker.claim_pending(engine)
+
+    assert (claim['id'], claim['attempt']) == (validation_job, 2)
+
+
 def test_finish_preserves_the_committed_resume(pg):
     job_id = generation_job(pg)
     engine = pg.app.state.engine

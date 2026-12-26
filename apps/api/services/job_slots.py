@@ -40,7 +40,10 @@ def expire_validation(db, scope, now):
 
 
 def expired_lease(now, *, seconds=JOB_LEASE_SECONDS):
-    return func.coalesce(Job.heartbeat_at, Job.started_at) < now - timedelta(seconds=seconds)
+    lease_started = func.coalesce(Job.heartbeat_at, Job.started_at)
+    # A running row without either lease marker is an orphan from a partial
+    # claim. It must be recoverable instead of occupying a slot forever.
+    return or_(lease_started.is_(None), lease_started < now - timedelta(seconds=seconds))
 
 
 def active_slot_counts(now, *, department_id=None):

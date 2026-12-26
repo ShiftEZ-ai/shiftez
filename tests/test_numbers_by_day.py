@@ -1,0 +1,219 @@
+"""A number that changes for somebody, by a judge that knows only the duties and which number each day has (#4930, #5044):
+
+- a week counts all its work against every number that has a day in it on which they work;
+- a run of days or weekends counts whole against the number of its last one;
+- a midnight divides: the days after it have the new number, also for a night that began before."""
+import random
+from datetime import date, timedelta
+
+import pytest
+
+from packages.contracts.schemas import PolicyDefinition
+from packages.domain.cp_sat import generate as cp_sat
+from packages.domain.generation import generate as basic
+from packages.domain.validation import evaluate
+from tests.rota_strategies import DEPARTMENT, RANK, policy, uid
+from tests.test_changes_inside_a_duty import TIMES, scheduled, world
+from tests.test_lines_inside_a_week import catalogue
+from tests.test_replaced_limits import CODES, DUTIES, OTHER_RANK, all_of, one_of
+
+MONDAY = date(2027, 6, 14)
+RANKED = one_of('category_ids', RANK)
+ME = one_of('person_ids', uid('p0'))
+SPAN = {'starts_on': '2027-06-01', 'ends_on': '2027-08-01', 'comparison': 'maximum'}
+KINDS = {  # the rule, its number field, a usual number, a higher one, a lower one
+    'hours a week': ({'kind': 'max_hours', 'window': 'week'}, 'hours', 40, 60, 24),
+    'duties a week': ({'kind': 'max_duties', 'window': 'week'}, 'maximum', 5, 7, 3),
+    'days in a row': ({'kind': 'max_consecutive_days'}, 'maximum', 4, 8, 3),
+    'weekends in a row': ({'kind': 'max_consecutive_weekends'}, 'maximum', 1, 2, 1)}
+WEEKS_AS_QUOTA = ({'kind': 'block_quota', **SPAN, 'metric': 'scheduled_hours', 'window_alignment': 'calendar_week'}, 'amount', 40, 60, 24)
+
+
+def judge(kind, work, number):
+    """{(last day of the week or run, number broken)}. `number(day)`: the number of that day, None without one. A duty counts when one
+    of its days has a number."""
+    duties = [(day * 24 + TIMES[time][0], day * 24 + TIMES[time][1]) for day, time, *_ in work]
+    touched = {duty: range(duty[0] // 24, (duty[1] - 1) // 24 + 1) for duty in duties}
+    duties = [duty for duty in duties if any(number(day) is not None for day in touched[duty])]
+    worked = sorted({day for duty in duties for day in touched[duty]})
+    broken = set()
+    if 'week' in kind and 'weekend' not in kind:
+        for monday in range(-7, 28, 7):
+            if kind.startswith('hours'):
+                total = sum(max(0, min(b, (monday + 7) * 24) - max(a, monday * 24)) for a, b in duties)
+                days = [day for day in worked if monday <= day < monday + 7]
+            else:
+                inside = [duty for duty in duties if monday * 24 <= duty[0] < (monday + 7) * 24]
+                total, days = len(inside), {day for duty in inside for day in touched[duty] if day < monday + 7}
+            broken |= {(monday + 6, number(day)) for day in days if number(day) is not None and total > number(day)}
+        return broken
+    step, units = (1, worked) if 'days' in kind else (7, sorted({day - (day - 4) % 7 for day in worked if day % 7 in (4, 5)}))  # Friday and Saturday
+    for unit in units:
+        length = 1
+        while unit - step * length in units:
+            length += 1
+        numbers = {number(day) for day in range(unit, unit + (1 if step == 1 else 2)) if day in worked} - {None}
+        broken |= {(unit + (0 if step == 1 else 1), n) for n in numbers if length > n}
+    return broken
+
+
+def named(data, who='p0'):
+    found = set()
+    for row in evaluate(data)['findings']:
+        if row['code'] in CODES and row['severity'] == 'error' and row['person_id'] == uid(who):
+            detail, last = row['detail'], date.fromisoformat(row['end'][:10]) - timedelta(days=1)
+            found.add(((last - MONDAY).days, next(detail[key] for key in ('amount', 'maximum', 'hours') if key in detail)))
+    return found
+
+
+def written(how, rule, field, first, second, day):
+    """The number `first` until this day and `second` from it, for p0. (the limits, what changes for the person). None: no number."""
+    on = (MONDAY + timedelta(days=day)).isoformat()
+    if None in (first, second):  # a limit for one rank alone: it ends or begins with that rank
+        number, rank = (first, RANKED) if second is None else (second, one_of('category_ids', OTHER_RANK))
+        limit = [policy('own', {**rule, field: number}, all_of(rank))] if how == 'two rules' else catalogue(rule, field, ('own', number, all_of(rank), {}))
+        return limit, [('p0', 'rank', day)]
+    if how == 'lines with a date':
+        return catalogue(rule, field, ('general', first, None, {}), ('own', second, all_of(ME), {'starts_on': on})), []
+    if how == 'lines with an end':
+        return catalogue(rule, field, ('general', second, None, {}), ('own', first, all_of(ME), {'ends_on': on})), []
+    if how == 'a rank':
+        return catalogue(rule, field, ('general', second, None, {}), ('own', first, all_of(RANKED), {})), [('p0', 'rank', day)]
+    general = policy('general', {**rule, field: first})
+    if how == 'an older rule':
+        general['definition']['per_person'] = [{'person_id': uid('p0'), 'amount': second, 'starts_on': on}]
+        return [general], []
+    return [general, {**policy('own', {**rule, field: second}, all_of(ME), overrides=[general['id']]), 'starts_on': on}], []
+
+
+HOW = ['lines with a date', 'lines with an end', 'a rank', 'an older rule', 'two rules']
+FULL = [(day, 'day', 'elsewhere', ('p0',)) for day in range(5)] + [(6, 'night', 'elsewhere', ('p0',))] + [(day, 'day', 'elsewhere', ('p0',)) for day in range(8, 13)]
+
+
+@pytest.mark.parametrize('how', HOW)
+@pytest.mark.parametrize('move', ['raised', 'lowered', 'ended', 'begun'])
+@pytest.mark.parametrize('kind', KINDS)
+def test_a_midnight_inside_a_night_divides_between_the_old_number_and_the_new(kind, move, how):
+    """Work on every day, and a night over the midnight at which the number is raised, lowered, ends or begins."""
+    rule, field, usual, higher, lower = KINDS[kind]
+    first, second = {'raised': (usual, higher), 'lowered': (higher, lower), 'ended': (lower, None), 'begun': (None, lower)}[move]
+    day = 12 if kind == 'weekends in a row' else 7  # the midnight inside the second weekend, or between two weeks
+    work = [(d, 'night' if d == day - 1 else 'day', *rest) for d, _, *rest in [(d, None, 'elsewhere', ('p0',)) for d in range(14) if d != day]]
+    limits, changes = written(how, rule, field, first, second, day)
+    want = judge(kind, work, lambda d: first if d < day else second)
+    assert want or move == 'raised' or (kind, move) == ('weekends in a row', 'begun')
+    assert named(world(work, limits, changes)) == want
+
+
+@pytest.mark.parametrize('how', HOW)
+@pytest.mark.parametrize('kind,work,change,first,second', [
+    ('days in a row', range(5), 4, 3, 8),  # four days under "at most three", the fifth under eight
+    ('weekends in a row', (4, 11, 18), 18, 1, 4),  # two weekends under "at most one", the third under four
+    ('hours a week', range(6), 5, 24, 60), ('duties a week', range(6), 5, 3, 9),
+], ids=['days', 'weekends', 'hours', 'duties'])
+def test_a_breach_from_the_days_the_old_number_held_stays_named_when_a_looser_one_follows(kind, work, change, first, second, how):
+    rule, field, *_ = KINDS[kind]
+    limits, changes = written(how, rule, field, first, second, change)
+    work = [(day, 'day', 'elsewhere', ('p0',)) for day in work]
+    want = judge(kind, work, lambda day: first if day < change else second)
+    assert first in {number for _, number in want}
+    assert named(world(work, limits, changes)) == want
+
+
+@pytest.mark.parametrize('how', HOW)
+def test_drawn_numbers_agree_with_the_judge(how):
+    rng, broken = random.Random(how), 0
+    for _ in range(120):
+        kind = rng.choice([*KINDS, 'hours a week, as a quota'])
+        rule, field, usual, higher, lower = KINDS.get(kind, WEEKS_AS_QUOTA)
+        first, second = rng.choice([(usual, higher), (higher, lower), (usual, lower), (lower, usual), (lower, None), (None, usual)])
+        day = rng.randrange(1, 14)
+        work = [(d, rng.choice(['day', 'day', 'evening', 'night']), 'elsewhere', ('p0',)) for d in range(14) if rng.random() < .8]
+        if first == second or not work or kind.endswith('quota') and (any(d == day - 1 and time != 'day' for d, time, *_ in work) or None in (first, second)):
+            continue  # a quota reads a person's number at the start of a duty, as before
+        limits, changes = written(how, rule, field, first, second, day)
+        want, found = judge(kind, work, lambda d: first if d < day else second), named(world(work, limits, changes))
+        if kind.endswith('quota'):  # of two numbers broken in one week a quota's lines name the stricter one
+            want, found = ({(last, min(n for day_, n in rows if day_ == last)) for last, _ in rows} for rows in (want, found))
+        assert found == want, (kind, first, second, day, work)
+        broken += bool(want)
+    assert broken > 30
+
+
+@pytest.mark.parametrize('engine', [basic, cp_sat], ids=['basic', 'cp_sat'])
+@pytest.mark.parametrize('how', HOW)
+def test_a_raised_week_is_not_held_down_by_the_night_before_it(how, engine):
+    """Forty hours a week, sixty from Monday: a night from Sunday and five more days are 48 hours of the raised week."""
+    work = [(6, 'night', 'elsewhere', ('p0',))] + [(day, 'day', 'elsewhere', ('p0',)) for day in range(8, 13)]
+    limits, changes = written(how, *KINDS['hours a week'][:2], 40, 60, 7)
+    assert named(world(work, limits, changes)) == set()
+    if how != 'a rank':  # nobody may work over a change of their rank
+        assert scheduled(engine, work, limits, changes)[0] == 6
+
+
+def rest(how, first, second, day):
+    """Hours of rest: `first` until this day, `second` from it, for p0."""
+    on, other = (MONDAY + timedelta(days=day)).isoformat(), one_of('category_ids', OTHER_RANK)
+    if how == 'two rules for two ranks':
+        return [policy(f'rest {hours}', {'kind': 'min_rest', 'hours': hours}, all_of(rank)) for hours, rank in ((first, RANKED), (second, other))], [('p0', 'rank', day)]
+    if how == 'a rule that replaces another':
+        general = policy('general', {'kind': 'min_rest', 'hours': first})
+        return [general, {**policy('own', {'kind': 'min_rest', 'hours': second}, all_of(ME), overrides=[general['id']]), 'starts_on': on}], []
+    rows, changes = {'lines with a date': ([(first, None, {}), (second, ME, {'starts_on': on})], []),
+                     'lines for two ranks': ([(first, RANKED, {}), (second, other, {})], [('p0', 'rank', day)])}[how]
+    definition = PolicyDefinition.model_validate({'rule': {
+        'kind': 'catalogue', 'id': 'duty_spacing', 'catalogue_version': 2, 'on': True, 'settings': {}, 'lines': [
+            {'id': uid(f'line {n}'), 'numbers': {'min': {'value': hours, 'level': 'mandatory'}}, 'settings': {'min_rest': {}},
+             **({'who': {'match': 'all', 'conditions': [who]}} if who else {}), **more} for n, (hours, who, more) in enumerate(rows)],
+    }}, context={'historical': True}).model_dump(mode='json')
+    return [{'id': uid('rule'), 'name': 'Synthetic rest', 'kind': 'catalogue', 'department_id': DEPARTMENT, 'status': 'active', 'active': True,
+             'revision': 1, 'starts_on': '2020-01-01', 'ends_on': None, 'definition': definition}], changes
+
+
+@pytest.mark.parametrize('first,second', [(11, 14), (14, 11)], ids=['more rest from Monday', 'less rest from Monday'])
+@pytest.mark.parametrize('how', ['lines with a date', 'lines for two ranks', 'two rules for two ranks', 'a rule that replaces another'])
+def test_a_rest_over_the_change_needs_both_numbers_as_before(how, first, second):
+    """Twelve hours between the night into Monday and the next one: under neither order is the stricter fourteen given up."""
+    limits, changes = rest(how, first, second, 7)
+    work = [(6, 'night', 'elsewhere', ('p0',)), (7, 'night', 'elsewhere', ('p0',))]
+    found = {row['detail']['required_hours'] for row in evaluate(world(work, limits, changes))['findings'] if row['code'] == 'MIN_REST' and row['severity'] == 'error'}
+    assert found == {14}
+
+
+@pytest.mark.parametrize('form', ['lines', 'older rows', 'two rules', 'replaced for a clinic'])
+def test_a_rule_read_on_both_lists_says_the_same_when_the_lists_are_the_same(form):
+    """An open draft reads a changed entry's rules twice under one id (`_on_both_lists`). With nothing changed the readings agree."""
+    rng, broken = random.Random(form), 0
+    for _ in range(30):
+        kind = rng.choice([*KINDS, 'hours a week, as a quota'])
+        rule, field, usual, higher, lower = KINDS.get(kind, WEEKS_AS_QUOTA)
+        day, work = rng.randrange(2, 13), [(d, rng.choice(['day', 'evening', 'night']), rng.choice(['own', 'elsewhere', 'elsewhere']), ('p0',))
+                                           for d in range(14) if rng.random() < .8]
+        if form == 'replaced for a clinic':
+            general = policy('general', {**rule, field: lower}, all_of(RANKED))
+            clinic = DUTIES['a clinic']['conditions']['conditions']
+            limits, changes = [general, policy('clinic', {**rule, field: higher}, all_of(*clinic), overrides=[general['id']])], [('p0', 'rank', day)]
+        else:
+            limits, changes = written({'lines': 'a rank', 'older rows': 'an older rule'}.get(form, form), rule, field, usual, lower, day)
+        once = world(work, limits, changes)
+        lists = {name: once[name] for name in ('categories', 'capabilities', 'programmes', 'locations', 'cohorts', 'rotation_types', 'date_sets') if name in once}
+        twice = {**once, 'policies': [{**limit, '_todays_lists': True} for limit in limits], '_current_safety_scope_inputs': lists}
+        assert named(twice) == named(once), (kind, day, work)
+        broken += bool(named(once))
+    assert broken > 8
+
+
+@pytest.mark.parametrize('kind', ['hours a week', 'duties a week', 'days in a row'])
+def test_a_replaced_limit_counts_by_todays_places_in_an_open_draft(kind):
+    """Since the draft was made the room was moved into the building the limit names: the work there counts today, as in a draft made now."""
+    rule, field, _, higher, lower = KINDS[kind]
+    building = uid('building')
+    general = policy('general', {**rule, field: lower}, all_of(one_of('location_ids', building)))
+    limits = [general, policy('clinic', {**rule, field: higher}, all_of(one_of('location_ids', building), *DUTIES['a clinic']['conditions']['conditions']),
+                              overrides=[general['id']])]
+    data = world([(day, 'day', 'elsewhere', ('p0',)) for day in range(5)], limits)
+    room = next(iter(data['locations'].values()))
+    data['locations'][building] = {**room, 'id': building, 'name': 'Synthetic building'}
+    today = {**data['locations'], room['id']: {**room, 'parent_id': building}}
+    draft = {**data, 'policies': [{**limit, '_todays_lists': True} for limit in limits], '_current_safety_scope_inputs': {'locations': today}}
+    assert named(data) == set() and named(draft) == named({**data, 'locations': today}) != set()

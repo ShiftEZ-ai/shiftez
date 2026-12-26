@@ -1432,6 +1432,79 @@ def replaced_people(data, scope):
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
 
 
+def _lines_count_together(copies):
+    """Maximums of one rule over the same work whose people or dates differ: where two of them can hold for one person inside
+    a period, each counts all that person's work any of them is for, and gives the number where some of it is its own
+    (`own_hours`). A line for a clinic, a duty type or some days counts that work beside the others. A limit for a rank or a
+    programme that nobody else's number meets counts its own work as before, and ends with it at midnight."""
+    groups, rows = {}, {}
+    for copy in copies:
+        d = copy['definition']
+        if not _counts_all(d['rule']) or copy.get('_live_zero') or (
+                '_counted_scope' in copy and copy['_counted_scope'] != work_of(d['scope'])):
+            continue  # no maximum, or it stands in for a limit of another rule and counts the work of that one
+        people, work = [], []
+        for line in _requirements(d['scope']):
+            if line.get('field') not in _LINE_INTERNAL:
+                (people if _of_people(line) else work).append(line)
+        clock = {key: d['scope'].get(key) for key in _CLOCK_KEYS}
+        reading = copy['id'], copy.get('_current_safety_scope') == 'mandatory'  # `_on_both_lists` reads a rule twice under its id
+        key = freeze_key([*reading, d['rule']['kind'], d['rule'].get('metric'), clock, work])
+        line = copy, people, (copy.get('starts_on'), copy.get('ends_on'))
+        groups.setdefault(key, (work, []))[1].append(line)
+        rows.setdefault(reading, []).append(line)
+    together = {}
+    for work, lines in groups.values():
+        for copy, people, dates in lines:
+            near = [line for line in lines if _may_share(people, line[1])]
+            # Everyone's number in an older rule gives way to a person's own row whatever work that row names.
+            beside = rows[copy['id'], copy.get('_current_safety_scope') == 'mandatory'] if has_session_lines(copy['definition']['scope'].get('conditions'), {OWN_LINE}) else near
+            if not any((whose, when) != (people, dates) and (when != dates or _changes(whose) or _changes(people)) for _, whose, when in beside):
+                if _changes(people):
+                    together[id(copy)] = {'_counted_scope': work_of(copy['definition']['scope']), **copy, '_lines_together': True}
+                continue
+            who = [whose for n, (_, whose, _) in enumerate(near) if whose not in [seen for _, seen, _ in near[:n]]]
+            named = [] if not all(who) else who[0] if len(who) == 1 else [
+                {'match': 'any', 'conditions': [{'match': 'all', 'conditions': whose} for whose in who]}]
+            d = copy['definition']
+            if d['severity'] != 'mandatory':
+                named = [*named, *(line for line in _requirements(d['scope']) if line.get('field') == INHERITED_LEVEL)]
+            scope = {key: value for key, value in d['scope'].items() if key in _CLOCK_KEYS}
+            counted = {**scope, 'conditions': {'match': 'all', 'conditions': [*work, *named]} if work or named else None}
+            rule = d['rule']
+            if rule['kind'] == 'block_quota':  # whole periods: a line with dates had only a part of them
+                spans = [(line['definition']['rule'].get('starts_on'), line['definition']['rule'].get('ends_on')) for line, _, _ in near]
+                first, last = copy.get('_quota_full_window') or (
+                    min(a for a, _ in spans) if all(a for a, _ in spans) else None, max(b for _, b in spans) if all(b for _, b in spans) else None)
+                rule = {**rule, 'starts_on': first, 'ends_on': last}
+            together[id(copy)] = {**copy, '_counted_scope': counted, '_lines_together': True, 'definition': {**d, 'rule': rule}}
+    return [together.get(id(copy), copy) for copy in copies]
+
+
+_LINE_INTERNAL = INTERNAL - {COUNT_BUCKET}  # which line holds and how strongly, not which work it counts
+
+
+def _of_people(line):
+    if 'conditions' in line:
+        return line.get('count') != 'each' and all(map(_of_people, line['conditions']))
+    return line['field'] in PERSON_FIELDS
+
+
+def _changes(people):
+    """Whether these conditions can begin or end for somebody: a rank, a skill or a programme, not a name or a tag."""
+    return any(_changes(line['conditions']) if 'conditions' in line else line['field'] in DATED_PERSON_FIELDS for line in people)
+
+
+def _may_share(one, other):
+    """Whether two lines can be for the same person, by the people they name or leave out."""
+    def names(lines, op):
+        found = [set(absolute_values(line) or ()) for line in lines if line.get('field') == 'person_ids' and line.get('op', 'any') == op]
+        return (set.intersection(*found) if op == 'any' else set.union(*found)) if found else None
+    a, b = names(one, 'any'), names(other, 'any')
+    both = a & b if a is not None and b is not None else a if a is not None else b
+    return both is None or bool(both - (names(one, 'none') or set()) - (names(other, 'none') or set()))
+
+
 def without_level(scope, field=None):
     """The scope of a line whatever strength it takes at the moment: which work it counts, not when it is in force.
     `field`: leave out this internal condition instead."""
@@ -2198,16 +2271,19 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     v, scope = _val(), policy['definition']['scope']
     rest, clock = _any_time(data, scope)
     by = replacing_rules(data, scope)
+    together = policy.get('_lines_together')  # beside another line of the same rule each holds for its own hours only
     if exact is None:
-        exact = '_counted_scope' in policy and policy['_counted_scope'] != without_level(unreplaced(scope), OWN_LINE)
+        exact = not together and '_counted_scope' in policy and policy['_counted_scope'] != without_level(unreplaced(scope), OWN_LINE)
     named = sorted(v.scope_intervals(data, clock, person_id, a, b)) if exact and clock else [(a, b)]
     if not named:
         return []
     # One week's part of a duty: a limit that reads it whole asks for the whole duty and answers for the part.
-    first, last = shift[COUNTED][1:] if not exact and COUNTED in shift else (a, b)
-    parts = _in_force(data, policy, rest, person_id, shift, first, last, rotation_at) if exact or rotation_at is None else []
+    first, last = shift[COUNTED][1:] if not exact and not together and COUNTED in shift else (a, b)
+    parts = _in_force(data, policy, rest, person_id, shift, first, last, rotation_at) if exact or together or rotation_at is None else []
     if exact:
         hours = [(max(lo, x), min(hi, y)) for lo, hi in parts for x, y in named if x < hi and lo < y]
+    elif together:
+        hours = [(lo, hi) for lo, hi in parts if not clock or v.scope_intervals(data, clock, person_id, lo, hi)]
     elif rotation_at is None:
         hours = named if any(not clock or v.scope_intervals(data, clock, person_id, lo, hi) for lo, hi in parts) else []
     else:  # a maximum of a period, as `quota_contribution` reads it
@@ -2626,6 +2702,7 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
+    out = _lines_count_together(out)
     if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
                              for p in live):
         return out

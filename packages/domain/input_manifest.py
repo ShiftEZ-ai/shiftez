@@ -134,7 +134,7 @@ def policy_input(row, *, keep_revision=False, live=False):
         value.pop('revision', None)
     else:
         value = project(row, ('id', 'department_id', 'starts_on', 'ends_on', 'active', 'definition',
-            'template_line', 'count_bucket', '_count_scope', '_counted_scope', '_quota_full_window', '_protected_interval',
+            'template_line', 'count_bucket', '_count_scope', '_counted_scope', '_lines_together', '_quota_full_window', '_protected_interval',
             '_live_zero', '_legacy_own_lines', '_overtime_fact', '_overtime_request', '_overtime_source', '_overtime_dates',
             '_balance_sources', '_balance_people', '_balance_broad'))
         definition = row['definition']

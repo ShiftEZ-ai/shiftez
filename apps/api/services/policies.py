@@ -538,9 +538,9 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
     `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
-    from packages.domain.conditions import ScopeContextLimit, active_rules
+    from packages.domain.conditions import ScopeContextLimit, active_rules, change_points
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
-    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
+    from packages.domain.quotas import MAX_SUBJECT_CONTEXTS, counted_periods, period_bounds
     from packages.domain.rule_map import session_side
     from packages.domain.time import aware, local_midnight, zone_info
     from packages.domain.validation import exception_for, index_person_rows, person_active_for_interval, workload_windows
@@ -613,6 +613,26 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
             lo = hi = None
         whole = lo is not None and exception_for(data, copy, person.id, lo, hi) is not None
         return {'exception': {**{key: found[key] for key in ('id', 'starts_on', 'ends_on')}, 'whole': whole}}
+    def beside(copy, mine):
+        """Other numbers of the rule that hold on another day of the week or period this day counts in: work on both days counts for each."""
+        rule, day_after, found = copy['definition']['rule'], timedelta(days=1), []
+        if '_counted_scope' not in copy or rule['kind'] not in ('max_hours', 'max_duties', 'block_quota'):
+            return ''  # in a run of days or weekends the last one has the number
+        if rule['kind'] == 'block_quota':
+            periods = [period_bounds(p, zone) for p in counted_periods(data, copy, person.id, a, b)]
+        elif rule['window'] == 'rolling':
+            periods = [(local_midnight(day - timedelta(days=rule['window_days'] - 1), zone), local_midnight(day + timedelta(days=rule['window_days']), zone))]
+        else:
+            periods = workload_windows(a, b, rule, zone, data['organisation']['week_start'])
+        others = [c for c in mine if c is not copy and '_counted_scope' in c and c['kind'] == copy['kind'] and not matched(c)]
+        edges = [local_midnight(date.fromisoformat(str(c[key])), zone) for c in mine for key in ('starts_on', 'ends_on') if c.get(key)]
+        for c in others:
+            days = {x for lo, hi in periods for x in (lo, *change_points(data, person.id, lo, hi), *(edge for edge in edges if lo < edge < hi))}
+            if any(holds_on_day(data, c, person.id, x, local_midnight(x.astimezone(zone_info(zone)).date() + day_after, zone)) for x in sorted(days)):
+                line = c.get('template_line')
+                found.append(f"line {line['line'] + 1}" if line and line.get('id') else 'another number of theirs' if line else 'the rule’s own number')
+        period = 'week' if rule.get('window') == 'week' or rule.get('window_alignment') == 'calendar_week' else 'period'
+        return f". On other days of this {period} {' and '.join(dict.fromkeys(found))} holds: if they work on both, each number counts all the work" if found else ''
     result = []
     for policy in sorted(policies, key=lambda p: p["name"].casefold()):
         mine = [c for c in data["policies"] if c["id"] == policy["id"]]
@@ -626,7 +646,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
                                "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
-                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
+                                      + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)") + beside(c, mine)})
             if unknown(mine):
                 incomplete.append(left)
             continue
@@ -651,6 +671,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                else f"Line {line['line'] + 1} of this rule (the most specific line that holds for them)" if line and line.get("id")
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
+        why += beside(base, mine) if hit is not None else ''
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
                        "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],

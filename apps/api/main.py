@@ -89,6 +89,11 @@ AUDIT_EXPORT_MAX = 50_000  # rows per decision-history CSV
 AUDIT_EXPORT_BATCH = 1_000  # rows read per short decision-history CSV transaction
 log = logging.getLogger("rota.api")
 INTERNAL_ERROR_MESSAGE = "Something went wrong. Quote the reference if you contact support."
+# Institutional sign-in cannot work until an administrator changes its settings.
+SIGNIN_SETUP_ERRORS = frozenset({
+    "AUTH_CONFIG_CHANGED", "AUTH_KEY_UNAVAILABLE", "OIDC_UNCONFIGURED", "OIDC_CONFIGURATION_CHANGED",
+    "OIDC_ISSUER_MISMATCH", "OIDC_ENDPOINT_REJECTED", "OIDC_DISCOVERY_INVALID", "OIDC_PKCE_REQUIRED",
+    "OIDC_CODE_REQUIRED", "OIDC_CLIENT_AUTH_METHOD"})
 
 
 def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
@@ -452,6 +457,10 @@ def create_app(settings: Settings | None = None, engine=None):
                  and (exc.status == 429 or exc.code in {"RULE_CATALOGUE_BUSY", "SIGN_IN_BUSY"}) else None)
         if exc.code == "RULE_CATALOGUE_BUSY" and retry is None:
             retry = getattr(getattr(request.app.state, "settings", None), "catalogue_build_wait_seconds", 1)
+        if request.url.path == "/auth/start" and re.search(r"text/html(?!\s*;\s*q=0(\.0*)?\s*(,|$))", request.headers.get("accept", ""), re.I):
+            # A person's browser opened this address: the sign-in page says why. Any other caller gets the answer itself.
+            why = "busy" if exc.status == 429 else "config" if exc.code in SIGNIN_SETUP_ERRORS else "unavailable"
+            return RedirectResponse("/?signin_error=" + why, status_code=303)
         return JSONResponse({"error": problem_payload(exc),
                              "correlation_id": request.state.correlation_id}, status_code=exc.status,
                             headers={"Retry-After": str(retry)} if retry else None)
@@ -967,11 +976,11 @@ def create_app(settings: Settings | None = None, engine=None):
                 public_error = "provider_denied"
             elif outcome in {"OIDC_STATE", "OIDC_REAUTHENTICATION"}:
                 public_error = "expired"
-            elif outcome in {"AUTH_CONFIG_CHANGED", "AUTH_KEY_UNAVAILABLE", "OIDC_UNCONFIGURED",
-                             "OIDC_CONFIGURATION_CHANGED", "OIDC_ISSUER_MISMATCH", "OIDC_ENDPOINT_REJECTED",
-                             "OIDC_DISCOVERY_INVALID", "OIDC_PKCE_REQUIRED", "OIDC_CODE_REQUIRED",
-                             "OIDC_CLIENT_AUTH_METHOD"}:
+            elif outcome in SIGNIN_SETUP_ERRORS:
                 public_error = "config"
+            elif phase == "identity" and outcome in {"UNPROVISIONED_IDENTITY", "OIDC_EMAIL_DOMAIN", "INVALID_LOGIN"}:
+                # The provider has confirmed this person. One answer for all three: it does not say whether an account exists.
+                public_error = "no_access"
             else:
                 public_error = "failed"
             request.state.error_code = outcome

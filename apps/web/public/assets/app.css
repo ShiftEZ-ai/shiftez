@@ -1574,14 +1574,17 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .is-dragging .hovercard{display:none}
 /* A name's menu, shown on hover or keyboard focus (SR-38); a mouse affordance inside the name (Shift+F10 for keys). */
 /* It lies over the end of the item and takes no room of its own: room that came with the pointer made a name wider, and
-   in a row that wraps the name dropped to the next line, away from the pointer (#4984). */
+   in a row that wraps the name dropped to the next line, away from the pointer (#4984). Where it would cover more than a
+   third of a name it has no width: a press on somebody's name opens them, never a menu by accident (right-click, Shift+F10
+   and the panel keep the menu). */
+:is(.pchip,.wl-line)>.pchip-more{--more-end:var(--space-0-5);inset-inline-end:var(--more-end);width:clamp(0px,(100% - var(--more-end) - var(--space-12))*99,16px);overflow:hidden}
 .pchip-more{display:none;position:absolute;inset-block:0;inset-inline-end:var(--space-0-5);place-items:center;width:16px;height:16px;margin-block:auto;border-radius:var(--r-sm);background:color-mix(in srgb,var(--duty,var(--muted)) 22%,var(--surface));color:var(--duty-ink,var(--ink))}
 .pchip-more .icon{width:12px;height:12px}
 .pchip:is(:hover,:focus-visible):has(>.pchip-more){position:relative}
 .pchip:is(:hover,:focus-visible)>.pchip-more{display:grid}
 @media (hover:none){.pchip:hover>.pchip-more{display:none}}  /* touch has no hover: a tap's sticky :hover must not cover the name */
-:is(.pchip,.wl-line):has(>.iss-mark)>.pchip-more{inset-inline-end:var(--space-5)}  /* the issue marker keeps the end, drawn before the ⋯ or after it */
-:is(.pchip,.wl-line):has(>.iss-mark>.iss-n)>.pchip-more{inset-inline-end:var(--space-7)}
+:is(.pchip,.wl-line):has(>.iss-mark)>.pchip-more{--more-end:var(--space-5)}  /* the issue marker keeps the end, drawn before the ⋯ or after it */
+:is(.pchip,.wl-line):has(>.iss-mark>.iss-n)>.pchip-more{--more-end:var(--space-7)}
 .pchip-more:hover{background:color-mix(in srgb,var(--duty,var(--muted)) 40%,var(--surface))}
 @media print{.pchip-more{display:none!important}}
 .wk-tag{text-decoration:none;font-size:calc(var(--text-3xs) * 0.95);font-weight:700;letter-spacing:.3px;padding:0 var(--space-1);border-radius:var(--radius-xs);line-height:15px;flex:none}

@@ -399,7 +399,7 @@ def test_after_restore_checks_cover_alerts_and_drafts_know_the_rota_again(rotas)
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Department, h.seed['department_id']).cover_alert_lead_hours = [2]
             db.flush()
-            alerts = {check['publication_id'] for check in due_checks(db, before, 100)}
+            alerts = {check['publication_id'] for check in due_checks(db, h.seed['organisation_id'], before, 100)}
         return 'MIN_REST' in {f['code'] for f in checked['validation']['findings']}, publication['publication_id'] in alerts
     assert known() == (False, False)
     found = effect(h, archived)

@@ -450,3 +450,8 @@ def test_bound_source_default_inherits_globals_without_mutating_preserved_storag
     before = deepcopy((source, target, context))
     assert active_rules([target], context=context)[0]['definition']['rule']['include_overtime'] is False
     assert (source, target, context) == before
+
+
+def test_a_limit_that_takes_no_counting_dates_says_where_the_dates_go():
+    with pytest.raises(ValueError, match='counting dates.*first and last day under Valid'):
+        workload_settings('scheduled_hours', {'kind': 'calendar_week', 'starts_on': '2030-01-06'}, {}, {'max': {'value': 40}})

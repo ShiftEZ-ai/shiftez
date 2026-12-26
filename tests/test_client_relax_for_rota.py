@@ -28,3 +28,28 @@ const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
 const node=countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week'}},true,[]);
 assert.deepEqual(node.querySelectorAll('select').slice(0,2).map(n=>n.value),['scheduled_hours','calendar_week']);
 """)
+
+
+def test_a_reader_sees_counting_dates_only_where_the_line_has_some(client_modules):
+    """An empty date shows its example, and in a line that cannot be edited that reads like the date itself."""
+    run(client_modules, r"""
+const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+const shown=(editable,dates)=>{const box=document.createElement('div');
+  box.append(countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week',...dates}},editable,[]));
+  let n=box.querySelectorAll('input').find(x=>x.getAttribute('placeholder')&&!['number','search'].includes(x.getAttribute('type')));
+  assert.ok(n,'a date field is drawn');
+  for(;n&&n!==box;n=n.parentNode)if(n.hidden)return false;return true;};
+assert.equal(shown(true,{}),true);
+assert.equal(shown(false,{}),false);
+assert.equal(shown(false,{starts_on:'2030-01-06'}),true);
+assert.equal(shown(false,{ends_on:'2030-02-02'}),true);
+""")
+
+
+def test_a_line_replaced_by_many_names_the_first_and_counts_the_rest(client_modules):
+    run(client_modules, r"""
+const {winnersSaid}=await mod('rules_tree.js'),lines=n=>Array.from({length:n},(_,i)=>'line '+(i+2));
+assert.deepEqual([0,1,2,3,4,99].map(n=>winnersSaid(lines(n))),['more specific lines','line 2','line 2 and line 3',
+  'line 2 and line 3 and line 4','line 2, line 3 and 2 more','line 2, line 3 and 97 more']);
+""")

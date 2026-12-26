@@ -42,9 +42,13 @@ type Mode=NonNullable<RulesViewSettings['mode']>;
  *  `rule-tree`), the others (Reach, the issue columns) stay on this device. */
 export type State={search_options?:SearchOptions;
   /** Set once a kept state has moved to the Question default (Why panel v2); a grouping chosen after that stays. */question_default?:boolean;mode:Mode;q:string;filters:Record<string,string[]>;conditions:Conditions|null;group:string;sort:SortKey|null;then_sort:SortKey[];open:string[];wrap:string[];hidden:string[];order:string[];widths:Record<string,number>;/** The new page only: its built-in choices beside the filter, and the groups it hides. */presets?:string[];hiddenGroups?:string[]};
-/** What a rule's row says of the rule as a whole, by the effect of its notice. */
 /** How many of the lines that replace another one its finding names; from the next on it counts the rest. */
 const WINNERS_NAMED=3;
+export function winnersSaid(names:string[]):string{
+  const named=names.slice(0,names.length>WINNERS_NAMED?WINNERS_NAMED-1:names.length),rest=names.length-named.length;
+  return rest?`${named.join(', ')} and ${rest} more`:named.join(' and ')||'more specific lines';
+}
+/** What a rule's row says of the rule as a whole, by the effect of its notice. */
 const RULE_FAULT:Record<string,string>={unreadable:'Cannot be read',damaged:'Damaged',no_number:'Limits nothing, number missing',advice_only:'Only recommends'};
 const DEFAULT:State={mode:'rules',q:'',search_options:undefined,filters:{},conditions:null,group:'question',sort:null,then_sort:[],open:[],wrap:[],hidden:[],order:[],widths:{}};
 type Saved=Omit<State,'mode'|'open'|'conditions'|'then_sort'|'widths'>&{conditions?:Conditions;then_sort?:SortKey[];widths?:Record<string,number>|null;rules:RulesViewSettings};
@@ -941,8 +945,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(x.kind==='nobody')return 'No active person matches this scope today';
     // Every number it sets is replaced, for all its people today, by more specific lines: it holds for no one.
     if(x.kind==='shadowed'){const w=(f.winners as string[]|undefined)||[],ks=(f.numbers as string[]|undefined)||[];
-      const named=w.slice(0,w.length>WINNERS_NAMED?WINNERS_NAMED-1:w.length).map(L),rest=w.length-named.length;
-      return `${cap(L(x.line_ids[0]))} applies to no one today: ${rest?`${named.join(', ')} and ${rest} more`:named.join(' and ')||'more specific lines'} replace${w.length===1?'s':''} every number it sets${ks.length?` (${ks.join(' and ')})`:''}, for all ${p}`;}
+      return `${cap(L(x.line_ids[0]))} applies to no one today: ${winnersSaid(w.map(L))} replace${w.length===1?'s':''} every number it sets${ks.length?` (${ks.join(' and ')})`:''}, for all ${p}`;}
     const drafts=Array.isArray(f.drafts)?f.drafts as {workspace:string;count:number;message:string}[]:[];
     if(x.kind==='blocks'&&drafts.length)return `${plural(f.count,'issue')} in ${drafts.map(d=>d.workspace).join(', ')}: ${drafts[0].message}`;
     // A kind without its own words here says what its kind means, never nothing and never an error.

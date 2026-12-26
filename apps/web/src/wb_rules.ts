@@ -205,13 +205,17 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     nav.scrollTop=top;rovingList([...nav.querySelectorAll<HTMLElement>('button')]);
     const now=nav.querySelector<HTMLElement>('[aria-current]');if(now){for(const b of nav.querySelectorAll<HTMLElement>('button'))b.tabIndex=b===now?0:-1;}
   }
+  /** The search the open rule was last drawn for, and what else of the view and which of its lines it showed then. */
+  let searched='',looked='';
   function drawMain(){
     const v=store.view;
     if(listed()){entry=null;lines=null;head=null;if(list.body.parentElement!==main){main.className='wr-main is-list';main.replaceChildren(list.captured?note('These are the rules as a rota captured them. They cannot be changed here.','info'):'',list.body,list.key);}return;}
     if(v.layout==='week'&&!kept.rule){entry=null;lines=null;head=null;main.className='wr-main is-week';main.replaceChildren(weekMap(ctx,desk,shown));return;}
     const wanted=list.all.find(e=>e.id===kept.rule)||shown[0]?.e;
     if(!wanted){entry=null;lines=null;main.className='wr-main';main.replaceChildren(el('div',{class:'wr-empty'},wbIcon(filtered()?'search':'list',20),el('p',{},filtered()?'No rule matches':total()?'Choose a rule from the list.':list.canEdit?'No rules in use. Add rule starts one, from its first line.':'No rules in use'),filtered()?button('Clear search and filter',()=>showAll(store),'secondary small'):''));return;}
-    if(entry?.id===wanted.id&&stamp===stampOf(wanted)){lines?.refresh();return;}
+    // Typing in the search redraws the open rule only when other lines of it match: its cards are the dearest part of a letter.
+    const typed=v.search!==searched,seen=canonical([{...v,search:''},[...desk.matched(wanted)||['every line']]]),same=typed&&seen===looked;searched=v.search;looked=seen;
+    if(entry?.id===wanted.id&&stamp===stampOf(wanted)){if(!same)lines?.refresh();return;}
     const top=kept.top['rule:'+wanted.id]||0;entry=wanted;stamp=stampOf(wanted);head=null;
     const host=el('div',{class:'wr-rule'});main.className='wr-main';main.replaceChildren(v.layout!=='ladder'?el('div',{class:'wr-back'},wbButton('chevron-left','All rules',leave,{words:true})):'',host);
     // The page's own guard and address hold for the open rule; the rest is today's rule page.

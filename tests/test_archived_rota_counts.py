@@ -226,12 +226,12 @@ def test_a_check_stored_before_the_update_is_out_of_date_and_says_the_short_rest
     from .test_blank_strength_stored import numbered
     h = rest
     archive(h, h.publish(rota(h, 'September rota', '09-26', '10-03', (2, '18:00', '24:00')))['workspace'])
-    with numbered(monkeypatch, 'manual-core-91', solver_rules.COMPILER_VERSION, generation.ALGORITHM_VERSION) as before:
+    with numbered(monkeypatch, 'manual-core-earlier', solver_rules.COMPILER_VERSION, generation.ALGORITHM_VERSION) as before:
         before.setattr(schedule, 'counted_publications', schedule.current_publications)
         draft = rota(h, 'Next rota', '10-03', '10-10', (3, '06:00', '10:00'))
         assert short_rests(h, draft) == []
         assert h.detail(draft)['workspace']['validation_current'] is True
-    assert validation.ENGINE_VERSION != 'manual-core-91'
+    assert validation.ENGINE_VERSION != 'manual-core-earlier'
     assert h.detail(draft)['workspace']['validation_current'] is False
     assert short_rests(h, draft) == [6.0]
     assert h.lifecycle(h.detail(draft)['workspace'], 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'

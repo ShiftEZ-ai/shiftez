@@ -335,7 +335,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
-    "session:_worked_publications": scoped("publications"),
+    "session:_archived_publications": scoped("publications"),
     **_names("projection", """
         fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -381,14 +381,15 @@ CACHES = {
     "api/services/workspace_reads:_SHARED_INPUTS_CACHE": scoped("departments"),
     **_names("api/services/staffing", "_STAFFING_INDEX_CACHE _WHY_SOURCE_CACHE _WHY_RESULT_CACHE", scoped("workspaces")),
     **_names("worker/main", "_beat _app_beat _cover_checked _pruned _feedback_pruned _bulk_staged_pruned _generation_pruned "
+             "_refused_offers_resumed _refused_offers_waiting "
              "_supersessions_filled _supersessions_retry_after _supersessions_failures _dropped_alerts_looked",
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
-    **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END", platform("Worker retry times by job id")),
+    **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),
-    "api/schema:supported_revision": platform("Schema head"),
+    **_names("api/schema", "supported_revision earlier_schema", platform("Schema head")),
     **_names("api/services/catalogue", "_referencing_tables _json_reference_columns", platform("Schema references")),
     **_names("api/serialization", "_RECORD_PLAN _SHIFT_LINK_PLAN", platform("SQLAlchemy column projection metadata")),
     "api/workspace_baselines:_review_adapter": platform("Validation adapter"),

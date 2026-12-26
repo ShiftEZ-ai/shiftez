@@ -4,13 +4,13 @@ import uuid
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import func, select, text
+from sqlalchemy import event, func, select, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import jobs, planning, reviews, swaps
+from apps.api.services import jobs, planning, reviews, supervisor_options, swaps
 from apps.worker.main import CHECK_KINDS, process_one
 from packages.contracts.schemas import AssignmentSource
 from packages.domain.time import aware
@@ -977,6 +977,44 @@ def test_refused_publication_rolls_back_partial_publication_and_can_be_published
     assert h.lifecycle(approved, "publish")["workspace"]["status"] == "published"
     assert h.get("staff", "/api/swaps/" + result["swap"]["id"])["swap"]["publish_refusal"] is None
     assert h.get("coordinator", "/api/swaps")["swaps"][0]["publish_refusal"] is None
+
+
+def test_a_refused_swap_without_a_trainee_looks_for_no_supervisor(h, monkeypatch):
+    """Nobody comes as a trainee: no rota is checked for a supervisor, and what is read does not grow with the rota."""
+    result, _ = agree(h)
+
+    def never(*args, **kwargs):
+        raise AssertionError("nobody comes as a trainee, so there is nothing to choose")
+    monkeypatch.setattr(supervisor_options, "name_supervisors", never)
+    monkeypatch.setattr(swaps, "domain_snapshot", never)
+    monkeypatch.setattr(swaps, "automatic_lifecycle", never)
+    asked, counts = [], []
+
+    def count(conn, cursor, statement, *rest):
+        asked.append(statement)
+
+    def copied(row, **values):
+        return type(row)(**{key: getattr(row, key) for key in row.__table__.columns.keys() if key not in {"id", *values}}, id=m.uid(), **values)
+    for more in (0, 12):
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.SwapRequest, result["swap"]["id"])
+            shift = db.scalars(select(m.Shift).where(m.Shift.workspace_id == row.workspace_id)).first()
+            seat = db.scalars(select(m.Assignment).where(m.Assignment.shift_id == shift.id)).one()
+            for _ in range(more):
+                further = copied(shift, lineage_id=m.uid())
+                db.add(further)
+                db.flush()
+                db.add(copied(seat, shift_id=further.id))
+            db.flush()
+            db.expunge_all()
+            row = db.get(m.SwapRequest, result["swap"]["id"])
+            actor = swaps.system_actor(db, row.department_id)
+            asked.clear()
+            event.listen(db.connection(), "before_cursor_execute", count)
+            assert swaps.with_another_supervisor(db, actor, row) is None
+            counts.append(len(asked))
+            db.rollback()
+    assert counts[0] == counts[1] <= 12, counts
 
 
 @pytest.mark.parametrize("database", ["h", pytest.param("pg", marks=pytest.mark.postgres)])

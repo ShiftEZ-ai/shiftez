@@ -100,6 +100,23 @@ def test_the_app_that_never_answers_ends_its_wait_with_a_retry(browser, live_ser
         context.close()
 
 
+def test_a_lost_account_read_and_an_app_that_never_answers_end_in_a_reload(browser, live_server):
+    """Signed out, start.js reads the account itself; what it then needs the app for never waits without an end."""
+    context = new_context(browser)
+    page = context.new_page()
+    held = []
+    page.route('**/api/me*', lambda route: route.abort())
+    page.route(bundle_file('app.js'), lambda route: held.append(route))
+    try:
+        page.clock.install()
+        page.goto(live_server, wait_until='commit')
+        wait_until(page, lambda: held or page.clock.run_for(1000), 'the app asked for')
+        page.clock.run_for(61000)
+        expect(page.locator('#main.boot-failed').get_by_role('button', name='Reload', exact=True)).to_be_focused()
+    finally:
+        context.close()
+
+
 def test_reduced_motion_keeps_the_start_up_screen_still(browser, live_server):
     context = browser.new_context(viewport={'width': 390, 'height': 844}, reduced_motion='reduce')
     page = context.new_page()

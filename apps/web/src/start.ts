@@ -26,13 +26,15 @@ const readBranding=()=>{
 };
 /** The app's code did not come: the start-up screen's own words and Reload (startup.ts, which hears this script fail). */
 const noApp=()=>{document.querySelector('script[type=module]')?.dispatchEvent(new Event('error'));};
+/** The start-up screen's line becomes the shared wait, said as what it waits for. */
+const connecting=()=>{const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');
+  document.querySelector('#main.boot>.sk-boot:not([data-born])')?.replaceWith(wait);};
 /** The start-up screen (index.html) keeps its emblem, its name and its line, whose clock ends in "Didn’t load in 1:00."
- *  with Retry (startup.ts), until the app is here: then the line becomes the shared wait. */
-const open=(failed?:unknown)=>app.load().then(m=>{
-  const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');
-  document.querySelector('#main.boot>.sk-boot')?.replaceWith(wait);return m.start(failed);},noApp);
-/** The app for somebody who has just signed in, whose form waits for it: no answer ends there as any read's does. */
-const signedIn=()=>{
+ *  with Retry (startup.ts), until the app is here. */
+const open=(failed?:unknown,come=app.load)=>come().then(m=>{connecting();return m.start(failed);},noApp);
+/** The app where the start-up screen's own clock no longer runs (after a read, or behind the sign-in form): no answer
+ *  ends as any read's does. */
+const appInTime=()=>{
   let timer=0;const late=new Promise<never>((_,end)=>{timer=window.setTimeout(()=>end(new ApiError('READ_TIMEOUT',timedOutWords(),0)),READ_TIMEOUT);});
   return Promise.race([app.load(),late]).finally(()=>clearTimeout(timer));
 };
@@ -43,15 +45,16 @@ const appFailed=(e:unknown)=>{
 };
 /** Signed out, the sign-in form is all there is to draw. Anything else (signed in after all, no connection) is the app's. */
 async function signIn(){
+  connecting();
   try{await request('/api/me');}
   catch(e){if(e instanceof ApiError&&[401,403].includes(e.status)){
     clearOfflineDuties();setBadge(0);
-    signInFor({boot:card=>signedIn().then(m=>m.boot(card),appFailed),
+    signInFor({boot:card=>appInTime().then(m=>m.boot(card),appFailed),
       bootFailure:(e,retry)=>void app.load().then(m=>m.bootFailure(e,retry),noApp),
       forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},deployment:()=>null});  // nobody was signed in on this page
     await showLogin(SIGNED_OUT[e.code]||'');warm([app]);return;}
-    await open(e);return;}
-  await open();
+    await open(e,appInTime);return;}
+  await open(undefined,appInTime);
 }
 
 applyTheme();

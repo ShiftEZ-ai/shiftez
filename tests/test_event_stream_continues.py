@@ -316,8 +316,8 @@ def test_a_position_rests_on_the_departments_own_commits(h, monkeypatch):
         event, pulse = await following()
         assert event == 'pulse' and pulse['changes'] == [LEAVE] and len(waits) == 3
         monkeypatch.setattr(live, 'wait', wait)
-        # From another process: no commit of this department was heard yet, or the one that both know.
-        for own, names in (([], None), ([7], ['x'])):
+        # From another process: no commit of this department was heard yet, only one, or two.
+        for own, names in (([], None), ([7], None), ([5, 7], ['x'])):
             for others in ((), (8,), (8, 9)):
                 heard = [_commit(n, 'x', here if n in own else 'elsewhere') for n in (*own, *others)]
                 await _process(heard)
@@ -466,20 +466,20 @@ def test_a_page_never_gets_the_organisation_a_notification_names(h, monkeypatch)
 def test_processes_of_two_versions_beside_each_other_miss_nothing():
     """During an update a server of the version before still writes: it names neither its commit nor the organisation."""
     organisation, before = 'organisation', lambda ident, topic='department': json.dumps({'department_id': topic, 'scope': 'availability', 'id': ident})
-    heard = [_commit(7, 'new 1', 'department', organisation), before('old 1'), _commit(8, 'new 2', 'department', organisation),
+    heard = [_commit(6, 'first', 'department', organisation), _commit(7, 'new 1', 'department', organisation), before('old 1'), _commit(8, 'new 2', 'department', organisation),
              before('x', 'job:department:1'), before('old 2'), before('old 3'), _commit(9, 'new 3', 'department', organisation)]
     ids = [json.loads(payload)['id'] for payload in heard if json.loads(payload)['department_id'] == 'department']
 
     async def scenario():
         try:
             places = []
-            for upto in range(1, len(heard) + 1):
+            for upto in range(2, len(heard) + 1):
                 await _process(heard[:upto])
                 here = live.position('department')
                 places.append((here, [i for i in ids[sum(json.loads(p)['department_id'] == 'department' for p in heard[:upto]):]]))
                 assert live.continued(('department',), here) == []
             assert live.changes_since('department', 0) and len(live._held) == 1  # one organisation, whoever wrote first
-            await _process(heard[1:])  # and one where the version before was heard first
+            await _process(heard[2:])  # and one where the version before was heard first
             assert len(live._held) == 1
             await _process(heard)
             for place, later in places:
@@ -545,18 +545,19 @@ def test_another_api_process_goes_on_from_the_last_commit_both_heard():
 
     assert asyncio.run(continued(heard[:2], heard)) == ['b', 'c', 'd']
     assert asyncio.run(continued(heard, heard)) == ['d']
-    assert asyncio.run(continued(heard[:1], [None, *heard])) == ['a', 'b', 'c', 'd']
-    # Not proven: this process has not heard that commit yet, started after it, or lost its connection since.
+    assert asyncio.run(continued(heard[:2], [None, *heard])) == ['b', 'c', 'd']
+    # Not proven: that is the first commit heard here, this process has not heard that commit yet, started after it, or lost its connection since.
+    assert asyncio.run(continued(heard[:1], heard)) is None
     assert asyncio.run(continued(heard, heard[:3])) is None
     assert asyncio.run(continued(heard[:1], heard[1:])) is None
     assert asyncio.run(continued(heard[:2], [*heard[:2], None, *heard[2:]])) is None
     # A writer of the release before names no commit: what it wrote after the last known one is named again.
-    assert asyncio.run(continued([heard[0], heard[1].replace(', "commit": "8"', '')], heard)) == ['a', 'b', 'c', 'd']
+    assert asyncio.run(continued([*heard[:3], heard[3].replace(', "commit": "9"', '')], heard)) == ['b', 'c', 'd']
 
 
 def test_another_api_process_never_goes_on_from_a_commit_it_holds_in_part():
-    """The page got the first of three changes. Where that is the oldest the other process still holds, or is held no
-    more, the second may be missing there."""
+    """The page got the first of three changes. Where that is the oldest the other process holds, or is held no more, the
+    second may be missing there."""
     commit = [_commit(8, ident) for ident in 'bcd']
 
     async def continued(earlier, later):
@@ -571,11 +572,10 @@ def test_another_api_process_never_goes_on_from_a_commit_it_holds_in_part():
             live.detach(asyncio.get_running_loop())
 
     before = [_commit(7, 'a')]
-    assert asyncio.run(continued([], 1)) == ['b', 'c', 'd', 'later 0']  # full, and nothing dropped yet
     assert asyncio.run(continued(before, 0)) == ['b', 'c', 'd']
     for later in (3, 1, 2, 4):  # the first misses `c`, the others only have to be refused
         assert asyncio.run(continued(before, later)) is None, later
-        assert asyncio.run(continued([], later + 1)) is None, later
+        assert asyncio.run(continued([], later)) is None, later
 
 
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
@@ -702,8 +702,9 @@ def test_two_api_processes_name_the_same_changes(processes):
     first, second = p.start(), p.start()
     start = p.ask(first, 'position')
     assert p.ask(second, start) is None  # nothing heard by both yet
+    p.write('first')
     p.write('a', 'b')
-    p.until(first, start, ['a', 'b'])
+    p.until(first, start, ['first', 'a', 'b'])
     place = p.ask(first, 'position')
     p.write('c')
     p.write('d', 'e')
@@ -721,8 +722,9 @@ def test_a_process_started_after_a_position_was_given_names_nothing(processes):
     p.until(first, start, ['a'])
     place = p.ask(first, 'position')
     late = p.start()
+    p.write('first there')
     p.write('b')
-    p.until(first, place, ['b'])
+    p.until(first, place, ['first there', 'b'])
     p.until(late, p.ask(first, 'position'), ['b'])  # it has heard that one, and still not what `place` rests on
     assert p.ask(late, place) is None
 
@@ -760,13 +762,14 @@ def test_a_commit_that_ends_last_is_named_last(processes):
     p = processes
     first, second = p.start(), p.start()
     start = p.ask(first, 'position')
+    p.write('first')
     with Session(p.h.app.state.engine) as slow, Session(p.h.app.state.engine) as quick:
         p.write('slow', db=slow)
         p.write('quick', db=quick)
         began = [int(db.scalar(text('SELECT pg_current_xact_id()::text'))) for db in (slow, quick)]
         assert began[0] < began[1]
         quick.commit()
-        p.until(first, start, ['quick'])
+        p.until(first, start, ['first', 'quick'])
         place = p.ask(first, 'position')
         assert p.ask(first, place) == []
         slow.commit()

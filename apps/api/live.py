@@ -105,11 +105,11 @@ def continued(topics, position):
     if process == _process and int(number) <= _sequence:
         start = int(number)
     else:
-        # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept
-        # where one before it was dropped: that may have been of the same commit.
+        # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept:
+        # one before it, of the same commit, may be missing here.
         kept = _changes.get(topics[0], ())
         start = next((at - 1 for _, at, _, heard in kept if heard and heard == commit.strip()), None)
-        if start is None or start < kept[0][1] and kept[0][0] > _evicted_version:
+        if start is None or start < kept[0][1]:
             return None
     return changes_since(topics, tuple(min(start, value) for value in version(topics)))
 

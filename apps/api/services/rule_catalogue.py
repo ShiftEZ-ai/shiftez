@@ -2240,10 +2240,6 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             from packages.domain.rule_map import reach
             details = reach(data, [row], a, b, details=True)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
-        if current:
-            from packages.domain.rule_lines import workload_limit_loosening
-            proposed = {**row, 'status': 'active', 'active': True, 'definition': definition}
-            warnings.extend(workload_limit_loosening(record(current), proposed))
         if defaults_changed:
             would, _ = _reach(data, [row], a, b, include_held=False)
         if strength_day is not None:
@@ -2289,6 +2285,9 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             return n
         copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
+        if current:
+            from packages.domain.rule_lines import workload_limit_loosening
+            warnings.extend(workload_limit_loosening(record(current), {**once, 'status': 'active', 'active': True}))
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         by_number = outranking_by_number(once)
         winning, both = _winning(once, would, by_number), _both(once, would, same=[] if rule == definition['rule'] else None)

@@ -223,7 +223,6 @@ const facts = {{
   after: {{must: 0, could: 0, checked_at: null, places_filled: 2, places_total: 2, places_open: 0}},
   beforeCauses: [{{id: 'c1', level: 'must', sentence: '2 sessions need cover.', meta: 'Sun 4 Oct'}}],
   afterCauses: [],
-  changesByCause: [{{cause_id: 'c1', changes: 2}}],
   conflict: null,
   currency: 'current',
   reconciliation: null,
@@ -231,7 +230,9 @@ const facts = {{
   fixListMissing: '',
 }};
 const head = res.resultHead(facts, {{changes: 2, scoreDelta: 4.5, optimality: 'Best proposal for these priorities'}});
-const changes = res.changesByCause(facts, 2);
+const {{runDid}} = await import({json.dumps((client_modules / 'run_findings.js').as_uri())});
+const day = d => ({{start: `2026-10-0${{d}}T06:00:00Z`, end: `2026-10-0${{d}}T10:00:00Z`}});
+const changes = runDid([{{did: ['place filled', 'places filled'], rows: [day(4), day(4)]}}]);
 const footText = 'Discard Apply 2 changes';
 const combined = [...head.nodes.map(n => n.textContent), changes.textContent, footText].join(' ');
 console.log(JSON.stringify({{
@@ -241,7 +242,7 @@ console.log(JSON.stringify({{
 }}));
 """)
     assert got['changesHeading'] == 'Changes'
-    assert got['rowText'] == '2 sessions need cover.Sun 4 Oct'
+    assert got['rowText'] == 'places filledSun 4 Oct'
     assert got['countOccurrences'] == 1
     assert 'You can undo' not in app_src
     assert 'What changes · ${rows.length}' not in app_src

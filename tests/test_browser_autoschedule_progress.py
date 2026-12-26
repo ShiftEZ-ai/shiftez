@@ -125,9 +125,14 @@ def test_the_panel_follows_the_search_to_a_plateau_and_done(browser, cp_server, 
         expect(review).to_be_visible(timeout=20000)
         expect(search).to_have_count(0)
         expect(panel.get_by_role('progressbar')).to_have_count(0)
-        # The result (D76): one sentence, four numbers, then Discard and Apply.
+        # The result (D76): one sentence, its numbers (one that is 0 before and after the run says nothing; Open places
+        # stays beside a Must fix), then Discard and Apply.
+        result = h.get('coordinator', '/api/jobs/' + job['id'])['job']['result']
+        was, now = result['fix_list_before']['summary'], result['fix_list_after']['summary']
+        assert was['places_open']  # two sessions were empty
         expect(review.get_by_role('group', name='Result').locator('.auto-stat small')).to_have_text(
-            ['Must fix', 'Could improve', 'Open places', re.compile('^(Score|Changes)$')])
+            [*(label for label, key in (('Must fix', 'must'), ('Could improve', 'could'), ('Open places', 'places_open'))
+               if was[key] or now[key]), re.compile('^(Score|Changes)$')])
         shot(page, f"run-card-result-{view['width']}-{scheme}")
     finally:
         page.unroute_all(behavior='ignoreErrors')

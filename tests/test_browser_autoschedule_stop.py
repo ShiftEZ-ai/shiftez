@@ -16,7 +16,6 @@ from apps.api.db import retry_write, transaction
 from apps.api.serialization import JOB_RESULT_VISIBILITY
 from apps.worker.main import (checkpoint_job, claim_job, finish_job, heartbeat_job, needs_more_time,
                               prepare_deferred_generation, prepare_generation_finish, process_one)
-from packages.contracts.rule_catalogue import FIX_LIST_WORDS
 from packages.contracts.schemas import GENERATION_CONFLICT_CHOICES, GENERATION_STOP_REASONS
 from packages.domain import cp_sat
 from packages.domain.rota_summary import generation_fix_lists
@@ -235,16 +234,12 @@ def _check_stopped_run_without_fix_list(browser, cp_server, h, *, has_changes):
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         dialog = page.get_by_role('dialog', name='Auto-schedule results', exact=True)
         review = dialog.get_by_role('region', name='Review', exact=True)
-        sentence = review.get_by_text(FIX_LIST_WORDS['generation_fallback'], exact=True)
-        expect(sentence).to_be_visible()
-        expect(sentence).to_have_count(1)
-        expect(review.locator('.auto-outcome')).to_contain_text(FIX_LIST_WORDS['generation_fallback'])
-        expect(review).to_contain_text('Run auto-schedule again')
+        expect(review.locator('.auto-outcome')).to_have_text('Only the result is known · no Fix list')
         expect(review).not_to_contain_text('Nothing to change')
         expect(review).not_to_contain_text(re.compile('Nothing must be fixed', re.IGNORECASE))
         stats = review.get_by_role('group', name='Result')
-        expect(stats.get_by_text('Score now', exact=True)).to_be_visible()
-        expect(stats.get_by_text('Score', exact=True)).to_have_count(0)
+        expect(stats).not_to_contain_text('Score')  # the run has none of its own; the draft's is said as the draft's
+        expect(review.get_by_role('region', name='In the saved draft')).to_contain_text(re.compile(r'Score \d'))
     finally:
         context.close()
         _clean(h, w)
@@ -384,8 +379,8 @@ def test_why_a_search_stopped_is_said_in_the_contract_words(browser, cp_server, 
 
 @pytest.mark.parametrize('view,scheme', TWO)
 def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server, h, view, scheme):
-    """Each stage the engine searched, in its order, with the contract's name and stop words; Best proven only for a
-    proven stage; no worker count; a run that placed nothing lists no stage."""
+    """Each stage the engine searched, in its order, with the contract's name; Best proven only for a proven stage, stop
+    words for any other; no worker count; a run that placed nothing lists no stage."""
     stage = {'value': 0, 'stopped_without_improvement': False}
     w = _seed_stage_receipt(h)
     context, page, panel = _open(browser, cp_server, h, w, view, scheme)
@@ -394,7 +389,8 @@ def test_the_receipt_lists_each_priority_stage_with_its_proof(browser, cp_server
         expect(receipt).to_have_count(1)
         rows = receipt.locator('.stage-receipt li')
         expect(rows).to_have_count(2)
-        for i, words in enumerate((('Required cover', GENERATION_STOP_REASONS['optimal'], 'Best proven'),
+        expect(rows.first).not_to_contain_text(GENERATION_STOP_REASONS['optimal'])  # the badge says it, once
+        for i, words in enumerate((('Required cover', 'Best proven'),
                                    ('Schedule score', GENERATION_STOP_REASONS['time_limit'], 'A better one may exist'))):
             for part in words:
                 expect(rows.nth(i)).to_contain_text(part)

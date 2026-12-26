@@ -1,6 +1,5 @@
-import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,needText,needCount,needRow,legend,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
-import {fixRow,mustWords,type FixCause,type FixSummary,type FixHooks} from './fix_list.js';
-import {issueList,type Issue} from './issue_marker.js';
+import {formButton,aOrAn,el,button,icon,badge,plural,bidi,isolate,NamedError,formatDate,formatDay,formatTime,departmentTimeZone,formDialog,field,area,type Child,disabledWhy,helpButton,unavailableNote,type Tone} from './dom.js';
+import {mustWords,type FixCause,type FixSummary} from './fix_list.js';
 import {issueKey} from './findings.js';
 import {command,applyWrote,get,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {relaxSeed as readRelax,previewAdjustment,applyAdjustment,type Adjustment,type RankedFit} from './rule_check_api.js';
@@ -8,16 +7,17 @@ import {GENERATION_STAGE_LABELS,GENERATION_STOP_REASONS,type AllocationQualityRe
 import {jobStop} from './job_stops.js';
 import {shownScore,scoreDelta} from './score.js';
 import {currency} from './planning_context.js';
+import type {Measure} from './run_findings.js';
 import type {Row} from './types.js';
 
 /** A finished auto-schedule run, said as the Fix list says a rota (mockups A3/A4, owner decisions D1, D3, D9):
- *  better or worse in must-fix causes, the open places and the score change, what is still to fix, a proven clash of
+ *  better or worse in must-fix causes, the open places and the score change, a proven clash of
  *  two rules with the governed choices, and a proposal the rota changed under. The run's facts are read in ONE place
  *  (runFacts); everything else draws them. */
 
 /** The result fields this view reads, from the parallel backend contracts:
  *  - maintenance: `fix_list_before`, `fix_list_after` (full Fix lists), `open_places_before/after`, `score_delta` (uncapped)
- *    and `changes_by_cause`. Until a result carries them, `before`/`after` are null and the panel keeps its earlier
+ *    Until a result carries them, `before`/`after` are null and the panel keeps its earlier
  *    layout (app.ts proposalSummary; shortcut: delete that layout once every stored result has a Fix list).
  *  - maintenance: `result.conflict` (SolverConflictExplanation: strict_status, explanation_status, proven, message, causes[]
  *    {requirements, evidence {required_places, maximum_possible, complete, message}, decisions[] {kind:
@@ -30,7 +30,7 @@ import type {Row} from './types.js';
 /** BE-FIX-B `result.generation_outcome`: the final proposal's truth (COVERAGE-STATUS.md). The headline reads it, never
  *  the strict phase's history; `strict_status` is kept as evidence only. */
 export type GenerationOutcome={status:'OPTIMAL'|'FEASIBLE'|'INFEASIBLE'|'UNKNOWN';candidate:'valid'|'with_gaps'|'none';strict_status:'INFEASIBLE'|null;optimality_proven:boolean};
-export interface RunFacts{scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];changesByCause:Row[];
+export interface RunFacts{scoreDelta:number|null;before:FixSummary|null;after:FixSummary|null;beforeCauses:FixCause[];afterCauses:FixCause[];
   conflict:Row|null;currency:string;reconciliation:Row|null;outcome:GenerationOutcome|null;keptAbsence?:Row;/** The server's words when the run's Fix list was not prepared. */fixListMissing:string}
 export function outsideGroupLine(job:Row):HTMLElement|string{
   const count=job.planning_context?.outside_group_count;
@@ -71,7 +71,6 @@ export function runFacts(job:Row):RunFacts{
   // maintenance: open places and the uncapped score change travel beside the Fix lists.
   const num=(x:unknown)=>x==null?undefined:Number(x),ob=num(r.open_places_before),oa=num(r.open_places_after);
   return {scoreDelta:r.score_delta??null,before:before?.summary?{...before.summary,...(ob!=null?{places_open:ob}:{})}:null,after:after?.summary?{...after.summary,...(oa!=null?{places_open:oa}:{})}:null,beforeCauses:(before?.causes||[]) as FixCause[],afterCauses,keptAbsence,
-    changesByCause:!missing&&Array.isArray(r.changes_by_cause??s.changes_by_cause)?(r.changes_by_cause??s.changes_by_cause):[],
     conflict,currency:String(job.currency||''),reconciliation:job.reconciliation??r.reconciliation??null,outcome:r.generation_outcome??null,fixListMissing:missing};
 }
 
@@ -81,7 +80,8 @@ function stopReason(r:Row,job?:Row):string{
 
 /** The receipt always labels the status "Solver status" and badges the exact CP-SAT status verbatim
  *  (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN). When the solver's model status differs from the final proposal outcome
- *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best". */
+ *  after checks, the help button explains both; only an OPTIMAL outcome may say "proven best", and it says it there
+ *  (Quiet screens: the badge has said it). */
 export function solverReceipt(job:Row):HTMLElement|null{
   if(job.kind&&job.kind!=='generation')return null;
   const r:Row=job.result||{},model=String(r.solver_status||job.solver_status||''),status=String(r.generation_outcome?.status||model||'UNKNOWN');
@@ -92,7 +92,9 @@ export function solverReceipt(job:Row):HTMLElement|null{
     return el('p',{class:'solver-receipt',role:'status'},`Not run (precheck failed): ${n?plural(n,'rule or setup issue'):'setup needs attention'} before the solver can run`);}
   const code=stopReason(r,job);
   // An unproven 'optimal' has no contract word, so its clause is left out; an untyped code is said as stored.
-  const stop=stopWords(r,code)||(code==='optimal'?'':code);
+  const words=stopWords(r,code)||(code==='optimal'?'':code),proof=status==='OPTIMAL'&&words===GENERATION_STOP_REASONS.optimal,stop=proof?'':words;
+  const about=[model&&model!==status?`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`:'',
+    proof?words.replace(/^./,c=>c.toUpperCase())+'.':''].filter(Boolean).join(' ');
   // A stopped run's saved summary holds a capped score, never its final one.
   const saved=r.score??job.score??(r.score_completed===false?null:r.summary?.score_saved??r.summary?.score);
   const value=typeof saved==='number'?saved:saved&&typeof saved==='object'?(saved.score??saved.uncapped_score):null;
@@ -101,7 +103,7 @@ export function solverReceipt(job:Row):HTMLElement|null{
   const score=value!=null?`score: ${value}`:r.score_completed===false&&String(r.status).startsWith('candidate_')?'score not calculated yet':changes===0?'no score: nothing placed':'';
   return el('div',{class:'solver-receipt',role:'status'},
     el('p',{},el('span',{},'Solver status: '),badge(status,STATUS_TONES[status]||'neutral'),el('span',{},[stop&&` · Stop reason: ${stop}`,score&&` · ${score}`].filter(Boolean).join('')),
-      ...(model&&model!==status?[el('span',{},' '),helpButton('About Solver status',`The solver's own model ended ${model}, but the final proposal after checks is ${status}${status==='OPTIMAL'?'':', so it is not proven best'}.`)]:[])),
+      ...(about?[el('span',{},' '),helpButton('About Solver status',about)]:[])),
     stageReceipt(r)||'');
 }
 /** Whether a generation run kept existing assignments fixed (fill_gaps mode, or group protection keep_existing). */
@@ -168,13 +170,13 @@ const FOUND=new Set<Outcome['status']>(['OPTIMAL','FEASIBLE']);
 const stageProof=(row:Row)=>row.proven_optimal===true?badge('Best proven','ok','',{icon:'check'})
   :FOUND.has(row.search_status)?badge('A better one may exist','warn','',{icon:'clock'}):'';
 /** Each priority stage in the order the engine searched it (result.objectives), with the proof it recorded (stageProof).
- *  A stage with no value had no schedule to measure (nothing was found), so it has no row. No worker count: it is an
- *  engine detail. */
+ *  A stage with no value had no schedule to measure (nothing was found), so it has no row. A proven stage's badge says
+ *  it all; any other says why it stopped. No worker count: it is an engine detail. */
 export function stageReceipt(r:Row):HTMLElement|null{
   const rows=Array.isArray(r.objectives)?(r.objectives as Row[]).filter(x=>x.value!=null):[];
   if(!rows.length)return null;
   const run=String(r.search_stop?.reason||''),last=rows.map(x=>x.search_status!=='NOT_RUN').lastIndexOf(true);
-  return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=stageStop(row,i===last,run);
+  return el('ol',{class:'stage-receipt',role:'list'},...rows.map((row,i)=>{const stop=row.proven_optimal===true?'':stageStop(row,i===last,run);
     return el('li',{},el('span',{class:'stage-n','aria-hidden':'true'},String(i+1)),
       el('span',{class:'stage-name'},stageName(String(row.name||'')),stop?el('small',{},stop):''),
       stageProof(row));}));
@@ -330,24 +332,23 @@ export function outcome(tone:'ok'|'warn'|'err'|'neutral',title:string,...next:Ch
     el('div',{class:'auto-outcome-text'},el('strong',{},title),...next.filter(Boolean).map(n=>el('p',{},n))));
 }
 const round=(n:number)=>Math.round(n*10)/10;
-/** "−2 from 3", "±0", "+1": the change from the rota now; `lowerIsBetter` colours it. */
-export function change(after:number,before:number|null|undefined,lowerIsBetter=true):Child{
+/** "−2 from 3", "±0", "+1": the change from the draft the run read; `lowerIsBetter` colours it. `from` draws the words
+ *  that open what was there (run_findings.ts). */
+export function change(after:number,before:number|null|undefined,lowerIsBetter=true,from:(words:string)=>Child=words=>words):Child{
   if(before==null)return '';const d=after-before;
-  if(!d)return el('span',{class:'muted'},' ±0');
-  return el('span',{class:'score-delta '+((d<0)===lowerIsBetter?'up':'down')},` ${d>0?'+':'−'}${Math.abs(d)}`,el('span',{class:'muted'},` from ${before}`));
+  if(!d)return el('span',{class:'muted'},' ',before?from('±0'):'±0');
+  return el('span',{class:'score-delta '+((d<0)===lowerIsBetter?'up':'down')},` ${d>0?'+':'−'}${Math.abs(d)}`,el('span',{class:'muted'},' ',from(`from ${before}`)));
 }
 export const tile=(label:Child,value:string,extra:Child,tone='')=>el('div',{class:'auto-stat '+tone},el('small',{},label),el('div',{},el('b',{},value),extra));
 /** "+2.5 from 68.9": a change from the saved rota now; `better` colours it. */
 export const scoreChange=(n:number,better:boolean,from:string)=>el('span',{class:'score-delta '+(better?'up':'down')},` ${n>0?'+':'−'}${round(Math.abs(n))}`,el('span',{class:'muted'},` from ${from}`));
 /** The Score tile with About score: the run's OWN score (summary.score_saved, else summary.score), the footer's number
- *  once applied, with its change from the saved rota now. Without a score of its own the run has no Score tile: the
- *  saved rota's score (`rotaNow`, workspace.validation.score) is a separate "Score now" tile (A-03), never the run's
- *  number, never a bare dash. */
-/** `strict` false: the rota drifted under this run (not strictly current), so neither the run's own score nor its
- *  change "from the saved rota now" is a claim it can still make: the rota's score is said as "Score now", no change. */
-export function scoreTile(s:Row,rotaNow?:Row|null,strict=true):HTMLElement{
+ *  once applied, with its change from the saved rota now. A run without a score of its own, or one the rota drifted
+ *  under (`strict` false: neither its score nor a change "from the saved rota now" is a claim it can still make), has
+ *  no Score tile: the saved rota's score is the saved draft's, said there (app.ts savedDraft), never in the run's. */
+export function scoreTile(s:Row,strict=true):HTMLElement|string{
   const own=strict?s.score_saved??s.score:null,before=s.score_before;
-  if(own==null){const now=rotaNow?shownScore(rotaNow):null;return tile('Score now',now!=null?String(now):'–','');}
+  if(own==null)return '';
   const score=shownScore(own),delta=scoreDelta(before,own);
   return tile(el('button',{type:'button',class:'link-button small','aria-label':'About score','data-help':'',
       'data-tip':'The schedule score this rota will have once you apply this result: the same number as the footer and Insights. The change is from the saved rota now.'},'Score',icon('help')),
@@ -396,7 +397,8 @@ const scoreChangeWords=(d:number)=>{const r=round(d);return r?`${r>0?'+':'−'}$
  *  `worse`: a new must-fix cause, so Discard becomes the primary. `optimality`: the run's proven-or-not words
  *  (candidateOptimality), given only for a strictly current, valid, non-diagnostic candidate: without them a run never
  *  says it is ready to submit, whatever its Must fix count; with them they are the third node, after the numbers. */
-export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;stale?:boolean;optimality?:string;nextIssue?:string;/** Not strictly current: no number that compares the run with the rota now. */strict?:boolean;/** Run kept existing assignments fixed. */kept?:boolean}):{nodes:HTMLElement[];worse:boolean}|null{
+export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;stale?:boolean;optimality?:string;nextIssue?:string;/** Not strictly current: no number that compares the run with the rota now. */strict?:boolean;/** Run kept existing assignments fixed. */kept?:boolean;
+  /** "from 3" as the way to the causes behind it (run_findings.ts). */from?:(k:Measure,words:string)=>Child}):{nodes:HTMLElement[];worse:boolean}|null{
   const a=f.after,b=f.before;if(!a)return null;
   const clash=isClash(f),open=a.places_open,first=o.nextIssue||f.afterCauses.find(c=>c.level==='must')?.sentence;
   const cleared=b?Math.max(0,b.must-a.must):0,worse=!!b&&a.must>b.must;
@@ -404,7 +406,7 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
   type Said=[tone:'ok'|'warn'|'err'|'neutral',title:string,...next:Child[]];
   const said:Said=clash?['err',policies(f.conflict!.causes?.[0]).length===2?'Two rules can’t both be met':f.conflict!.proven?'These rules can’t all be met':'The rules can’t all be met',
       open?`Everything else is filled. ${plural(open,'place')} stay${open===1?'s':''} open.`:'']
-    :worse?['warn',`Worse: ${plural(a.must-b!.must,'new must-fix cause')}`,'Discard it, or apply it and fix them in the Fix list.']
+    :worse?['warn',`Worse: ${plural(a.must-b!.must,'new must-fix cause')}`,'Discard it, or apply it and fix them in the draft.']
     // Nothing proposed and nothing to fix: never "once applied" when there is nothing to apply.
     :!o.changes&&!a.must?keptBlocked
       ?['neutral','Nothing to change',`${open?`${plural(open,'open place')} left. `:''}Existing assignments were kept, so no change could improve this rota. Turn off Keep existing assignments to let auto-schedule move existing duties.`]
@@ -413,55 +415,38 @@ export function resultHead(f:RunFacts,o:{changes:number;scoreDelta:number|null;s
     :cleared?['ok',`Better: ${cleared} of ${plural(b!.must,'must-fix cause')} cleared`,a.must===1&&first?`Still to fix: ${first.replace(/\.$/,'')}.`:`${a.must} still need${a.must===1?'s':''} you.`]
     :['neutral','No must-fix cause cleared',`${plural(a.must,'cause')} still need${a.must===1?'s':''} you.${!o.changes&&o.kept?' Existing assignments were kept — turn off Keep existing assignments to let auto-schedule move existing duties.':''}`];
   // The rota changed since the run (driftNote says so above): the outcome is the run's, never "ready once applied".
-  const box=o.stale&&!clash?outcome('neutral','When it ran: '+said[1].replace(/^(Better|Worse): /,'').replace(/^./,c=>c.toLowerCase())):outcome(...said);
-  // D76 (run card): four numbers, the Fix list's two levels first.
+  const box=o.stale?outcome('neutral','When it ran: '+said[1].replace(/^(Better|Worse): /,'').replace(/^./,c=>c.toLowerCase())):outcome(...said);
+  // D76 (run card): four numbers, the Fix list's two levels first. One that is 0 on both sides says nothing,
+  // but no open places never stands for all is well: while anything must be fixed, both are said side by side.
+  const from=(k:Measure)=>(words:string)=>o.from?.(k,words)??words;
+  const number=(k:Measure,label:string,now:number,was:number|undefined,tone='')=>now||was!==0||k==='places'&&a.must?tile(label,String(now),change(now,was,true,from(k)),tone):'';
   const stats=el('div',{class:'auto-stats four',role:'group','aria-label':'Result'},
-    tile('Must fix',String(a.must),change(a.must,b?.must),a.must?'err':''),
-    tile('Could improve',String(a.could),change(a.could,b?.could),''),
-    tile('Open places',String(open),change(open,b?.places_open),''),
+    number('must','Must fix',a.must,b?.must,a.must?'err':''),
+    number('could','Could improve',a.could,b?.could),
+    number('places','Open places',open,b?.places_open),
     // A7: the standalone score stays hidden while anything must be fixed; a change between two versions is always valid.
     clash||o.strict===false||(f.scoreDelta??o.scoreDelta)==null?tile('Changes',String(o.changes),''):tile('Score',scoreChangeWords((f.scoreDelta??o.scoreDelta)!),el('span',{class:'muted'},' vs now')));
   return {nodes:[box,stats,...(o.optimality?[el('p',{class:'hint',role:'status'},o.optimality)]:[])],worse};
 }
 
-/** "Still to fix": the one next step (D76), the top must-fix cause left after this run as its Fix-list row with its one
- *  action; the rest are counted, with the way to them. */
-export function stillToFix(f:RunFacts,h:FixHooks,more?:()=>void,issue?:Issue):HTMLElement|string{
-  const must=f.afterCauses.filter(c=>c.level==='must');if(!must.length&&!issue)return '';
-  const key=f.keptAbsence&&issueKey(f.keptAbsence);
-  const rest=must.length-Number(!issue||must.some(c=>key&&c.finding_keys?.includes(key)));
-  const own=h.key||issue?null:legend('Key');
-  return el('section',{class:'auto-still','aria-label':'Still to fix'},el('h3',{},'Still to fix'),
-    issue?issueList([{...issue,key:undefined}]):el('ul',{class:'fix-list'},fixRow(must[0],own?{...h,key:own}:h,{detail:false})),own?own.root:'',
-    rest&&more?el('p',{class:'hint'},button(`${plural(rest,'more cause')} in the Fix list`,more,'link-button')):'');
-}
-/** The changes grouped by the cause each works on (maintenance changes_by_cause: {cause_id, changes}). SW-04: each row is named
- *  by its cause from the before Fix list (sentence and meta, one source); changes on sessions no cause named are "Other
- *  changes", last. The count is the number of changes, said in words. If a legacy stored breakdown contradicts `total`,
- *  omit it so the caller falls back to the deduplicated change list instead of showing mismatched numbers. */
-export function changesByCause(f:RunFacts,total:number):HTMLElement|string{
-  if(!f.changesByCause.length)return '';
-  const causes=new Map(f.beforeCauses.map(c=>[c.id,c])),known=(x:Row)=>x.sentence||x.label||causes.get(String(x.cause_id))?.sentence;
-  const rows=[...f.changesByCause].sort((a,b)=>Number(!known(a))-Number(!known(b)));
-  const sum=rows.reduce((n,x)=>n+Number(x.changes??0),0);
-  if(!sum||sum!==total)return '';
-  return el('section',{class:'auto-still','aria-label':'Changes'},el('h3',{},'Changes'),el('ul',{class:'fix-list'},...rows.map(x=>{
-    const c=causes.get(String(x.cause_id)),n=Number(x.changes??0),meta=x.meta||c?.meta;
-    return el('li',{},needRow(needCount(n),needText(String(known(x)||'Other changes'),meta||'')));})));
-}
-
 export interface RuleSourceTarget{personId?:string;lineId?:string|null;line?:number|null;sourceKind?:'policy'|'fact';revision?:number|null}
 export interface ClashHooks{
+  /** Whether this person may change THIS draft (app.ts mayEditDraft, the one place that decides). Without it the card
+   *  only reads: its causes, and the links below that the person may open; no control that changes anything. */
+  mayEdit?:boolean;
   ruleName:(id:string)=>string;person:(id:string)=>string;
-  openRule:(ruleId:string,opts?:RuleSourceTarget)=>unknown;
-  /** People who fail only on eligibility: the credentialer hand-off (People, filtered). */
-  eligibility:(personIds:string[])=>unknown;
+  /** Left out where the person may not open Rules. */
+  openRule?:(ruleId:string,opts?:RuleSourceTarget)=>unknown;
+  /** People who fail only on eligibility: the credentialer hand-off (People, filtered). Left out without People. */
+  eligibility?:(personIds:string[])=>unknown;
   /** The draft the clash belongs to, and what to do once a relax is saved (re-read the rota, footer and Fix list). */
   workspace:{id:string;revision:number};done:()=>Promise<unknown>;
   /** A clinic's name, for where a cause is. */
   clinic:(id:string)=>string;
   /** The person exception flow for one person_exception decision (null where the rule allows none). */
   exception?:(d:Row)=>HTMLElement|null;
+  /** The draft changed since the run found the clash. `again`: a new run, for who may ask for one, comes first. */
+  changed?:boolean;again?:()=>unknown;
   /** Leave a cause's places open: the run that fills everything else (offered only where a run can start). */
   leaveOpen?:()=>unknown;
 }
@@ -489,16 +474,21 @@ const sourceTarget=(d:Row):RuleSourceTarget=>({
   revision:typeof d.policy_revision==='number'?d.policy_revision:typeof d.revision==='number'?d.revision:null,
 });
 /** A cause's smallest fix, as one button: an exception for one person, else this rota's cap relaxed (never a safety
- *  rule), else its places left open, else its rule opened. Null when the server offers none of them. */
+ *  rule), else its places left open, else its rule opened. Null when the server offers none of them. Who may not edit
+ *  the draft gets the rule alone. */
 function smallestFix(c:Row,h:ClashHooks):HTMLElement|null{
-  const ds=(c.decisions||[]) as Row[],safe=new Set(policies(c).filter(r=>r.safety).map(r=>r.rule_id));
+  const ds=(c.decisions||[]) as Row[],open=h.openRule&&ds.find(d=>d.kind==='open_rule');
+  const rule=open?button('Open rule',()=>h.openRule!(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
+  if(!h.mayEdit)return rule;
+  const safe=new Set(policies(c).filter(r=>r.safety).map(r=>r.rule_id));
   const ex=ds.find(d=>d.kind==='person_exception'&&!safe.has(d.rule_id)),allow=ex&&h.exception?.(ex);if(allow)return allow;
   const cap=ds.find(d=>d.kind==='propose_cap_change'&&!safe.has(d.rule_id));
   if(cap)return formButton('Allow for this rota…',()=>adjustForRotaDialog(cap as unknown as AdjustScope,h.workspace,h),'secondary small');
   if(h.leaveOpen&&ds.some(d=>d.kind==='leave_open'))return button('Leave as open place',()=>h.leaveOpen!(),'secondary small');
-  const open=ds.find(d=>d.kind==='open_rule');
-  return open?button('Open rule',()=>h.openRule(open.rule_id,sourceTarget(open)),'secondary small',{'aria-label':`Open ${h.ruleName(open.rule_id)}`}):null;
+  return rule;
 }
+/** What a choice of the clash card acts on, in two or three words. */
+const actsOn=(words:string)=>el('small',{class:'clash-acts'},words);
 let relaxSerial=0;
 /** "Relax the cap for this rota" (R4, D16), inline: the cap's words, the people it could be relaxed for (ranked by the
  *  server's fit once known: open places they could take, checks cleared), a required reason, and the effect BEFORE
@@ -549,13 +539,14 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
     const best=labels.find(x=>x.pid===fit[0].person_id),radio=best?.label.querySelector('input');
     if(radio&&!radio.checked&&turn===1){radio.checked=true;radio.dispatchEvent(new Event('change'));}}
   read(true);
-  return el('li',{class:'relax'},el('div',{class:'relax-head'},el('strong',{},'Relax the cap for this rota'),words),people,
+  return el('li',{class:'relax'},el('div',{class:'relax-head'},el('strong',{},'Relax the cap for this rota'),actsOn('Changes this rota'),words),people,
     typedWrap,el('label',{for:id+'-why',class:'relax-label'},'Reason'),reason,el('div',{class:'relax-foot'},effect,go));
 }
 /** The clash card (A3 under R4): the rules that cannot all hold side by side, the server's arithmetic when it proved
  *  it, then what you can do: relax the non-safety cap for this rota (D16), make more people eligible (only when people
  *  fail on eligibility alone), or open the two rules. A safety rule in the clash is said once: its places cannot be
- *  submitted open (D3). Only choices the server offers; never a relax for a safety kind (D7). */
+ *  submitted open (D3). Only choices the server offers; never a relax for a safety kind (D7). Who may not edit the draft
+ *  reads the same causes with the way to the rules and people, and no choice (ClashHooks.mayEdit). */
 export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   const cause:Row|undefined=(conflict.causes||[])[0],rules=policies(cause);
   if(!cause||!conflict.proven)return el('section',{class:'auto-clash','aria-label':'Clash'},el('p',{class:'clash-math'},String(conflict.message||'')));
@@ -570,35 +561,35 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   // An established total says its sessions and caps; otherwise the cause's own sentence names the requirements that
   // cannot be met (where and when is the line above). The evidence's note on a total not established is never shown.
   const math=[ev.complete&&ev.required_places!=null&&ev.maximum_possible!=null?`${plural(Number(ev.required_places),'place')} needed, ${ev.maximum_possible} possible.`:'',String((ev.complete&&ev.message)||cause.message||'')].filter(Boolean).join(' ');
-  const safe=rules.filter(r=>r.safety),decided=(cause.decisions||[]) as Row[],decisions:HTMLElement[]=[];
-  const row=(title:string,sub:string,act:HTMLElement)=>el('li',{},el('span',{},el('strong',{},title),sub?el('small',{},sub):''),act);
+  const safe=rules.filter(r=>r.safety),decided=(cause.decisions||[]) as Row[],decisions:HTMLElement[]=[],edit=!!h.mayEdit;
+  const row=(title:string,sub:string,act:HTMLElement,acts='')=>el('li',{},el('span',{},el('strong',{},title),acts?actsOn(acts):'',sub?el('small',{},sub):''),act);
   // One relax card per non-safety line (its people are the server's cap decisions for that line).
   const lines=new Map<string,Row[]>();
-  for(const d of decided)if(d.kind==='propose_cap_change'&&!safe.some(r=>r.rule_id===d.rule_id)){const k=`${d.rule_id}|${d.line_id??d.line}`;lines.set(k,[...(lines.get(k)||[]),d]);}
+  if(edit)for(const d of decided)if(d.kind==='propose_cap_change'&&!safe.some(r=>r.rule_id===d.rule_id)){const k=`${d.rule_id}|${d.line_id??d.line}`;lines.set(k,[...(lines.get(k)||[]),d]);}
   for(const caps of lines.values())decisions.push(relaxCard(caps,h));
   // The server's review_eligibility decision: the people in the clash, for a credentialer to check who may work it.
   const elig=decided.find(d=>d.kind==='review_eligibility'),who=(elig?.person_ids||[]) as string[];
-  if(who.length)decisions.push(row('Review who is eligible',`${plural(who.length,'person','people')} in this clash · a credentialer decides`,
-    button('Open People',()=>h.eligibility(who),'secondary small')));
+  if(who.length&&h.eligibility)decisions.push(row(edit?'Review who is eligible':'People',`${plural(who.length,'person','people')} in this clash · a credentialer decides`,
+    button('Open People',()=>h.eligibility!(who),'secondary small')));
   // One person's exception (the existing exception flow) and leaving the places open, where the server offers them.
-  for(const d of decided)if(d.kind==='person_exception'&&!safe.some(r=>r.rule_id===d.rule_id)){const allow=h.exception?.(d);
-    if(allow)decisions.push(row('Allow an exception',[h.person(String(d.person_id||(d.person_ids||[])[0]||'')),span(d.starts_on,d.ends_on)].filter(Boolean).join(' · '),allow));}
-  if(h.leaveOpen&&decided.some(d=>d.kind==='leave_open'))decisions.push(row('Leave as open place','Everything else is filled; these places stay open for you',
-    button('Leave as open place',()=>h.leaveOpen!(),'secondary small')));
-  const open=decided.filter(d=>d.kind==='open_rule');
-  if(open.length)decisions.push(row(open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
+  if(edit)for(const d of decided)if(d.kind==='person_exception'&&!safe.some(r=>r.rule_id===d.rule_id)){const allow=h.exception?.(d);
+    if(allow)decisions.push(row('Allow an exception',[h.person(String(d.person_id||(d.person_ids||[])[0]||'')),span(d.starts_on,d.ends_on)].filter(Boolean).join(' · '),allow,'For the next run'));}
+  if(edit&&h.leaveOpen&&decided.some(d=>d.kind==='leave_open'))decisions.push(row('Leave as open place','Everything else is filled; these places stay open for you',
+    button('Leave as open place',()=>h.leaveOpen!(),'secondary small'),'For the next run'));
+  const open=h.openRule?decided.filter(d=>d.kind==='open_rule'):[];
+  if(open.length)decisions.push(row(!edit?'Rules':open.length===2?'Open the two rules':'Open the rules','A permanent change goes through approval',
     el('span',{class:'actions'},...open.map(d=>{const rname=h.ruleName(d.rule_id),slot=slotWords(d.slot);
       const label=open.length>1?[rname||'Rule',d.line!=null?`line ${d.line+1}`:'',slot,d.source_kind==='fact'?'Person fact':d.policy_revision!=null?`rev ${d.policy_revision}`:''].filter(Boolean).join(' · '):'Open';
-      return button(label,()=>h.openRule(d.rule_id,sourceTarget(d)),'secondary small',{'aria-label':`Open ${rname||'rule'}${d.line!=null?' line '+(d.line+1):''}${slot?' '+slot:''}`});}))));
+      return button(label,()=>h.openRule!(d.rule_id,sourceTarget(d)),'secondary small',{'aria-label':`Open ${rname||'rule'}${d.line!=null?' line '+(d.line+1):''}${slot?' '+slot:''}`});}))));
   // Every further cause: what it is, where and when, and its smallest fix. Never show incomplete total-not-established jargon.
   const others=((conflict.causes||[]) as Row[]).slice(1).map(c=>{const at=where(c,h);
     const noteText=String(c.message||(c.evidence?.complete&&c.evidence?.message)||'These requirements cannot all be met together.');
     return el('li',{},el('span',{},el('strong',{},noteText),at?el('small',{},at):''),smallestFix(c,h)||'');});
   const at=where(cause,h);
   // The limit of the proof, in the server's words: these requirements are enough to conflict, not shown to be the only cause.
-  return el('section',{class:'auto-clash','aria-label':'Clash'},pair,at?el('p',{class:'clash-where muted'},at):'',math?el('p',{class:'clash-math'},math):'',
+  return el('section',{class:'auto-clash','aria-label':'Clash'},h.changed?outcome('neutral','The draft changed · this clash may be gone',edit&&h.again?button('Run again',()=>h.again!(),'secondary small'):''):'',pair,at?el('p',{class:'clash-where muted'},at):'',math?el('p',{class:'clash-math'},math):'',
     conflict.boundary?el('p',{class:'clash-bound muted'},String(conflict.boundary)):'',
-    decisions.length?el('h3',{},'What you can do'):'',decisions.length?el('ul',{class:'decisions'},...decisions):'',
+    decisions.length&&edit?el('h3',{},'What you can do'):'',decisions.length?el('ul',{class:'decisions',...(edit?{}:{'aria-label':'Rules and people'})},...decisions):'',
     ...safe.map(r=>el('p',{class:'clash-safety muted'},icon('shield'),`${r.name||h.ruleName(r.rule_id)} is a safety rule, so these places can’t be submitted open.`)),
     others.length?el('h3',{},`${plural(others.length,'more cause')}`):'',others.length?el('ul',{class:'decisions clash-causes'},...others):'');
 }

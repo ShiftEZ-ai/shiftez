@@ -83,7 +83,7 @@ def test_kept_meeting_has_the_same_cause_and_actions_in_both_result_sections(bro
         source = panel.get_by_role('region', name='Resolve these first').locator('.issue-card').filter(
             has=page.get_by_role('button', name=re.compile(r'^Pick someone else instead of ')))
         expect(source).to_be_visible(timeout=15000)
-        still = panel.get_by_role('region', name='Still to fix')
+        still = panel.get_by_role('region', name='In the saved draft')  # the run kept it there: what to do is the draft's
         expect(still.locator('.issue-card strong')).to_have_text(source.locator('strong').inner_text())
         for name in (r'^Pick someone else instead of ', r'^Remove .* from this session$'):
             expect(still.get_by_role('button', name=re.compile(name))).to_be_visible()

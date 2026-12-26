@@ -7,6 +7,7 @@ from sqlalchemy.orm import aliased, load_only
 
 from apps.api import models as m
 from apps.api.auth import current_roles
+from apps.api.services import hand_over
 from apps.api.serialization import CANDIDATE_EVIDENCE_REF, valid_diagnostic, valid_result_shape
 from packages.contracts.schemas import AUTO_SCHEDULE_LIMITS
 from packages.domain.generation_outcome import GENERATION_RUN_ERROR_RESULTS
@@ -131,10 +132,12 @@ def search_seconds(value):
     return value if valid_search_seconds(value) else 0
 
 
-def attempts_left(job):
-    """Attempts this job still has after the current one: a manual continuation (job.continue) starts them anew."""
+def attempts_left(job, *, handed=...):
+    """Attempts this job still has after the current one: a manual continuation (job.continue) starts them anew, and one that
+    was handed over in an orderly stop does not count. `handed`: its entry, where the job was read without its metadata."""
     prior = (job.search_control or {}).get('attempts_before_requeue', 0) if job.kind == 'generation' else 0
-    return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior))
+    handed = hand_over.entry_of(job) if handed is ... else handed
+    return max(0, JOB_MAX_ATTEMPTS - (job.attempts - prior - hand_over.handed_over_since(handed, prior)))
 
 
 def prior_clash_attempt(job):

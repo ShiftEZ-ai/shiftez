@@ -190,7 +190,7 @@ button.wg-name:hover{background:var(--hover)}
 .wg-stop{background:none;color:var(--muted)}
 .wg-stop:hover{background:var(--hover);color:var(--ink)}
 .wg-pc>button:focus-visible,button.wg-name:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.wg-pbody[aria-busy=true] .wg-put{opacity:.6;cursor:progress}
+.wg-pbody[aria-busy=true] .wg-put{filter:grayscale(1);cursor:progress}
 .wg-pc:is(.leave,.leave-soft){background-image:repeating-linear-gradient(135deg,var(--line-soft) 0 1px,transparent 1px 6px)}
 .wg-pc.leave-soft{background-size:auto;opacity:.8}
 .wg-pr.followed>.wg-ph{box-shadow:inset 3px 0 0 var(--accent);background:var(--subtle)}

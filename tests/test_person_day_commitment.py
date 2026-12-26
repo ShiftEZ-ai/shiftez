@@ -1,6 +1,6 @@
 """A duty commitment ("2 to 4 duties in this period") is shown on a day only when a duty that begins on that day enters the
-rota check's count for that person: the person's place in the line holds during all of a night duty, and a duty counts in the
-period it begins in."""
+rota check's count for that person: the person's place in the line holds during all of a night duty, a duty counts in the
+period it begins in, and the person's own part in it (staff, trainee, supervisor) is one that the line counts."""
 from collections import Counter
 from datetime import date, datetime, timedelta
 from itertools import product
@@ -65,6 +65,46 @@ def test_a_night_duty_is_shown_for_a_commitment_when_the_check_counts_it_and_onl
             seen['counted over midnight only'] += over and not within
             seen['touched, not counted'] += bool(nights) and not check and not within
     assert seen['counted over midnight only'] > 10 and seen['touched, not counted'] > 100, seen
+
+
+def test_a_commitment_is_shown_by_the_part_the_person_would_have_in_a_duty(h, facts):  # noqa: F811
+    """Staff only, trainees only, supervisors only; weekends; credits that only one duty type gives; overtime and lead turns."""
+    staff, supervisor, trainee = h.seed['people'][0], 'synthetic-supervisor', 'synthetic-trainee'
+    teaching = '00000000-0000-4000-8000-000000000001'
+    zone, kind, clinic, skill = ZoneInfo(facts['organisation']['timezone']), h.seed['type'], h.seed['services'][0], next(iter(facts['capabilities']))
+    row = next(row for row in facts['memberships'] if row['person_id'] == staff)
+    definition = {**facts['types'][kind]['definition'], 'supervision': {'capability_id': skill, 'trainee_category_ids': [h.seed['trainee_category']]},
+                  'session_units': 1, 'training_credit_per_hour': 0}
+    facts = {**facts, 'types': {kind: {**facts['types'][kind], 'definition': definition}, teaching: {
+                 **facts['types'][kind], 'id': teaching, 'definition': {**definition, 'session_units': 0, 'training_credit_per_hour': 1}}},
+             'people': {**facts['people'], **{pid: {**facts['people'][staff], 'id': pid} for pid in (supervisor, trainee)}},
+             'memberships': [{**row, 'id': f'membership-{pid}', 'person_id': pid, 'starts_on': '2026-01-01', 'ends_on': None,
+                              'category_id': h.seed['trainee_category' if pid == trainee else 'category']} for pid in (staff, supervisor, trainee)],
+             'grants': [{'id': 'synthetic-grant', 'person_id': supervisor, 'department_id': h.seed['department_id'], 'capability_id': skill, 'service_id': None, 'starts_on': None, 'ends_on': None, 'revoked': False}]}
+    parts = {staff: 'staff', supervisor: 'supervisor', trainee: 'trainee'}
+    cases = [*({'participation': [part]} for part in parts.values()), {'participation': ['staff', 'supervisor']}, {'overtime': 'only'},
+             {'overtime': 'only', 'participation': ['trainee']}, {'overtime': 'exclude'}, *({'metric': metric} for metric in (
+                 'lead_turns', 'weekends', 'session_units', 'training_credit', 'scheduled_hours'))]
+    seen = Counter()
+    for settings, person, night, only in product(cases, parts, (False, True), (kind, teaching)):
+        settings = dict(settings)
+        source = commitment(measure=settings.pop('metric', 'duties'), where=tree(among('assignment_type_ids', only)), settings={'block_quota': settings} if settings else {})
+        data = resolved(facts, rule(h, 'workload_limit', source))
+        copies = [c for c in data['policies'] if c['definition']['rule']['kind'] == 'block_quota']
+        assert copies
+        for day in (THURSDAY, FRIDAY, FRIDAY + timedelta(days=1)):
+            start = datetime(day.year, day.month, day.day, 23 if night else 9, tzinfo=zone)
+            end = start + timedelta(hours=3)
+            duty = {**facts['shifts'][0], 'id': 'synthetic-duty', 'assignment_type_id': only, 'service_ids': [clinic], 'type_snapshot': {'definition': data['types'][only]['definition']},
+                    'start': start.isoformat(), 'end': end.isoformat(), 'participants': [{'id': 'synthetic', 'person_id': person, 'start': start.isoformat(), 'end': end.isoformat(),
+                                                                                        'participation': parts[person], 'overtime': settings.get('overtime') == 'only', 'team_lead': True}]}
+            check, limits = bool(counted(data, person, duty)), bounds(data, day)
+            said = any(holds_on_day(data, c, person, *limits) for c in copies)
+            over = any(night_duty(data, c, person, night_duties(data, [duty], day, *limits)) for c in copies)
+            # A duty in the daytime decides for the day; one over midnight also when nothing else that day counts.
+            assert (said or over if night else said) == check, (source, person, day, night)
+            seen[night, check] += 1
+    assert all(seen[night, check] > 20 for night in (False, True) for check in (False, True)), seen
 
 
 def shown(h, person, day):

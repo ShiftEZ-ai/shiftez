@@ -3308,9 +3308,11 @@ export function windowText(e:RuleCatalogueEntry,l:Pick<RuleLine,'settings'>,rule
   const s={...e.default_settings?.[slot.kind],...rule[slot.kind],...l.settings?.[slot.kind]},w=String(s.window??'week');
   return w==='rolling'?`in any ${s.window_days??7} days`:`per ${w}`;
 }
+/** Whether a commitment counts overtime duties only, by the line's own setting or its rule's. */
+const onlyOvertime=(l:RuleLine,rule:Settings)=>({...rule.block_quota,...l.settings?.block_quota}).overtime==='only';
 /** What a line's numbers count, after them in a list: "duties per calendar week", "hours between duties", "no duties",
- *  "hours in any 14 days". */
-export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.measures?(('apply' in (l.numbers||{}))?'no duties':[measureText(l).toLowerCase(),periodText(l)].filter(Boolean).join(' '))
+ *  "hours in any 14 days", "overtime duties per block". */
+export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.measures?(('apply' in (l.numbers||{}))?'no duties':[onlyOvertime(l,rule)?'overtime':'',measureText(l).toLowerCase(),periodText(l)].filter(Boolean).join(' '))
   :e.modes?('min' in (l.numbers||{})?'hours between duties':modeText(e,l,rule).toLowerCase())
   :l.numbers?.max?.value!=null&&windowText(e,l,rule)?`${e.unit||''} ${windowText(e,l,rule)}`.trim():goalUnit(e,l,rule)||leadUnit(l,rule);
 /** Team leads counted across concurrent duties together (count_scope), after the line's numbers: "1 team lead across

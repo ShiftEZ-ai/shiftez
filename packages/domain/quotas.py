@@ -619,19 +619,7 @@ def countable_session_days(data, policy, pid, present, first, last, cache, budge
                                  aware(shift['start']), aware(shift['end']))):
             return False
         # Calendar demand uses the nominal session, independently of the forms available to the scheduler.
-        credit = quota_opportunity(data, check, person, shift, *bounds, subject=pid, nominal=True)
-        metric = rule['metric']
-        if credit is None:
-            return False
-        if metric in {'duties', 'lead_turns'}:
-            return credit['duty']
-        if metric == 'weekends':
-            return bool(credit['weekends'])
-        if metric == 'session_units':
-            return credit['session_units'] > 0
-        if metric.endswith('credit'):
-            return credit['credits'] > 0
-        return bool(credit['intervals'])
+        return adds_to_count(rule['metric'], quota_opportunity(data, check, person, shift, *bounds, subject=pid, nominal=True))
 
     closure_policies = active_absence_closure_policies(data)
     if key not in cache:
@@ -1283,18 +1271,51 @@ def _contributions(data, policy, pid, pairs, members, a, b):
     return intervals, credits, duties, invalid, session_units, weekends, contributing
 
 
-def session_contributes(data, policy, pid, session, start, end):
-    """Whether one duty in this session, as the policy asks for it and in a rota of just those days, adds to its count."""
-    zone, rule = zone_info(data['organisation']['timezone']), policy['definition']['rule']
-    first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)
-    participant = {'id': session.get('id', ''), 'person_id': pid, 'start': start, 'end': end, 'participation': (rule['participation'] or ['staff'])[0],
-                   'overtime': rule['overtime'] == 'only', 'team_lead': True}
+def adds_to_count(metric, credit):
+    """Whether one contribution (`quota_contribution`, None when not counted) adds anything to a count of this metric."""
+    if credit is None:
+        return False
+    if metric in {'duties', 'lead_turns'}:
+        return credit['duty']
+    if metric == 'weekends':
+        return bool(credit['weekends'])
+    if metric == 'session_units':
+        return credit['session_units'] > 0
+    if metric.endswith('credit'):
+        return credit['credits'] > 0
+    return bool(credit['intervals'])
+
+
+def _rota_of(data, department_id, start, end):
+    """The same facts for a rota of just the days of [start, end)."""
+    zone = zone_info(data['organisation']['timezone'])
+    return {**data, '_participation_cache': None, 'workspace': {
+        'id': '', 'department_id': department_id, 'starts_on': start.astimezone(zone).date().isoformat(),
+        'ends_on': ((end - timedelta(microseconds=1)).astimezone(zone).date() + timedelta(days=1)).isoformat()}}
+
+
+def counted_periods(data, policy, pid, start, end):
+    """The periods of this policy, cut as the check cuts them, that meet the days of [start, end) and in which this person
+    is in its department at some time: the check has no row for others."""
+    found = applicable_policies({**_rota_of(data, policy['department_id'], start, end), 'policies': [policy]})
+    rows = [m for m in _val().person_rows(data, 'memberships', pid) if m['department_id'] == policy['department_id']]
+    return [p for p in found if any(membership_overlaps(m, p['definition']['rule']['starts_on'], p['definition']['rule']['ends_on']) for m in rows)]
+
+
+def session_contributes(data, periods, pid, session, start, end):
+    """Whether this person's duty in this session adds to the count of one of these `counted_periods`. As in the planning
+    (`quota_opportunity`), the person's own part decides; a policy of overtime or team lead turns is asked about one."""
     shift = {**session, 'id': session.get('id', ''), 'workspace_id': '', 'start': start, 'end': end,
              'type_snapshot': {'definition': data['types'][session['assignment_type_id']].get('definition') or {}}}
-    data = {**data, 'workspace': {'id': '', 'starts_on': first.isoformat(), 'ends_on': last.isoformat()}}
-    a, b = (local_midnight(date.fromisoformat(max(rule['starts_on'], first.isoformat())), zone.key),
-            local_midnight(date.fromisoformat(min(rule.get('ends_on') or last.isoformat(), last.isoformat())), zone.key))
-    return a < b and bool(_contributions(data, policy, pid, [(shift, participant)], None, a, b)[-1])
+    rota, scope_intervals = _rota_of(data, periods[0]['department_id'], start, end), _val().scope_intervals
+    for policy in periods:
+        a, b = period_bounds(policy, data['organisation']['timezone'])
+        if adds_to_count(policy['definition']['rule']['metric'], quota_opportunity(rota, policy, pid, shift, a, b, subject=pid, nominal=True)):
+            # With none of the line's days or hours in the period, the check has no row for anybody. The duty itself mostly has some.
+            scope = policy['definition']['scope']
+            if scope_intervals(data, scope, pid, max(a, start), min(b, end)) or scope_intervals(data, scope, pid, a, b):
+                return True
+    return False
 
 
 def _measured(metric, duties, weekends, session_units, credits, intervals):

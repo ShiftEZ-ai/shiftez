@@ -1353,7 +1353,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
     if(gt){tag(ghead,gt);if(!hooks.open){const rb=el('button',{type:'button',class:'icon-button bare rk-pin-btn','aria-label':'Rules for '+name,'data-tip':'Rules for '+name},icon('rules'));rb.addEventListener('click',e=>{e.stopPropagation();pin(gt,'rules','',e.shiftKey||e.ctrlKey||e.metaKey);});ghead.append(rb);}}
-    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},ghead);
+    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':'')+(isCollapsed?'':' wk-group-open'),role:'row'},ghead);
     for(const day of days){
       const t=tally(all.filter(s=>dayOf(s)===day));
       if(!tallies||outside(day)||!isCollapsed&&ordered.length===1&&!sub){grow.append(el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'}));continue;}
@@ -1400,7 +1400,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         // by the keyboard through them; an empty one joins the grid's arrows itself. Its marks stay on its sessions.
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
-        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');}
+        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
         const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];

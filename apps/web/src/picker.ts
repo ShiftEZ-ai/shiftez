@@ -441,8 +441,9 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     if ((k === 'Home' || k === 'End') && e.ctrlKey) { e.preventDefault(); setActive(k === 'Home' ? 0 : rows.length - 1); return; }
     if (k === 'Enter') { e.preventDefault(); rows[active]?.click(); }
     // Backspace in an empty search takes back the last value chosen (as in a chip field).
-    if (k === 'Backspace' && !search.value && cfg.multiple && cfg.selected.size) {
+    if (k === 'Backspace' && !e.repeat && !search.value && cfg.multiple && cfg.selected.size) {
       e.preventDefault(); const last = [...cfg.selected].pop()!; cfg.selected.delete(last); cfg.onToggle?.([last], false); draw(false);
+      status.textContent = `${cfg.choices.find(c => c.value === last)?.label || 'Last choice'} removed`;
     }
   }
   // Esc is handled before dialogs and outer popovers: first clear the search, then close this list only.

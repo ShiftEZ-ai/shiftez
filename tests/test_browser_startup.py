@@ -258,7 +258,7 @@ SERVED = ('text/html; charset=utf-8', 'text/javascript; charset=utf-8', 'text/cs
 def slow_front(origin):
     """The app behind a server that can hold its start page back. Holding it in the browser (`context.route`) turns the
     HTTP cache off, and the worker then takes every start for a reload."""
-    held, state = [], {'slow': False, 'gone': False}
+    held, state = Queue(), {'slow': False}
 
     class Front(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
@@ -266,11 +266,10 @@ def slow_front(origin):
         def do_GET(self):
             status, kind, cache, body = 500, 'application/json', 'no-cache', b'{}'
             if state['slow'] and self.path == '/':
-                if state['gone']:
-                    return  # the browser itself asks once more when a kept-open connection ends without an answer
-                held.append(answer := Queue())
+                held.put(answer := Queue())
                 if (body := answer.get()) is None:
-                    return  # the connection ends without an answer
+                    self.wfile.write(b'not an answer')  # just ending the connection makes the browser ask once more
+                    return
                 status, kind = 200, 'text/html; charset=utf-8'
             elif not (state['slow'] and self.path == '/api/me'):
                 app = HTTPConnection(urlsplit(origin).netloc)
@@ -294,8 +293,8 @@ def slow_front(origin):
     try:
         yield f'http://127.0.0.1:{server.server_port}/', state, held
     finally:
-        for answer in held:
-            answer.put(None)
+        while not held.empty():
+            held.get().put(None)
         server.shutdown()
         server.server_close()
 
@@ -303,9 +302,10 @@ def slow_front(origin):
 def test_a_slow_start_opens_the_kept_page_and_reloads_onto_a_newer_version_once(browser, live_server):
     """#4699: with no answer the kept page opens; the answer that comes later names a newer version, and a kept page
     that could not start against that server reloads onto it once. That reload waits for the network, and when it ends
-    on the kept page again nothing reloads any more."""
+    on the kept page again nothing reloads any more. A second tab shows when each of these would have happened."""
     context = browser.new_context(service_workers='allow')
     page = context.new_page()
+    newer = f'<script src="/assets/{"b" * 64}/startup.js"></script>'.encode()
     try:
         with slow_front(live_server) as (start, state, held):
             page.goto(start)
@@ -315,19 +315,25 @@ def test_a_slow_start_opens_the_kept_page_and_reloads_onto_a_newer_version_once(
             page.goto(start, timeout=20000)  # nothing answers: the kept page
             failed = page.get_by_role('heading', name='Rota can’t be reached')
             expect(failed).to_be_visible()
-            assert len(held) == 1
-            opened = []
+            opened, asked = [], []
             page.on('domcontentloaded', lambda: opened.append(1))
+            page.on('request', lambda request: request.is_navigation_request() and asked.append(request.url))
             with page.expect_request(start):
-                held[0].put(f'<script src="/assets/{"b" * 64}/startup.js"></script>'.encode())
-            page.wait_for_timeout(5000)  # longer than a start waits: a reload does not fall back to the kept page
-            assert len(held) == 2 and not opened
+                held.get(timeout=20).put(newer)
+            other = context.new_page()
+            other.goto(start, timeout=20000)  # started after the reload, and its wait for an answer is over
+            assert not opened, 'a reload does not fall back to the kept page'
             with page.expect_event('domcontentloaded'):
-                state['gone'] = True
-                held[1].put(None)
+                held.get(timeout=20).put(None)
             expect(failed).to_be_visible()
-            page.wait_for_timeout(1500)
-            assert len(held) == 2 and len(opened) == 1, 'it reloads once for one version'
+            expect(other.get_by_role('heading', name='Rota can’t be reached')).to_be_visible()
+            page.evaluate("() => navigator.serviceWorker.addEventListener('message', e => { window.told = e.data.build; })")
+            with other.expect_request(start):
+                held.get(timeout=20).put(newer)  # both tabs hear of the same version; the other one reloads
+            page.wait_for_function('() => window.told')
+            with other.expect_event('domcontentloaded'):
+                held.get(timeout=20).put(None)
+            assert asked == [start] and len(opened) == 1, 'it reloads once for one version'
     finally:
         context.close()
 

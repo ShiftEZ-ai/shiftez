@@ -139,7 +139,7 @@ def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_
 
         review_of = lambda name: page.get_by_role("row").filter(has_text=name).get_by_role("button", name=re.compile("^Review")).click()
         review_of("Sheet with a problem")
-        expect(review.locator(".import-parts")).to_contain_text("rows need fixing")
+        expect(review.locator(".import-parts")).to_contain_text("changes · nothing applied yet")
         expect(review.locator(".import-parts")).not_to_contain_text("changes ready")
         review_of("Broken sheet")
         expect(review.locator(".text-reading")).to_contain_text("J\ufffdrg Example")
@@ -220,7 +220,7 @@ def test_invalid_import_recovers_to_corrected_preview_without_applying(browser, 
         expect(review.locator('.cell-error')).to_have_count(1)
         expect(review.locator('.cell-error')).to_contain_text('email')
         expect(review.get_by_role('button', name='Apply people & ranks', exact=True)).to_be_disabled()
-        expect(review).to_contain_text('nothing is applied until then')
+        expect(review).to_contain_text('row to fix below. Correct the spreadsheet and upload it again.')
         page.reload()
         navigate(page, 'system/imports')
         page.get_by_role('button', name='Upload staff CSV', exact=True).click()

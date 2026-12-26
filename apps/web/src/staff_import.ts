@@ -89,7 +89,7 @@ export async function staffImportReview(ctx:Context,batchId:string,said=''){
       const finished=new Set<string>(batch.finished_parts||[]);
       const part=(title:string,key:string,pending:number,mine:boolean,who:string)=>finished.has(key)?el('div',{class:'import-part'},el('strong',{},title),el('span',{class:'muted'},'Applied')):
         el('div',{class:'import-part'+(pending&&!mine?' waiting':'')},el('strong',{},title),
-        el('span',{class:'muted'},!pending?'Nothing pending':mine&&errors?`${plural(errors,'row')} need fixing · nothing is applied until then`:mine?`${plural(pending,'change')} ready`:`${plural(pending,'change')} · needs a ${who}`));
+        el('span',{class:'muted'},!pending?'Nothing pending':mine&&errors?`${plural(pending,'change')} · nothing applied yet`:mine?`${plural(pending,'change')} ready`:`${plural(pending,'change')} · needs a ${who}`));
       const mayPeople=canPeople(ctx),mayCreds=canCredentials(ctx);
       const people=mayPeople&&!finished.has('people'),creds=mayCreds&&!finished.has('credentials'),mine=(people?s.people_pending:0)+(creds?s.credentials_pending:0);
       const open=(batch.applied?.applications||[]).filter((a:Row)=>!a.undone&&(a.part==='people'?mayPeople:mayCreds));
@@ -122,7 +122,7 @@ export async function staffImportReview(ctx:Context,batchId:string,said=''){
           errors?el('span',{class:'import-stat error'},el('b',{},String(errors)),' '+(errors===1?'row has':'rows have')+' problems'):''),
         changed,said&&!done?note(said):'',lost?.wrap||'',
         done?'':el('div',{class:'import-parts'},part('People, ranks & programmes','people',s.people_pending,mayPeople,roleForCapability(CAPABILITY.COORDINATOR)),part('Clinics & skills','credentials',s.credentials_pending,mayCreds,roleForCapability(CAPABILITY.CREDENTIALER))),
-        errors&&!done?note(`${plural(errors,'row')} need fixing · nothing is applied until then`,'error'):'',
+        errors&&!done?note(`${plural(errors,'row')} to fix below. Correct the spreadsheet and upload it again.`,'error'):'',
         dataTable<Row>({id:'staff-import-rows',noun:['row','rows'],rows,rowId:r=>String(r.row_number),searchLabel:'Search rows',searchPlaceholder:'Name, rank or clinic',pageSize:50,
           columns:[
             {key:'row',label:'Row',num:true,sort:r=>r.row_number,cell:r=>String(r.row_number)},

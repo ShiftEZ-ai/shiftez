@@ -816,9 +816,10 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 
 
 
-QUALIFICATION_TEXT = {'PERSON_INACTIVE': 'Not an active person record.',
-                      'MEMBERSHIP_MISSING': 'No department membership on this date.',
-                      'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.',
+QUALIFICATION_TEXT = {'PERSON_INACTIVE': s.FINDING_MESSAGES['PERSON_INACTIVE'],
+                      'MEMBERSHIP_MISSING': s.FINDING_MESSAGES['MEMBERSHIP_MISSING'],
+                      'RANK_NOT_ALLOWED': s.FINDING_MESSAGES['RANK_NOT_ALLOWED'],
+                      'ELIGIBILITY_MISSING': s.FINDING_MESSAGES['ELIGIBILITY_MISSING'],
                       # Keep candidate rows, save refusals and the session panel on the contract's one sentence.
                       'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING']}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
@@ -1363,14 +1364,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     named = sorted(set(candidates) - assigned, key=lambda pid: (source['people'][pid]['display_name'].casefold(), pid))
     # Qualification findings stay complete. A missing programme makes the rank and clinic checks
     # downstream of that programme meaningless, while independent capability or approval findings remain.
-    downstream_of_programme = {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING'}
-
     def shown_qualification_failures(failures):
-        failures = list(failures or ())
-        if any(f.get('code') == 'PROGRAMME_MISSING' for f in failures):
-            return [f for f in failures if f.get('code') == 'PROGRAMME_MISSING'
-                    or f.get('code') not in downstream_of_programme]
-        return failures
+        return list(failures or ())
 
     # Assignment-only evidence is keyed by each person's current duty signature;
     # keep it across replacement pairs while the index remains request-local.
@@ -1523,8 +1518,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         failures = qualification if qualification is not None else qualification_failures(
             index['fast'], pid, shift, definition, start, end)
         failures = shown_qualification_failures(failures)
-        if len(failures) == 1:
-            return failures[0]
         if failures:
             return None
         if rotation_blocks(index['fast'], pid, start, end):
@@ -1661,8 +1654,19 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if replaced is not None:
                 return None
             if not session_full_checked:
-                coverage = safety_baseline().get('coverage') or []
-                session_is_full = any(row.get('shift_id') == shift['id'] and not row.get('places_open') for row in coverage)
+                maximums = [r.get('maximum') for r in definition.get('requirements', ())
+                            if r.get('maximum') is not None]
+                if not maximums:
+                    session_full_checked = True
+                    return None
+                coverage = safety_baseline()
+                existing = finding_observations(coverage)
+                if any(row.get('shift_id') == shift['id']
+                       and row.get('code') in {'MAXIMUM_PARTICIPANTS', 'SCOPED_PARTICIPANT_LIMIT'}
+                       for row in existing):
+                    session_is_full = False
+                else:
+                    session_is_full = len(shift['participants']) >= min(maximums)
                 session_full_checked = True
             if not session_is_full:
                 return None
@@ -1700,20 +1704,16 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 if full := session_full_finding():
                     findings.append(full)
                 return explained({**info, 'status': 'blocked', 'fills': False, 'findings': findings})
+        qualification_reasons = []
         if failures:
             from packages.domain.validation import remediation_type_for
-            # A required programme is the deciding qualification. Keep the picker on the same short sentence
-            # as the save refusal and the session panel instead of making one cause read like several repairs.
             failures = shown_qualification_failures(failures)
-            reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
+            qualification_reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
                         'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'start': shift['start'], 'end': shift['end'],
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]
-            if full := session_full_finding():
-                reasons.append(full)
-            return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
         own = {d[0]['id'] for d in mine}
@@ -1803,7 +1803,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         # intentionally skip this expensive path but cannot certify lead/cover safety.
         can_offer_override = (status == 'blocked' and prohibits_override is not None
                               and not any(prohibits_override(pid, f) for f in new))
-        if trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
+        if qualification_reasons or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,
@@ -1826,6 +1826,9 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
+        existing_codes = {f.get('code') for f in new}
+        new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
+        status = candidate_status(new)
         if status == 'blocked' and not any(f.get('code') == 'SESSION_FULL' for f in new):
             if full := session_full_finding():
                 new.append(full)

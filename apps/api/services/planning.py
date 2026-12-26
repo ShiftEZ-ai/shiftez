@@ -3554,18 +3554,19 @@ def replace_participants(db, shift_ids, replacements):
 
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
-    qualification_codes = {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING', 'PROGRAMME_MISSING'}
     errors = [row for row in findings if row.get('severity') == 'error']
-    programme_keys = {(row.get('person_id'), row.get('shift_id')) for row in errors
-                      if row.get('code') == 'PROGRAMME_MISSING'}
-    errors = [row for row in errors if not (
-        (row.get('person_id'), row.get('shift_id')) in programme_keys
-        and row.get('code') in qualification_codes - {'PROGRAMME_MISSING'})]
-    return {'findings': [{key: row[key] for key in (
-        'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
-        'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
-        | {'message': s.FINDING_MESSAGES.get(row.get('code'), row.get('message', ''))}
-        for row in errors]}
+    result = []
+    for row in errors:
+        codes = (row.get('detail') or {}).get('qualification_failures') or ()
+        expanded = codes if row.get('code') == 'NOT_ELIGIBLE' else ()
+        for code in expanded or (row.get('code'),):
+            item = {key: row[key] for key in (
+                'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
+                'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+            item['code'] = code
+            item['message'] = s.FINDING_MESSAGES.get(code, row.get('message', ''))
+            result.append(item)
+    return {'findings': result}
 
 
 def swap(db, actor, command):

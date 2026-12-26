@@ -4684,15 +4684,16 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='wrap')
     @classmethod
-    def far_numbers(cls, data, handler):
+    def far_numbers(cls, data, handler, info: ValidationInfo):
         """A number so large that no line may hold it (LineNumber) is told like any other, with its own line and limit. Read
-        again with the largest a line may hold, the rule names its true limit and every other refused number with it."""
+        again with the largest a line may hold, the rule names its true limit and every other refused number with it. Of a stored
+        rule the first answer stands: rule_damage reads what is stored in each refused field, and a second answer does not carry it."""
         try:
             return handler(data)
         except ValidationError as error:
             far = {e['loc'][:4]: e for e in error.errors(include_input=False) if e['type'] in ('less_than_equal', 'greater_than_equal')
                    and len(e['loc']) == 5 and e['loc'][0] == 'lines' and e['loc'][2] == 'numbers' and e['loc'][4] == 'value'}
-            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2:
+            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2 or (info.context or {}).get('historical'):
                 raise
             nearer = {**data, 'lines': deepcopy(data['lines'])}
             for (_, n, _, key), e in far.items():

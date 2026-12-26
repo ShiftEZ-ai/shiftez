@@ -288,7 +288,7 @@ def test_no_condition_the_contract_accepts_is_called_damaged():
 def test_a_rule_has_no_type_that_json_does_not_have_but_dates_and_the_pair():
     """The judge knows these two (`_types`). A new one, such as a time or a set, needs its own reading there, or every healthy rule with it stops a rota."""
     json_types = {'str', 'int', 'float', 'bool', 'literal', 'none', 'any', 'list', 'dict', 'model', 'model-fields', 'definitions', 'definition-ref', 'nullable', 'default', 'union',
-                  'tagged-union', 'function-after', 'function-before'}
+                  'tagged-union', 'function-after', 'function-before', 'function-wrap'}
     found, models = set(), set()
 
     def walk(part, name, known, seen):
@@ -531,6 +531,41 @@ def test_what_this_version_does_not_know_is_never_called_damaged():
         'no kind': but(REST, 'rule', kind=...), 'kind is a number': but(REST, 'rule', kind=5), 'values of a condition are a number': but(LISTED, *ONE, who={'match': 'all', 'conditions': [{**PEOPLE['conditions'][0], 'values': 7}]}),
     }
     assert {name: said_of(body) for name, body in known.items()} == dict.fromkeys(known, 'damaged')
+
+
+def far(ident='days_in_a_row', key='max', *, others=(), number=None, **more):
+    """A rule of the second catalogue whose first line holds a number that no line may hold."""
+    return catalogue(ident, line(key=key, value=2_000_000, **more) if number is None else {**line(**more), 'numbers': {key: number}}, *others, version=2)
+
+
+@pytest.mark.parametrize('dates', [{}, {'starts_on': '2026-10-01'}], ids=['no dates', 'a date'])
+@pytest.mark.parametrize('ident,key,protects', [('duty_spacing', 'min', True), ('days_in_a_row', 'max', False)])
+def test_a_number_no_line_may_hold_hides_nothing_that_stands_beside_it(ident, key, protects, dates):
+    """For a new rule the contract reads such a number twice, to tell its true limit (`far_numbers`). Of a stored rule the judge
+    needs what is stored in each field: without it a good date is damage, and a level of a newer version no longer stops a rota."""
+    def one(**more):
+        return far(ident, key, **dates, **more)
+
+    def beside(**more):
+        return one(others=[{**line(2, key=key, value=5, **dates), **more}])
+    strict = {'value': 5, 'level': 'strict'}
+    assert rule_damage._types(schemas.PolicyDefinition, one()) == []  # the number is too large, and nothing has a wrong type
+    bodies = {
+        'alone': (one(), 'damaged'), 'below the least': (but(one(), 'rule', 'lines', 0, 'numbers', key, value=-2_000_000), 'damaged'), 'beside a good line': (beside(), 'damaged'),
+        'weekdays of another line as text': (beside(weekdays=['0']), 'damaged'), 'number of another line as text': (beside(numbers={key: {'value': '5', 'level': 'mandatory'}}), 'damaged'),
+        'unknown field of the line': (one(moon=1), FIELD), 'unknown field of the rule': (but(one(), 'rule', moon=1), FIELD), 'unknown field': (but(one(), moon=1), FIELD),
+        'unknown severity': (but(one(), severity='strict'), FIELD), 'unknown level': (one(number={**strict, 'value': 2_000_000}), FIELD),
+        'unknown level of another line': (beside(numbers={key: strict}), FIELD)}
+    said = {name: (said_of(body), notices(row(body, kind='catalogue'))[0]['mandatory']) for name, (body, _) in bodies.items()}
+    assert said == {name: (words, protects or words == FIELD) for name, (_, words) in bodies.items()}
+
+
+def test_a_level_of_a_newer_version_beside_a_number_no_line_may_hold_stops_a_rota(h):
+    alone(h)
+    rota = h.shift(h.workspace())['workspace']
+    ident = store(h, far(number={'value': 2_000_000, 'level': 'strict'}), kind='catalogue')
+    error = h.lifecycle(rota, 'submit', status=422)['error']
+    assert [(one['rule_id'], one['effect'], one['mandatory']) for one in error['details']['rule_notices']] == [(ident, 'unreadable', True)]
 
 
 def test_what_is_said_of_the_check_beside_an_unknown_rule_is_true(h):

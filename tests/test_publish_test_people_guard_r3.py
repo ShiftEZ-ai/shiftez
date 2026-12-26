@@ -112,7 +112,12 @@ def test_all_shared_readers_hide_test_sources_and_setting_off_restores_them(h):
     real_event = h.configure("events", input_of(event, heading="Synthetic real event"), role="real_coordinator")["record"]
     with transaction(h.app.state.engine, write=True) as db:
         dispatch_batch_after_undo(db)
-    feeds = {role: h.command(role, "calendar_feed.create")["path"] for role in ("staff", "approver")}
+    feeds = {}
+    for role in ("staff", "approver"):
+        created = h.command(role, "calendar_feed.create")
+        # Titles need more than the starting level.
+        h.command(role, "calendar_feed.settings", {"detail": "event"}, revision=created["revision"])
+        feeds[role] = created["path"]
 
     def check(role, visible):
         content_ids = {r["id"] for r in h.get(role, "/api/content")["items"]}

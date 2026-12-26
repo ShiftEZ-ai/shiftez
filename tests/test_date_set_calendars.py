@@ -57,7 +57,7 @@ def test_explicit_dated_override_wins_without_out_of_range_hijri_conversion(clos
     sets = {'holidays': {'name': 'Public holidays', 'entries': [{'id': 'eid', 'name': 'Eid',
         'repeat': 'yearly_hijri', 'first_day': '1447-10-01', 'last_day': '1447-10-04'}]}}
     assert closed_intervals(calendar, start, end, sets) == ([(start, end)] if closed else [])
-    assert date_set_closes(calendar, start, end, sets) is closed
+    assert date_set_closes(calendar, start, sets) is closed
     findings = []
     calendar['definition']['overrides'] = []
     check_calendar({'date_sets': sets, 'operating_calendars': {'clinic': calendar}}, 'clinic', start, end,
@@ -78,7 +78,7 @@ def test_calendar_entry_selection_precedes_hijri_resolution_and_later_rules():
         {'id': 'national-day', 'name': 'National Day', 'repeat': 'yearly_gregorian',
          'first_day': '2026-09-23', 'last_day': '2026-09-23'}]}}
     assert closed_intervals(calendar, start, end, sets) == []
-    assert date_set_closes(calendar, start, end, sets) is False
+    assert date_set_closes(calendar, start, sets) is False
 
 
 def test_calendar_set_entry_filter_first_match_and_explicit_override_precedence(h):
@@ -120,6 +120,25 @@ def test_closed_clinic_set_skips_sessions_in_every_template_generation_path(h, m
     assert [row['occurrence_on'] for row in h.detail(result['workspace'])['shifts']] == ['2026-10-05']
 
 
+@pytest.mark.parametrize('method', ['create', 'expand'])
+def test_night_starting_before_a_closed_date_is_kept_for_validation(h, method):
+    # 3 October is open and 4 October is closed: the 3rd's night runs into it, the 4th's starts on it.
+    nights = {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'service_ids': [h.seed['services'][0]],
+              'days': [{'weekday': day, 'start_time': '20:00', 'end_time': '08:00'} for day in (5, 6)]}
+    series = template(h, definition=nights)
+    opening(h, date_set(h))
+    if method == 'create':
+        result = h.command('coordinator', 'workspace.create', {'name': 'Night before a holiday',
+            'starts_on': '2026-10-03', 'ends_on': '2026-10-06', 'series_ids': [series['id']]})
+    else:
+        workspace = h.workspace(start='2026-10-03', end='2026-10-06')
+        result = h.command('coordinator', 'series.expand',
+            {'workspace_id': workspace['id'], 'series_id': series['id']}, revision=workspace['revision'])
+    shifts = h.detail(result['workspace'])['shifts']
+    assert [row['occurrence_on'] for row in shifts] == ['2026-10-03']
+    assert 'CALENDAR_CLOSED' in {finding['code'] for finding in result['validation']['findings']}
+
+
 @pytest.mark.parametrize('method', ['create', 'expand', 'reconcile'])
 def test_short_set_opening_keeps_template_sessions_for_calendar_validation(h, method):
     series = template(h, days=(6, 0))
@@ -157,7 +176,7 @@ def test_nonoverlapping_opening_is_a_validation_conflict_not_a_closed_day(explic
     sets = {'holiday': {'name': 'Public holiday', 'entries': [{'id': 'eid', 'name': 'Eid',
         'first_day': '2026-10-04', 'last_day': '2026-10-04'}]}}
     start, end = aware('2026-10-04T08:00:00+02:00'), aware('2026-10-04T12:00:00+02:00')
-    assert date_set_closes(calendar, start, end, sets) is False
+    assert date_set_closes(calendar, start, sets) is False
     assert closed_intervals(calendar, start, end, sets) == [(start, end)]
 
 

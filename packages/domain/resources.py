@@ -28,19 +28,15 @@ def date_set_rule(calendar, day, date_sets=None, *, data=None):
     return None
 
 
-def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
-    """Skip only closed days; partial opening conflicts remain for validation."""
+def date_set_closes(calendar, start, date_sets=None, *, data=None):
+    """Whether the local day `start` falls on is closed. A night running into a closed day, like a partial
+    opening, is not skipped: it remains for validation."""
     if not calendar['definition'].get('date_set_rules'):
         return False
-    zone = ZoneInfo(calendar['definition']['timezone'])
-    first, last = start.astimezone(zone).date(), (end - timedelta(microseconds=1)).astimezone(zone).date()
+    day = start.astimezone(ZoneInfo(calendar['definition']['timezone'])).date()
     overrides = {override['on']: override for override in calendar['definition'].get('overrides', [])}
-    for n in range((last - first).days + 1):
-        day = first + timedelta(days=n)
-        opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
-        if opening is not None and not opening['windows']:
-            return True
-    return False
+    opening = overrides.get(day.isoformat()) or date_set_rule(calendar, day, date_sets, data=data)
+    return opening is not None and not opening['windows']
 
 
 def _opening_time(day, clock, zone):

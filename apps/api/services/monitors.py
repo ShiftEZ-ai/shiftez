@@ -70,11 +70,21 @@ def parse_payload(raw):
     except (ValueError, RecursionError, UnicodeError):
         raise Problem(422, "MONITOR_EVENT_INVALID", "Invalid JSON monitor event") from None
     key = json.dumps([source, event_id], separators=(",", ":")) if event_id else canonical
-    return payload, source, state, hashlib.sha256(key.encode()).hexdigest()
+    # An event ID or the provider's own time names one event; without either, a repeated body may be a new outage.
+    return payload, source, state, key, not event_id and "timestamp" not in payload
 
 
 def receive(db, department_id, parsed):
-    payload, source, state, key = parsed
+    payload, source, state, key, recurs = parsed
+    if recurs:
+        # A retry until this source reports the other state; after that the same body is new evidence.
+        turned = db.scalar(select(m.MonitorIncident.id).where(
+            m.MonitorIncident.department_id == department_id, m.MonitorIncident.source == source,
+            m.MonitorIncident.state != state,
+        ).order_by(m.MonitorIncident.received_at.desc(), m.MonitorIncident.seq.desc()).limit(1))
+        if turned:
+            key += turned
+    key = hashlib.sha256(key.encode()).hexdigest()
     row = db.scalar(select(m.MonitorIncident).where(m.MonitorIncident.department_id == department_id,
                                                   m.MonitorIncident.event_key == key))
     if row is not None:

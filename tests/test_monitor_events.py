@@ -203,6 +203,26 @@ def test_receipt_is_idempotent_and_incident_preserves_provider_evidence(h):
         assert db_row.raw_payload == EVENT
 
 
+def test_outage_without_an_event_id_is_recorded_again_after_recovery(h):
+    token = configure(h)
+    down = {'source': 'synthetic', 'state': 'down', 'message': 'Synthetic readiness failed'}
+    up = {'source': 'synthetic', 'state': 'up', 'message': 'Synthetic readiness recovered'}
+    with external(h) as client:
+        for payload in (down, up, down, up):
+            assert post(client, token, payload).json()['duplicate'] is False
+            assert post(client, token, payload).json()['duplicate'] is True
+        # Another source's recovery does not end this source's state.
+        assert post(client, token, down).json()['duplicate'] is False
+        assert post(client, token, {**up, 'source': 'elsewhere'}).json()['duplicate'] is False
+        assert post(client, token, down).json()['duplicate'] is True
+        # A provider-stamped body stays one event however late it is delivered again.
+        stamped = {**down, 'timestamp': 1791000000}
+        assert post(client, token, stamped).json()['duplicate'] is False
+        assert post(client, token, {**up, 'timestamp': 1791000060}).json()['duplicate'] is False
+        assert post(client, token, stamped).json()['duplicate'] is True
+    assert [row['state'] for row in h.get('operator', EVENTS)['incidents']].count('down') == 4
+
+
 @pytest.mark.parametrize('status,state', [('offline', 'down'), ('online', 'up')])
 def test_official_hetrixtools_uptime_payload_is_stored_as_an_incident(h, status, state):
     token = configure(h)

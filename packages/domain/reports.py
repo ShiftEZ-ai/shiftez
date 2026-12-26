@@ -719,6 +719,7 @@ def publication_duty_ids(history, person_id):
 
 
 # What a subscribed duty carries at each notification detail level; times always, never another person.
+# The lowest level also keeps department events to their times: no title, place, notes or meeting link.
 CALENDAR_FEED_DETAIL = {'generic': frozenset(), 'event': frozenset({'type'}),
                         'event_date': frozenset({'type', 'place', 'role'})}
 assert tuple(CALENDAR_FEED_DETAIL) == PWA_DETAIL_LEVELS
@@ -803,6 +804,8 @@ def calendar_feed(snapshots: list, person_id: str, name: str, *, detail: str, ev
     for _, event in sorted(markers.items()):
         lines += event
     for event in events:
+        if not shows:
+            event = {**event, "heading": "Event", "place": "", "description": note, "online_url": ""}
         lines += event_calendar_lines(event, stamp(event["created_at"]))
     lines += ["END:VCALENDAR"]
     return CRLF.join(fold_ics(line) for line in lines) + CRLF

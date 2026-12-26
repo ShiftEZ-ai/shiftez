@@ -67,8 +67,16 @@ def test_feed_event_modes_audience_join_link_and_cancelled_stable_uid(h):
     event_row(h, audience={"roles": ["coordinator"]})
     path = h.command("staff", "calendar_feed.create")["path"]
     client = h.client("staff")
+    # The starting level, "“Duty” and times", carries no title, place, notes or meeting link.
+    private = client.get(path).text.replace("\r\n ", "")
+    assert "SUMMARY:Event\r\n" in private and f"UID:event-{everyone['id']}@rota.invalid" in private
+    assert "DTSTART:20261004T070000Z" in private and "TRANSP:OPAQUE" in private
+    for hidden in ("Clinical discussion", "Teaching room", "Agenda", "example.org", "URL:"):
+        assert hidden not in private
+    h.command("staff", "calendar_feed.settings", {"detail": "event_date"}, revision=1)
     initial = client.get(path).text
     assert initial.count("BEGIN:VEVENT") == 1
+    assert "SUMMARY:Clinical discussion" in initial
     assert "TRANSP:OPAQUE" in initial
     assert f"UID:event-{everyone['id']}@rota.invalid" in initial
     assert "URL:https://example.org/join?room=1" in initial
@@ -218,6 +226,9 @@ def test_feed_modes_capacity_and_hidden_types_follow_real_rsvp_commands(h):
 
     path = h.command("staff", "calendar_feed.create")["path"]
     other_path = h.command("other_attendee", "calendar_feed.create")["path"]
+    # Titles need more than the starting level.
+    for role in ("staff", "other_attendee"):
+        h.command(role, "calendar_feed.settings", {"detail": "event"}, revision=1)
     answer(everyone, "staff", "not_going")
     answer(never, "staff", "going")
     answer(going, "staff", "going")
@@ -228,7 +239,7 @@ def test_feed_modes_capacity_and_hidden_types_follow_real_rsvp_commands(h):
     assert "SUMMARY:No calendar" not in staff_feed
     assert "SUMMARY:Reserved places" not in h.client("other_attendee").get(other_path).text
 
-    h.command("staff", "calendar_feed.settings", {"hidden_event_type_ids": [everyone_type["id"]]}, revision=1)
+    h.command("staff", "calendar_feed.settings", {"hidden_event_type_ids": [everyone_type["id"]]}, revision=2)
     hidden = h.client("staff").get(path).text
     assert "SUMMARY:Whole audience" not in hidden and "SUMMARY:Reserved places" in hidden
     answer(going, "staff", "not_going")
@@ -287,6 +298,7 @@ def test_feed_event_window_uses_local_days_half_open_overlap_and_configured_hori
     ):
         event(h, typ, heading=heading, start=start.isoformat(), end=end.isoformat())
     path = h.command("staff", "calendar_feed.create")["path"]
+    h.command("staff", "calendar_feed.settings", {"detail": "event"}, revision=1)
     client = h.client("staff")
     feed = client.get(path).text
     assert {line for line in feed.splitlines() if line.startswith("SUMMARY:")} == {

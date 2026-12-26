@@ -624,7 +624,8 @@ class SeriesResourceUnknown(ValueError):
 
 
 def usable_occurrences(snapshot, location_id, assignment_type_id, definition, occurrences, issues, invalid_dates):
-    """Filter resolved dates before materialisation. Partial openings remain for validation."""
+    """Filter resolved dates before materialisation. Partial openings, and nights running into a closed day,
+    remain for validation."""
     from .date_sets import prepare_date_sets
     from .resources import date_set_closes, resource_intervals
     from .time import configured_duration_matches, within_duty_duration_limit
@@ -639,15 +640,19 @@ def usable_occurrences(snapshot, location_id, assignment_type_id, definition, oc
     type_definition = snapshot['types'][assignment_type_id]['definition']
 
     def closed(occurrence):
-        intervals = [(calendar, occurrence['start'], occurrence['end']) for calendar in calendars]
+        start = occurrence['start']
+        intervals = [(calendar, start) for calendar in calendars]
         for demand, a, _, b in resource_intervals(occurrence, type_definition):
             pool = snapshot['resource_pools'].get(demand['resource_pool_id'])
             if pool is None:
                 raise SeriesResourceUnknown(demand['resource_pool_id'])
             if a < b and pool.get('calendar_id') in opening_calendars:
-                intervals.append((opening_calendars[pool['calendar_id']], a, b))
-        return any(date_set_closes(calendar, a, b, snapshot.get('date_sets'), data=snapshot)
-                   for calendar, a, b in intervals)
+                intervals.append((opening_calendars[pool['calendar_id']], a))
+        # Only a reservation beginning on the session's own day can skip it; a later one is validation's.
+        return any(a.astimezone(zone).date() == start.astimezone(zone).date()
+                   and date_set_closes(calendar, a, snapshot.get('date_sets'), data=snapshot)
+                   for calendar, a in intervals
+                   for zone in (ZoneInfo(calendar['definition']['timezone']),))
 
     zone = snapshot['organisation']['timezone'] if type_definition.get('default_timing') else definition.timezone
     maximum = maximum_duration_minutes(type_definition)

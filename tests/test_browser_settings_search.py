@@ -168,6 +168,7 @@ MENU_FRAMES = """async () => {
     for (const b of buttons()) {
       if (b.scrollWidth > b.clientWidth) wrong.add(`${b.textContent}: ${b.scrollWidth} in ${b.clientWidth}`);
       if (b.disabled || b.getAttribute('aria-busy') || b.querySelector('.spinner')) wrong.add(b.textContent + ' is busy');
+      if (b.closest('[inert]')) wrong.add(b.textContent + ' cannot be pressed');
     }
     if (place() !== before) wrong.add('the menu moved');
   }
@@ -194,6 +195,9 @@ def test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one(brows
         long.click()
         expect(long).to_have_attribute('aria-current', 'page', timeout=1000)
         expect(waiting).to_be_visible()
+        # Only what waits is switched off: the section left, or the grey preview of the first one. Never the menu or its search.
+        expect(page.locator('#main [inert]')).to_have_count(1)
+        expect(page.locator('#main .sk-config > .sk-grid[inert]' if first else '#main .config-pane[inert]')).to_have_count(1)
         assert page.evaluate(MENU_FRAMES) == []
         expect(long).to_be_focused()
         # Meanwhile another section can be chosen; it is the one that opens.

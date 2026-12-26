@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import uuid
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import main, models as m
 from apps.api.db import transaction
@@ -23,6 +23,7 @@ from apps.api.serialization import CANDIDATE_EVIDENCE_REF
 from apps.worker import main as worker
 from packages.contracts.tenancy import JOB_PAYLOADS
 from packages.domain.candidate_evidence import candidate_evidence
+from . import once_a_minute
 from .api_command_cases import at
 from .governance_support import identity
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS
@@ -713,11 +714,11 @@ def test_a_full_inbox_takes_no_query_for_each_message(h):
         statements = []
         listen = lambda *values: statements.append(values[2])
         client = h.client('coordinator')
-        event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.listen(h.app.state.engine, listen)
         try:
             found = client.get('/api/notifications?limit=100').json()['notifications']
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+            once_a_minute.remove(h.app.state.engine, listen)
         counts[name] = (len(found), len(statements))
 
     rows = [('absence_approved', f'synthetic:{index}', {'person_id': people[index % 2]}, ('coordinator',)) for index in range(100)]
@@ -735,14 +736,14 @@ def test_a_full_inbox_takes_no_query_for_each_message(h):
 
     def listen(*values):
         statements.append(values[2])
-    event.listen(h.app.state.engine, 'before_cursor_execute', listen)
+    once_a_minute.listen(h.app.state.engine, listen)
     try:
         with transaction(h.app.state.engine) as db:
             rows = [(SimpleNamespace(**{**vars(pair), 'id': str(index)}), 'swap', {}, None, None, None, None, *people, 'exchange',
                      'swap:synthetic:withdraw', None, None) for index in range(100)]
             shown = names.current_labels(db, rows, None)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', listen)
+        once_a_minute.remove(h.app.state.engine, listen)
     assert len(shown) == 100 and not any(FIRST in words['message'] for words in shown.values())
     assert len([one for one in statements if one.lstrip().upper().startswith('SELECT')]) == 2, statements
 

@@ -4,7 +4,7 @@ from statistics import median
 from time import perf_counter
 
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 
 from apps.api import models as m, snapshots, workspace_baselines
 from apps.api.auth import Actor
@@ -17,6 +17,7 @@ from packages.domain.validation import evaluate
 from tests.governance_support import identity, retire_rule
 from tests.test_backend_scale import scale_department
 from tests.test_rule_catalogue_v2_api import proposed
+from . import once_a_minute
 
 
 def _all_policy_rows(_db, department_ids, _binding_where):
@@ -66,11 +67,11 @@ def test_snapshot_policy_row_count_at_department_scale(database, scale_harness, 
             statements.append((statement, parameters))
 
     engine = h.app.state.engine
-    event.listen(engine, "before_cursor_execute", capture)
+    once_a_minute.listen(engine, capture)
     try:
         measure("after")
     finally:
-        event.remove(engine, "before_cursor_execute", capture)
+        once_a_minute.remove(engine, capture)
     bounded = max(hydrated)
     assert statements
     assert not any("RECURSIVE" in statement.upper() for statement, _ in statements)

@@ -5,7 +5,7 @@ import importlib
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -18,6 +18,7 @@ from packages.contracts.schemas import PolicyDefinition, TypeDefinition
 from packages.domain.rule_catalogue_migration import after_snapshot, plan_v2
 from packages.domain.rule_lines import department_catalogue_version
 from packages.domain.rule_migration_proof import strict_proof
+from . import once_a_minute
 from .test_rule_catalogue_v2_api import preview, proposed
 
 
@@ -414,11 +415,11 @@ def test_me_skips_definition_history_without_default_successors(h, standalone):
         if statement.lstrip().upper().startswith('SELECT') and 'definition_history' in statement.lower():
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', query)
+    once_a_minute.listen(h.app.state.engine, query)
     try:
         assert h.get('coordinator', '/api/me')['catalogue_version'] == 2
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', query)
+        once_a_minute.remove(h.app.state.engine, query)
     assert queries == []
 
 

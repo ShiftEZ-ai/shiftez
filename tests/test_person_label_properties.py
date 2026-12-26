@@ -5,7 +5,7 @@ from time import perf_counter
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import MetaData, Table, event, select, text
+from sqlalchemy import MetaData, Table, select, text
 
 from apps.api import models as m
 from apps.api.auth import Actor, effective_roles
@@ -14,6 +14,7 @@ from apps.api.services import person_properties
 from packages.contracts import schemas as s
 from tests.governance_support import add_department_people, identity
 from tests.test_data_safety import session_limits_database
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -171,13 +172,13 @@ def test_150_people_properties_have_constant_query_count(pg):
         def listened(_conn, _cursor, statement, *_args):
             statements.append(statement)
         with transaction(pg.app.state.engine) as db:
-            event.listen(pg.app.state.engine, 'before_cursor_execute', listened)
+            once_a_minute.listen(pg.app.state.engine, listened)
             start = perf_counter()
             try:
                 result = person_properties.read(db, actor, s.PersonPropertiesInput(person_ids=ids[:size],
                     keys=[key, 'person.away', *('person.workload:' + k for k in s.PERSON_PROPERTY_DEFINITIONS['workload']['members'])]))
             finally:
-                event.remove(pg.app.state.engine, 'before_cursor_execute', listened)
+                once_a_minute.remove(pg.app.state.engine, listened)
         print(f'person properties people={size} queries={len(statements)} elapsed={perf_counter()-start:.4f}s')
         assert len(result) == size and all(v[key]['value'].startswith('555') for v in result.values())
         counts.append(len(statements))

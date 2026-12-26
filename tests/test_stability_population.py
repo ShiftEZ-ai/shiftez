@@ -3,7 +3,6 @@ import asyncio
 from copy import deepcopy
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -16,6 +15,7 @@ from packages.domain.validation import evaluate
 from packages.domain.rota_summary import rota_summary
 from tests.test_block_quotas import quota
 from tests.test_generation_population import scope, create, apply, result
+from . import once_a_minute
 from .unit_seed import PgTemplatePool, SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 
@@ -176,11 +176,11 @@ def test_applied_union_query_undo_redo_and_unrestricted_absorption(h, monkeypatc
     def capture(conn, cursor, statement, parameters, context, executemany):
         if 'FROM jobs' in statement:
             statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         data = h.snapshot(w)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert planning_population_people(data) == {first, second}
     assert len(statements) == 1 and ('JSON_EXTRACT' in statements[0] or ' -> ' in statements[0] or ' #> ' in statements[0])
     assert h.get('coordinator', f'/api/workspaces/{w["id"]}/summary')['population_note'].startswith('Checked for: 2 people')

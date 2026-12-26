@@ -2,12 +2,13 @@
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from tests.test_backend_scale import scale_department
 from tests.test_staff_import import csv_of, row
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('kind', ['catalogue.bulk_update', 'staff_import.apply'])
@@ -36,12 +37,12 @@ def test_department_catalogue_writes_invalidate_solver_resume_once(h, kind):
     def sql(_connection, _cursor, statement, _parameters, _context, _many):
         if statement.upper().startswith('UPDATE JOBS SET RESUME_STATE='):
             invalidations.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         fingerprint = h.get('coordinator', '/api/staff-imports/' + target)['source_fingerprint'] if kind == 'staff_import.apply' else None
         result = h.command('coordinator', kind, payload, target, revision, expected_fingerprint=fingerprint)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     # Input writes retain frozen preparation; the compatibility decorator no
     # longer clears a resumable job during the batch.
     assert len(invalidations) == 0
@@ -98,12 +99,12 @@ def test_department_catalogue_writes_retain_solver_resume(h, kind):
     def sql(_connection, _cursor, statement, _parameters, _context, _many):
         if statement.upper().startswith('UPDATE JOBS SET RESUME_STATE='):
             invalidations.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         fingerprint = h.get('coordinator', '/api/staff-imports/' + target)['source_fingerprint'] if kind == 'staff_import.apply' else None
         result = h.command('coordinator', kind, payload, target, revision, expected_fingerprint=fingerprint)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     # A query-count budget is invariant under coverage, CI load and CPU speed.
     assert invalidations == []
     if kind == 'staff_import.apply':

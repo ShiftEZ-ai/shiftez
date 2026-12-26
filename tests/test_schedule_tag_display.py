@@ -3,11 +3,11 @@ from uuid import uuid4
 
 import pytest
 from pydantic import ValidationError
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 
 
 def test_tag_display_defaults_and_metadata_preserve_existing_views():
@@ -112,11 +112,11 @@ def test_tag_reference_validation_is_one_batch_for_a_multi_tag_view(h):
         if 'SELECT tags.id' in statement and 'FROM tags' in statement:
             reads.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         saved = h.command('coordinator', 'table_view.create', {'table_key': 'planner', 'name': 'Tag batch',
             'definition': {'planner': {'colour_by': 'tag', 'colour_tags': ids}}})['view']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert saved['definition']['planner']['colour_tags'] == ids
     assert len(reads) == 1

@@ -2,13 +2,13 @@
 from datetime import date
 
 import pytest
-from sqlalchemy import event
 from sqlalchemy.orm.attributes import set_committed_value
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import calendar_feeds, schedule
 from packages.domain.reports import calendar_feed, publication_duty_ids
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -41,11 +41,11 @@ def test_subscription_projects_frozen_personal_duties_and_matches_full_snapshot(
         def executed(conn, cursor, statement, parameters, context, many):
             statements.append(statement)
 
-        event.listen(h.app.state.engine, 'before_cursor_execute', executed)
+        once_a_minute.listen(h.app.state.engine, executed)
         try:
             projected = calendar_feeds.publication_calendars(db, [light], me, 'Etc/GMT-2')
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', executed)
+            once_a_minute.remove(h.app.state.engine, executed)
         snapshot, _, _ = projected[0]
         assert len(snapshot['shifts']) == (1 if trimmed else 2)
         assert all(any(p['person_id'] == me for p in row['participants']) for row in snapshot['shifts'])

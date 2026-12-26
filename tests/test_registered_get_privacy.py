@@ -5,7 +5,7 @@ import json
 
 from fastapi.testclient import TestClient
 import pytest
-from sqlalchemy import event, insert, select
+from sqlalchemy import insert, select
 from starlette.routing import Match, Mount, Route, WebSocketRoute
 
 from apps.api import main, models as m
@@ -14,6 +14,7 @@ from apps.api.services.agent_oauth import AUTHORIZE, RESOURCE_METADATA, SERVER_M
 from packages.contracts.agent_access import AGENT_PATH
 from packages.contracts import schemas as s
 from packages.domain.time import local_midnight
+from . import once_a_minute
 from .conftest import TEST_PASSWORD
 from .governance_support import identity
 from .test_organisation_isolation import OTHER, create_sibling_department
@@ -301,12 +302,12 @@ def test_availability_list_query_count_is_bounded_for_a_150_person_month(pg):
         assert all('private_reason' not in sql for sql in statements if 'from availability' in sql)
         return len(statements)
 
-    event.listen(engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(engine, count_sql)
     try:
         small = read(before, month, person_ids[:1])
         large = read(month, next_month, person_ids)
     finally:
-        event.remove(engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(engine, count_sql)
     assert large <= small + 1, (small, large)
 
 

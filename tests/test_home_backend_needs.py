@@ -2,11 +2,12 @@
 import copy
 from datetime import date
 
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.rota_summary import rota_summary
+from . import once_a_minute
 from .test_announcement_receipts import notice
 
 
@@ -79,11 +80,11 @@ def test_home_acknowledgements_include_undelivered_and_read_but_not_acknowledged
     def capture(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         home = h.get('staff', '/api/home')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     pending = next(row for row in home['attention'] if row['key'] == 'acknowledgements')
     assert pending['count'] == 1
     assert pending['sample'] == [{'content_id': required['id'], 'name': required['name']}]

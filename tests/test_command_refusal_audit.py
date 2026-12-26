@@ -24,6 +24,7 @@ from apps.api import commands, db as database, models as m
 from apps.api.errors import Problem
 from apps.api.services import command_refusals
 from tests.test_planner_preview_writer import _cancel_the_trial_shift, _remember_deadlines
+from . import once_a_minute
 
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 REASON = 'Synthetic private reason'
@@ -54,8 +55,8 @@ def _statements(engine, prefix='INSERT INTO AUDIT_EVENTS', marker=None):
     def count(_conn, _cursor, statement, parameters, *_):
         if statement.lstrip().upper().startswith(prefix) and (marker is None or marker in repr(parameters)):
             sent.append(statement)
-    event.listen(engine, 'before_cursor_execute', count)
-    return sent, lambda: event.remove(engine, 'before_cursor_execute', count)
+    once_a_minute.listen(engine, count)
+    return sent, lambda: once_a_minute.remove(engine, count)
 
 
 def _failing(moment, failure, times=1):

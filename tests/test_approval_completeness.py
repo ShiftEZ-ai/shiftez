@@ -13,6 +13,7 @@ from apps.api.settings import quota_policy_limit
 from apps.api.snapshots import currency_hint, currency_match, feasibility_fingerprints
 from apps.worker.main import process_one
 from packages.domain import feasibility
+from . import once_a_minute
 from .test_contextual_feasibility import use_checked_activation
 from .test_rule_catalogue_api import line, propose
 
@@ -558,17 +559,16 @@ def job_blob_loads(engine):
     A bare or cast column (optionally table-aliased) followed by AS, a comma or FROM is a full load; a bounded JSON path
     projection wraps the column in a function or follows it with a path operator, and a predicate follows it
     with a comparison, so neither matches."""
-    from sqlalchemy import event
     loads = []
     pattern = JOB_BLOB_LOAD
     def record(_conn, _cursor, statement, *_args):
         if pattern.search(statement):
             loads.append(statement)
-    event.listen(engine, 'before_cursor_execute', record)
+    once_a_minute.listen(engine, record)
     try:
         yield loads
     finally:
-        event.remove(engine, 'before_cursor_execute', record)
+        once_a_minute.remove(engine, record)
 
 
 def stored_job_blobs(engine, job_ids):

@@ -3,11 +3,11 @@ from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .governance_support import identity
 
 
@@ -246,7 +246,7 @@ def test_permission_changes_replace_fragment_versions_and_do_not_query_exception
     statements = []
     def capture(_conn, _cursor, statement, _params, _context, _many):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         limited = client.get('/api/catalogues',
             params={'include': ['exceptions', 'policies'], 'known': ','.join(full.json()['_versions'].values())},
@@ -255,7 +255,7 @@ def test_permission_changes_replace_fragment_versions_and_do_not_query_exception
             headers={'if-none-match': full_rule_catalogue.headers['etag']}).status_code == 403
         assert rows(client, 'policy_lines').status_code == 403
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert limited.status_code == 200, limited.text
     assert limited.json()['exceptions'] == [] and SECRET not in limited.text
     assert not any('from policies' in statement.lower() or 'policy_exceptions' in statement.lower()

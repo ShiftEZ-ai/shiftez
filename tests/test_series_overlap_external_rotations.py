@@ -4,12 +4,12 @@ from datetime import date
 import json
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from tests.test_leave_disclosure import setting
 from tests.test_rotation_leave_policy import resident, START, END
+from . import once_a_minute
 
 
 WINDOW = '/api/schedule/sessions?start=2026-10-04&end=2026-10-05'
@@ -78,11 +78,11 @@ def test_current_external_rotations_match_planner_schedule_and_publication_witho
             if upper.startswith('SELECT') and 'FROM rotations' in statement and 'UNION ALL' not in upper:
                 statements.append(statement)
 
-        event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.listen(h.app.state.engine, queried)
         try:
             response = client.get(path, headers={'if-none-match': original.headers['etag']} if path == WINDOW else {})
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+            once_a_minute.remove(h.app.state.engine, queried)
         assert response.status_code == 200, response.text
         body = response.json()
         rows = body['snapshot']['shifts'] if path == publication_path else body['shifts']

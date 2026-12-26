@@ -3,7 +3,6 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 import copy
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -168,7 +167,7 @@ def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
     def count_sql(_conn, _cursor, statement, _parameters, _context, _many):
         if current is not None and statement.lstrip().upper().startswith(('SELECT', 'WITH')):
             counts[current] += 1
-    event.listen(h.app.state.engine, 'before_cursor_execute', count_sql)
+    once_a_minute.listen(h.app.state.engine, count_sql)
     try:
         current = 'full'
         full_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary")
@@ -180,7 +179,7 @@ def test_worker_summary_is_lean_and_matches_full_summary(h, monkeypatch):
         lean_response = h.client('coordinator').get(f"/api/workspaces/{w['id']}/summary?view=worker")
         monkeypatch.setattr(summary_service, 'workspace_summary', original_summary)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count_sql)
+        once_a_minute.remove(h.app.state.engine, count_sql)
 
     assert lean_response.status_code == 200
     lean = lean_response.json()

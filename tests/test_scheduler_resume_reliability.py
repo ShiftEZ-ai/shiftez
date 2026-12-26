@@ -8,7 +8,7 @@ import threading
 
 import pytest
 from ortools.sat.python import cp_model
-from sqlalchemy import event, null, select, update
+from sqlalchemy import null, select, update
 
 from apps.api import models as m
 from apps.api.db import retry_write, transaction
@@ -20,6 +20,7 @@ from packages.domain.generation_outcome import generation_outcome
 from packages.domain.solver_control import Cancelled
 from tests.test_autoschedule_budget_worker import generation_job
 from tests.test_autoschedule_budget_api import budget_h, start
+from . import once_a_minute
 
 
 @pytest.mark.parametrize('result_status', sorted(RESUMABLE_GENERATION_RESULTS))
@@ -91,7 +92,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
     statements = []
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement)
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert retry_write(engine, lambda db: worker.heartbeat_job(db, claim, {'stage': 'finding'}))
         if legacy:
@@ -105,7 +106,7 @@ def test_heartbeat_does_not_reread_large_payloads_and_backfills_legacy_metadata_
             {'stage': 'improving', 'search_elapsed_seconds': 2}))
         assert_narrow_lease(statements)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)
         assert row.read_metadata == job_read_metadata(snapshot, result)
@@ -129,11 +130,11 @@ def test_real_outer_lease_renewal_does_not_load_raw_payloads(budget_h, monkeypat
         assert renewed.wait(5), 'The real lease monitor never completed a renewal'
         assert not cancelled()
         return {'status': 'needs_more_time', 'additions': [], 'removals': []}
-    event.listen(engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(engine, capture)
     try:
         assert worker.process_one(engine, scheduler=solving)
     finally:
-        event.remove(engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(engine, capture)
     assert_narrow_lease(statements)
     with transaction(engine) as db:
         row = db.get(m.Job, job_id)

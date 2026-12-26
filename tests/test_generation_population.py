@@ -4,7 +4,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -19,6 +19,7 @@ from packages.domain import cp_sat, generation
 from packages.domain.generation_scope import (population_allows, protects_existing, selected_session_ids,
                                               has_population, run_population_people, union_population)
 from packages.domain.solver_resume import resume_key
+from . import once_a_minute
 
 
 def scope(field, *values, protection='keep_existing'):
@@ -219,11 +220,11 @@ def test_apply_rejects_untrusted_scoped_proposal_before_any_assignment_writes(h,
     def record_write(connection, cursor, statement, parameters, context, executemany):
         if statement.lower().startswith(('insert into assignments', 'delete from assignments', 'update assignments')):
             writes.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', record_write)
+    once_a_minute.listen(h.app.state.engine, record_write)
     try:
         reply = apply(h, w, job, status=409)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', record_write)
+        once_a_minute.remove(h.app.state.engine, record_write)
     assert writes == []
     assert reply['error']['code'] == {'old_worker': 'STALE_SCHEDULER', 'source': 'STALE_SCHEDULER',
         'remove': 'PROTECTED_ASSIGNMENT', 'overwrite': 'PROTECTED_ASSIGNMENT'}.get(attack, 'INVALID_SCOPE')

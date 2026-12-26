@@ -5,7 +5,6 @@ from time import process_time
 import uuid
 
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -18,6 +17,7 @@ from tests.governance_support import identity
 from tests.test_backend_reads_scale import insert_read_policies, read_department, scale_read_quota
 from tests.test_rule_templates import activate, propose
 from tests.test_performance_budget import python_budget
+from . import once_a_minute
 
 
 def endpoint(person, **query):
@@ -206,14 +206,14 @@ def person_workload_scale(scale_harness):
     statements = []
     def count_statement(conn, cursor, statement, parameters, context, executemany):
         statements.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', count_statement)
+    once_a_minute.listen(h.app.state.engine, count_statement)
     try:
         started = process_time()
         with transaction(h.app.state.engine) as db:
             result = read(db, actor, people[0], on=date(2026, 10, 6))
         elapsed = process_time() - started
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count_statement)
+        once_a_minute.remove(h.app.state.engine, count_statement)
     return result, statements, elapsed
 
 

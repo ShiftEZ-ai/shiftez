@@ -1,10 +1,10 @@
 """Dated catalogue edits preserve existing session, series and relationship meaning."""
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 
 
 KINDS = ('assignment_types', 'locations', 'location_types')
@@ -158,11 +158,11 @@ def test_other_department_uses_are_not_counted_and_queries_are_aggregates(h):
         if 'AS sessions' in statement:
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+    once_a_minute.listen(h.app.state.engine, capture)
     try:
         saved = change(h, 'assignment_types', row, starts_on='2026-12-01')['record']
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+        once_a_minute.remove(h.app.state.engine, capture)
     assert saved['starts_on'] == '2026-12-01'
     assert queries and all('count(' in query and 'workspaces.department_id' in query
                            and 'recurring_series.department_id' in query for query in queries)

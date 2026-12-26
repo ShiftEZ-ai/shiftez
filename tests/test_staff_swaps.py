@@ -1,3 +1,4 @@
+from . import once_a_minute
 from .clock_support import freeze_clock
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -943,7 +944,7 @@ def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate
     def read(_conn, _cursor, statement, _params, _context, _many):
         if statement.lstrip().upper().startswith('SELECT'):
             reads.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', read)
+    once_a_minute.listen(h.app.state.engine, read)
     try:
         small = h.get('staff', '/api/swaps/options')
         small_reads = len(reads)
@@ -952,7 +953,7 @@ def test_recipient_options_batch_eligibility_at_department_scale_and_deduplicate
         large = h.get('staff', '/api/swaps/options')
         assert len(reads) <= small_reads + 2  # no role/person queries per recipient
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.remove(h.app.state.engine, read)
     assert len(small['recipients']) == 2
     assert {r['id'] for r in large['recipients']} == set(h.seed['people'][1:] + added)
     assert not large['recipients_partial']

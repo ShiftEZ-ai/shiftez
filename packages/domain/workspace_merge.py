@@ -55,8 +55,11 @@ def bundle_id(source_id, kind, key):
 
 
 def assignment(row):
-    # The stored reason is part of the decision: without it the merged rota refuses what the draft already explained.
-    return {**participant(row), 'override_reason': row.get('override_reason')} if row is not None else None
+    # The stored reason and its provenance are part of the decision: without them the merged rota loses the draft's
+    # explanation and attribution.
+    if row is None:
+        return None
+    return {**participant(row), **{key: row.get(key) for key in ('override_reason', 'source_actor_id', 'source_at')}}
 
 
 def adjustment_key(row):

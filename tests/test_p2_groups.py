@@ -349,12 +349,19 @@ def reasoned_draft(h):
     person = {'person_id': pid, 'start': local['start'], 'end': local['end']}
     assert edit(h, source, local, [person], status=422)['error']['code'] == 'PERSON_UNAVAILABLE'
     source = edit(h, source, local, [person], override_reason=OVERRIDE)['workspace']
-    return workspace, shift, source, pid
+    reason_author = h.seed['identities']['approver']
+    reason_at = aware('2026-10-01T09:30:00+00:00')
+    # Keep the draft owner and the person who authored the exception distinct. The merge audit must still name its actor.
+    with transaction(h.app.state.engine, write=True) as db:
+        assignment = db.scalar(select(m.Assignment).join(m.Shift).where(m.Shift.workspace_id == source['id']))
+        assignment.source_actor_id, assignment.source_at = reason_author, reason_at
+    return workspace, shift, source, pid, reason_author, reason_at
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 @pytest.mark.parametrize('background', [False, True], ids=['request', 'worker'])
 def test_merge_keeps_the_reason_of_a_reasoned_assignment(h, background):
-    workspace, shift, source, pid = reasoned_draft(h)
+    workspace, shift, source, pid, reason_author, reason_at = reasoned_draft(h)
     proposal = preview(h, source, workspace)
     assert [b['kind'] for b in proposal['merge']['bundles']] == ['fits']
     assert proposal['merge']['can_apply'], proposal['merge']['new_or_worse_findings']
@@ -369,6 +376,7 @@ def test_merge_keeps_the_reason_of_a_reasoned_assignment(h, background):
     detail = h.detail(workspace)
     participant, = detail['shifts'][0]['participants']
     assert (participant['person_id'], participant['override_reason']) == (pid, OVERRIDE)
+    assert participant['source_actor_id'] == reason_author and aware(participant['source_at']) == reason_at
     # The leave stays visible as a warning that a reason admitted, and the stored check says what a new one says.
     leave, = [f for f in detail['workspace']['validation']['findings'] if f['code'] == 'UNAVAILABLE']
     assert leave['severity'] == 'warning' and leave['detail']['override_applied']
@@ -376,14 +384,15 @@ def test_merge_keeps_the_reason_of_a_reasoned_assignment(h, background):
     with transaction(h.app.state.engine) as db:
         event, = [row for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.action == 'workspace.merge.apply'))
                   if 'assignment_override_blockers' in row.detail]
-        assert event.target_id == workspace['id'] and event.reason == REASON
+        assert event.target_id == workspace['id'] and event.reason == REASON and event.actor_id == workspace['created_by']
         assert event.detail['assignment_override_blockers'] == [
             {'code': 'UNAVAILABLE', 'person_id': pid, 'shift_id': shift['id']}]
         assert OVERRIDE not in json.dumps(event.detail)
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
 def test_merge_reason_never_admits_a_commitment_no_reason_can_override(h):
-    workspace, _, source, pid = reasoned_draft(h)
+    workspace, _, source, pid, _, _ = reasoned_draft(h)
     availability(h, pid, 'external_commitment')
     proposal = preview(h, source, workspace)
     assert not proposal['merge']['can_apply']

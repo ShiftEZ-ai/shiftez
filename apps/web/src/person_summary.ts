@@ -3,8 +3,8 @@
  *  (and rank and programme for a reader without lists) come from GET /api/people/{id}/card, asked only once the pointer
  *  rests on a name, kept until something changes. What a reader may see is the server's.
  *  The card draws what this reader's lists and person card already show. */
-import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,type IconName} from './dom.js';
-import {get,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
+import {bidi,el,icon,departmentToday,formatDate,formatDutySpan,refreshHoverCard,openCardTarget,holdsLists,type IconName} from './dom.js';
+import {get,forgetInflight,keptRead,keptAnswers,onSessionReset,type KeptReadOptions} from './api.js';
 import {skeleton} from './loading.js';
 import {sessionPlace} from './schedule_item.js';
 import {onPersonHover} from './person_label.js';
@@ -13,12 +13,12 @@ import type {Context} from './forms.js';
 import type {PersonCard,PersonCardDuty} from './generated.js';
 import type {Row} from './types.js';
 
-/** From the card's answer, for a reader without lists: rank and programme; rotation and cohort only on their own card. */
-export function cardFacts(card:PersonCard,own:boolean):MainFacts{
-  const p=card.person as Row;
-  return {ranks:named(p.categorys),programmes:named(p.programmes),rotations:own?named(p.rotation_types):[],cohorts:own?named(p.cohorts):[],tags:[]};
+/** From the card's answer: rank and programme for everyone; rotation and cohort for the person themself; all of them and
+ *  the tags for a reader who holds the department's lists (`lists`), where People shows them already. */
+export function cardFacts(card:PersonCard,own:boolean,lists=false):MainFacts{
+  const p=card.person as Row,shown=own||lists;
+  return {ranks:named(p.categorys),programmes:named(p.programmes),rotations:shown?named(p.rotation_types):[],cohorts:shown?named(p.cohorts):[],tags:lists?[...((p.tags||[]) as string[])]:[]};
 }
-
 /** A duty in words: "Clinic · Main site", "draft" while it is not published. */
 export const dutyWords=(d:PersonCardDuty)=>{const where=sessionPlace(d.services||[],d.location);
   return [d.duty_type,where&&where!==d.duty_type?where:'',d.status!=='published'?'draft':''].filter(Boolean).join(' · ');};
@@ -29,24 +29,32 @@ export function awayLines(card:PersonCard,zone:string,now=Date.now()):{dates:str
       return {dates:first===last?first:`${first} – ${last}`,label:String(r.label||'')};});
 }
 
-/** The card's answer for a hover: dropped by any live change but the inbox's, a save or sign-out (api.ts keptRead). */
-const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30};
+/** A card's answer is kept until any live change but the inbox's, a save, another day or sign-out (api.ts keptRead). A read
+ *  on its way when that happens may be older than the change: whoever asks then waits for it and reads once more. */
+const KEPT:KeptReadOptions={keepScopes:['inbox','feedback'],cap:30,queueBehindInFlight:true};
 /** A name must be rested on this much longer than the card takes to open before anything is asked. */
 const REST=220;
 let rest=0;const failed=new Map<string,number>();
 onSessionReset(()=>{window.clearTimeout(rest);failed.clear();});
-export const cardPath=(id:string)=>`/api/people/${encodeURIComponent(id)}/card`;
+const cardKey=(id:string)=>`${id}|${departmentToday()}`;
+/** One person's card, read once for whoever draws it: pointing at the name, then opening it, also while it is on its way.
+ *  `partial`: rather some of the rules, with how many are left open, than a refusal of the whole card. */
+export const cardRead=(id:string,quiet=false):Promise<PersonCard>=>{const path=`/api/people/${encodeURIComponent(id)}/card?partial=true`;
+  // A read of yesterday may still be on its way, from before a change: the new day's never joins it (its key is another).
+  return keptRead<PersonCard>(cardKey(id),()=>{forgetInflight(path);return get<PersonCard>(path,{quiet});},KEPT).p;};
+/** Whether this is still the answer kept for the person today: a change, a save or a new day has it read again. */
+export const cardCurrent=(id:string,card:PersonCard)=>keptAnswers(KEPT).get(cardKey(id))?.data===card;
 
 /** The hover card's content for a name: drawn at once, and again in place when the card's answer lands. */
 export function personHover(ctx:Context,target:HTMLElement,id:string,full:string):Node[]{
-  const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=`${cardPath(id)}|${departmentToday()}`;
-  const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own):null);
+  const own=!!ctx.me.person_id&&ctx.me.person_id===id,zone=ctx.me.organisation.timezone,key=cardKey(id);
+  const entry=keptAnswers(KEPT).get(key),card=entry?.done?entry.data as PersonCard:null,held=listFacts(ctx.catalogues,id),facts=held||(card?cardFacts(card,own,holdsLists(ctx.catalogues)):null);
   const gone=Date.now()-(failed.get(key)??-Infinity)<30_000;
   if(!card&&!gone){
     window.clearTimeout(rest);
     const still=()=>openCardTarget()===target;
     rest=window.setTimeout(()=>{if(!still())return;
-      keptRead<PersonCard>(key,()=>get<PersonCard>(cardPath(id),{quiet:true}),KEPT).p.then(()=>{if(still())refreshHoverCard();},
+      cardRead(id,true).then(()=>{if(still())refreshHoverCard();},
         ()=>{failed.set(key,Date.now());if(still())refreshHoverCard();});},REST);  // a click says what went wrong
   }
   const line=(mark:IconName,word:string,when:string,what:string)=>el('li',{},icon(mark),el('span',{class:'sr-only'},word+': '),el('b',{class:'mono'},when),what?el('span',{},what):null);

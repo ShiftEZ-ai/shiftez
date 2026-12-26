@@ -51,10 +51,10 @@ def box(control):
     return control.evaluate('n => {const r = n.getBoundingClientRect(); return [r.left, r.top, r.width, r.height].map(Math.round);}')
 
 
-def home_drawn(page):
+def home_drawn(page, held=()):
     """Every card of Home shows its content. A card draws a little after its reply (its waiting state stays at least 400 ms), and
     the cards below it move then, message or not: reads_settled alone is too early to say what a message moved."""
-    reads_settled(page)
+    reads_settled(page, held)
     page.wait_for_function("() => document.querySelector('#main .home-card') && !document.querySelector('#main :is(.loading,[data-waiting],[aria-busy=true])')")
     page.evaluate(FRAMES)
 
@@ -235,7 +235,7 @@ def test_a_sheet_that_does_not_scroll_keeps_its_place_when_a_message_comes_and_g
             showDialog('Short sheet', '', body => {for (let i = 0; i < lines; i++) {const p = document.createElement('p'); p.textContent = 'Line'; body.append(p);}
                 const b = document.createElement('button'); b.className = 'button'; b.textContent = 'Last control'; body.append(b);});}""", lines)
         sheet, last = page.get_by_role('dialog', name='Short sheet'), page.get_by_role('button', name='Last control', exact=True)
-        sheet.evaluate("n => Promise.all(n.getAnimations({subtree: true}).map(a => a.finished))")
+        sheet.evaluate("n => Promise.allSettled(n.getAnimations({subtree: true}).map(a => a.finished))")
         before = box(sheet), box(last)
         page.evaluate(SAY, ['Swap rota change in review'])
         page.evaluate(FRAMES)

@@ -138,7 +138,7 @@ const loading = await import(LOADING_URL);
 const {{accountLinkPage}} = await import(ACCOUNTS_URL);
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
 const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard, deploymentBadge}} = dom;
-const {{busy}} = loading;
+const {{busy, working}} = loading;
 
 globalThis.HTMLAnchorElement = class extends Node {{}};
 globalThis.location = {{

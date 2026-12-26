@@ -102,8 +102,18 @@ def findings(assets: Path, known: tuple[frozenset[str], ...] = KNOWN) -> list[st
     return out
 
 
+def outdated(modules: Path, sources: Path) -> bool:
+    """A source changed after the last build, which stamps complete.sha256 at its end. CI writes generated.ts again after
+    the build; the contracts check guards that file."""
+    built = modules.parent / "complete.sha256"
+    return built.is_file() and any(path.stat().st_mtime > built.stat().st_mtime for path in sources.rglob("*.ts")
+                                   if path.name != "generated.ts")
+
+
 def main() -> int:
-    errors = findings(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED)
+    modules = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED
+    stale = len(sys.argv) < 2 and outdated(modules, ROOT / "apps/web/src")
+    errors = ["compiled modules older than the sources: build first"] if stale else findings(modules)
     if errors:
         print("Web import-cycle check failed:", file=sys.stderr)
         print("\n".join(errors), file=sys.stderr)

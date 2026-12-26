@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 
@@ -2153,7 +2154,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    # What the draw ends with, letting the page it replaced go (#4993), belongs to none of the failures below.
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*finally \{\s*shownBefore = previous = \[\];\s*frameShown = null;\s*\}\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
@@ -2468,7 +2470,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
     stays. Another address, rota or role starts empty, and so does a page that never loaded."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    let previous = [^\n]*\n)')
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;

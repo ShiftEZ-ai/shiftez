@@ -495,7 +495,9 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
         return cancel_occurrence(db, actor, command)
     if kind == "series.expand":
         return planning.expand_series(db, actor, command)
-    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish", "workspace.reopen"}:
+    if kind == "workspace.reopen":
+        return planning.reopen(db, actor, command)
+    if kind in {"workspace.validate", "workspace.submit", "workspace.approve", "workspace.publish"}:
         return planning.lifecycle(db, actor, command)
     if kind == "policy.create":
         return policies.create_policy(db, actor, command)
@@ -922,7 +924,7 @@ def receipt_result(kind, result, *, db=None, actor=None, settings=None, receipt=
         if kind == 'workspace.approve':
             from .services.workspace_detail import approval_reply
             result = approval_reply(db, actor, result)
-        result = former_staff.of_job_reply(db, actor, result)
+        result = former_staff.of_reply(db, actor, former_staff.of_job_reply(db, actor, result))
     if db is not None and kind.startswith('swap.'):
         result = swaps.read_command_result(actor, result)
     if db is not None and kind == 'timeline.rotation':

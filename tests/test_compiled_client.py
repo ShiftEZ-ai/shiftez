@@ -1,6 +1,8 @@
 """Compiled modules are immutable, source-bound, and prepared before xdist starts."""
+import os
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -25,7 +27,8 @@ def checkout(tmp_path):
 
 @pytest.mark.parametrize('name', ['apps/web/src/a.ts', 'apps/web/src/new.ts', 'apps/web/tsconfig.json',
                                  'apps/web/public/index.html', 'package-lock.json',
-                                 'requirements/ci-runtimes.json', 'scripts/compiled_client.py'])
+                                 'requirements/ci-runtimes.json', 'scripts/compiled_client.py',
+                                 'scripts/bundle_web.mjs'])
 def test_key_changes_for_source_tree_toolchain_or_builder_but_not_build_output(checkout, name):
     before = client.source_key(checkout)
     bundle = checkout / 'apps/web/dist/assets'
@@ -94,3 +97,55 @@ def test_cold_or_stale_bundle_compiles_once_and_failed_compile_is_never_publishe
     with pytest.raises(subprocess.CalledProcessError):
         client.prepare(cache, checkout)
     assert not (cache / client.source_key(checkout)).exists()
+
+
+@pytest.fixture
+def ci_check(checkout, tmp_path):
+    """Runs the shards' real command in a checkout that has Static checks' artifact, a compiler and the Node it needs."""
+    for name in ('scripts/compiled_client.py', 'packages/web_assets.py'):
+        (checkout / name).parent.mkdir(exist_ok=True)
+        shutil.copy2(client.ROOT / name, checkout / name)
+    compiler = checkout / 'node_modules/typescript/bin/tsc'
+    compiler.parent.mkdir(parents=True)
+    compiler.touch()
+    for folder in ('apps/web/dist', client.COMPILED):
+        (checkout / folder).mkdir(parents=True)
+        (checkout / folder / 'a.js').write_text('export const value = 1;')
+    env = {**os.environ, 'RUNNER_TEMP': str(tmp_path), 'GITHUB_ENV': str(tmp_path / 'env'), 'PYTHONDONTWRITEBYTECODE': '1'}
+
+    def run(*arguments):
+        return subprocess.run([sys.executable, 'scripts/compiled_client.py', *arguments], cwd=checkout, env=env,
+                              capture_output=True, text=True)
+    return run, tmp_path / 'env'
+
+
+def test_a_shard_uses_the_downloaded_client_of_its_own_sources(checkout, ci_check, monkeypatch):
+    run, output = ci_check
+    assert run('stamp').returncode == 0
+    result = run()
+    assert result.returncode == 0, result.stderr
+    name, folder = output.read_text().strip().split('=', 1)
+    monkeypatch.setenv(name, folder)
+    assert name == client.CLIENT_MODULES_ENV
+    assert (client.shared_modules(checkout) / 'a.js').read_text() == 'export const value = 1;'
+
+
+@pytest.mark.parametrize('damage', ['source', 'bundler', 'wrong stamp', 'no stamp', 'no bundle', 'no modules'])
+def test_a_shard_refuses_a_stale_or_incomplete_client_instead_of_compiling_it(checkout, ci_check, damage):
+    run, output = ci_check
+    assert run('stamp').returncode == 0
+    stamp = checkout / 'apps/web/dist' / client.STAMP
+    if damage == 'source':
+        (checkout / 'apps/web/src/a.ts').write_text('export const value = 2;')
+    elif damage == 'bundler':
+        (checkout / 'scripts/bundle_web.mjs').write_text('// changed')
+    elif damage == 'wrong stamp':
+        stamp.write_text('0' * 64)
+    elif damage == 'no stamp':
+        stamp.unlink()
+    else:
+        shutil.rmtree(checkout / ('apps/web/dist' if damage == 'no bundle' else client.COMPILED))
+    result = run()
+    assert result.returncode != 0
+    assert ('FileNotFoundError' if damage == 'no modules' else 'missing or stale') in result.stderr
+    assert not output.exists()  # No test can be pointed at these modules.

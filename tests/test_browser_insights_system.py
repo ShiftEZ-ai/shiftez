@@ -86,13 +86,13 @@ def test_unstaffed_publication_disables_personal_calendar_without_offering_unass
     try:
         navigate(page, 'insights/exports')
         expect(source(page)).to_have_value(publication)
-        row = page.locator('.export-row').filter(has_text='Personal calendar')
-        expect(row.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
+        row = page.locator('.export-row').filter(has_text='One person’s duties')
+        expect(row.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_disabled()
         expect(row).to_contain_text('No people in this version')
         expect(row.get_by_label('Person', exact=True)).to_have_count(0)
         # Other report formats remain usable even though no person has an assignment.
         with page.expect_download() as pending:
-            page.get_by_role('button', name='Download Report JSON', exact=True).click()
+            page.get_by_role('button', name='Download Full report', exact=True).click()
         document = json.loads(Path(pending.value.path()).read_text(encoding='utf-8-sig'))
         assert document['publication_id'] == publication and document['rows'] == []
     finally:
@@ -111,17 +111,17 @@ def test_personal_calendar_choices_follow_publication_names_and_switch_to_the_do
             publication, snapshot = value['publication'], value['snapshot']
             person_id, person = next(iter(snapshot['people'].items()))
             source(page).select_option(publication['id'])
-            picker = page.locator('.export-row').filter(has_text='Personal calendar').get_by_label('Person', exact=True)
+            picker = page.locator('.export-row').filter(has_text='One person’s duties').get_by_label('Person', exact=True)
             expect(picker.locator('option:not([value=""])')).to_have_text([person['display_name']])
             assert picker.locator('option:not([value=""])').evaluate_all('nodes => nodes.map(n => n.value)') == [person_id]
             # Exports always starts on "Choose a person" rather than preselecting even a sole option.
             expect(picker).to_have_value('')
             expect(picker.locator('option[value=""]')).to_have_text('Choose a person')
-            expect(page.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
+            expect(page.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_disabled()
             picker.select_option(person_id)
-            expect(page.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_enabled()
+            expect(page.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_enabled()
             with page.expect_download() as pending:
-                page.get_by_role('button', name='Download Personal calendar', exact=True).click()
+                page.get_by_role('button', name='Download One person’s duties', exact=True).click()
             download = pending.value
             assert download.failure() is None and download.suggested_filename == 'personal-rota.ics'
             calendar = Path(download.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
@@ -175,18 +175,18 @@ def test_workload_and_exports_share_one_publication_source(browser, live_server,
         expect(source(page)).to_have_value(older['id'])  # the same source on both tabs
         expect(page).to_have_url(re.compile(r'#insights/exports$'))
         # No commitments report in this version: no row rather than a dead button (I-20).
-        expect(page.get_by_role('button', name='Download Commitments CSV', exact=True)).to_have_count(0)
+        expect(page.get_by_role('button', name='Download Commitments', exact=True)).to_have_count(0)
         with page.expect_download() as got:
-            page.get_by_role('button', name='Download Duties CSV', exact=True).click()
+            page.get_by_role('button', name='Download Every duty', exact=True).click()
         assert got.value.suggested_filename == 'published-assignments.csv'
         # Exports starts on "Choose a person" and waits for an explicit choice before enabling Download.
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         person = calendar.get_by_label('Person', exact=True)
         expect(person).to_have_value('')
         expect(person.locator('option[value=""]')).to_have_text('Choose a person')
-        expect(calendar.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_disabled()
+        expect(calendar.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_disabled()
         person.select_option(h.get('staff', '/api/me')['person_id'])
-        expect(calendar.get_by_role('button', name='Download Personal calendar', exact=True)).to_be_enabled()
+        expect(calendar.get_by_role('button', name='Download One person’s duties', exact=True)).to_be_enabled()
     finally:
         context.close()
 
@@ -200,17 +200,17 @@ def test_staff_see_their_own_line_and_subscription_first(browser, live_server, h
             navigate(page, 'insights/workload')
             expect(page.locator('.workload-mine')).to_contain_text('1 duty')
             navigate(page, 'insights/exports')
-            first = page.locator('#main [role=tabpanel] > *').first
+            first = page.locator('#main .exports-grid > *').first
             expect(first).to_contain_text('Calendar subscription')
-            mine = page.locator('#main .export-row').filter(has_text='Personal calendar')
+            mine = page.locator('#main .export-row').filter(has_text='My duties')
             with page.expect_download() as pending:
-                mine.get_by_role('button', name='Download Personal calendar', exact=True).click()
+                mine.get_by_role('button', name='Download My duties', exact=True).click()
             calendar = Path(pending.value.path()).read_text(encoding='utf-8-sig').replace('\n ', '')
             assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1
             uid = next(line for line in calendar.splitlines() if line.startswith('UID:'))
             assert h.get('staff', '/api/me')['person_id'] in uid
             expect(mine.get_by_label('Person', exact=True)).to_have_count(0)
-            expect(page.get_by_role('button', name='Download Commitments CSV', exact=True)).to_have_count(0)
+            expect(page.get_by_role('button', name='Download Commitments', exact=True)).to_have_count(0)
             no_page_overflow(page)
     finally:
         context.close()
@@ -524,17 +524,18 @@ def test_all_export_buttons_download_selected_publication_contents(browser, live
         page.get_by_role('tab', name='Exports', exact=True).click()
         expect(page.locator('#main')).to_have_attribute('data-loaded-tab', 'exports')
         expect(source(page)).to_have_value(selected['id'])
-        person = page.locator('#main .export-row').filter(has_text='Personal calendar').get_by_label('Person', exact=True)
+        own = 'My duties' if role == 'staff' else 'One person’s duties'
+        person = page.locator('#main .export-row').filter(has_text=own).get_by_label('Person', exact=True)
         if role == 'coordinator':
             person.select_option(mine)
         else:
             expect(person).to_have_count(0)
         files = {}
-        downloads = [('Workload CSV', 'scheduled-workload.csv'), ('Duties CSV', 'published-assignments.csv'),
-                     ('Commitments CSV', 'published-commitments.csv'), ('Report JSON', 'publication-report.json'),
-                     ('Personal calendar', 'personal-rota.ics')]
+        downloads = [('Hours per person', 'scheduled-workload.csv'), ('Every duty', 'published-assignments.csv'),
+                     ('Commitments', 'published-commitments.csv'), ('Full report', 'publication-report.json'),
+                     (own, 'personal-rota.ics')]
         if role == 'staff':  # I-20: staff get their own calendar only, not the department's files
-            expect(page.locator('#main .export-row strong')).to_have_text(['Personal calendar'])
+            expect(page.locator('#main .export-row strong')).to_have_text(['My duties'])
             downloads = downloads[-1:]
         for label, filename in downloads:
             with page.expect_download() as pending:
@@ -545,29 +546,29 @@ def test_all_export_buttons_download_selected_publication_contents(browser, live
             files[label] = Path(downloaded.path()).read_text(encoding='utf-8-sig')
 
         if role == 'coordinator':
-            workload = list(csv.reader(io.StringIO(files['Workload CSV'])))
+            workload = list(csv.reader(io.StringIO(files['Hours per person'])))
             metadata = dict(zip(workload[0][::2], workload[0][1::2]))
             assert metadata['publication_id'] == selected['id'] and metadata['sequence'] == '1'
             rows = [dict(zip(workload[1], values)) for values in workload[2:]]
             assert {r['person_id'] for r in rows} == expected_ids
             assert {r['person_id']: (int(r['assignments']), float(r['scheduled_hours'])) for r in rows} == {
                 r['person_id']: (r['assignments'], r['scheduled_hours']) for r in expected['rows']}
-            assignments = list(csv.DictReader(io.StringIO(files['Duties CSV'])))
+            assignments = list(csv.DictReader(io.StringIO(files['Every duty'])))
             assert len(assignments) == len(expected_ids)
             assert {r['person'] for r in assignments} == {people[p] for p in expected_ids}
             assert {r['publication_id'] for r in assignments} == {selected['id']}
             assert {r['start'][:10] for r in assignments} == {'2026-10-04'}
-            commitments = csv.DictReader(io.StringIO(files['Commitments CSV']))
+            commitments = csv.DictReader(io.StringIO(files['Commitments']))
             assert {'publication_id', 'person_id', 'amount', 'actual'} <= set(commitments.fieldnames)
             commitments = list(commitments)
             assert len(commitments) == len(expected['quotas']['rows'])
             assert {r['publication_id'] for r in commitments} == ({selected['id']} if commitments else set())
             assert {(r['policy_id'], r['person_id']): (float(r['amount']), float(r['actual'])) for r in commitments} == {
                 (r['policy_id'], r['person_id']): (r['amount'], r['actual']) for r in expected['quotas']['rows']}
-            document = json.loads(files['Report JSON'])
+            document = json.loads(files['Full report'])
             assert document['publication_id'] == selected['id'] and document['publication_sequence'] == 1
             assert document['rows'] == expected['rows']
-        calendar = files['Personal calendar'].replace('\n ', '')  # unfold RFC 5545 continuation lines
+        calendar = files[own].replace('\n ', '')  # unfold RFC 5545 continuation lines
         assert calendar.startswith('BEGIN:VCALENDAR') and calendar.rstrip().endswith('END:VCALENDAR')
         assert 'X-PUBLICATION-ID:' + selected['id'] in calendar
         assert calendar.count('BEGIN:VEVENT') == calendar.count('END:VEVENT') == 1

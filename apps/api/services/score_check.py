@@ -20,7 +20,7 @@ from packages.domain.time import aware
 from packages.contracts import schemas as s
 from packages.domain.time import local_stamp
 from packages.domain.validation import person_active_on
-from . import catalogue, imports, planning
+from . import catalogue, former_staff, imports, planning
 from .common import expected, scoped
 from .people import active_people_on
 from .score_check_parser import prepare_score_check_file, parse_score_check_file, person_match_days, ScoreCheckParseError
@@ -303,6 +303,15 @@ def _gap_state(db, batch):
             counts[gap['kind']] += 1
             counts['unresolved'] += 1
         gaps.append(gap)
+    # The import keeps what the file said. Matched to a person whose details were removed, it is shown by today's label.
+    matched = [(gap, {gap.get('suggested_target_id'), (gap.get('decision') or {}).get('target_id')} - {None})
+               for gap in gaps if gap['entity_kind'] == 'person']
+    gone = former_staff.left(db, set().union(*(people for _, people in matched)))
+    for gap, people in matched:
+        if name := next((gone[pid] for pid in sorted(people) if pid in gone), None):
+            gap['as_written'] = name
+            if (gap.get('decision') or {}).get('replacement'):
+                gap['decision']['replacement'] = former_staff.emptied(gap['decision']['replacement'], name)
     return gaps, counts, confident
 
 

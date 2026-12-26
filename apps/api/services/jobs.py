@@ -940,6 +940,8 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
+    from packages.domain.assignment_override import retained_override_reason
+    from packages.domain.proposal_reconciliation import replaced_bookings
     from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
@@ -990,7 +992,9 @@ def apply_generation(db, actor, command):
         fields = parsed.model_dump()
         fields["segments"] = json_value(fields["segments"])
         rows.append({'id': plan['assignment_ids'][index],
-                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
+                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id),
+                     'override_reason': retained_override_reason(
+                         replaced_bookings(original_shifts[shift.id], removed), parsed.person_id, parsed.start, parsed.end)})
     # One reviewed edit per changed session, including additions without a removal.
     plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]

@@ -78,7 +78,8 @@ def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, l
             held.hold(reads_of(gamma))
             row(open_list(page), 'Beta draft').click()
             # Nothing of Beta has been answered: its name stands there, its grid is on the way, nothing of Alpha is left to edit.
-            expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+            expect(page.locator('.rota-switcher .rota-name')).to_have_text('Beta draft')
+            expect(page.get_by_role('heading', level=1)).to_have_text('Beta draft')  # beside the button, not in it (#4700)
             expect(page.get_by_role('dialog', name='Drafts', exact=True)).to_have_count(0)
             expect(page.locator('#main .planner-main .loading')).to_be_visible()
             expect(view).to_have_count(0)
@@ -88,7 +89,7 @@ def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, l
             expect(row(picker, 'Beta draft')).to_have_attribute('aria-selected', 'true')
             expect(picker.get_by_role('button', name=re.compile('^New private draft'))).to_have_count(0)
             row(picker, 'Gamma draft').click()
-            expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+            expect(page.locator('.rota-switcher .rota-name')).to_have_text('Gamma draft')
             # The first choice answers first, to the last of its own reads: it is not drawn, nor does it ask for more.
             more, part = [], f"/api/workspaces/{beta['id']}/parts?part="
             page.on('request', lambda r: more.append(r.url) if '/api/schedule/sessions' in r.url else None)
@@ -100,11 +101,11 @@ def test_a_click_answers_before_the_server_and_the_second_choice_wins(browser, l
             page.evaluate(DRAWN)
             assert more == []
             expect(view).to_have_count(0)
-            expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+            expect(page.locator('.rota-switcher .rota-name')).to_have_text('Gamma draft')
             held.release(reads_of(gamma))
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
         expect(view).to_be_visible()
-        expect(page.locator('.rota-switcher h1')).to_have_text('Gamma draft')
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('Gamma draft')
         expect(bar.get_by_role('button', name='Submit for review…')).to_be_visible()
         assert gamma['id'] in page.evaluate('location.hash')
     finally:
@@ -116,7 +117,7 @@ def test_view_settings_stays_open_while_its_layers_choose_drafts(browser, live_s
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         navigate(page, 'planner/' + alpha['id'])
-        heading, view = page.locator('.rota-switcher h1'), page.locator('#schedule-view')
+        heading, view = page.locator('.rota-switcher .rota-name'), page.locator('#schedule-view')
         layers = view_settings(page, 'Layers')
         with holding(page) as held:
             held.hold(reads_of(beta))
@@ -157,12 +158,12 @@ def test_a_draft_that_does_not_open_says_so_and_can_be_tried_again(browser, live
         row(open_list(page), 'Beta draft').click()
         failed = page.locator('#main [role=alert]')
         expect(failed).to_be_visible(timeout=45000)
-        expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('Beta draft')
         expect(page.locator('#schedule-view')).to_have_count(0)
         page.unroute(reads_of(beta))
         page.locator('#main').get_by_role('button', name=re.compile('^(Retry|Try again)')).click()
         expect(page.locator('#schedule-view')).to_be_visible(timeout=45000)
-        expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('Beta draft')
     finally:
         context.close()
 
@@ -228,7 +229,7 @@ def test_a_draft_no_longer_yours_opens_the_schedule_without_it(browser, live_ser
         row(picker, 'Beta draft').click()
         expect(page.get_by_text('That rota is not available. Showing the schedule without it.')).to_be_visible(timeout=45000)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
-        expect(page.locator('.rota-switcher h1')).not_to_have_text('Beta draft')
+        expect(page.locator('.rota-switcher .rota-name')).not_to_have_text('Beta draft')
         expect(page.locator('#schedule-view [data-assignment]')).to_have_count(0)
     finally:
         context.close()

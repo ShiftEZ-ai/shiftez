@@ -275,28 +275,30 @@ def set_contact(db, actor, command):
             'expected_revision': row.revision, 'payload': previous}, 'message': 'Contact saved.'}
 
 
+def reply_person(node, parent=None):
+    """The person whose values one part of a kept reply holds; `parent`: the one of the part around it."""
+    if node.get('person_id'):
+        return node['person_id']
+    if node.get('id') and 'display_name' in node:
+        return node['id']
+    if node.get('id') and isinstance(node.get('previous'), dict):
+        return node['id']  # A staff import keeps each updated person's earlier values for its Undo.
+    if isinstance(node.get('record'), dict):
+        return reply_person(node['record'], parent)
+    if isinstance(node.get('person'), dict) and node['person'].get('id'):
+        return node['person']['id']
+    if isinstance(node.get('payload'), dict) and node['payload'].get('catalogue') == 'people':
+        return node.get('target_id') or parent
+    return parent
+
+
 def redact_reply(db, actor, result):
     """Reauthorize retained edit/Undo replies as one batch without changing stored evidence."""
     people = set()
 
-    def subject(node, parent=None):
-        if node.get('person_id'):
-            return node['person_id']
-        if node.get('id') and 'display_name' in node:
-            return node['id']
-        if node.get('id') and isinstance(node.get('previous'), dict):
-            return node['id']  # A staff import keeps each updated person's earlier values for its Undo.
-        if isinstance(node.get('record'), dict):
-            return subject(node['record'], parent)
-        if isinstance(node.get('person'), dict) and node['person'].get('id'):
-            return node['person']['id']
-        if isinstance(node.get('payload'), dict) and node['payload'].get('catalogue') == 'people':
-            return node.get('target_id') or parent
-        return parent
-
     def collect(node, parent=None):
         if isinstance(node, dict):
-            pid = subject(node, parent)
+            pid = reply_person(node, parent)
             if pid:
                 people.add(pid)
             for value in node.values():
@@ -318,7 +320,7 @@ def redact_reply(db, actor, result):
             return [filtered(value, parent) for value in node]
         if not isinstance(node, dict):
             return node
-        pid = subject(node, parent)
+        pid = reply_person(node, parent)
         hidden = node.get('contact_type_id') and node['contact_type_id'] not in allowed.get(pid, set())
         out = {}
         for key, value in node.items():
@@ -327,7 +329,7 @@ def redact_reply(db, actor, result):
             if key == 'contacts' and isinstance(value, list):
                 value = [c for c in value if c.get('contact_type_id') in allowed.get(pid, set())]
             if key == 'previous_values' and isinstance(value, list) and isinstance(node.get('records'), list):
-                out[key] = [filtered(before, subject(saved, pid))
+                out[key] = [filtered(before, reply_person(saved, pid))
                             for before, saved in zip(value, node['records'])]
                 continue
             if key == 'undo' and isinstance(value, dict):

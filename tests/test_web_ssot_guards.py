@@ -63,8 +63,8 @@ def test_rank_hues_come_only_from_rank_colour():
 
 # `data-lg-self` exempts a mark from the key. tests/legend_guard.py allows it only on an element whose own visible words
 # are its whole meaning: a chip naming its value (a #tag, a rank, a clinic: `tag-chip`, `role-chip`, `.rp`, `det-chip`, the tinted scope chip)
-# and the Rotation board's palette; never a band, row head or pattern, which go through the view's key (`key.mark`).
-SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'det-chip', 'rb-palette', 'const tinted=', 'chipsOf=')
+# and the Rotation board's palette, and a row of Home's Away today (its dot stands beside the kind's own word); never a band, row head or pattern, which go through the view's key (`key.mark`).
+SELF_NAMING = ('tag-chip', 'role-chip', '`rp ', 'rp pick-chip', 'det-chip', 'rb-palette', 'const tinted=', 'chipsOf=', 'home-away-list')
 # Ratchet: existing exemptions may only shrink.
 SELF_RATCHET = {
     'app.ts': 1,            # Rules list group toggle (rule-group-toggle)

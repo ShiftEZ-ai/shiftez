@@ -47,20 +47,16 @@ def _submitted_fix_list_rota_seed(h):
 
 
 @pytest.mark.parametrize('viewport,scheme', SIZES)
-def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server, h, viewport, scheme):
-    """SW3-C-14: on a desktop Home, Coming up was a 340 px column where every clinic name wrapped to two or three lines
-    beside a mostly empty main column."""
+def test_a_doctors_coming_up_shows_every_clinic_whole(browser, live_server, h, viewport, scheme):
+    """SW3-C-14: each duty ahead names its whole clinic, in the calendar's day on a desktop and in its row on a phone."""
     place = _my_duties_with_clinic_seed(h)
     context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme, route='home')
     try:
-        clinics = page.locator('.home-duty-list .home-clinic')
+        clinics = page.get_by_role('region', name='Coming up').locator('.home-clinic' if viewport['width'] < 721 else '.hw-item .hw-label')
         expect(clinics.first).to_be_visible()
         assert clinics.count() >= 2
         expect(clinics).to_have_text([place] * clinics.count())
-        if viewport['width'] >= 500:
-            assert clinics.evaluate_all(f'ns => ns.map({LINES})') == [1] * clinics.count()
-        else:
-            assert clinics.evaluate_all('ns=>ns.every(n=>n.scrollWidth<=n.clientWidth && n.scrollHeight<=n.clientHeight)')
+        assert clinics.evaluate_all('ns=>ns.every(n=>n.scrollWidth<=n.clientWidth && n.scrollHeight<=n.clientHeight)')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()

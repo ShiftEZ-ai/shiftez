@@ -225,8 +225,8 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
        const paintLine=(data:TimelineResponse)=>{takeAreas(data);const people=new Map(data.people.map(p=>[p.id,p])),hueOf=areaHues(data.people),order=areaOrder(data.people);
         const rows=groups.map(g=>({key:g.key,name:g.name,rows:g.rows.map((r):TimelineRow=>{const pp=people.get(r.id),name=String(r.display_name||''),sub=t.sub(r);
           // The name alone: the grade is the group's heading and in each stretch's card (approved v2).
-          // A person's record is desktop work (M29): on a phone the name is not a button.
-          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open&&!phoneQuery.matches?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
+          // On a phone too: the name opens the person's page, as every other name does (app.ts personDetails).
+          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
         // People, not rows: someone with two ranks is in both groups.
         const all=new Set(rows.flatMap(g=>g.rows.map(r=>r.id)));
         // A phone too: one person per row, the months swipe under the names (no list of cards).

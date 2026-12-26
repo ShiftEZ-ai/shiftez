@@ -206,8 +206,8 @@ def test_person_quota_flat_and_nested_block_precedence_is_equivalent(nested, com
     for day in (5, 15):
         a = datetime.fromisoformat(f"2026-10-{day:02}T08:00:00+00:00")
         b = datetime.fromisoformat(f"2026-10-{day:02}T12:00:00+00:00")
-        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (
-            compound and day == 5)
+        # The person's line begins on the tenth: until then the line for everyone holds, however the person is named (#4887).
+        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (day == 5)
     if compound:
         data["people"][person]["tags"] = []
         assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b)

@@ -278,6 +278,7 @@ const hooks = {
 };
 
 await homeMod.homePage(ctx, main, hooks);
+// Flush card fetches, showReviews redraw, and legend microtask paint().
 await atRest(main);
 
 const rotaCard = main.querySelector('.home-rota');
@@ -503,7 +504,7 @@ def test_read_only_roles_never_see_draft_workflow_wording_controls_bars_or_legen
     assert 'needs a check' not in all_text.lower(), (roles, all_text)
     assert [e['key'] for e in rota['legendEntries']] == ['published', 'today']
     assert [e['label'] for e in rota['legendEntries']] == ['Published', 'Today']
-    assert months['2026-10']['srNotes'] == ['Today, 15 Oct']
+    assert months['2026-10']['srNotes'] == ['Published', 'Today, 15 Oct']  # its bar and the key say Published; a screen reader hears it
 
 
 @pytest.mark.parametrize('roles', [['auditor'], ['programme_lead'], ['approver']])

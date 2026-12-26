@@ -9,8 +9,8 @@ from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZipFile
 from zoneinfo import ZoneInfo
 
-from packages.contracts.schemas import ScheduleExportGrouping
-from .participation import presence_intervals
+from packages.contracts.schemas import ABSENT_WORD, SESSION_STATE_LABELS, ScheduleExportGrouping
+from .participation import ABSENT_MARK, absent_people, double_booked_people, presence_intervals
 from .recurrence import inactive
 from .reports import clean_unit_number, csv_text, shift_session_units
 from .supervision_teams import own_and_paired, session_supervision_summary
@@ -217,6 +217,11 @@ def _coverage_value(shift, validation, *, include_coverage=True):
         return ""
     if shift.get("cancelled") or shift.get("closed"):
         return ""
+    # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
+    if double_booked_people(shift):
+        return SESSION_STATE_LABELS["double_booked"]
+    if absent_people(shift):
+        return SESSION_STATE_LABELS["absent"]
     validation = coverage_index(validation)
     if validation is None:
         return "Unknown"
@@ -287,23 +292,28 @@ def presence_rows(shifts, people, locations, services, timezone, person_id=None,
         sup = session_supervision_summary(sup_scope)
         sup_counts = (sup["supervisor_count"], sup["trainee_count"], sup["pairing_credit"])
         units = shift_session_units(shift)
-        session_cells = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
-                         locations.get(shift["location_id"], ""), service_names, status,
-                         stamp(start), stamp(shift["end"]))
+        absent, double_booked = absent_people(shift), double_booked_people(shift)
+        what = (start.astimezone(zone).date().isoformat(), shift["id"], shift["type_snapshot"]["name"],
+                locations.get(shift["location_id"], ""), service_names)
+        when = (stamp(start), stamp(shift["end"]))
         if not participants and person_id is None:
-            cells = (*session_cells, "", "", "", "", "", "", "", "", *sup_counts, units)
+            cells = (*what, status, *when, "", "", "", "", "", "", "", "", *sup_counts, units)
             yield ScheduleExportRow(start, ("", ""), service_key, cells + ((coverage,) if include_coverage else ()))
         for participant in participants:
             pid = participant["person_id"]
             if person_id is not None and person_id != pid:
                 continue
             name = people.get(pid, "Former staff")
+            state = (ABSENT_WORD.capitalize() if pid in absent else SESSION_STATE_LABELS["double_booked"] if pid in double_booked
+                     else status)
             sup_id = participant.get("supervisor_person_id")
             supervisor_name = people.get(sup_id, "") if sup_id else ""
+            if supervisor_name and sup_id in absent:
+                supervisor_name += ABSENT_MARK
             reservation = (name, participant.get("participation") or "staff", stamp(participant["start"]),
                            stamp(participant["end"]))
             for index, (first, last) in enumerate(presence_intervals(participant, cache_result=False), 1):
-                cells = (*session_cells, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
+                cells = (*what, state, *when, *reservation, stamp(first), stamp(last), index, supervisor_name, *sup_counts, units)
                 yield ScheduleExportRow(start, (name.casefold(), pid), service_key,
                                         cells + ((coverage,) if include_coverage else ()))
 

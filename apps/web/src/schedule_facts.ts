@@ -1,37 +1,37 @@
 /** What the Schedule's layouts (Month, Day by the hour, Year, Coverage, List, two drafts) say about a session or a day,
  *  read once per draw from the same check, absences and double bookings the grid reads. Pure: nothing here draws. */
-import {coverOf} from './planner_week.js';
+import {coverOf,OPEN_PLACE_CODES} from './planner_week.js';
 import {clashesOf} from './double_booking.js';
-import {absentFrom,findingAppliesTo,isClosed,staffingTally,type StaffingTally} from './planner_logic.js';
+import {ABSENCE_CODES,isCoverCode,absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,staffingTally,type StaffingTally,hasCheck} from './planner_logic.js';
 import {toLocal} from './dom.js';
 import type {Finding,Row,WorkspaceData} from './types.js';
 
 export type SessionState='fix'|'open'|'improve'|'ok'|'closed'|'unchecked';
 /** The one thing to say about a session that needs someone, most urgent first. */
-export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor'}|{kind:'open';count:number}|{kind:'rule';words:string};
-export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;trouble:Trouble|null}
+export type Trouble={kind:'away';person:string}|{kind:'clash';person:string}|{kind:'lead'}|{kind:'supervisor';/** Who may work together: no gap in skills says it. */pairing?:boolean}|{kind:'open';count:number}|{kind:'rule';words:string;/** It is the gap in places or skills itself, not another broken rule. */gap?:boolean};
+export interface SessionFacts{day:string;state:SessionState;must:Finding[];could:Finding[];away:ReadonlySet<string>;clashes:number;open:number;have:number;need:number;known:boolean;/** Changed since the last check (planner_logic outOfDate): never said to be fine. */old:boolean;trouble:Trouble|null;/** All of it, `trouble` first. */troubles:readonly Trouble[]}
 export interface ScheduleFacts{of(session:Row):SessionFacts;tally(sessions:readonly Row[]):StaffingTally;byDay(sessions:readonly Row[]):Map<string,Row[]>;
   /** Sessions with something that must be fixed (an open place a rule requires is a finding too). */toFix(sessions:readonly Row[]):number}
 
 const LEAD=new Set(['LEAD_GAP','LEAD_NOT_QUALIFIED']),SUPERVISOR=new Set(['SUPERVISION_GAP','SUPERVISION_LEVEL','SUPERVISION_PAIRING']);
 const people=(s:Row)=>(s.participants||[]) as Row[];
 
-/** The trouble a session leads with. Someone away or in two places comes before the open place it causes. */
-export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trouble|null{
-  const gone=people(s).find(p=>f.away.has(String(p.person_id)));
-  if(gone)return {kind:'away',person:String(gone.person_id)};
-  const clash=clashesOf(s)[0];
-  if(clash?.person_id)return {kind:'clash',person:String(clash.person_id)};
-  if(f.must.some(x=>LEAD.has(x.code)))return {kind:'lead'};
-  if(f.must.some(x=>SUPERVISOR.has(x.code)))return {kind:'supervisor'};
-  if(f.open)return {kind:'open',count:f.open};
-  return f.must[0]?{kind:'rule',words:f.must[0].message}:null;
+/** Everything that needs someone on a session, each thing once, the most urgent first: someone away or in two places
+ *  comes before the open place it causes. A place that names only the first says that there is more. */
+export function troublesOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Trouble[]{
+  const booked=new Set(clashesOf(s).map(c=>String(c.person_id||'')).filter(Boolean));
+  const said=(x:Finding)=>LEAD.has(x.code)||SUPERVISOR.has(x.code)||f.open>0&&OPEN_PLACE_CODES.has(x.code)||ABSENCE_CODES.includes(x.code)&&f.away.has(String(x.person_id))||x.code==='TIME_OVERLAP'&&booked.has(String(x.person_id));
+  return [...people(s).filter(p=>f.away.has(String(p.person_id))).map((p):Trouble=>({kind:'away',person:String(p.person_id)})),...[...booked].map((person):Trouble=>({kind:'clash',person})),
+    ...(f.must.some(x=>LEAD.has(x.code))?[{kind:'lead'} as const]:[]),...(f.must.some(x=>SUPERVISOR.has(x.code))?[{kind:'supervisor' as const,...(f.must.some(x=>SUPERVISOR.has(x.code)&&!isCoverCode(x.code))?{pairing:true}:{})}]:[]),...(f.open?[{kind:'open' as const,count:f.open}]:[]),
+    ...f.must.filter(x=>!said(x)).map((x):Trouble=>({kind:'rule',words:x.message,...(isCoverCode(x.code)?{gap:true}:{})})),
+    // Published paper names nobody in two places (publishedPaper): it is said without a name.
+    ...(!f.must.length&&!booked.size&&clashesOf(s).length?[{kind:'clash' as const,person:''}]:[])];
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
-  const cover=coverOf(data),status=data.workspace.status,old=!!data.old_check,checked=!!data.workspace.validation&&!old;
-  const found=new Map<string,Finding[]>();
-  for(const f of (data.workspace.validation?.findings||[]) as Finding[]){
+  const cover=coverOf(data),status=data.workspace.status,dated=!!data.old_check,checked=hasCheck(data.workspace)&&!dated;
+  const found=new Map<string,Finding[]>(),stale=outOfDate(data.workspace);
+  for(const f of findingsNow(data.workspace) as unknown as Finding[]){
     const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
     for(const id of new Set([...(f.shift_id?[String(f.shift_id)]:[]),...shared]))if(findingAppliesTo(f as unknown as Row,id)){const l=found.get(id);if(l)l.push(f);else found.set(id,[f]);}
   }
@@ -39,16 +39,17 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
   const of=(s:Row):SessionFacts=>{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
-    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&!old?Math.max(0,c.available):people(s).length-away.size,need:old?0:c?.required||0,known:!!c&&!old};
+    const closed=isClosed(s),c=closed?undefined:cover.get(s.id),old=!closed&&!s.context&&stale.has(String(s.id)),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
+    const counts=!!c&&!dated&&(checked&&!old||c.required>0);
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&counts?Math.max(0,c.available):people(s).length-away.size,need:dated?0:c?.required||0,known:counts,old};
     const urgent=must.length||clashes||away.size;
-    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':could.length?'improve':!checked?'unchecked':'ok';
-    const facts:SessionFacts={...base,state,trouble:closed?null:troubleOf(s,base)};
+    const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':old?'unchecked':could.length?'improve':!checked?'unchecked':'ok';
+    const troubles=closed?[]:troublesOf(s,base),facts:SessionFacts={...base,state,trouble:troubles[0]||null,troubles};
     known.set(s,facts);return facts;
   };
   return {of,
     tally:list=>{const live=list.filter(s=>!isClosed(s));const t=staffingTally(live.map(s=>cover.get(s.id)),live.length);
-      return old?{...t,have:live.reduce((n,s)=>n+of(s).have,0),need:0,filled:0,over:false,pct:0}:t;},
+      return dated?{...t,have:live.reduce((n,s)=>n+of(s).have,0),need:0,filled:0,over:false,pct:0}:t;},
     byDay:list=>{const out=new Map<string,Row[]>();for(const s of list){const d=of(s).day,l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;},
     toFix:list=>list.reduce((n,s)=>n+Number(of(s).state==='fix'),0)};
 }
@@ -57,7 +58,7 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
 export function troubleWords(t:Trouble,name:(id:string)=>string):string{
   switch(t.kind){
     case 'away':return `${name(t.person)} away`;
-    case 'clash':return `${name(t.person)} in two places`;
+    case 'clash':return t.person?`${name(t.person)} in two places`:'Double-booked';
     case 'lead':return 'No team lead';
     case 'supervisor':return 'No supervisor';
     case 'open':return `${t.count} open`;

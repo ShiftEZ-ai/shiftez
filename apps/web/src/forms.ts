@@ -19,6 +19,7 @@ import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
+import {activeOn} from './dated_facts.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
@@ -37,7 +38,7 @@ import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
-import {addDays,needsClinic} from './planner_logic.js';
+import {addDays,needsClinic,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {clockRange,seriesClockEditor,type ClockCorrections} from './clock_choice.js';
@@ -115,8 +116,7 @@ const rankOptions=(ctx:Context)=>options(all(ctx,'categories')).map(c=>({...c,to
 /** Leave type sort_order is stored 0-based (0..100000); display and edit 1-based (1..100001) so Order starts at 1 (S-24). */
 export const displayOrder=(stored:unknown)=>Number(stored||0)+1;
 export const storedOrder=(shown:unknown)=>Number(shown)-1;
-/** Dated facts apply from their start, up to (but not including) their end. */
-export const activeOn=(r:Row|undefined,day:string)=>!!r&&!r.revoked&&r.active!==false&&(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day);
+export {activeOn};
 /** Why this person may not lead a session of this duty type on this day ('' = may lead, or no lead setting). Only the
  *  fallback while the server's lead context (planner_teams.ts leadContext) is unavailable: a hint mirroring
  *  packages/domain/conditions.py over the loaded catalogues (one missing is not held against anyone); the server check
@@ -1010,7 +1010,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
 /** Session editor tabs: Session (the form), Suggested staff, Checks and History. Only the form saves. */
 function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormElement,add:(personId:string)=>void){
   const zone=ctx.me.organisation.timezone,w=data.workspace;
-  const findings=((w.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift.id);
+  const findings=findingsNow(w).filter(f=>f.shift_id===shift.id);
   const tabs:[string,string][]=[['session','Session'],['staff','Suggested staff'],['checks',`Checks${findings.length?' · '+findings.length:''}`],['history','History']];
   const bar=el('div',{class:'span-2 sheet-tabs',role:'tablist','aria-label':'Session editor'});
   const prefix='session-editor-'+shift.id;
@@ -1040,7 +1040,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
   }
   function loadChecks(){
     const box=panels.checks,name=(id:string)=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id));
-    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
+    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):outOfDate(w).has(String(shift.id))?note(checkWords(w),'info'):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
       el('h3',{},'Rules applied'),skeleton('lines','Loading the rules applied…'));
     get<Row>(`/api/workspaces/${w.id}/shifts/${shift.id}/rules`).then(r=>{
       box.lastElementChild!.replaceWith(el('div',{},...r.people.map((person:Row)=>el('div',{class:'rules-person'},el('strong',{},name(person.person_id)),

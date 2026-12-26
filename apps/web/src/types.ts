@@ -19,6 +19,8 @@ export interface Me {
   staff_swap_access: boolean;
   organisation: Row & {name: string; timezone: string; week_start: number};
   can_edit_organisation_settings: boolean;
+  /** The organisation's setting, told to whoever may remove a leaver's personal details; null for everyone else. */
+  clear_leaver_absence_notes?: boolean | null;
   department: Row & {name: string; offline_duties_ttl_hours?: number}; environment: string; deployment: string; production_qualified: boolean;
   /** The running server version, and release (version+commit: apps/api/version.py build()); the bundle's own is WEB_RELEASE. */
   version: string; release: string;

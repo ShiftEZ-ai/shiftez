@@ -95,6 +95,7 @@ jobs:
         run: |
           npm run typecheck
           npm run build
+          python scripts/compiled_client.py stamp
 
       - name: Verify generated contracts
         run: |
@@ -117,6 +118,18 @@ jobs:
           assert len(heads) == 1, f"Expected 1 migration head, found {heads}"
           print(f"Migration head: {heads[0]}")
           PY
+
+      # The one build that every shard of this run uses. The stamp in it names the exact sources it was built from.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-client
+          path: |
+            apps/web/dist
+            .run/web-build/modules
+          include-hidden-files: true # .run
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   plan:
     name: Plan
@@ -173,7 +186,7 @@ jobs:
   # every test file.
   tests:
     name: ${{ github.event_name == 'pull_request' && needs.plan.outputs.full_ci != 'true' && 'Core & changed tests' || 'Full suite' }} (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: plan
+    needs: [static, plan] # A failed static check starts no shard, and ci-gate fails on the skipped jobs
     if: needs.plan.outputs.tests != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -241,12 +254,17 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
 
-      - name: Build web assets for tests
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: matrix.needs_web
-        run: &build_web |
+        with:
+          name: web-client # Its paths start at the checkout's root
+
+      # Some tests run the pinned compiler and bundler themselves, so the packages are still installed. Nothing is built
+      # here: a client without the stamp of exactly this checkout's sources fails the shard.
+      - name: Check the web client from Static checks
+        if: matrix.needs_web
+        run: |
           npm ci --ignore-scripts
-          python scripts/build_web.py --skip-contracts
-          python scripts/compiled_client.py stamp
           python scripts/compiled_client.py
 
       - name: Find the pinned Playwright version
@@ -395,7 +413,7 @@ jobs:
 
   browser:
     name: Browser tests (${{ matrix.shard }}/${{ strategy.job-total }})
-    needs: plan
+    needs: [static, plan]
     if: needs.plan.outputs.browser != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -593,7 +611,11 @@ jobs:
 
       - name: Build web assets for tests
         if: steps.failed.outputs.retry == 'true'
-        run: *build_web
+        run: &build_web |
+          npm ci --ignore-scripts
+          python scripts/build_web.py --skip-contracts
+          python scripts/compiled_client.py stamp
+          python scripts/compiled_client.py
 
       - name: Install Chromium
         if: steps.failed.outputs.browser == 'true'

@@ -85,9 +85,9 @@ def test_workload_and_target_numbers_use_the_rules_line_sentence(client_modules)
     assert words(client_modules, 0, {**quota, 'numbers': {'max': {'value': 3, 'level': 'mandatory'}}}) ==         ['', 'At most 3 duties per calendar week · Mandatory', 'Personal workload']
     assert said({**quota, 'numbers': {'min': {'value': 2, 'level': 'mandatory'}}}) == 'At least 2 duties per calendar week · Mandatory'
     hours = {**quota, 'measure': 'hours', 'period': {'kind': 'rolling', 'days': 14}}
-    assert said({**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}) == 'About 4 hours in any 14 days · Advisory · medium'
+    assert said({**hours, 'numbers': {'target': {'value': 4, 'level': 'medium'}}}) == 'About 4 hours in any 14 calendar days · Advisory · medium'
     assert said({**hours, 'numbers': TARGET['numbers'], 'goal_measure': 'duties', 'goal_period': {'kind': 'month'}}) == (
-        'About 4 hours in any 14 days · Advisory · medium')
+        'About 4 hours in any 14 calendar days · Advisory · medium')
     assert said({**quota, 'numbers': {'min': {'value': 1, 'level': 'mandatory'}, 'max': {'value': 3, 'level': 'mandatory'}}}) ==         'Between 1 and 3 duties per calendar week · Mandatory'
     # Cleared (was "Remove personal maximum"): the Rules' chip says "No limit for this line".
     assert said({**quota, 'numbers': {'max': {'value': None, 'level': None}}}) == 'No limit'

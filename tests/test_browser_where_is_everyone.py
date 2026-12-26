@@ -451,13 +451,20 @@ def test_a_phone_opens_people_as_where_is_everyone(browser, live_server, h):
         lefts = board.locator(".tl-gtoggle").evaluate_all("ns=>ns.map(n=>n.getBoundingClientRect().left)")
         edge = board.evaluate("n=>n.getBoundingClientRect().left+n.clientLeft")
         assert lefts and min(lefts) >= edge - 0.5, (lefts, edge)
-        # A person's record is desktop work (M29): the name is not a button on a phone.
-        assert who.evaluate("n=>n.tagName") == "DIV"
+        assert who.evaluate("n=>n.tagName") == "BUTTON" and who.bounding_box()["height"] >= 44
         # One person per row: every row is one line, the same height whatever it holds.
         heights = board.locator(".tl-row").evaluate_all("ns=>[...new Set(ns.map(n=>n.getBoundingClientRect().height))]")
         assert len(heights) == 1, heights
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         shot(page, "390-phone")
+        # The name opens that person's page, on the card, with the tabs this reader has from any other name.
+        who.click()
+        panel = page.locator(".dock-panel.person-panel")
+        expect(panel.locator(".pc .loading")).to_have_count(0)
+        expect(panel.locator(".pc-group h3").first).to_be_visible()
+        expect(panel.get_by_role("tab", name="Overview", exact=True)).to_have_attribute("aria-selected", "true")
+        expect(panel.get_by_role("tab", name="Leave & requests", exact=True)).to_be_attached()
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
     finally:
         context.close()
 

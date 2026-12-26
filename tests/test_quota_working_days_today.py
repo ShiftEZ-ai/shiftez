@@ -262,7 +262,8 @@ def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
     assert every_row_that_names(h, 'department_calendar') == every_row_that_names(h, '"areas"') == {'publications'}
     asked = [('GET', route.path.replace('{publication_id}', ident).replace('{workspace_id}', made['id']), None) for route in h.app.routes
              if 'GET' in (getattr(route, 'methods', None) or ()) and route.path.startswith('/api/') and not route.path.startswith('/api/events')]
-    asked = [row for row in asked if '{' not in row[1]]  # the stream's own rows are read above
+    # The stream's own rows are read above; the description of the API names fields and holds no data.
+    asked = [row for row in asked if '{' not in row[1] and row[1] != '/api/openapi.json']
     asked += [('GET', f'/api/reports/{ident}?format={kind}', None) for kind in ('json', 'csv', 'quotas', 'assignments', 'ics', 'print')]
     asked += [('POST', SCHEDULE_EXPORT_PATH, {'source': published_source(h, ident), 'format': 'csv', 'grouping': 'day', 'include_findings': True})]
     answered = dict.fromkeys(('coordinator', 'staff'), 0)

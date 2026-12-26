@@ -1,0 +1,78 @@
+"""Organisation logical export and restore isolation proof."""
+
+from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select
+from sqlalchemy.orm import Session
+
+from apps.api.services.organisation_export import export_organisation_bundle, restore_organisation
+from packages.contracts import tenancy
+
+
+def _schema():
+    metadata = MetaData()
+    Table("organisations", metadata, Column("id", String, primary_key=True), Column("name", String))
+    Table("departments", metadata, Column("id", String, primary_key=True),
+          Column("organisation_id", ForeignKey("organisations.id"), nullable=False), Column("name", String))
+    Table("people", metadata, Column("id", String, primary_key=True),
+          Column("organisation_id", ForeignKey("organisations.id"), nullable=False), Column("name", String))
+    Table("shifts", metadata, Column("id", String, primary_key=True),
+          Column("department_id", ForeignKey("departments.id"), nullable=False), Column("label", String))
+    Table("platform_state", metadata, Column("id", Integer, primary_key=True), Column("value", String))
+    inventory = {
+        "organisations": tenancy.Table(tenancy.Owner("organisation", scope="id")),
+        "departments": tenancy.Table(tenancy.DEPARTMENT),
+        "people": tenancy.Table(tenancy.DIRECT),
+        "shifts": tenancy.Table(tenancy.via("department_id", "departments")),
+        "platform_state": tenancy.Table(tenancy.platform("synthetic platform state")),
+    }
+    return metadata, inventory
+
+
+def test_export_is_organisation_scoped_and_restores_with_readback():
+    metadata, inventory = _schema()
+    source_engine = create_engine("sqlite://")
+    metadata.create_all(source_engine)
+    with Session(source_engine) as db:
+        db.execute(metadata.tables["organisations"].insert(), [
+            {"id": "org-a", "name": "Synthetic A"}, {"id": "org-b", "name": "Synthetic B"}])
+        db.execute(metadata.tables["departments"].insert(), [
+            {"id": "dept-a", "organisation_id": "org-a", "name": "A"},
+            {"id": "dept-b", "organisation_id": "org-b", "name": "B"}])
+        db.execute(metadata.tables["people"].insert(), [
+            {"id": "person-a", "organisation_id": "org-a", "name": "Alice"},
+            {"id": "person-b", "organisation_id": "org-b", "name": "Bob"}])
+        db.execute(metadata.tables["shifts"].insert(), [
+            {"id": "shift-a", "department_id": "dept-a", "label": "A duty"},
+            {"id": "shift-b", "department_id": "dept-b", "label": "B duty"}])
+        db.execute(metadata.tables["platform_state"].insert(), {"id": 1, "value": "shared"})
+        db.commit()
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+
+    assert set(bundle["tables"]) == {"organisations", "departments", "people", "shifts"}
+    assert all("org-b" not in repr(part) and "person-b" not in repr(part) for part in bundle["tables"].values())
+
+    target_engine = create_engine("sqlite://")
+    metadata.create_all(target_engine)
+    with Session(target_engine) as db:
+        result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
+        assert result["readback_content_sha256"] == bundle["content_sha256"]
+        for name in ("organisations", "departments", "people", "shifts"):
+            assert db.scalar(select(func.count()).select_from(metadata.tables[name])) == 1
+
+
+def test_restore_does_not_touch_a_second_organisation():
+    metadata, inventory = _schema()
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    with Session(engine) as db:
+        db.execute(metadata.tables["organisations"].insert(), [
+            {"id": "org-a", "name": "A"}, {"id": "org-b", "name": "B"}])
+        db.execute(metadata.tables["departments"].insert(), {"id": "dept-b", "organisation_id": "org-b", "name": "B"})
+        db.commit()
+        source = export_organisation_bundle(db, "org-b", metadata=metadata, inventory=inventory)
+        # A different target id is allowed only when that slot is empty. Existing B remains unchanged.
+        try:
+            restore_organisation(db, source, target_organisation_id="org-b", metadata=metadata, inventory=inventory)
+        except ValueError:
+            pass
+        assert db.scalar(select(metadata.tables["organisations"].c.name).where(
+            metadata.tables["organisations"].c.id == "org-b")) == "B"

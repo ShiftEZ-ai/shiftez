@@ -12,6 +12,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from sqlalchemy.exc import InternalError, OperationalError
 
 from apps.api import data_crypto, models as m
 from apps.api.auth import PASSWORDS
@@ -465,13 +466,15 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
 def test_a_push_claim_that_fails_holds_up_no_other_organisation(tenants, monkeypatch, fault, served):
     """The first of the batch fails. It is left out for a minute; a busy database ends the pass and leaves out nobody."""
     h, owner, other, _ = tenants
-    failing, faults = h.seed["organisation_id"], [fault]
+    failing, faults, tries = h.seed["organisation_id"], [fault], []
     batch = {failing: ["first"], other["organisation_id"]: ["second"]}
     monkeypatch.setattr(push, "next_batch", lambda db, resting: {key: row for key, row in batch.items() if key not in resting})
 
     def claim(db, settings, event_ids):
-        if event_ids == ["first"] and faults:
-            raise faults[0]
+        if event_ids == ["first"]:
+            tries.append(len(faults))
+            if faults:
+                raise faults[0]
         return [{"department_id": event_ids[0]}]
 
     monkeypatch.setattr(push, "claim_batch", claim)
@@ -485,6 +488,7 @@ def test_a_push_claim_that_fails_holds_up_no_other_organisation(tenants, monkeyp
                 push.dispatch_pending(owner, h.settings)
         else:
             assert push.dispatch_pending(owner, h.settings) == expected
+    assert tries == ([1, 0] if {"second"} in served else [1, 1, 0]), "a failed claim is not tried again within its minute"
 
 
 def test_a_push_already_claimed_is_sent_when_the_database_then_is_busy(tenants, monkeypatch):
@@ -510,6 +514,59 @@ def test_cover_alerts_that_keep_failing_leave_room_for_the_next_organisations(te
     assert set(worker.due_cover_checks(owner, m.now(), 1)) == {first}
     organisation_faults.rest(owner, "notices", first)
     assert set(worker.due_cover_checks(owner, m.now(), 1)) == {others[0]}
+
+
+def test_a_fault_in_the_look_for_cover_alerts_holds_up_no_notice(tenants, monkeypatch, caplog):
+    """Not even the other notices of the organisation whose look fails. It is looked at again after its minute."""
+    h, owner, other, _ = tenants
+    failing, looks = h.seed["organisation_id"], []
+
+    def look(db, organisation_id, now, limit):
+        looks.append(organisation_id)
+        if organisation_id == failing:
+            raise RuntimeError("synthetic fault")
+        return []
+
+    monkeypatch.setattr(cover_alerts, "due_checks", look)
+    with transaction(owner, write=True) as db:
+        availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"])
+        availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])
+    assert dispatch_pending(owner) == {h.seed["department_id"], other["department_id"]}
+    worker._cover_checked.clear()  # the next clock minute, before the wait is over
+    dispatch_pending(owner)
+    assert (looks.count(failing), looks.count(other["organisation_id"])) == (1, 2)
+    [line] = [row for row in caplog.records if row.message == "cover_alert_look_failed"]
+    assert (line.organisation_id, line.retry_seconds) == (failing, 60)
+
+
+def refused(code, kind=OperationalError):
+    fault = Exception("synthetic fault")
+    fault.sqlstate = code
+    return kind("SELECT 1", {}, fault)
+
+
+@pytest.mark.parametrize("fault", [
+    refused("53100"), refused("53300"), refused("25006", InternalError), refused(None),
+    Problem(503, "MIGRATION_REQUIRED", "synthetic")], ids=["full disk", "no connection left", "read-only", "ended connection", "schema"])
+def test_a_fault_of_the_whole_database_makes_nobody_wait(tenants, monkeypatch, caplog, fault):
+    h, owner, other, _ = tenants
+    departments = {h.seed["department_id"], other["department_id"]}
+    with transaction(owner, write=True) as db:
+        availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"])
+        availability_event(db, other["department_id"], other["identities"][OTHER + "admin"])
+
+    def broken(*args, **kwargs):
+        raise fault
+
+    with monkeypatch.context() as during:
+        during.setattr(cover_alerts, "due_checks", broken)
+        during.setattr(announcements, "reconcile", broken)
+        during.setattr(push, "next_batch", lambda db, resting: {h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
+        during.setattr(push, "claim_batch", broken)
+        assert dispatch_pending(owner) == set() == push.dispatch_pending(owner, h.settings)
+    assert [(row.message, row.retry_seconds) for row in caplog.records if hasattr(row, "retry_seconds")] == [
+        ("cover_alert_look_failed", 0), ("notice_dispatch_failed", 0), ("push_claim_failed", 0)], "each pass ends at the first"
+    assert dispatch_pending(owner) == departments  # at once when the database is back
 
 
 def test_one_pass_delivers_the_notices_of_every_organisation(tenants):
@@ -550,6 +607,8 @@ def test_an_organisation_whose_notices_fail_does_not_hold_up_the_others(tenants,
     monkeypatch.setattr(announcements, "reconcile", busy)
     with pytest.raises(DatabaseWriteDeferred):
         dispatch_pending(owner)
+    ended = [record for record in caplog.records if record.message == "notice_dispatch_failed"][-1]
+    assert (ended.organisation_id, ended.retry_seconds) == (h.seed["organisation_id"], 0)
 
 
 def test_a_long_pass_of_notices_goes_on_in_the_next_one(tenants, monkeypatch):

@@ -500,19 +500,28 @@ _cover_checked = WeakKeyDictionary()  # engine -> the clock minute in which noth
 def due_cover_checks(engine, now, limit):
     """Cover alerts that are due, by organisation, looked for once in each clock minute, because looking reads every
     department's rotas. Sessions start on whole minutes, so an alert is still found on the first pass of the minute it is
-    due. While something is found every pass looks again: a large backlog, or a write that was put off, never waits."""
+    due. While something is found every pass looks again: a large backlog, or a write that was put off, never waits.
+
+    An organisation whose look fails waits a minute for its next look, but not for its other notices."""
     from . import cover_alerts
     minute = now.replace(second=0, microsecond=0)
     if _cover_checked.get(engine) == minute:
         return {}
+    resting = organisation_faults.resting(engine, 'notices') + organisation_faults.resting(engine, 'cover alerts')
     with transaction(engine) as db:
         organisations = list(db.scalars(select(m.Organisation.id).where(
-            m.Organisation.paused_at.is_(None),
-            m.Organisation.id.not_in(organisation_faults.resting(engine, 'notices'))).order_by(m.Organisation.id)))
+            m.Organisation.paused_at.is_(None), m.Organisation.id.not_in(resting)).order_by(m.Organisation.id)))
     found, left = {}, limit
     for organisation_id in organisations:
-        with transaction(organisation_engine(engine, organisation_id)) as db:
-            checks = cover_alerts.due_checks(db, organisation_id, now, left)
+        try:
+            with transaction(organisation_engine(engine, organisation_id)) as db:
+                checks = cover_alerts.due_checks(db, organisation_id, now, left)
+        except Exception as exc:
+            if not organisation_faults.failed(engine, 'cover alerts', organisation_id, exc, 'cover_alert_look_failed'):
+                continue
+            if organisation_faults.database_fault(exc):
+                raise
+            return found
         if checks:
             found[organisation_id] = checks
             left -= len(checks)
@@ -588,8 +597,8 @@ DISPATCH_SECONDS = 30
 def dispatch_due(engine):
     """Deliver the due notices, each organisation's in a transaction of its own that names it.
 
-    A fault of one organisation's notices does not hold up the others: it waits a minute. A busy writer or a lost database
-    ends the pass."""
+    A fault of one organisation's notices does not hold up the others: it waits a minute. A fault of the
+    whole database ends the pass and nobody waits."""
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     now = m.now()
     checks, reminders = due_cover_checks(engine, now, limit), {}
@@ -610,10 +619,10 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            if organisation_faults.database_fault(exc):
-                raise
-            organisation_faults.rest(engine, 'notices', organisation_id)
-            log.warning('notice_dispatch_failed', extra={'organisation_id': organisation_id, 'error_code': type(exc).__name__})
+            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
+                if organisation_faults.database_fault(exc):
+                    raise
+                break
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
     return departments

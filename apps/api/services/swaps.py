@@ -1386,7 +1386,7 @@ def automatically_publish(db, row):
         with db.begin_nested():
             return automatic_lifecycle(db, actor, row, "publish")
     except Problem as exc:
-        if result := with_another_supervisor(db, actor, row):
+        if result := with_another_supervisor(db, actor, row, exc):
             return result
         detail = {"code": exc.code, "message": exc.message}
         if isinstance(exc.details, dict) and exc.details.get('stale_approval'):
@@ -1395,13 +1395,17 @@ def automatically_publish(db, row):
         return {}
 
 
-def with_another_supervisor(db, actor, row):
+def with_another_supervisor(db, actor, row, refused):
     """The supervisor named for whoever comes can no longer take them: another one is named, and the change goes back to the
-    approver, who sees the new pair. Nothing where that is not the reason, or where nobody else may."""
+    approver, who sees the new pair. Where `refused` has another reason, or nobody else may, nothing is touched and the
+    approval stands."""
+    findings = (refused.details or {}).get("findings") or () if refused.code == "VALIDATION_FAILED" else ()
+    if not any(f["severity"] == "error" and f["code"].startswith(("SUPERVISION_", "SUPERVISOR_")) for f in findings):
+        return None
     workspace = db.get(m.Workspace, row.workspace_id)
     try:
         if not supervisors_now(db, actor, workspace, row, named=True):
-            return None  # refused for another reason: the approval stands
+            return None
         with db.begin_nested():
             before = workspace.content_revision
             automatic_lifecycle(db, actor, row, "reopen")

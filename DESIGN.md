@@ -1287,8 +1287,10 @@ and a desktop window narrowed below it gets the same rule at once.
   names the step that happens. The sidebar logo is the link Home.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
-  rotas on the day); colour = health (green no issues, amber open places, red rule broken,
-  grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
+  rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule
+  broken or somebody on duty away, grey not checked or published); no dot = not planned. A published day's numbers
+  are those of the check it was published with, and only who is away is known since: Year and Month say what is
+  wrong with it, and never that nothing is. Colour by never recolours dots. Every dot has an
   accessible name; a month is a group of named day buttons with one tab stop.
 - Week groups sessions into collapsible lanes (Group: service, duty type, location or duty time — a session's own
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and

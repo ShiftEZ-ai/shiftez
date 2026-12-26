@@ -1251,8 +1251,20 @@ def workload_report(data, policy, planned_values=None):
             **{key: (policy.get('template_line') or {}).get(key) for key in ('line', 'slot')}}
 
 
+def open_weekends(data, policy):
+    """Return each person's boundary weekend already counted in fairness history."""
+    history = data.get('fairness_history')
+    if not history or policy['definition']['rule']['metric'] != 'weekends':
+        return {}
+    people = history.get(goal_identity(policy), {}).get('people', {})
+    return {pid: date.fromisoformat(row['open_weekend']) for pid, row in people.items() if row.get('open_weekend')}
+
+
 def planned(data, policy, who=None, partners=None):
-    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions."""
+    """This rota's counts per person (and per pair) for a goal, from the rota's own sessions.
+
+    A weekend already counted by the goal history is excluded so the combined total counts it once.
+    """
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
     tz = zone_info(zone)
     who = set(who if who is not None else goal_people(data, policy)['who'])
@@ -1295,8 +1307,9 @@ def planned(data, policy, who=None, partners=None):
                         pairs[pid, q] += 1
             else:
                 values[pid] += contribution(metric, shift, p)
+    counted = open_weekends(data, policy)
     for pid, weekends in days.items():
-        values[pid] = len(weekends)
+        values[pid] = len(weekends - {counted.get(pid)})
     return values, pairs
 
 

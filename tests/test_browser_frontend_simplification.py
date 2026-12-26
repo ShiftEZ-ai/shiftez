@@ -246,13 +246,13 @@ def test_selected_success_keeps_whole_rota_blockers_and_comparison_requires_fres
             for claim in ('Ready to submit', 'Nothing must be fixed', 'Better', 'cleared'):
                 expect(status).not_to_contain_text(claim)
             expect(review.get_by_role('group', name='Result')).to_contain_text('Must fix3')
-            # D76: the one next step is the top cause; the others are counted with the way to the Fix list.
+            # D76: the one next step is the top cause; the others open behind their count.
             still = review.get_by_role('region', name='Still to fix').locator('li[data-level="must"]')
             expect(still).to_have_count(1)
             must = [c for c in after['causes'] if c['level'] == 'must']
             top = must[0]
             expect(still.and_(review.locator(f'li[data-cause="{top["id"]}"]'))).to_contain_text(top['sentence'])
-            expect(review.get_by_role('button', name=f"{len(must) - 1} more causes in the Fix list", exact=True)).to_be_visible()
+            expect(review.get_by_role('button', name=f'Show all {len(must)}', exact=True)).to_be_visible()
             # The comparison is the server's before/after Fix lists, made from current inputs (jobs.py reusable_check):
             # the draft's own check, fresh, stale or absent, never adds a client-side "since" comparison.
             expect(review.locator('.issue-since')).to_have_count(0)

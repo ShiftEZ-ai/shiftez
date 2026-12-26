@@ -687,6 +687,22 @@ def participation_for(data, person_id, shift, a, b):
     return result
 
 
+def joining_overtime(shift, replaced=None):
+    """Whether somebody who comes to a published duty works overtime there: only on extra cover, by the duty as it was
+    issued, where it stays with the place, so that the limits on overtime count them. On any other duty they start without
+    it, whoever they replace: the limits that leave out overtime then count their hours."""
+    extra = ((shift.get('type_snapshot') or {}).get('definition') or {}).get('extra_cover', False)
+    place = replaced or next(iter(shift['participants']), {})
+    return bool(extra and place.get('overtime'))
+
+
+def joining_fields(data, shift, person_id, replaced=None):
+    """What somebody is on a published duty they come to, for the list of people and for the change itself: their own role
+    there, never that of the person who leaves, and overtime by `joining_overtime`."""
+    return {'participation': participation_for(data, person_id, shift, aware(shift['start']), aware(shift['end'])),
+            'overtime': joining_overtime(shift, replaced)}
+
+
 def lead_qualified(data, person_id, shift, lead, a, b):
     """Who may lead: any one listed skill and any one listed rank (an empty list allows anyone), and the conditions."""
     if '_requirements' in lead:

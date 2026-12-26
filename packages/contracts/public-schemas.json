@@ -111746,6 +111746,19 @@
         "default": null,
         "title": "Target Assignment Id"
       },
+      "supervisor_person_id": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Supervisor Person Id"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,

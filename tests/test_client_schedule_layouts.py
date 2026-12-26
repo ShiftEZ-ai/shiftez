@@ -28,6 +28,55 @@ def test_a_month_starts_on_the_chosen_weekday_and_steps_over_hidden_ones(client_
     assert working['cells'] == week[:5]
 
 
+def test_own_published_duty_notice_words_are_shared_by_week_month_and_day(client_modules):
+    # Week, Month and Day all call the same client helper, so an approved leave and a weekly conflict cannot drift.
+    got = run_with_listeners(client_modules, 'planner_week.js',
+                             "input.map(x=>m.ownDutyNotice(x.s,'p1',true))",
+                             [{'s': {'participants': [{'person_id': 'p1'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p1'}], 'approvedLeaveFor': 'p1'}},
+                              {'s': {'participants': [{'person_id': 'p1'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p1'}]}},
+                              {'s': {'participants': [{'person_id': 'p2'}], 'double_booking_conflicts': [
+                                 {'code': 'UNAVAILABLE', 'person_id': 'p2'}]}}])
+    assert got == ['Leave approved', 'Your duty overlaps unavailability', '']
+
+
+def test_schedule_layouts_keep_own_notice_private_and_planner_counts(client_modules):
+    # Exercise the Month and matrix renderers, including the person-row privacy guard and planner count.
+    data = {
+        'workspace': {'id': 'rota', 'status': 'published', 'validation': {'findings': [], 'coverage': [
+            {'shift_id': 'own', 'status': 'covered', 'required': 1, 'places_needed': 1,
+             'places_filled': 1, 'places_open': 0, 'scheduled': 1, 'available_eligible': 1},
+        ]}},
+        'shifts': [
+            session('own', ['p1', 'p2'], approvedLeaveFor='p1', double_booking_conflicts=[{'code': 'UNAVAILABLE', 'person_id': 'p1'}]),
+            session('peer', ['p2'], double_booking_conflicts=[{'code': 'UNAVAILABLE', 'person_id': 'p2'}]),
+        ],
+    }
+    payload = json.dumps(data)
+    body = FAKE_DOM + CLICKS + f"""
+      N.prototype.style={{setProperty(){{}},removeProperty(){{}}}};document.createElementNS=(_,t)=>new N(t);globalThis.requestAnimationFrame=f=>f();globalThis.MutationObserver=class{{observe(){{}}}};
+      const matrix=await import({json.dumps((client_modules/'schedule_matrix.js').as_uri())});
+      const input={payload}, people=[{{id:'p1',person_id:'p1'}},{{id:'p2',person_id:'p2'}}];
+      const legend={{mark:n=>n,tag:()=>null}};
+      const base={{ctx:{{me:{{person_id:'p1'}},catalogues:{{people}}}},data:input,sessions:input.shifts,days:['2027-03-01'],today:'2027-03-01',zone:'UTC',weekStart:0,legend,
+        name:id=>id==='p1'?'P1':'P2',fullName:id=>id==='p1'?'Person one':'Person two',groups:ss=>[{{shown:{{key:'g',name:'Duties',hue:'teal',icon:()=>null}},sessions:[...ss]}}],groupLabel:'Duties',
+        duty:()=>({{name:'Clinic',hue:'teal',icon:()=>null,key:'early'}}),tint:()=> 'teal',open(){{}},go(){{}},heads:{{count:true,trouble:true,away:true,wish:true}},density:'cosy',shadeWeekends:false,shows:()=>true}};
+      const monthHost=document.createElement('div');m.monthLayout(monthHost,base,{{show:'names',cells:'names'}});
+      const monthLabels=monthHost.querySelectorAll('.wl-line').map(x=>x.getAttribute('aria-label'));
+      const dims={{keys:(dim,s,p)=>dim==='person'?[String(p?.person_id||'')]:[],groups:(list)=>people.map(p=>({{key:p.person_id,name:p.person_id,icon:null,hue:'slate',sessions:list.filter(s=>s.participants.some(x=>x.person_id===p.person_id))}})).filter(g=>g.sessions.length),icon:()=>null,hue:()=> 'slate',openOf:()=>0}};
+      const matrixHost=document.createElement('div');matrix.matrixLayout(matrixHost,{{...base,ctx:{{...base.ctx,me:{{person_id:'p1'}}}}}},{{view:{{rows:'person',then:'none',group:'none',columns:'day',cells:'names',teamRows:3,rowHead:{{icon:false,load:false}}}},dims,columns:[{{key:'2027-03-01',head:'Mon',label:'Mon',day:'2027-03-01'}}],columnsOf:()=>[],toggle(){{}}}});
+      const matrixLabels=matrixHost.querySelectorAll('button').map(x=>x.getAttribute('aria-label'));
+      const plannerHost=document.createElement('div');m.monthLayout(plannerHost,{{...base,hooks:{{editable:true,selected:new Set(),open:undefined}}}},{{show:'names',cells:'names'}});
+      const plannerLabel=plannerHost.querySelector('.wl-line')?.getAttribute('aria-label')||'';
+      console.log(JSON.stringify({{monthLabels,matrixLabels,plannerLabel}}));
+    """
+    got = node(client_modules, 'schedule_month.js', body)
+    assert any('Leave approved' in x for x in got['monthLabels'])
+    assert not any('unavailability' in x for x in got['matrixLabels'] if x and 'P2' in x)
+    assert 'Leave approved' in got['plannerLabel'] and '1 of 1 places filled' in got['plannerLabel']
+
+
 @pytest.mark.parametrize(('entry', 'show', 'unchecked', 'said'), [
     ({'errors': 5, 'sessions_to_fix': 2}, 'fix', False, ['bad', 2, '2 to fix']),
     ({'errors': 5}, 'fix', False, ['bad', 3, '3 to fix']),  # an older server counts findings, never more than sessions

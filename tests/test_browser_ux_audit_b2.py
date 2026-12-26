@@ -334,6 +334,7 @@ def test_own_request_says_someone_else_decides(browser, live_server, h):
 
 
 # In the earlier look only until the new Month says "Leave approved" too (#5040).
+@pytest.mark.both_looks
 def test_staff_see_approved_leave_on_their_published_duty(browser, live_server, h):
     person, peer = h.seed['people'][:2]
     workspace = h.workspace('Published with leave')

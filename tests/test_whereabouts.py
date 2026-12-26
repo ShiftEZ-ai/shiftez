@@ -388,13 +388,11 @@ def test_projection_request_validation(h, query):
 ])
 def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h, night, replacement):
     """The visible day keeps one duty that started before a replacement across either London clock change."""
-    ids = fixture(h, people=h.seed['people'][:1], starts=night, ends=replacement + timedelta(days=2))
+    ids = fixture(h, source='draft', people=h.seed['people'][:1], starts=night, ends=replacement + timedelta(days=2))
     zone = 'Europe/London'
     person = ids['people'][0]
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
-        old_pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == ids['workspace']))
-        old_pub.effective_until = replacement
         old = db.get(m.Workspace, ids['workspace'])
         typ = db.get(m.AssignmentType, h.seed['type'])
         start = local_midnight(night, zone) + timedelta(hours=20)
@@ -405,6 +403,12 @@ def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h, night,
         db.add(shift); db.flush()
         db.add(m.ShiftService(shift_id=shift.id, service_id=h.seed['services'][0]))
         db.add(m.Assignment(shift_id=shift.id, person_id=person, start=start, end=end))
+        old.status = 'published'
+        old_pub = m.Publication(department_id=h.seed['department_id'], workspace_id=old.id, sequence=1,
+            starts_on=old.starts_on, ends_on=old.ends_on, published_by=h.seed['identities']['coordinator'],
+            snapshot={}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
+            fingerprint='0' * 64, effective_until=replacement)
+        db.add(old_pub)
         new = m.Workspace(department_id=h.seed['department_id'], name='Synthetic replacement rota',
             starts_on=replacement, ends_on=replacement + timedelta(days=2), status='published',
             created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])

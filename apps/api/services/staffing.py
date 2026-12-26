@@ -1685,6 +1685,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             info['resolves'] = None
         failures = None if exclusion is not None else (qualification_failures(index['fast'], pid, shift, definition, start, end)
                                                        if qualification is None else qualification)
+        exclusion_reasons = []
         if exclusion is not None:
             from packages.domain.validation import remediation_type_for
             code = exclusion['code']
@@ -1700,10 +1701,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if exclusion.get('detail') is not None:
                 exclusion_finding['detail'] = exclusion['detail']
             if prohibits_override is None or prohibits_override(pid, exclusion_finding):
-                findings = [exclusion_finding]
-                if full := session_full_finding():
-                    findings.append(full)
-                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': findings})
+                exclusion_reasons.append(exclusion_finding)
         qualification_reasons = []
         if failures:
             from packages.domain.validation import remediation_type_for
@@ -1829,6 +1827,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
         existing_codes = {f.get('code') for f in new}
+        new.extend(f for f in exclusion_reasons if f.get('code') not in existing_codes)
+        existing_codes.update(f.get('code') for f in exclusion_reasons)
         new.extend(f for f in qualification_reasons if f.get('code') not in existing_codes)
         status = candidate_status(new)
         if status == 'blocked' and not any(f.get('code') == 'SESSION_FULL' for f in new):

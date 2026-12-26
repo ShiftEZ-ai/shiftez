@@ -1,13 +1,18 @@
 """An archived published rota goes on counting as far as it was worked (issue 4840): its duties up to and including the
 day it was archived count for rest, hours, limits and fairness of later rotas. Its later days are withdrawn and count
 nowhere, as does a rota archived before its first day (issue 2146). The tests' today is Saturday 3 October, 09:00."""
+import copy
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.event import listen, remove
+from sqlalchemy.orm import object_session
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.services.fairness import rebuild
 from packages.domain.time import aware
 from .test_planning_groups_drafts import group, settings
 
@@ -291,6 +296,36 @@ def on_thursday(h, w, moment='2026-10-01T10:00:00+00:00'):
     return archived
 
 
+def published_in_parts(h, w, handover, first, second):
+    """Published as an earlier release did it, `second` taking over at `handover`: today everybody takes the whole duty."""
+    def rows(workspace, status, _old, _event):
+        """While the rota is still a draft: the database keeps the duties of a published one as they are."""
+        if status == 'published':
+            table, at = m.Assignment.__table__, aware(datetime.fromisoformat(handover))
+            connection = object_session(workspace).connection()
+            connection.execute(table.update().where(table.c.person_id == first).values(end=at))
+            connection.execute(table.update().where(table.c.person_id == second).values(start=at))
+
+    def snapshot(_mapper, _connection, publication):
+        stored = copy.deepcopy(publication.snapshot)
+        for person in stored['shifts'][0]['participants']:
+            person.update({'end': handover} if person['person_id'] == first else {'start': handover})
+        publication.snapshot = stored
+    listen(m.Workspace.status, 'set', rows)
+    listen(m.Publication, 'before_insert', snapshot)
+    try:
+        w = h.publish(w)['workspace']
+    finally:
+        remove(m.Workspace.status, 'set', rows)
+        remove(m.Publication, 'before_insert', snapshot)
+    with transaction(h.app.state.engine, write=True) as db:
+        rebuild(db, db.scalar(select(m.Publication).where(m.Publication.workspace_id == w['id'])))  # its figures, from the parts
+        parts = {pid: (aware(start), aware(end)) for pid, start, end in db.execute(select(
+            m.Assignment.person_id, m.Assignment.start, m.Assignment.end).join(m.Shift).where(m.Shift.workspace_id == w['id']))}
+    assert parts[first][1] == parts[second][0] == aware(datetime.fromisoformat(handover))
+    return w
+
+
 def figures(h, draft, goals, person, metric):
     """What this person did before the draft: by each goal's history, in Insights, in the list behind their own number and
     in the lists of people."""
@@ -364,3 +399,21 @@ def test_the_weekend_of_somebody_who_left_that_morning_reads_as_before_the_archi
     assert before[-1] == 1
     on_thursday(h, running)
     assert figures(h, draft, goals, person, 'weekends') == before
+
+
+def test_a_last_night_shared_by_two_people_in_an_old_rota_is_read_without_an_error(rotas):
+    """Whoever began before midnight keeps the night whole. The part begun after midnight keeps the weekend, not the duty:
+    only an earlier release could publish one."""
+    h = rotas
+    first, second = h.seed['people'][:2]
+    measures = {metric: goal_of(h, metric, **(FRIDAY_SATURDAY if metric == 'weekends' else {})) for metric in ('weekends', 'duties')}
+    w = h.workspace('Running rota', '2026-09-28', '2026-10-07')
+    w = published_in_parts(h, h.shift(w, *THURSDAY, people=[first, second])['workspace'], '2026-10-02T02:00:00+02:00', first, second)
+    draft = h.workspace('Next rota', '2026-10-07', '2026-10-14')
+
+    def read(person):
+        return {metric: figures(h, draft, [goal], person, metric) for metric, goal in measures.items()}
+    assert read(second)['duties'] == [1] * 4
+    on_thursday(h, w)
+    assert read(first)['duties'] == [1] * 4
+    assert read(second) == {'weekends': [1] * 4, 'duties': [0] * 4}

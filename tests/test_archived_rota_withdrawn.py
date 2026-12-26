@@ -1,14 +1,12 @@
 """What archiving a published rota does to its people (issue 4840): they hear once that their duties to come are withdrawn,
 never that an archived rota was published, and a coordinator can say that a rota was not worked, so it counts nowhere."""
-import copy
 import random
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import timedelta
 from threading import Event
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.event import listen, remove
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -16,7 +14,7 @@ from apps.api.services import archive_effect
 from apps.api.services.common import UNDO_GRACE_SECONDS
 from apps.worker.main import dispatch_batch
 from packages.domain.time import aware
-from .test_archived_rota_counts import archive, archived_at, rest, rota, rotas, short_rests  # noqa: F401
+from .test_archived_rota_counts import archive, archived_at, published_in_parts, rest, rota, rotas, short_rests  # noqa: F401
 from .governance_support import identity
 from .test_planning_groups_drafts import edit
 
@@ -302,21 +300,7 @@ def test_a_part_of_a_running_duty_that_has_not_begun_is_withdrawn_from_its_perso
     start, noon, end = (f'2026-10-03T{hour}:00:00+02:00' for hour in ('08', '14', '20'))
     w = h.shift(h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-10-03', 'ends_on': '2026-10-10'})['workspace'],
                 start, end, people=[b, a])['workspace']
-
-    def in_parts(_mapper, connection, publication):
-        """As an earlier release published it: today everybody takes the whole duty."""
-        snapshot = copy.deepcopy(publication.snapshot)
-        for person in snapshot['shifts'][0]['participants']:
-            person.update({'start': noon} if person['person_id'] == a else {'end': noon})
-        publication.snapshot = snapshot
-        rows, at = m.Assignment.__table__, aware(datetime.fromisoformat(noon))
-        connection.execute(rows.update().where(rows.c.person_id == a).values(start=at))
-        connection.execute(rows.update().where(rows.c.person_id == b).values(end=at))
-    listen(m.Publication, 'before_insert', in_parts)
-    try:
-        w = h.publish(w)['workspace']
-    finally:
-        remove(m.Publication, 'before_insert', in_parts)
+    w = published_in_parts(h, w, noon, b, a)
     deliver(h)
     known = len(inbox(h))
     found = h.get('coordinator', f"/api/workspaces/{w['id']}/archive-effect")

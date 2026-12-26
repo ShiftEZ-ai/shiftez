@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from .governance_support import retire_rule
 from .test_archived_rota_counts import archive, day, rest, rotas, short_rests  # noqa: F401
 from .test_archived_rota_withdrawn import deliver, inbox
 from .test_planning_groups_drafts import edit
@@ -71,9 +72,14 @@ def test_only_a_publication_frees_days_and_a_failed_one_frees_none(rotas, monkey
     assert stored(h, old) == (True, None) and h.detail(new)['workspace']['status'] == 'approved'
     # Restore still brings all of it back. A new rota on its days has to say then how it fits.
     restore(h, archived)
-    assert h.lifecycle(new, 'publish', status=409)['error']['code'] == 'OVERLAPPING_PUBLICATION'
+
+    def approved_again():
+        return approved(h, h.lifecycle(h.detail(new)['workspace'], 'reopen')['workspace'])
+    # Its approval did not know the restored duties, so it is out of date first.
+    assert h.lifecycle(new, 'publish', status=409)['error']['code'] == 'STALE_INPUTS'
+    assert h.lifecycle(approved_again(), 'publish', status=409)['error']['code'] == 'OVERLAPPING_PUBLICATION'
     archive(h, old['workspace'])
-    done = h.lifecycle(h.detail(new)['workspace'], 'publish')
+    done = h.lifecycle(approved_again(), 'publish')
     assert stored(h, old) == (True, '2026-10-04') and stored(h, done) == (True, None)
 
 
@@ -158,6 +164,7 @@ def test_a_worked_duty_taken_out_is_shown_to_the_approver_and_told_to_the_person
     for who, *when in ((a, 1, '08:00', '12:00'), (other, 2, '08:00', '12:00'), (a, 5, '08:00', '12:00')):
         w = h.shift(w, *day(*when), people=[who])['workspace']
     old = h.publish(w)
+    deliver(h)  # Both were told of it: what they hear next depends on the last word they were sent.
     archive(h, old['workspace'])
     deliver(h)
     before = len(inbox(h))
@@ -170,12 +177,12 @@ def test_a_worked_duty_taken_out_is_shown_to_the_approver_and_told_to_the_person
     assert change['worked'] is True
     assert [p['person_id'] for p in change['before']['participants']] == [a] and [p['person_id'] for p in change['after']['participants']] == [other]
     done = h.lifecycle(h.lifecycle(sent, 'approve', 'approver')['workspace'], 'publish')
+    deliver(h)  # Who is told, and of what, is worked out when it is sent.
     with transaction(h.app.state.engine) as db:
         told = db.scalar(select(m.Outbox).where(m.Outbox.event_key == 'publication:' + done['publication_id'])).payload['person_changes']
     days = lambda pid, side: [d['start'][5:10] for d in told[pid][side]]
     # A loses a worked day, and the withdrawn 5 October is back; B has the first and keeps the second, which is no news.
     assert (days(a, 'removed'), days(a, 'added'), days(other, 'removed'), days(other, 'added')) == (['10-01'], ['10-05'], [], ['10-01'])
-    deliver(h)
     mine = inbox(h)
     assert len(mine) == before + 1 and '01 Oct' in mine[0][1] and '05 Oct' in mine[0][1]
 
@@ -185,19 +192,20 @@ def test_the_rest_between_the_archive_days_night_and_the_new_rotas_first_morning
     a, b = h.seed['people'][:2]
     old = running(h, (B, 3, '18:00', '24:00'))
     archive(h, old['workspace'])
-    # The archived rota is changed first, and its night given to A, before anybody asks for a rest.
-    draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-04',
-                      'replaces_publication_id': old['publication_id']})['workspace']
-    [night] = h.detail(draft)['shifts']
-    draft = edit(h, draft, night, [{'person_id': a, 'start': night['start'], 'end': night['end']}])['workspace']
-    h.policy({'kind': 'min_rest', 'hours': 11})
+    rule = h.policy({'kind': 'min_rest', 'hours': 11})
     # From the new rota: whoever has the night cannot have the morning.
     morning = following(h, 'Next', B, (4, '06:00', '10:00'))
     assert short_rests(h, morning) == [6.0]
     morning = h.detail(morning)
     w = edit(h, morning['workspace'], morning['shifts'][0], [{'person_id': a, 'start': morning['shifts'][0]['start'], 'end': morning['shifts'][0]['end']}])['workspace']
     h.publish(w)
-    # From the archived rota, changed first: whoever has the morning cannot have the night.
+    # From the archived rota, changed first: whoever has the morning cannot have the night. Given to them while no rest is asked.
+    retire_rule(h, rule, 'Asked again below')
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-04',
+                      'replaces_publication_id': old['publication_id']})['workspace']
+    [night] = h.detail(draft)['shifts']
+    draft = edit(h, draft, night, [{'person_id': a, 'start': night['start'], 'end': night['end']}])['workspace']
+    h.policy({'kind': 'min_rest', 'hours': 11})
     assert short_rests(h, draft) == [6.0]
     # Nor can they be given it now.
     draft = h.detail(draft)

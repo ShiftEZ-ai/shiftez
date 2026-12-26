@@ -37,7 +37,7 @@ setCheckEnded(()=>ended);
 let columns;const enough=new Error('The columns are all this needs');weekView.look={{list:own=>{{columns=own;throw enough;}}}};
 try{{scheduleView(ctx,at,data,{{}},'list','rota',0,()=>{{}},hooks,{{unit:'week',days,page:0,has_previous:false,has_next:false}});}}catch(e){{if(e!==enough)throw e;}}
 const {{facet,text}}=columns.find(c=>c.key==='status');
-console.log(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,[facet(s),text(s)]]))));process.exit(0);"""
+process.stdout.write(JSON.stringify(Object.fromEntries(shifts.map(s=>[s.id,[facet(s),text(s)]]))),()=>process.exit(0));"""
     out = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60, input=json.dumps(
         {"shifts": shifts, "check": check, "status": status, "fresh": fresh, "ended": ended}))
     assert out.returncode == 0, out.stderr[-3000:]
@@ -304,7 +304,7 @@ def test_a_session_changed_since_the_check_says_nothing_old(h, client_modules):
                                      fresh=False, ended=ended)
         return said, heads(h, draft_source(detail["workspace"]))
 
-    for sid, people in ((emptied, [me]), (filled, [me, peer])):
+    for sid, people in ((filled, [me, peer]), (emptied, [me])):  # the last change is the one whose places are counted
         shift = next(row for row in h.detail(draft)["shifts"] if row["id"] == sid)
         kept = {p["person_id"]: p for p in shift["participants"]}
         edit(h, h.detail(draft)["workspace"], shift, [kept.get(person) or {"person_id": person, "start": shift["start"], "end": shift["end"]} for person in people])

@@ -97,8 +97,11 @@ def _staff_vacancy_rota(h):
     three = h.configure('assignment_types', {'name': 'Three-person clinic', 'starts_on': '2020-01-01',
                         'definition': {'extra_cover': True, 'requirements': [{'minimum': 3}]}})['record']['id']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    h.policy({'kind': 'allocation_overtime'}, severity='advisory')  # extra cover is worked as overtime
     rota = h.shift(h.workspace('Staff rota', '2026-10-04', '2026-10-11'), *at(4), people=[staff, colleague])['workspace']
-    rota = h.shift(rota, *at(5), people=[staff, colleague], typ=three)['workspace']
+    start, end = at(5)
+    rota = h.shift(rota, start, end, typ=three, people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True}
+                                                        for p in (staff, colleague)])['workspace']
     pub = h.publish(rota)['publication_id']
     approval_ends(h, colleague, '2026-10-04')  # the numbers stay as published
     full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])

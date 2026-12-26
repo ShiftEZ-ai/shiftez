@@ -255,8 +255,9 @@ let plannerTargets:(()=>HTMLElement|null)|null=null;
 /** What Export copies: the Schedule view on screen, its name and period (set by each Schedule render). */
 /** A render's page for export and the sessions it drew (whole, before search and filters): Each group reads its members
  *  from the same render as the page, never from module state a later render may have replaced. */
-type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[];planner?:boolean};
-let scheduleExport:(()=>DrawnExport)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
+type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[]};
+// Called only once a draw has ended: a draw still going has not everything it reads. `planner` is known from its start.
+let scheduleExport:((()=>DrawnExport)&{planner?:boolean})|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
 let exportServerState:{rota:ServerExportRota|null;unavailableReason?:string}={rota:null};
 // The auto-schedule panel's per-rota state: its step, what to fill and the run's priorities.
 const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,supervisionSpreadTiebreak:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
@@ -5816,8 +5817,9 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     title:activeView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
     ...(w?{draft_name:String(w.name),check:draftData&&!scope.hidePlanningBadges?checkWorth(!!draftData.workspace.validation,fresh):''}:paperFresh?{}:{check:PUBLICATION_CHECK}),
-    filters:[...(filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[]),...lookFilters()],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,planner,
+    filters:[...(filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[]),...lookFilters()],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,
     viewLayout:exportSchedule&&!ownPaper?layoutOfView({...plannerDefinition().planner,range:rangeNow(),properties:weekView.props}):undefined});
+  scheduleExport.planner=planner;
   const toolbarSlot=el('div',{class:'planner-toolbar'});
   target.append(toolbarSlot);
   // B7: a check that stopped says why, under the toolbar, with Check again (the results shown are the previous check's).
@@ -6758,7 +6760,7 @@ function exportView(){
   const list=holdTableState('planner-list');
   // The days asked for (the range, within the chosen dates) and those drawn (without the weekdays the view hides).
   const asked=()=>clipDays(periodFor(rangeNow(),planDay,viewDays.week_start??ws,viewDays.days).days,exportSpan);
-  const copy=()=>{const {sessions,planner:_,...page}=scheduleExport!();
+  const copy=()=>{const {sessions,...page}=scheduleExport!();
     return {sessions,page:{...page,view:document.getElementById('schedule-view')!.cloneNode(true) as HTMLElement,days:{asked:asked(),shown:periodNow(planDay,ws).days},weekStart:viewDays.week_start??ws}};};
   // Drawn for paper: every person in a month's cells, every row of the List.
   // A draw that could not read its days fails (the dialog says the set was not drawn): its note is never the schedule.
@@ -6816,7 +6818,7 @@ function exportView(){
     days:[onScreenDays[0],onScreenDays.at(-1)!],rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
     minScale:deptMinScale,weekStart:viewDays.week_start??ws,serverExport,
     // Rows, columns and groups by rank, programme or tag, and places filled, as this role's Schedule offers them.
-    layouts:(p=>p===undefined?undefined:{people:p,coverage:p})(scheduleExport().planner),
+    layouts:(p=>p===undefined?undefined:{people:p,coverage:p})(scheduleExport.planner),
     publishedSheet:printSheet,kept:onScreen?.definition.print,
     // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
     keep:own&&(print=>{void inTurn(own.id,async()=>{const row=plannerMemo?.views?.find(v=>v.id===own.id),now=newestView(own.id,row||own)!;

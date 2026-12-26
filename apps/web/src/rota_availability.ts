@@ -38,9 +38,18 @@ export function awayOf(g:Pick<TimelineSegment,'kind'|'label'|'leave_type'>):{kin
 }
 /** One person over the days: which stretches they are away and why, and the result in words. The server owns
  *  department membership and precedence, so its segments never overlap. */
+const dayPositions=new WeakMap<readonly string[],Map<string,number>>();
+function positionsFor(days:readonly string[]):Map<string,number>{
+  let positions=dayPositions.get(days);
+  if(!positions){
+    positions=new Map(days.map((day,i):[string,number]=>[day,i]));
+    dayPositions.set(days,positions);
+  }
+  return positions;
+}
 export function summarise(p:Pick<TimelinePerson,'id'|'display_name'|'group'|'items'|'segments'|'rota_eligible'>,days:string[]):Availability{
-  const n=days.length,kind:(AwayKind|'')[]=Array(n).fill(''),label:string[]=Array(n).fill('');
-  const at=(d:string)=>{const i=days.indexOf(d);return i<0?(d<days[0]?0:n):i;};
+  const n=days.length,kind:(AwayKind|'')[]=Array(n).fill(''),label:string[]=Array(n).fill(''),positions=positionsFor(days);
+  const at=(d:string)=>{const i=positions.get(d);return i===undefined?(d<days[0]?0:n):i;};
   const mark=(from:string,to:string|null|undefined,k:AwayKind,words:string)=>{for(let i=at(from),e=to?at(to):n;i<e;i++)if(!kind[i]){kind[i]=k;label[i]=words;}};
   for(const g of p.segments||[]){const a=awayOf(g);if(a)mark(g.starts_on,g.ends_on,a.kind,a.words);}
   const stretches:Stretch[]=[];

@@ -63,19 +63,22 @@ export function scopeCapability(capability:unknown):ScopeCapability|null{
 }
 
 const CHOICE_OPS=new Set(['any','all','none']);
-const line=(v:unknown,fields:readonly string[]|null):Condition|null=>{
+const line=(v:unknown,fields:ReadonlySet<string>|null):Condition|null=>{
   const c=v as Record<string,unknown>;
-  if(!c||typeof c!=='object'||Array.isArray(c)||typeof c.field!=='string'||fields&&!fields.includes(c.field))return null;
+  if(!c||typeof c!=='object'||Array.isArray(c)||typeof c.field!=='string'||fields&&!fields.has(c.field))return null;
   if(!CHOICE_OPS.has(String(c.op??'any'))||!Array.isArray(c.values)||!c.values.length||!c.values.every(x=>typeof x==='string'))return null;
   return {field:c.field,op:(c.op??'any') as Condition['op'],values:[...c.values as string[]]};
 };
-/** A people choice read back from storage or a job (never trusted): choice lines, one level of groups as the builder
- *  makes them, and only these fields when given. Anything else drops the whole choice (null), never part of it. */
-export function parseGroup(v:unknown,fields:readonly string[]|null=null,depth=0):Conditions|null{
+const parseGroupValue=(v:unknown,fields:ReadonlySet<string>|null,depth:number):Conditions|null=>{
   const t=v as Record<string,unknown>;
   if(!t||typeof t!=='object'||Array.isArray(t)||!Array.isArray(t.conditions)||!t.conditions.length)return null;
   const match=t.match??'all';if(match!=='all'&&match!=='any')return null;
   const out:(Condition|Conditions)[]=[];
-  for(const c of t.conditions){const n=c&&typeof c==='object'&&'conditions' in c?depth?null:parseGroup(c,fields,1):line(c,fields);if(!n)return null;out.push(n);}
+  for(const c of t.conditions){const n=c&&typeof c==='object'&&'conditions' in c?depth?null:parseGroupValue(c,fields,1):line(c,fields);if(!n)return null;out.push(n);}
   return {match,conditions:out};
+};
+/** A people choice read back from storage or a job (never trusted): choice lines, one level of groups as the builder
+ *  makes them, and only these fields when given. Anything else drops the whole choice (null), never part of it. */
+export function parseGroup(v:unknown,fields:readonly string[]|null=null,depth=0):Conditions|null{
+  return parseGroupValue(v,fields?new Set(fields):null,depth);
 }

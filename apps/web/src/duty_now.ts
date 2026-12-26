@@ -47,10 +47,11 @@ export async function readDuties(workspaceId:string,was:Row[],days?:{from:string
   let workspace={id:workspaceId,revision:0,status:'draft'} as Row;
   if(!light||!was.length&&!days)workspace=(await rotaMeta(workspaceId,path=>get<Row>(path,{fresh:true}) as never) as unknown as Row).workspace as Row;
   const wanted=new Map(was.map(s=>[String(s.id),null as Row|null])),near:Row[]=[];
+  let missing=wanted.size;
   const result=()=>({workspace,duties:was.map(s=>wanted.get(String(s.id))||null),near});
   if(!workspace||workspace.status!=='draft'||!was.length&&!days)return result();
-  const take=(items:Row[])=>{for(const s of items){if(wanted.has(String(s.id)))wanted.set(String(s.id),s);else if(!s.context)near.push(s);}};
-  const found=()=>[...wanted.values()].every(Boolean);
+  const take=(items:Row[])=>{for(const s of items){const id=String(s.id);if(wanted.has(id)){if(wanted.get(id)===null)missing--;wanted.set(id,s);}else if(!s.context)near.push(s);}};
+  const found=()=>missing===0;
   const day=(value:unknown)=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}/.test(value)?value.slice(0,10):'';
   const from=[...was.map(s=>day(s.start)),day(days?.from)].filter(Boolean).sort()[0]||'';
   const to=[...was.map(s=>day(s.end)||day(s.start)),day(days?.to)].filter(Boolean).sort().at(-1)||from;

@@ -9,8 +9,11 @@ export type AskDeps={post:(body:Row)=>Promise<Row>;wait:(job:Row,o:{seen:(job:Ro
 
 /** Merge provisional pages by person while retaining the newest facts for each person. */
 export function mergePage(held:Row|null,page:Row):Row{
-  const by=new Map<string,Row>((held?.candidates||[]).map((c:Row)=>[String(c.person_id),c]));
-  for(const c of page.candidates||[])by.set(String(c.person_id),c);
+  const prior=held?.candidates||[],incoming=page.candidates||[];
+  if(Array.isArray(prior)&&Array.isArray(incoming)&&!incoming.length)
+    return {...held,...page,candidates:[...prior]};
+  const by=new Map<string,Row>(prior.map((c:Row)=>[String(c.person_id),c]));
+  for(const c of incoming)by.set(String(c.person_id),c);
   return {...held,...page,candidates:[...by.values()]};
 }
 

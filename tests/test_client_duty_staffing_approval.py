@@ -14,6 +14,23 @@ def test_duty_staffing_diff_includes_timed_bounds_and_other_fields(client_module
     ]
 
 
+def test_duty_staffing_diff_skips_serializing_identical_scalar_fields(client_modules):
+    assert node(client_modules, 'duty_staffing.js', """
+      const original=JSON.stringify;
+      let serializations=0;
+      JSON.stringify=value=>{serializations++;return original(value)};
+      const current={name:'Day duty',description:'Day',active:true,definition:{requirements:[{minimum:2}]}};
+      const proposed={...current,definition:{requirements:[{minimum:1}]}};
+      const changes=m.staffingChanges(current,proposed);
+      JSON.stringify=original;
+      console.log(original(JSON.stringify({changes,serializations})));
+    """) == {
+        'changes': [{'key': 'requirements', 'current': [{'minimum': 2}],
+                     'proposed': [{'minimum': 1}]}],
+        'serializations': 2,
+    }
+
+
 def test_configuration_undo_waiting_for_staffing_approval(client_modules):
     assert node(client_modules, 'api.js', """
       console.log(JSON.stringify([{}, {staffing_proposal:{id:'pending'}},

@@ -24,7 +24,9 @@ export function staffingChanges(current:AssignmentTypeInput,proposed:AssignmentT
   };
   const before:Record<string,unknown>=fields(current);
   const after=fields(proposed);
-  return Object.entries(after).flatMap(([key,value])=>JSON.stringify(value)===JSON.stringify(before[key])
+  const same=(a:unknown,b:unknown)=>(a===b&&(a===null||typeof a==='undefined'||typeof a==='string'||typeof a==='number'||typeof a==='boolean'))
+    ||JSON.stringify(a)===JSON.stringify(b);
+  return Object.entries(after).flatMap(([key,value])=>same(value,before[key])
     ?[]:[{key,current:before[key],proposed:value}]);
 }
 

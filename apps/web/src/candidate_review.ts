@@ -59,16 +59,30 @@ export function candidateReview(jobId:string,name:(kind:string,id:string)=>strin
         // One shortage: its time is said once above, so the column shows only where a person was checked for another interval.
         // The whole run: every row is a different session, so each says its day and time.
         const own=(c:Row)=>!!diagnostic?.start&&(!c.start||(c.start===diagnostic.start&&c.end===diagnostic.end));
-        const showTime=!page.candidates.every(own);
-        rows.replaceChildren(table(['Person',...(showTime?['Session']:[]),'Why'],page.candidates.map((candidate:Row)=>[
-          name('people',candidate.person_id),...(showTime?[(candidate.start||diagnostic?.start)?dateUnits([formatDate(candidate.start||diagnostic!.start,zone),`${formatTime(candidate.start||diagnostic!.start,zone)}–${formatTime(candidate.end||diagnostic!.end,zone)}`]):'Interval not recorded']:[]),
-          candidate.exclusions.length?el('div',{},...candidate.exclusions.map((reason:Row)=>{
+        const session=(candidate:Row):string|HTMLElement=>(candidate.start||diagnostic?.start)?dateUnits([formatDate(candidate.start||diagnostic!.start,zone),`${formatTime(candidate.start||diagnostic!.start,zone)}–${formatTime(candidate.end||diagnostic!.end,zone)}`]):'Interval not recorded';
+        let showTime=false;
+        const rowsWithTime:(string|HTMLElement)[][]=[],rowsWithoutTime:(string|HTMLElement)[][]=[];
+        const pending:{candidate:Row;person:string;why:string|HTMLElement}[]=[];
+        for(const candidate of page.candidates){
+          const person=name('people',candidate.person_id);
+          const why=candidate.exclusions.length?el('div',{},...candidate.exclusions.map((reason:Row)=>{
             // The reason, its rule or skill by name and when it applies, in one visible line (no ids or revisions).
             const label=(labels[reason.code]||reason.code.replaceAll('_',' ').toLowerCase())+(reason.rule_id?' · '+name('policies',reason.rule_id):'')+(reason.capability_id?' · '+name('capabilities',reason.capability_id):'');
             const when=reasonWhen(reason,zone);
             return el('div',{},label,when?el('span',{class:'muted'},' · ',dateUnits([when])):'');
-          })):'Eligible and available; other rules still apply'
-        ])));
+          })):'Eligible and available; other rules still apply';
+          if(!own(candidate)){
+            showTime=true;
+            for(const previous of pending)rowsWithTime.push([previous.person,session(previous.candidate),previous.why]);
+            pending.length=0;
+            rowsWithTime.push([person,session(candidate),why]);
+          }else if(showTime)rowsWithTime.push([person,session(candidate),why]);
+          else{
+            pending.push({candidate,person,why});
+            rowsWithoutTime.push([person,why]);
+          }
+        }
+        rows.replaceChildren(table(['Person',...(showTime?['Session']:[]),'Why'],showTime?rowsWithTime:rowsWithoutTime));
         renderPager(nav,{show:true,style:'button',buttonClass:'secondary',status:'',
           prevLabel:'Previous candidates',nextLabel:'Next candidates',
           hasPrevious:offset>0,hasNext:!!page.has_more,

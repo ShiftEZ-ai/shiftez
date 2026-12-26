@@ -27,6 +27,8 @@ from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
+from apps.api.services import last_word
+from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
 from apps.api.services.organisation_pause import not_paused
@@ -192,8 +194,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
-            was = '; '.join(duty_text(d, zone) for d in changes['removed']) or 'No duty'
-            now = '; '.join(duty_text(d, zone) + roles_text(d, changes['removed']) for d in changes['added']) or 'No duty'
+            was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
@@ -342,16 +343,14 @@ def duty_text(duty, zone):
     return f"{duty['type']}{place} · {start:%a %d %b %Y %H:%M}–{end:%H:%M}"
 
 
-ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')
-
-
 def roles_text(duty, removed):
     """What a publication changed in who leads this duty and who supervises whom, for everybody it is about. The stored
     text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
+    from apps.api.services.published_changes import DUTY_ROLES
     def rest(row):
-        return {key: value for key, value in row.items() if key not in ROLES}
+        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
     was = next((row for row in removed if rest(row) == rest(duty)), None)
-    lead, supervisor, trainees = (duty.get(key) for key in ROLES)
+    lead, supervisor, trainees = (duty.get(key) for key in DUTY_ROLES)
     said = []
     if (was or {}).get('team_lead') != lead:
         said.append('you lead this duty' if lead else 'you no longer lead this duty')
@@ -361,6 +360,18 @@ def roles_text(duty, removed):
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
                     else 'you no longer supervise a trainee')
     return ''.join(' · ' + words for words in said)
+
+
+def duty_changes_text(changes, zone):
+    """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
+    then who leads it and who supervises whom (roles_text)."""
+    was, now = ([(duty_text(d, zone), (d.get('participation') or 'staff', bool(d.get('overtime'))), d) for d in changes[key]]
+                for key in ('removed', 'added'))
+    before = {text: how for text, how, _ in was}
+    other = {text for text, how, _ in now if before.get(text, how) != how}
+    return tuple('; '.join(text + (f" · as {how[0]}{', overtime' if how[1] else ''}" if text in other else '')
+                           + (roles_text(d, changes['removed']) if rows is now else '')
+                           for text, how, d in rows) or 'No duty' for rows in (was, now))
 
 
 def spans_text(db, event, limit=3):
@@ -429,10 +440,16 @@ def recipients_of(db, event, publication, roles, identities=None):
             return set()
         return audiences.recipients(db, event.department_id, content.audience, day)
     if publication:
-        from apps.api.services.notification_audience import publication_audience
+        from apps.api.services.notification_audience import named_audience, publication_audience
+        only_named = event.payload.get('withdrawn') or event.payload.get('back')
         person_changes = (set(event.payload['person_changes'])
-                          if event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
-        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
+                          if only_named or event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
+        if only_named:
+            return named_audience(db, publication, roles, person_changes, identities, event=event)
+        # Whoever published it knows, unless they were sent since that it is gone.
+        by = db.get(m.Identity, publication.published_by) if event.payload.get('from_told') else None
+        knows = by is None or by.person_id not in event.payload['person_changes']
+        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by if knows else None,
                                     person_changes=person_changes, event=event).identities
     elif event.kind == "swap":
         people = set(event.payload.get("person_ids", []))
@@ -701,9 +718,13 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             if isinstance(cover_duty, Exception):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))):
+                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
+                    or withheld(db, event)):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
+                continue
+            if last_word.waits(db, event):
+                event.next_attempt_at = m.now() + timedelta(seconds=1)
                 continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:
@@ -721,7 +742,10 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                             m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
                         recipients[event.department_id] = (roles, identities)
                     roles, identities = recipients[event.department_id]
+                    last_word.settle(db, event)
                     deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)
+                    if event.payload.get('withdrawn'):
+                        on_final(db, event)
                 from apps.api.services import pwa
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)

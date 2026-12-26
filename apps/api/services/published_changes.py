@@ -470,6 +470,9 @@ def _disclosed_change(change, db, actor):
 
 def review_payload(db, workspace, actor=None, *, projected_shifts=None):
     publication = db.get(m.Publication, workspace.base_publication_id) if workspace.base_publication_id else None
+    # An archived rota changed before it comes back is reviewed like any change of a published one.
+    archived = schedule.takes_over(db, workspace) if publication is None else None
+    publication = publication or archived
     sessions = []
     if publication:
         before = schedule.in_force_snapshot(db, publication)['shifts']
@@ -495,6 +498,9 @@ def review_payload(db, workspace, actor=None, *, projected_shifts=None):
                     {'absence_reason': disclosed['absence_reason']} if disclosed.get('absence_reason') else {}), **(
                     {'session_changed': True} if c.get('session_changed') else {})})
     sessions = [{**r, 'changes': why.get((r['after'] or {}).get('id'), [])} for r in sessions]
+    if archived:
+        moment = worked_before(db, archived)
+        sessions = [{**r, 'worked': bool(r['before']) and aware(r['before']['start']) < moment} for r in sessions]
     return {'change_diff': {'base_publication_id': workspace.base_publication_id, 'sessions': sessions,
                             'first_changed_date': first.isoformat() if first else None,
                             'review_week_start': week.isoformat() if week else None} if publication else None,
@@ -875,6 +881,8 @@ def command(db, actor, command, settings):
     row = change_list(db, publication.id)
     if row is None:
         require(command.kind in {'publication.change', 'publication.changes.prepare'}, 'NOT_FOUND', 'No changes have been started', 404)
+        schedule.require_free_days(db, actor, schedule.candidate(
+            publication.department_id, publication.starts_on, publication.ends_on, publication.id))
         workspace = new_workspace(db, actor, publication)
         row = m.PublicationChangeList(department_id=actor.department_id, publication_id=publication.id,
                                      workspace_id=workspace.id, changes=[])
@@ -1194,17 +1202,26 @@ def materialize_absences(db, actor, workspace, row, reason):
     return changed
 
 
+def worked_before(db, publication):
+    """The first moment of an archived publication that people had not worked, or had been told is withdrawn."""
+    held = db.get(m.Workspace, publication.workspace_id)
+    zone = schedule.zone_of(db, publication.department_id)
+    kept = local_midnight(schedule.kept_until(publication, held.archived_at, zone, (held.archive_state or {}).get('worked')), zone)
+    return min(kept, aware(held.archived_at))  # Duties later that day had not begun: they were withdrawn too.
+
+
 def on_published(db, actor, workspace, publication, row, reason):
-    if not workspace.base_publication_id:
-        return {}
-    person_changes = personal_changes(db, db.get(m.Publication, workspace.base_publication_id), publication)
+    amended = workspace.base_publication_id
+    # In place of an archived rota its people are found when the notice is sent (last_word).
+    person_changes = personal_changes(db, db.get(m.Publication, amended), publication) if amended else {}
     if row:
         row.changes = [{**c, 'status': 'published'} if c['workspace_id'] == workspace.id else c for c in row.changes]
         row.revision += 1
         history(db, actor, 'publication_change_lists', row, reason)
         from .carried_changes import continue_waiting
         continue_waiting(db, actor, workspace, publication, row, reason)
-    continue_open_offers(db, actor, workspace.base_publication_id, publication)
+    if amended:
+        continue_open_offers(db, actor, amended, publication)
     return person_changes
 
 
@@ -1223,6 +1240,9 @@ def personal_changes(db, previous, publication):
     """Own before/after duties, prepared once per publication for bounded notification delivery."""
     before, after = (schedule.in_force_snapshot(db, pub)['shifts'] for pub in (previous, publication))
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
+
+
+DUTY_ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')
 
 
 def roles_of(shift, person):
@@ -1245,22 +1265,30 @@ def only_changed(change):
     return {'removed': removed, 'added': added}
 
 
+def duty_entries(shifts, snapshot):
+    """(person, session, the duty as a notice names it) for everybody in the sessions that take place. Who leads or
+    supervises a duty that is over is no news, so it is not in it."""
+    now = m.now()
+    for shift in shifts:
+        if shift.get('cancelled') or shift.get('closed'):
+            continue
+        service_ids = sorted(shift['service_ids'])
+        for person in shift['participants']:
+            entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+            if aware(person['end']) > now:
+                entry.update(roles_of(shift, person))
+            entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
+                         segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
+                         services=[snapshot['services'][sid]['name'] for sid in service_ids])
+            yield person['person_id'], shift, entry
+
+
 def personal_shift_changes(before, after, before_snapshot, after_snapshot):
-    result, now = {}, m.now()
+    result = {}
     for change in delta(before, after):
         for side, key, snapshot in (('before', 'removed', before_snapshot), ('after', 'added', after_snapshot)):
-            shift = change[side]
-            if not shift or shift.get('cancelled') or shift.get('closed'):
-                continue
-            service_ids = sorted(shift['service_ids'])
-            for person in shift['participants']:
-                entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
-                if aware(person['end']) > now:  # who led or supervised a duty that is over is no news
-                    entry.update(roles_of(shift, person))
-                entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
-                             segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
-                             services=[snapshot['services'][sid]['name'] for sid in service_ids])
-                result.setdefault(person['person_id'], {'removed': [], 'added': []})[key].append(entry)
+            for pid, _, entry in duty_entries([change[side]] if change[side] else [], snapshot):
+                result.setdefault(pid, {'removed': [], 'added': []})[key].append(entry)
     changes = {pid: only_changed(change) for pid, change in result.items()}
     return {pid: change for pid, change in changes.items() if change['removed'] or change['added']}
 

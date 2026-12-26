@@ -338,6 +338,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:_archived_publications": scoped("publications"),
     "session:plan_growth": scoped("people"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home

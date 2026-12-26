@@ -326,7 +326,7 @@ def test_journeys_open_the_right_page(browser, live_server, h):
         expect_loaded(page, 'schedule')
         assert draft()['id'] in page.url
         navigate(page, 'home')
-        page.locator('.home-today').get_by_role('button', name='Open in Schedule →').click()
+        page.locator('.home-today').get_by_role('button', name='Open in Schedule').click()
         expect_loaded(page, 'schedule')
         assert local_today().isoformat() in page.url
     finally:

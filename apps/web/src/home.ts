@@ -554,7 +554,7 @@ function needsCard(ctx:Context,hooks:HomeHooks,phone:boolean,reading:Promise<Hom
     if(!quiet)void put(body,[skeleton('lines','Loading what needs you…')]);
     void get<HomeData>('/api/home',{fresh:true,quiet}).then(d=>d,(e:Error)=>e).then(d=>take(d,retried));};
   body.append(skeleton('lines','Loading what needs you…'));waiting(node,reading.then(d=>take(d)));
-  return {node,notices:(pending:Row[])=>{acks=pending.length?[{key:'acknowledge',tone:'warn',count:pending.length,title:pending.length===1?'Notice to acknowledge':'Notices to acknowledge',context:'',action:'Read',
+  return {node,notices:(pending:Row[])=>{acks=pending.length?[{key:'acknowledge',tone:'warn',count:pending.length,title:pending.length===1?'Notice to acknowledge':'Notices to acknowledge',context:pending.length===1?String(pending[0].name||''):'',action:'Read',
     go:()=>{const n=pending[0],at=document.querySelector<HTMLElement>(`#main [data-notice-id="${CSS.escape(String(n.id))}"]`);at?.querySelector<HTMLElement>('.home-notice-more:not([hidden])[aria-expanded=false]')?.click();at?.scrollIntoView({block:'center'});at?.querySelector<HTMLElement>('.home-notice-ack')?.focus();}}]:[];draw();}};
 }
 

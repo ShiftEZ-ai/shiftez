@@ -254,7 +254,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A profile's count is on its views button; the page's total is the footer status.
   const total=person?el('div',{},el('span',{class:'dt-count'})):footerStatus(el('span',{class:'dt-count'}));
   if(!person)target.append(total);
-  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:`Show ${Math.min(SIZE,page.total-page.items.length)} more`,onMore:()=>reload(true)});
+  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:'Show more',onMore:()=>reload(true)});
     total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
     if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);

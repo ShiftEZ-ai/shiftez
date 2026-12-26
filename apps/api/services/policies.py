@@ -497,7 +497,9 @@ def week_for_person(db, actor, person_id, first, days=7):
     answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, view=True, loaded=loaded)
                for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
-        {key: row[key] for key in ('policy_id', 'line_id', 'state')} for row in answer['lines']]} for answer in answers]}
+        {key: row[key] for key in ('policy_id', 'line_id', 'state')}
+        | ({'lifted': True} if row.get('exception', {}).get('whole') else {})
+        for row in answer['lines']]} for answer in answers]}
 
 
 def sessions_of_day(db, actor, day, zone, *, past_midnight=False):

@@ -212,7 +212,7 @@ def test_a_week_is_the_answer_of_each_of_its_days_in_one_read(h):
         for row in week['days']:
             alone = view(h, person, row['day'])
             assert row['incomplete'] == alone['incomplete']
-            assert row['lines'] == [{key: said[key] for key in ('policy_id', 'line_id', 'state')} for said in alone['lines']], row['day']
+            assert row['lines'] == [{key: said[key] for key in ('policy_id', 'line_id', 'state')} | ({'lifted': True} if said.get('exception', {}).get('whole') else {}) for said in alone['lines']], row['day']
     held = {row['day'][-2:]: {said['line_id']: said['state'] for said in row['lines']} for row in view(h, a, SUNDAY, more='&days=7')['days']}
     assert [day for day, said in held.items() if said.get(lines[2]['id']) == 'holds'] == ['04', '10']  # Sunday and Saturday
     assert [day for day, said in held.items() if lines[3]['id'] in said] == ['07', '08']

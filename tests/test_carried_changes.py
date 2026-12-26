@@ -13,6 +13,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services.carried_changes import ENDINGS, carry, edited_since_sent
 from apps.worker.main import deliver_notifications
+from packages.contracts.schemas import PublicationChangeInput
 
 from . import test_added_person_has_own_role as own_role
 from .governance_support import identity
@@ -475,6 +476,70 @@ def test_whoever_replaces_a_trainee_has_their_own_role_after_the_change_was_sent
     assert made['role'] == 'staff'
     came = seat(h, sent_overtaken_and_sent_again(h, pub), shift['start'], h.seed['people'][2])
     assert (came['participation'], came['supervisor_person_id']) == ('staff', None)
+
+
+def two_sides(h):
+    """A trainee who works overtime under a named supervisor, and the next day an ordinary colleague beside the same supervisor."""
+    typ = h.configure('assignment_types', {'name': 'Paired duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 2}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']['id']
+    trainee, supervisor, colleague = h.seed['people'][:3]
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    with transaction(h.app.state.engine, write=True) as db:
+        for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == colleague,
+                m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])):
+            grant.revoked = True
+        db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    w = fast_workspace(h)
+    for day, people in ((4, [{'person_id': trainee, 'participation': 'trainee', 'overtime': True, 'supervisor_person_id': supervisor},
+                             {'person_id': supervisor}]), (5, [{'person_id': colleague}, {'person_id': supervisor}])):
+        start, end = f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00'
+        w = fast_shift(h, w, start, end, typ=typ, people=[{**p, 'start': start, 'end': end} for p in people])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    return pub, *sorted(sessions(h, pub), key=lambda row: row['start'])
+
+
+def in_list(h, pub):
+    """Everything the list's own draft holds about its sessions and people, but for ids, versions and moments."""
+    def said(row, *without):
+        return {key: value for key, value in row.items() if key not in {'id', 'revision', 'created_at', 'workspace_id', *without}}
+    return [said(row, 'participants') | {'participants': sorted((said(p, 'shift_id', 'source_at') for p in row['participants']),
+                                                                key=lambda p: p['person_id'])}
+            for row in sorted(h.detail(pending(h, pub)['workspace'])['shifts'], key=lambda row: row['start'])]
+
+
+@both_databases
+@pytest.mark.parametrize('kind', ['swap', 'move', 'replace', 'add'])
+@pytest.mark.parametrize('comes', ['colleague', 'trainee'], ids=['to-the-trainees-side', 'to-the-colleagues-side'])
+def test_a_carried_change_is_the_same_as_one_made_fresh(h, kind, comes):
+    """Compared with the change made again on the new publication, whatever the rule for role, overtime and supervisor is."""
+    pub, *sides = two_sides(h)
+    trainee, supervisor, colleague = h.seed['people'][:3]
+    (left, leaves), (right, person) = [(sides[0], trainee), (sides[1], colleague)][::1 if comes == 'colleague' else -1]
+    place = {row['id']: {p['person_id']: p['id'] for p in row['participants']} for row in sides}
+    values = {'person_id': person if kind in {'replace', 'add'} else None}
+    if kind == 'replace':
+        values['assignment_id'] = place[left['id']][leaves]
+    if kind in {'replace', 'add'} and comes == 'trainee':
+        values['supervisor_person_id'] = supervisor
+    if kind in {'swap', 'move'}:
+        # `person` comes from the other side to this one.
+        values.update(assignment_id=place[right['id']][person], target_shift_id=left['id'])
+    if kind == 'swap':
+        values['target_assignment_id'] = place[left['id']][leaves]
+    prepare(h, pub, right if kind in {'swap', 'move'} else left, kind, **values)
+    first = in_list(h, pub)
+    new = h.publish(h.workspace('Another change', base=pub))['publication_id']
+    change = only(pending(h, new)['changes'])
+    assert (change['status'], change['ended']['code']) == ('draft', None)
+    carried = in_list(h, new)
+    assert carried == first
+    h.command('coordinator', 'publication.change.undo', {'change_id': change['id'], 'reason': 'Make it again'}, target=new,
+              revision=pending(h, new)['workspace']['revision'])
+    assert in_list(h, new) != carried
+    again = {key: change[key] for key in PublicationChangeInput.model_fields if change.get(key)}
+    h.command('coordinator', 'publication.change', again, target=new, revision=pending(h, new)['workspace']['revision'])
+    assert in_list(h, new) == carried
 
 
 @both_databases

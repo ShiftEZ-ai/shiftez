@@ -252,3 +252,14 @@ def test_a_limit_that_names_duty_types_holds_over_the_boundary(h, limit, rotas):
         w = h.shift(h.workspace(second[0], *second[1]), *second[2], people=[own], typ=second[3], seed_restricted=True)['workspace']
     assert code in codes(h, w, own)
     assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+
+
+def test_the_person_card_shows_a_drafts_last_night_until_it_ends(h, monkeypatch):
+    """On the morning after a rota's last day its last night still runs: published duties were read, drafts were not."""
+    from datetime import datetime
+    from apps.api import models as m
+    own = h.seed['people'][0]
+    h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own])
+    monkeypatch.setattr(m, 'clock_now', lambda: datetime.fromisoformat('2026-10-11T06:00:00+02:00'))
+    card = h.get('coordinator', f'/api/people/{own}/card')
+    assert [(duty['start'][:13], duty['end'][:13]) for duty in card['today']] == [('2026-10-10T18', '2026-10-11T06')]

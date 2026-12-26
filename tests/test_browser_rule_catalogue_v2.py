@@ -488,7 +488,7 @@ def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h)
         group = page.get_by_role('dialog', name='Group B')
         # A bottom sheet on a phone: measured once its open animation has finished.
         edges = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right];
         }''')
@@ -549,7 +549,7 @@ def test_staffing_combination_editor_round_trips_through_a_desktop_proposal(brow
         group = page.get_by_role('dialog', name='Group C')
         # A popover beside its button on a desktop, not a phone's edge-to-edge bottom sheet.
         left, right, width = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right, r.width];
         }''')

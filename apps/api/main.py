@@ -3405,7 +3405,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
-            data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'))
+            data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
+                                                              own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
             from .services.former_staff import published_check
             data['workspace']['validation'] = published_check(db, workspace, data['workspace']['validation'])
             external = []

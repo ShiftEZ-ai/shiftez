@@ -383,8 +383,9 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
         }
         for(const t of totals){
           // A total the person has a quota for over these days shows the quota's own count against its amount, with a bar;
-          // over its maximum or target, the warning colour and an alert. Otherwise the view's count alone.
-          const match=part?undefined:quotaOf(person.id,t.key),q=match?.row,over=quotaOver(q),name=totalName(t.key,src);
+          // over its maximum or target, the warning colour and an alert. Otherwise the view's count alone (with the alert
+          // where a line of theirs that holds for a part of these days is broken).
+          const match=part?undefined:quotaOf(person.id,t.key),q=match?.row,over=!!match?.over||quotaOver(q),name=totalName(t.key,src);
           const n=q?q.actual:t.key==='hours'?hoursIn(person.id):totalCount(t.key,mine,zone,src.times);
           const label=totalLabel(name,t.key,n,q?.amount,over,match?.period);
           const bar=q?el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{})):null;
@@ -392,8 +393,8 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
           // data-*: the auto-schedule live view moves the hours as duties move (autoschedule_live.ts).
           const cell=el('div',{class:totalClass(t.key)+(over?' over':''),role:'gridcell','data-total':t.key,
             ...(t.key==='hours'?{'data-hours':n,'data-of':q?Math.max(1e-9,q.amount):'','data-target':q?q.amount:''}:{}),
-            'aria-label':label,title:q?label:undefined},
-            over?icon('alert'):null,match?.period?el('small',{},'Rota quota '):null,
+            'aria-label':label,title:match?label:undefined},
+            over?icon('alert'):null,q&&match?.period?el('small',{},'Rota quota '):null,
             el('span',{},mine.length||q?totalText(t.key,n,q?.amount):'—'),bar);
           if(over)key.mark(cell,'over',el('span',{class:'pg-tot-key','aria-hidden':'true'},icon('alert'),el('span',{class:'pg-bar over lg-bar'},el('span',{}))),'Over target');
           row.append(cell);

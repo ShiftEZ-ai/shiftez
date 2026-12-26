@@ -176,7 +176,7 @@ def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server,
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;
             notify('Newest saved.', 'info', {label: 'Undo', run: () => {window.ran++;}});}""")
         undo = page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)
-        undo.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+        undo.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
         box = undo.bounding_box()
         fire = """(n, [type, id, x, y]) => {n.dispatchEvent(new PointerEvent(type, {pointerId: id, pointerType: 'touch', bubbles: true,
             clientX: x, clientY: y, button: 0, isPrimary: id === 11}));}"""
@@ -920,7 +920,7 @@ def test_a_newer_inbox_message_takes_the_place_of_a_pressed_one_only_after_the_p
         page.evaluate(inbox, 'First')
         page.evaluate(FRAMES)
         first = page.locator('#toast-tray .toast').filter(has_text='First').get_by_role('button', name='Open inbox', exact=True)
-        first.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
+        first.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
         before, press = box(first), Press(page, pointer, first)
         page.evaluate(inbox, 'Second')
         page.evaluate(FRAMES)

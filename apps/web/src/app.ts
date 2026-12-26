@@ -994,6 +994,8 @@ const paths:Record<string,{title:string;/** Help that changes what someone does 
   feedback:{title:'My feedback',holds:()=>[],roles:[],phone:()=>true,live:['feedback']},
 });
 const permits=(...keys:string[])=>Boolean(me&&keys.some(key=>hasAccess(me!.roles,key)));
+const billingAccount=(account:Me|null|undefined)=>!!account&&account.roles.length===1&&account.roles[0]==='billing';
+const billingOnly=()=>billingAccount(me);
 const canBrowsePublishedDuties=()=>!!me?.person_id&&permits(CAPABILITY.STAFF)&&!may('schedule.read_team')&&!sourcePublication;
 const scheduleHasExplicitTarget=()=>!!sourcePublication||!!routeShift||routeShifts.length>0||!!routeQuery.get('replace')
   ||(!!onePerson()&&onePerson()!==me?.person_id)
@@ -2463,7 +2465,7 @@ let catalogueReads=0,catalogueApplied=0,catalogueDirty=0,catalogueClean=0,hydrat
  *  never trigger repeated /api/catalogues reads. Cleared on session reset, role change, or when lists update. */
 const missingCatalogueIds=new Set<string>();
 const LIST_ROLES=[CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD];
-const leaveTypesRead=(account:Me|null=me):Promise<{leave_types:Row[]}>=>(account&&(account.staff_swap_access||account.roles.some(r=>!hasAccess([r],CAPABILITY.STAFF))))
+const leaveTypesRead=(account:Me|null=me):Promise<{leave_types:Row[]}>=>(account&&!billingAccount(account)&&(account.staff_swap_access||account.roles.some(r=>!hasAccess([r],CAPABILITY.STAFF))))
   ?background<{leave_types:Row[]}>('/api/leave-types'):Promise.resolve({leave_types:[]});
 async function loadCatalogues(full=false,leave=leaveTypesRead()){
   // Every role picks a leave type (staff ask for leave); the full catalogue with archived types is the admin's list.
@@ -2611,7 +2613,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       await (await consentPages.load()).agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
     }
     const address=location.hash;beginFirstReads();
-    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
+    const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute(billingAccount(account)?'configuration/billing':'home');catalogues={people:[]};
     if(stepOf()===null)writeAddress(undefined,{state:{step:0}});else if(scheduleLinked)scheduleLinked='kept';shownStep=stepOf()!;
     shell();framed=true;const main=document.querySelector('#main')!;if(card)fadeOut(card);
     letEarlierGo();
@@ -2631,7 +2633,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     if(onDesk())preload('rota-schedule');  // what a coordinator opens next: its code comes while this page waits for its reads
     // The new Schedule's or Rules' own part loads beside the lists, not after them (a part that fails is asked for again by the page).
     lookOf(view,routeQuery)?.ahead().catch(()=>{});
-    const baseline=background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;seenAt=String(p.as_of||'');noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
+    const baseline=billingAccount(account)?Promise.resolve(null):background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;seenAt=String(p.as_of||'');noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
     // After the baseline, so nothing it misses can be missing from them: startup.ts has usually had it answered by now.
     void baseline.then(()=>{if(!stale())pageReadsAhead();});
     await Promise.all([lists,baseline]);
@@ -14714,7 +14716,7 @@ let streamBack=false;
 const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
 let stream:EventSource|null=null,streamJobs=new Set<string>(),streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
-  stream?.close();stream=null;streamJobs=new Set();if(!me||resuming()||typeof EventSource==='undefined')return;  // it waits with the page
+  stream?.close();stream=null;streamJobs=new Set();if(!me||billingOnly()||resuming()||typeof EventSource==='undefined')return;  // it waits with the page
   const query=new URLSearchParams();for(const id of watchedJobs()){query.append('job_id',id);streamJobs.add(id);}
   // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
   query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);
@@ -14899,6 +14901,7 @@ function liveNeeds(c:LiveChange){
 const heardRotas=new Set<string>();
 const newRota=(id:string)=>!heardRotas.has(id)&&!rotaRows.some(r=>r.id===id);
 async function onPulse(given?:Row){
+  if(billingOnly())return;
   // One at a time: a pulse or read asked for meanwhile is kept and applied once this one finishes (finally), never
   // dropped. A kept pulse waits there already (deferredPulse: the 10 s check replays it).
   if(me&&polling){if(!given)pulseOwed=true;else if(given!==deferredPulse)burst=mergePulse(burst,given);return;}

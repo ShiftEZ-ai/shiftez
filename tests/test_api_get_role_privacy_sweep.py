@@ -332,10 +332,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/workspaces/{workspace_id}/summary": GetSpec(TEAM, object_scoped=True),
 }
 
-BILLING_GET_ALLOWLIST = frozenset({
-    "/api/about", "/api/billing", "/api/billing/plans", "/api/conditions/catalogue", "/api/contracts",
-    "/api/me", "/api/openapi.json", "/api/time/resolve",
-})
+BILLING_GET_ALLOWLIST = frozenset(path for method, path in s.BILLING_ROUTE_ALLOWLIST if method == "GET")
 
 
 def expected_get_status(template: str, spec: GetSpec, role: str) -> int:

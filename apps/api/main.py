@@ -302,6 +302,10 @@ def create_app(settings: Settings | None = None, engine=None):
             from .db import bind_organisation
             bind_organisation(db, actor.organisation_id)  # row security and fail-closed tenant reads, as in authenticate
             db.info['workspace_actor'] = actor
+        route = request.scope.get("route")
+        route_template = getattr(route, "path", request.url.path)
+        if set(actor.roles) == {s.BILLING_ROLE} and (request.method, route_template) not in s.BILLING_ROUTE_ALLOWLIST:
+            raise Problem(403, "FORBIDDEN", "Your current role does not permit this action")
         db.info['workspace_shared_only'] = request.url.path == '/api/home' or request.url.path.startswith('/api/home/')
         request.state.identity_id, request.state.department_id = actor.identity_id, actor.department_id
         request.state.session_authenticated = True
@@ -379,30 +383,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                                "details": {"canonical_origin": settings.public_origin}}, "correlation_id": correlation}, status_code=403)
         else:
             try:
-                billing_public_get = (
-                    request.url.path in {"/api/billing", "/api/billing/plans", "/api/me", "/api/about",
-                                         "/api/conditions/catalogue", "/api/contracts", "/api/openapi.json", "/api/time/resolve"}
-                    or request.url.path.startswith(("/api/account-links/", "/api/branding", "/api/pwa/"))
-                )
-                if request.method == "GET" and request.url.path.startswith("/api/") and db_work.has_session_cookie \
-                        and not billing_public_get:
-                    try:
-                        with transaction(engine) as db:
-                            actor = actor_for(request, db)
-                    except Problem:
-                        response = await call_next(request)
-                    else:
-                        billing_only = actor.roles == frozenset({s.BILLING_ROLE})
-                        if billing_only:
-                            request.state.error_code = "FORBIDDEN"
-                            response = JSONResponse({"error": {"code": "FORBIDDEN", "message": "Your current role does not permit this action"},
-                                                     "correlation_id": correlation}, status_code=403)
-                        else:
-                            response = await call_next(request)
-                else:
-                    if foreground and db_work.has_session_cookie:
-                        db_work.activity_at = auth_clock.now()
-                    response = await call_next(request)
+                if foreground and db_work.has_session_cookie:
+                    db_work.activity_at = auth_clock.now()
+                response = await call_next(request)
             except ClientDisconnect:
                 client_aborted = True
                 request.state.error_code = "CLIENT_ABORTED"

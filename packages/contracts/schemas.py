@@ -37,6 +37,21 @@ SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
 # Plan and payment information is this role's alone: an administrator does not inherit it.
 BILLING_ROLE: RoleName = "billing"
+# Route-level access for a billing-only session. Command permissions continue to govern individual plan changes.
+BILLING_ROUTE_ALLOWLIST: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/api/about"),
+    ("GET", "/api/billing"),
+    ("GET", "/api/conditions/catalogue"),
+    ("GET", "/api/contracts"),
+    ("GET", "/api/me"),
+    ("GET", "/api/me/profile"),
+    ("GET", "/api/openapi.json"),
+    ("GET", "/api/time/resolve"),
+    ("HEAD", "/auth/session"),
+    ("POST", "/auth/logout"),
+    ("POST", "/auth/refresh"),
+    ("POST", "/api/account/password"),
+})
 # Department-member roles can use the operational people and planning surfaces.
 DEPARTMENT_MEMBER_ROLES: tuple[RoleName, ...] = tuple(role for role in ROLE_NAMES if role != BILLING_ROLE)
 EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
@@ -146,7 +161,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
-    "billing.plans": (BILLING_ROLE, *SYSTEM_ROLES),
+    "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),

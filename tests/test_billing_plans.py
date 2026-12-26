@@ -261,7 +261,7 @@ def test_only_the_billing_role_sees_or_changes_the_plan(h, role):
     plan = save_plan(h)
     if role not in h.seed["identities"] and role not in {s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE}:
         identity(h, role, [role])
-    billing, plans = role == s.BILLING_ROLE, role in {s.BILLING_ROLE, "operator"}
+    billing, plans = role == s.BILLING_ROLE, role == "operator"
     assert h.client(role).get("/api/billing").status_code == (200 if billing else 403)
     assert h.client(role).get("/api/billing/plans").status_code == (200 if plans else 403)
     choose(h, plan, role=role, seen=None, status=200 if billing else 403)

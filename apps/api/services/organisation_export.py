@@ -429,7 +429,8 @@ def _audit(db, actor, action: str, organisation_id: str, bundle: Mapping[str, An
     # Keep the public audit contract unchanged while the future export command
     # surface is still below HTTP. The detail records the exact operation.
     record_event(db, actor, "schedule.export", reason=reason, target_id=organisation_id, target_label="Organisation",
-                 correlation_id=correlation_id, detail={"content_sha256": bundle["content_sha256"], "table_counts": counts})
+                 correlation_id=correlation_id,
+                 detail={"operation": action, "content_sha256": bundle["content_sha256"], "table_counts": counts})
 
 
 def _target_is_empty(db, metadata: MetaData, inventory: Mapping[str, tenancy.Table], organisation_id: str) -> None:

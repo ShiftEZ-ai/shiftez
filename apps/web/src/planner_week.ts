@@ -4,6 +4,7 @@ import type {BenchHost} from './wb_bench.js';
 import {onlyRotaCoordinator,TERMS} from './terms.js';
 import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPolitely} from './loading.js';
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
+import {handoverFields,handoverOpen} from './handover.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {markOpen as markDocked,sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
 import {type Child,select,plural,bidi,phoneQuery,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
@@ -2523,15 +2524,15 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
     const others=(c:Row)=>c.status==='warn'?reasonLines(c).length-1+reasonsCut(c):0;
     const card=(c:Row,tone:'ok'|'warn',primary=false)=>{
       // Several qualified supervisors on the session: one is chosen here, then this person is checked again with them.
-      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c);
+      const plan=c.supervision as StaffingSupervisionPlan|null|undefined,choose=!!plan&&!plan.proposal&&plan.choices.length>0,paired=supervisedBy(c),roles=handoverFields(c,render);
       // "Add with a warning": an advisory finding only; breaking a mandatory rule is a different, armed button (SR-13).
-      const assign=choose?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
+      const assign=choose||handoverOpen(c)?null:button(tone==='ok'?'Assign':'Assign with warning',()=>o.assign(c),tone==='ok'?primary?'primary small':'secondary small':'secondary small warn',
         {'aria-label':tone==='ok'?`Assign ${nameOf(c)}`:`Assign ${nameOf(c)} with a warning`,...(o.brief?{'data-busy':'Saving…'}:{})});
       const reason=o.brief&&c.reason_short?String(c.reason_short):'';
       return el('div',{class:'wk-cand '+tone},el('div',{class:'wk-cand-top'},avatar(nameOf(c),'duty'),el('strong',{},nameOf(c)),assign),
         reason?el('div',{class:'wk-reason-row'},el('p',{class:'wk-reason'+(tone==='warn'?' warn':''),'data-ctip':reason},reason),others(c)?moreReasons(c,1,nameOf(c),['warning','warnings']):null):tone==='ok'?el('ul',{class:'wk-facts'},...(paired?[el('li',{},'With '+paired)]:[]),...facts(c).map((t,i)=>el('li',{class:i===0&&shortRest(c)?'warn':'','data-tip':i===0&&shortRest(c)?SHORT_REST:undefined},t)),resolves(c),c.fills?null:el('li',{class:'warn'},NOT_ALONE)):
         el('p',{class:'wk-why'},paired?el('span',{},'With '+paired):'',resolvesText(c)?el('span',{},resolvesText(c)):'',...warningLines(c,nameOf(c),({finding:f,text})=>el('span',{},el('strong',{},'! '+(f.kind==='RULE'?text:f.kind.toLowerCase())),f.kind==='RULE'?'':' — '+text))),
-        choose?supervisorPick(c,plan!):'');
+        choose?supervisorPick(c,plan!):'',roles||'');
     };
     const limit=whole?Infinity:search.value?50:o.limit||8,shownBlocked=whole?Infinity:q?100:60;
     list.replaceChildren(
@@ -2573,8 +2574,8 @@ export function candidateList(o:{result:Row;list:HTMLElement;search:HTMLInputEle
               // The heading says the first reason, once for everyone under it (.wk-blocked-cause).
               // Where a rule can be broken, every other reason stands here in words, before the button (#4645); where
               // nothing can be broken, a "+N" opens them.
-              ...also),
-              f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)?anyway:null);})));}),
+              ...also,offered&&handoverFields(c,render)||''),
+              f.kind==='NOT ELIGIBLE'?null:c.supervision&&!c.supervision.proposal?(c.supervision.choices.length?supervisorPick(c,c.supervision)||null:null):breakable(c)&&!handoverOpen(c)?anyway:null);})));}),
         blocked.length>shownBlocked?moreButton('blocked',blocked.length,shownBlocked):''):'',
       '');
   };

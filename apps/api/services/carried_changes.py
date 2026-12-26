@@ -8,12 +8,13 @@ from types import SimpleNamespace
 
 from apps.api import models as m
 from apps.api.errors import Problem
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import schedule, swaps
 from .common import history, outbox
 from .planning_preparation import command_id
-from .published_changes import _duty_changed, changed_sessions, slot
+from .published_changes import _duty_changed, changed_sessions, comers, slot
 
 WAITING = frozenset({'draft', 'submitted', 'approved'})
 # Why a change ended, as the list and the notice say it.
@@ -25,7 +26,10 @@ ENDINGS = {
     'person_left': 'The person it changes is no longer on this session',
     'person_changed': 'The hours or role of the person it changes are different now',
     'supervisor_left': 'Who was to supervise the person it adds is no longer on this session',
+    'supervisor_unable': 'Who was to supervise the person it adds can no longer do that there',
     'role_changed': 'The person it adds is no trainee there now, so nobody can be named to supervise them',
+    'handover_changed': 'Who leads this session, whom somebody supervises there or who was to take over is different now',
+    'handover_open': 'It does not say who takes over the lead or the trainees. Make the change again to name them',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
@@ -170,9 +174,34 @@ def _named_supervisor(change, matched):
     return holds if holds != had else change.get('supervisor_person_id')
 
 
-def _apply(db, change, matched, current, facts):
+def _names(db, actor, workspace, rows):
+    """Who supervises the trainees that a carried swap or move brings, as a new one names them on the successor's `rows`.
+
+    Whom the planner chose stays while they may do it, else the change ends. Where nobody was chosen, the only one who may is
+    named; where several may, nobody is, and the planner chooses before it is sent. No question and no refusal here ever
+    stops the publication that the change is carried by."""
+    from .supervisor_options import name_supervisors
+
+    def name(change, before, after, current):
+        chosen, came = change.get('supervisors') or {}, comers(before, after)
+        now = {row['id']: row for row in [*current.values(), *after]}
+        try:
+            return name_supervisors(db, actor, workspace, {'shifts': [now.get(row['id'], row) for row in rows]}, came, chosen, ask=False)
+        except Problem:
+            duties = {row['id']: {p['person_id']: p for p in row['participants']} for row in after}
+            for ident, person in came:
+                if person in chosen and duties[ident][person]['participation'] != 'trainee':
+                    return 'role_changed'
+                if person in chosen and chosen[person] not in duties[ident]:
+                    return 'supervisor_left'
+            return 'supervisor_unable' if chosen else [person for ident, person in came if duties[ident][person]['participation'] == 'trainee'
+                                                       and not duties[ident][person]['supervisor_person_id']]
+    return name
+
+
+def _apply(db, change, matched, current, facts, name):
     """Make the change on `current` (issued session id -> the successor's row), by the code that makes a new one: its before
-    and after, or why it cannot be made there."""
+    and after and whose supervisor is still to be chosen, or why it cannot be made there."""
     idents, seats = _sessions(change), []
     before = [current[ident] for ident in idents]
     for ident, place in _leaves(change):
@@ -183,31 +212,38 @@ def _apply(db, change, matched, current, facts):
         seats.append(seat['id'])
     supervisor = _named_supervisor(change, matched)
     made = SimpleNamespace(kind=change['kind'], person_id=change.get('person_id'), reason=change.get('reason'),
-                           supervisor_person_id=supervisor)
+                           supervisor_person_id=supervisor, handover=s.DutyHandover.model_validate(change['handover'])
+                           if change.get('handover') else None)
     # Placed by who made the change, when they made it.
     origin = {'source': 'swap' if change['kind'] == 'swap' else 'manual', 'source_run_id': None,
               'source_actor_id': change['actor_id'], 'source_at': change.get('created_at'), 'override_reason': None}
     try:
-        after = changed_sessions(db, made, before, seats, facts() if change['kind'] in {'replace', 'add'} else None, origin)
+        after = changed_sessions(db, made, before, seats,
+                                 facts() if change['kind'] in {'replace', 'add', 'move', 'swap'} else None, origin)
     except Problem as problem:
         if problem.code == 'DUPLICATE_PARTICIPATION':
             return 'person_joined'
+        if problem.code in {'HANDOVER_REQUIRED', 'HANDOVER_INVALID'}:
+            return 'handover_changed' if made.handover else 'handover_open'
         if problem.code != 'SUPERVISOR_SELECTION_INVALID':
             raise
         there = {p['person_id'] for p in before[0]['participants'] if p['id'] not in seats}
         return 'role_changed' if supervisor in there else 'supervisor_left'
+    unnamed = name(change, before, after, current) if name and change['kind'] in {'move', 'swap'} else []
+    if isinstance(unnamed, str):
+        return unnamed
     current.update(zip(idents, after))
-    return before, after
+    return before, after, unnamed
 
 
 def _now(row):
     return {'id': row['id'], 'start': row['start'], 'end': row['end'], 'person_ids': [p['person_id'] for p in row['participants']]}
 
 
-def carry(db, changes, previous, published, rows, facts, *, sent=frozenset(), edited=frozenset()):
+def carry(db, changes, previous, published, rows, facts, name=None, *, sent=frozenset(), edited=frozenset()):
     """(changes that go on, changes that ended) for the successor whose copied sessions are `rows`. `sent` and `edited`:
     ids of the changes that were sent for approval, and of those edited by hand since. `facts()`: the checked inputs, as a
-    new change reads them."""
+    new change reads them. `name`: see `_names`."""
     matched = {old['id']: (old, new) for old, new in _same(previous, published)}
     copies = {new['id']: row for new, row in _same(published, rows)}
     matched = {ident: pair for ident, pair in matched.items() if pair[1]['id'] in copies}
@@ -218,7 +254,7 @@ def carry(db, changes, previous, published, rows, facts, *, sent=frozenset(), ed
         for change in changes:
             if change['id'] in ended:
                 continue
-            made = _apply(db, change, matched, current, facts)
+            made = _apply(db, change, matched, current, facts, name)
             if isinstance(made, str):
                 refused = change['id'], made
                 break
@@ -241,8 +277,8 @@ def carry(db, changes, previous, published, rows, facts, *, sent=frozenset(), ed
             old, new = matched[ident]
             person = next(p['person_id'] for p in old['participants'] if p['id'] == place)
             rebound[key] = next(p['id'] for p in new['participants'] if p['person_id'] == person)
-        before, after = applied[change['id']]
-        going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after,
+        before, after, unnamed = applied[change['id']]
+        going.append({**change, **rebound, 'status': 'draft', 'before': before, 'after': after, 'supervisors_open': unnamed,
                       'session_changed': bool(change.get('session_changed')) or any(_duty_changed(*pair) for pair in pairs_of),
                       'send_again': bool(change.get('send_again')) or change['id'] in sent})
     return going, over
@@ -279,8 +315,9 @@ def continue_waiting(db, actor, workspace, publication, row, reason):
             editors.update(dict.fromkeys(own, db.get(m.Workspace, ident).last_edited_by))
         # The list shows an edited change as its planner left it.
         changes = [{**c, **dict(zip(('before', 'after'), edited.get(c['id'], ())))} for c in changes]
+        rows = workspace_shifts(db, successor.id)
         going, over = carry(db, changes, previous.snapshot['shifts'], publication.snapshot['shifts'],
-                            workspace_shifts(db, successor.id), cache(lambda: domain_snapshot(db, successor)),
+                            rows, cache(lambda: domain_snapshot(db, successor)), _names(db, actor, successor, rows),
                             sent=sent, edited=edited.keys())
         today = {_lineage(row): row for row in publication.snapshot['shifts']}
         for change in over:

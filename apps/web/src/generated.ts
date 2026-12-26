@@ -2145,6 +2145,11 @@ export type DutyAlternation = {
   "priority_groups"?: Array<Conditions>;
 };
 
+export type DutyHandover = {
+  "team_lead_person_id"?: string | null;
+  "supervisors"?: Array<HandoverSupervisor>;
+};
+
 export type DutyRelativeDateNotice = {
   "rule_id": string;
   "name"?: string | null;
@@ -3270,6 +3275,11 @@ export type HandoverOverlap = {
   "to_type_id": string;
   "to_start": string;
   "minutes": number;
+};
+
+export type HandoverSupervisor = {
+  "trainee_person_id": string;
+  "supervisor_person_id": string | null;
 };
 
 export type HomeExpiringCredentialGroup = {
@@ -5204,7 +5214,9 @@ export type PublicationChangeInput = {
   "target_shift_id"?: string | null;
   "target_assignment_id"?: string | null;
   "supervisor_person_id"?: string | null;
+  "supervisors"?: Record<string, string>;
   "absence_reason"?: string;
+  "handover"?: DutyHandover | null;
 };
 
 export type PublicationChangeReach = {
@@ -8137,6 +8149,14 @@ export type SwapRequestItem = {
   "no_eligible_recipients_reason"?: string | null;
   "delivery_status"?: string | null;
   "viewer_turnaround"?: DutyTurnaround | null;
+  "supervision"?: Array<SwapSupervision>;
+};
+
+export type SwapSupervision = {
+  "person_id": string;
+  "person": string;
+  "supervisor_person_id": string;
+  "supervisor": string;
 };
 
 export type SystemStatusFiles = {

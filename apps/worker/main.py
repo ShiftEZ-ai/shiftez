@@ -193,7 +193,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
             was = '; '.join(duty_text(d, zone) for d in changes['removed']) or 'No duty'
-            now = '; '.join(duty_text(d, zone) for d in changes['added']) or 'No duty'
+            now = '; '.join(duty_text(d, zone) + roles_text(d, changes['removed']) for d in changes['added']) or 'No duty'
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
@@ -340,6 +340,27 @@ def duty_text(duty, zone):
     start, end = aware(duty['start']).astimezone(ZoneInfo(zone)), aware(duty['end']).astimezone(ZoneInfo(zone))
     place = f" · {duty['location']}" if duty.get('location') else ''
     return f"{duty['type']}{place} · {start:%a %d %b %Y %H:%M}–{end:%H:%M}"
+
+
+ROLES = ('team_lead', 'supervisor_person_id', 'trainee_person_ids')
+
+
+def roles_text(duty, removed):
+    """What a publication changed in who leads this duty and who supervises whom, for everybody it is about. The stored
+    text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
+    def rest(row):
+        return {key: value for key, value in row.items() if key not in ROLES}
+    was = next((row for row in removed if rest(row) == rest(duty)), None)
+    lead, supervisor, trainees = (duty.get(key) for key in ROLES)
+    said = []
+    if (was or {}).get('team_lead') != lead:
+        said.append('you lead this duty' if lead else 'you no longer lead this duty')
+    if was is not None and was.get('supervisor_person_id') != supervisor:
+        said.append('new supervisor' if supervisor else 'no supervisor yet')
+    if (was or {}).get('trainee_person_ids') != trainees:
+        said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
+                    else 'you no longer supervise a trainee')
+    return ''.join(' · ' + words for words in said)
 
 
 def spans_text(db, event, limit=3):

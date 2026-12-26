@@ -13,10 +13,11 @@ import {skeleton,working} from './loading.js';
 import {personPill} from './person_pill.js';
 import type {Row} from './types.js';
 import type {LiveChange} from './generated.js';
-import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,
+import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,supervisorQuestions,type SupervisorQuestion,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
 import {ABSENCE_CATEGORIES,type StaffingSupervisionPlan} from './generated.js';
 import {PARTICIPATION} from './terms.js';
+import {chooseSupervisorOf,handoverCommand,handoverWords,toldWords,type Handover} from './handover.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -158,14 +159,15 @@ const recordedReason=(label:string):AbsenceCategory=>REASONS.find(c=>c===label.t
 /** A change's absence reason as the server disclosed it to this reader, " · sick", or nothing (no dangling "·"). */
 const absentWhy=(c:{absence_reason?:string})=>{const why=absenceWords(c.absence_reason);return why&&!/^absent$/i.test(why)?` · ${why.toLowerCase()}`:'';};
 /** The new person's role, " · Trainee", when it is not ordinary staff: the server decided it, so it is read before sending. */
-export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'overtime_left'>|undefined,name:(id:string)=>string)=>
+export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'overtime_left'>&{supervisor_open?:boolean}|undefined,name:(id:string)=>string)=>
   (c?.role&&c.role!=='staff'?` · ${PARTICIPATION[c.role]||c.role}`:'')+(c?.supervisor_person_id?` · supervised by ${name(c.supervisor_person_id)}`:'')
-  +(c?.overtime_left?' · as ordinary work, it was overtime before':'');
+  +(c?.supervisor_open?' · supervisor not chosen yet':'')+(c?.overtime_left?' · as ordinary work, it was overtime before':'');
 /** A trainee whom several people there may supervise: one is chosen before Assign appears. The server already checked each
  *  of them; the change checks the chosen one again. */
 export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision as StaffingSupervisionPlan,chosen=plan.choices.find(x=>x.supervisor_person_id===supervisor);
   if(!chosen)return;
   c.supervision={...plan,proposal:chosen.proposal,choice_required:false};
+  const handed=c.handover as Handover|undefined;if(handed)chooseSupervisorOf(handed,(handed.supervision||[]).length,supervisor);
   c.findings=((c.findings||[]) as Row[]).filter(f=>f.code!=='SUPERVISOR_CHOICE_REQUIRED');
   if(c.status==='warn'&&!c.findings.length)c.status='ok';}
 function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
@@ -174,8 +176,17 @@ function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
   pick.wrap.dataset.lookup='';  // nothing is unsaved by choosing: only Assign makes the change
   pick.input.addEventListener('change',()=>{if(pick.input.value){withSupervisor(c,pick.input.value);redraw();}});
   return pick.wrap;}
+/** One field per trainee a swap or a move brings to a duty where several people may supervise them; `values` are those chosen. */
+export function supervisorFields(questions:readonly SupervisorQuestion[],name:(id:string)=>string){
+  const fields=questions.map(q=>({person:q.person_id,...select(`Who supervises ${name(q.person_id)}`,q.supervisor_person_ids.map(id=>({value:id,label:name(id)})))}));
+  return {nodes:fields.map(f=>f.wrap),values:()=>Object.fromEntries(fields.filter(f=>f.input.value).map(f=>[f.person,f.input.value]))};
+}
+/** Whether this seat was the only one that led the session. */
+const ledBy=(s:Row|undefined,assignment?:string|null)=>{const leads=((s?.participants||[]) as Row[]).filter(p=>p.team_lead);return leads.length===1&&leads[0]!.id===assignment;};
 /** Names in a row, each in its own <bdi>, or what is said when there is nobody. */
 const names=(list:string[],none:string):Child[]=>list.length?list.flatMap((name,i)=>[i?', ':'',bidi(name)]):[none];
+/** Words about people (`handoverWords` with `marked`), each name in its own <bdi>. */
+const marked=(id:string)=>`\0${id}\0`,named=(words:string,name:(id:string)=>string):Child[]=>words.split('\0').map((part,i)=>i%2?bidi(name(part)):part);
 /** One change, as the change list row and the session panel draw it (`shown`: each name in its own <bdi>) and in words for a
  *  label or a tip (`said`: a word between the names keeps their order). */
 function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>):{shown:Child[];said:string}{
@@ -185,11 +196,17 @@ function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>)
   const pair=(a:string,sign:string,word:string,b:string)=>({shown:[bidi(a),` ${sign} `,bidi(b)],said:`${a} ${word} ${b}`});
   const one=(name:string,after:string)=>({shown:[bidi(name),after],said:name+after});
   // The role follows the new person; the supervisor in it is a name of its own.
-  const joins=(at:{shown:Child[];said:string})=>{const [role,after]=roleWords(c,()=>'\0').split('\0');
-    return {shown:[...at.shown,role,...(after===undefined?[]:[bidi(who(c.supervisor_person_id)),after])],said:at.said+roleWords(c,who)};};
-  return c.kind==='replace'?joins(pair(who(old),'→','to',who(c.person_id))):c.kind==='add'?joins({shown:['+ ',bidi(who(c.person_id))],said:'+ '+who(c.person_id)})
-    :c.kind==='swap'?pair(who(old),'⇄','with',who(other)):c.kind==='cancel'?one(s?String(s.type_snapshot.name):'Session',' · closed')
-    :c.kind==='move'?pair(who(old),'→','to',t?sessionWhen(t,hooks.zone):'another session'):one(who(old),` · absent${absentWhy(c)}`);
+  const joins=(at:{shown:Child[];said:string},as:Parameters<typeof roleWords>[0])=>{const [role,after]=roleWords(as,()=>'\0').split('\0');
+    return {shown:[...at.shown,role,...(after===undefined?[]:[bidi(who(as?.supervisor_person_id)),after])],said:at.said+roleWords(as,who)};};
+  // A swap or a move: the person with the role they have where they come to.
+  const comes=(id?:string|null)=>joins({shown:[bidi(who(id))],said:who(id)},c.joined?.find(j=>j.person_id===id));
+  const both=(a:{shown:Child[];said:string},sign:string,word:string,b:{shown:Child[];said:string})=>({shown:[...a.shown,` ${sign} `,...b.shown],said:`${a.said} ${word} ${b.said}`});
+  // Who takes over the lead and the trainees of the person who leaves.
+  const hands=(at:{shown:Child[];said:string})=>{const words=(name:(id:string)=>string)=>handoverWords(c.handover,name,ledBy(s,c.assignment_id)).map(x=>' · '+x).join('');
+    return {shown:[...at.shown,...named(words(marked),who)],said:at.said+words(who)};};
+  return c.kind==='replace'?hands(joins(pair(who(old),'→','to',who(c.person_id)),c)):c.kind==='add'?joins({shown:['+ ',bidi(who(c.person_id))],said:'+ '+who(c.person_id)},c)
+    :c.kind==='swap'?both(comes(old),'⇄','with',comes(other)):c.kind==='cancel'?one(s?String(s.type_snapshot.name):'Session',' · closed')
+    :c.kind==='move'?both(comes(old),'→','to',one(t?sessionWhen(t,hooks.zone):'another session','')):one(who(old),` · absent${absentWhy(c)}`);
 }
 
 /** The top bar's chip: "2 changes · not sent" (teal, opens the list) or "1 change waiting" (gold). `shown` is the rota on
@@ -279,17 +296,31 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     return rows.length?[el('ul',{class:'home-needs-list pc-changes'},...rows.map(c=>{const at=byId.get(c.shift_id);
       return el('li',{},needText(changeWhat(c,hooks,byId).shown,at?`${sessionWhen(at,zone)} · ${hooks.place(at)}`:'A session outside this view'),changeBadge(c,'Waiting'));}))]:[];
   };
-  /** A change chosen in one press. Refused because the list moved on, the choice is kept here to make again, or to leave. */
-  async function press(cmd:ChangeCommand,done:(r:ChangeReply)=>void){
+  /** A change chosen in one press. Refused because the list moved on, the choice is kept here to make again, or to leave.
+   *  Refused because several people may supervise somebody who comes, nothing is saved yet: they are chosen here first. */
+  async function press(cmd:ChangeCommand,done:(r:ChangeReply)=>void,refused:(e:unknown)=>void=reportError){
     const base=set();let r:ChangeReply;
     try{r=await step(pub,hooks,()=>makeChange(pub,cmd,base));}
     catch(e){
-      if(!movedOn(e)||!alive(body)){reportError(e);return;}
+      if(!alive(body)){reportError(e);return;}
+      const questions=supervisorQuestions(e);if(questions.length){askSupervisors(cmd,questions,done);return;}
+      if(!movedOn(e)){refused(e);return;}
       setHead(cmd.reason,stepSub,back);
       show(el('div',{class:'pc-step'},failure(e,'This change was not made.'),...news(base),el('div',{class:'actions'},el('span',{class:'grow'}),button('Try again',()=>press(cmd,done),'primary small'))));
       return;
     }
     after(r);done(r);
+  }
+  /** Who supervises each person who comes; the same change is made again with them. */
+  function askSupervisors(cmd:ChangeCommand,questions:readonly SupervisorQuestion[],done:(r:ChangeReply)=>void){
+    const fields=supervisorFields(questions,hooks.name),failed=el('div',{class:'pc-failed'});
+    const go=button(cmd.kind==='swap'?'Swap':'Move',()=>{},'primary small',{type:'submit',form:'pc-supervisor'});
+    const form=el('form',{class:'pc-step',id:'pc-supervisor'},...fields.nodes,failed) as HTMLFormElement;
+    form.addEventListener('submit',e=>{e.preventDefault();if(!form.reportValidity())return;go.disabled=true;
+      void press({...cmd,supervisors:{...cmd.supervisors,...fields.values()}},done,err=>{go.disabled=false;failed.replaceChildren(failure(err,'This change was not made.'));});});
+    setHead(cmd.reason,stepSub,back);
+    show(form,el('footer',{class:'form-footer pc-foot'},button('Cancel',()=>session(),'ghost small'),el('span',{class:'grow'}),go));
+    fields.nodes[0]?.querySelector('select')?.focus();
   }
 
   function session(){
@@ -351,7 +382,7 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const read=()=>{const base=set();step(pub,hooks,()=>replaceOptions(pub,s,leaving,base)).then(({result,set:ready})=>{keep(pub,ready);if(!list.isConnected)return;
       // A published change never breaks a rule on purpose (maintenance has no override): a blocked person is not offered.
       candidateList({result,list,search,code:id=>hooks.name(id),replace:!!leaving,breakable:()=>false,supervisorPick:chooseSupervisor,
-        assign:c=>void review({kind:leaving?'replace':'add',shift_id:s.id,...(leaving?{assignment_id:leaving.id,absence_reason:reason}:{}),person_id:c.person_id,
+        assign:c=>void review({kind:leaving?'replace':'add',shift_id:s.id,...(leaving?{assignment_id:leaving.id,absence_reason:reason,handover:handoverCommand(c)}:{}),person_id:c.person_id,
           supervisor_person_id:(c.supervision as StaffingSupervisionPlan|null|undefined)?.proposal?.supervisor_person_id??null,
           reason:leaving?`${c.display_name} replaces ${old}`:absent?`${c.display_name} covers ${hooks.name(absent.person_id)}`:`${c.display_name} added`} as ChangeCommand,c,leaving,absent)});
     }).catch(e=>{list.replaceChildren(note((e as Error).message,'error',e),...(movedOn(e)?news(base):[]),
@@ -367,7 +398,9 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     setHead(leaving?`Replace ${old}`:absent?`Replace ${gone}`:'Add a person',stepSub,back);
     show(working(`Checking ${joining} on this session and their other duties…`));
     let reply:ChangeReply|null=null;
-    try{reply=await step(pub,hooks,()=>makeChange(pub,cmd,base));after(reply);}
+    // Made: it is in the list now, so what was chosen on the way here is no longer "Not saved".
+    const made=()=>body.closest('[data-guarded]')?.dispatchEvent(new Event('rota-form-saved',{bubbles:true}));
+    try{reply=await step(pub,hooks,()=>makeChange(pub,cmd,base));made();after(reply);}
     // ME-01: a change that failed says so here, with Try again (the same command and key, so a save that went through is
     // not made twice) and the way back to the list; the footer's save state alone is not enough.
     catch(e){if(!offline(e)){refused(e);return;}}
@@ -395,12 +428,12 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const readReach=()=>{const id=reply?.change.id;if(id&&route.active)pendingChanges(pub).then(r=>{counts=r.changes.find(x=>x.id===id)?.reach;paint();},()=>{});};
     const reach=el('p',{class:'pc-reach'});
     const approval=approvalChoice(route,urgency,u=>{urgency=u;paint();});
-    const told=el('p',{class:'pc-told muted'},leaving?`${joining} and ${old} are told once it is approved.`:`${joining} is told once it is approved.`);
+    const told=el('p',{class:'pc-told muted'},toldWords([c.person_id,leaving?.person_id,cmd.supervisor_person_id,cmd.handover?.team_lead_person_id,...(cmd.handover?.supervisors||[]).flatMap(t=>[t.trainee_person_id,t.supervisor_person_id])],id=>id===c.person_id?joining:hooks.name(id)));
     const discard=button('Discard',async()=>{if(reply){const id=reply.change.id;after(await step(pub,hooks,()=>undoChange(pub,id,set())));}session();},'ghost small');
     show(el('div',{class:'pc-step'},el('div',{class:'change-summary'},el('p',{},el('span',{class:'change-label'},'Was'),el('span',{},leaving?old:gone?`${gone} · absent`:'Open place',leaving&&cmd.absence_reason?el('span',{class:'muted'},' · '+cmd.absence_reason.toLowerCase()):'')),
-      el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name))))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
+      el('p',{},el('span',{class:'change-label'},'Now'),el('span',{},el('strong',{},joining),el('span',{class:'muted'},roleWords(reply?.change,hooks.name)))),...handoverWords(cmd.handover,hooks.name,ledBy(s,leaving?.id)).map(t=>el('p',{},el('span',{class:'change-label'}),el('span',{},t)))),check,approval,reach,told,why,sendFailed),el('footer',{class:'form-footer pc-foot'},discard,el('span',{class:'grow'}),send));
     paint();readReach();
-    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){base=set();try{reply=await step(pub,hooks,()=>makeChange(pub,cmd,base));after(reply);readReach();}catch(e){if(!offline(e)){if(alive(body))refused(e);else reportError(e);return;}}}paint();};
+    const online=async()=>{if(!body.isConnected){stop();return;}if(!reply&&navigator.onLine){base=set();try{reply=await step(pub,hooks,()=>makeChange(pub,cmd,base));made();after(reply);readReach();}catch(e){if(!offline(e)){if(alive(body))refused(e);else reportError(e);return;}}}paint();};
     addEventListener('online',online);addEventListener('offline',paint);stop=()=>{removeEventListener('online',online);removeEventListener('offline',paint);};
     async function go(){if(!reply)return;const id=reply.change.id,was=seen;sendFailed.replaceChildren();
       // F8: a send that failed is said in the panel (the change stays in the list, not sent); Send tries again.
@@ -492,10 +525,17 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
   return el('section',{class:'span-2 pc-diff','aria-label':'What changes'},el('div',{class:'decide-head'},el('h3',{},'What changes'),badge(n===rows.length?plural(n,'change'):`${plural(n,'change')} · ${plural(rows.length,'session')}`,'neutral')),
     allRows(rows.map(({before,after,changes})=>()=>{const s=(after||before)!;
       const was=people(before),now=people(after),gone=was.filter(x=>!now.includes(x)),came=now.filter(x=>!was.includes(x));
-      const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone,'Open place'),' → ',...names(came,'open place')]:['Changed'];
+      // Who leads, when that changed: the approver decides it too.
+      const lead=(row?:Row|null)=>((row?.participants||[]) as Row[]).filter(p=>p.team_lead).map(p=>h.name(String(p.person_id))).sort(),
+        leads:Child[]=before&&after&&!after.cancelled&&lead(before).join('\0')!==lead(after).join('\0')?[' · Team lead: ',...names(lead(after),'nobody'),', was ',...names(lead(before),'nobody')]:[];
+      // Who supervises somebody who joins the session, or whose supervisor changed: the approver decides the pair too.
+      const led=(row?:Row|null)=>new Map(((row?.participants||[]) as Row[]).map(p=>[String(p.person_id),String(p.supervisor_person_id||'')])),had=led(before),
+        links=after&&!after.cancelled?[...led(after)].filter(([id,now])=>!!before&&(had.has(id)?had.get(id)!==now:!!now)).map(([id,now]):Child[]=>now
+          ?[bidi(h.name(id)),': supervised by ',bidi(h.name(now)),...(had.get(id)?[', was ',bidi(h.name(had.get(id)!))]:[])]:[bidi(h.name(id)),': no named supervisor, was ',bidi(h.name(had.get(id)!))]):[];
+      const what:Child[]=!before?['Added session']:!after||after.cancelled||after.closed&&!before.closed?['Closes the session']:gone.length||came.length?[...names(gone,'Open place'),' → ',...names(came,'open place')]:[links.length?'Supervision changed':leads.length?'Team lead changed':'Changed'];
       // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
       const why=[...new Set((changes||[]).map(c=>absenceWords(c.absence_reason)).filter(Boolean))].join(', ').toLowerCase();
-      return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):''],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
+      return el('li',{},needText([...what,why?el('span',{class:'muted'},` · ${why}`):'',leads.length?el('span',{class:'muted'},...leads):'',...links.map(words=>el('span',{class:'muted'},' · ',...words))],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`),(changes||[]).some(c=>c.session_changed)?changedSince():'');}),LIMIT,'home-needs-list pc-changes'));
 }
 /** On a change that went on after another one of this rota was published: for its planner before sending, for the approver
  *  before deciding. */

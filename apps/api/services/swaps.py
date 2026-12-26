@@ -9,12 +9,11 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import aliased, defer, load_only, object_session
 from packages.contracts import schemas as s
 from packages.domain.duty_runs import CAP, CODES as DUTY_RUN_CODES, ONE_DAY, REST
-from packages.domain.participation import presence_intervals, replaced_participants
 from packages.domain.recurrence import inactive
 from packages.domain.time import aware, overlaps
-from packages.domain.validation import (authority_intervals, coverage_boundary_inputs, effective_type_definition,
-                                        evaluate, participation_start_day, person_active_on, qualified_supervisor,
-                                        resource_sessions, workload_predecessors, workload_selected)
+from packages.domain.validation import (coverage_boundary_inputs, evaluate, joined_participants, participation_start_day,
+                                        person_active_on, qualified_supervisor, resource_sessions, trainee_intervals,
+                                        workload_predecessors, workload_selected)
 from apps.api import models as m
 from apps.api.auth import Actor, _local_today, current_roles, department_roles, require_role
 from apps.api.errors import Problem, require
@@ -443,6 +442,7 @@ def projection(db, row, cache=None, actor=None):
             "prepare_refusal": refusal.detail if refusal else None,
             "publish_refusal": publish_refusal.detail if publish_refusal else None,
             **audience_facts, "delivery_status": delivery_status,
+            "supervision": (cache["supervision"] if cache is not None else supervision(db, [row])).get(row.id, []),
             "proposer_name": person(row.proposer_person_id).display_name,
             "recipient_name": person(row.recipient_person_id).display_name if row.recipient_person_id else None,
             "offered_assignment": summary(publication, row.first_assignment_id, index),
@@ -512,6 +512,7 @@ def list_cache(db, actor, rows, summaries=True):
     cache["publish_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
         m.SwapEvent.swap_id.in_([r.id for r in rows if r.workspace_id is not None and r.status != "published"]),
         m.SwapEvent.action == "publish_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
+    cache["supervision"] = supervision(db, rows)
     if summaries:
         cache["audience_states"] = audience_states(db, rows)
         cache["assignments"] = {pub.id: {p["id"]: (shift, p) for shift in pub.snapshot["shifts"] for p in shift["participants"]}
@@ -586,7 +587,6 @@ class Eligibility:
         self.audience = audience
         self.data = {**self.index['fast'], '_person_dates_cache': self.index['dates'], '_assignment_presence_cache': {},
                      '_fixed_schedule_people': fixed_people}
-        self.supervision_qualification = {**self.data, '_supervision_commitments': {}}
         from packages.domain.quotas import applicable_policies
         self.data['_quota_policies'] = applicable_policies(self.data)
         self.focus = set(self.data['focus_ids'])
@@ -638,23 +638,7 @@ class Eligibility:
         for sid in sorted(context):
             shift = self.shifts[sid]
             if sid in changed:
-                original = shift["participants"]
-                candidate = {**shift, "participants": replaced_participants(
-                    original, replacements, redirect_supervision=False)}
-                definition = effective_type_definition(self.data, candidate)
-
-                def qualified_link(participant, old_person, new_person):
-                    trainees = [p for p in original if p.get('supervisor_person_id') == old_person]
-                    if not trainees or not definition.get('supervision'):
-                        return True
-                    incoming = next(p for p in candidate['participants'] if p['id'] == participant['id'])
-                    return all(qualified_supervisor(self.supervision_qualification, candidate, incoming, a, b,
-                                                     definition=definition)
-                               for trainee in trainees for lo, hi in presence_intervals(trainee)
-                               for a, b in authority_intervals(self.data, lo, hi))
-
-                shift = {**shift, "participants": replaced_participants(
-                    original, replacements, redirect_supervision=qualified_link)}
+                shift = {**shift, "participants": joined_participants(self.data, shift, replacements)}
             shifts.append(shift)
         # Patch the department's reservation index for the exchanged duties only. The context holds every duty that
         # overlaps a checked session, so the other reservations a supervisor check reads are the same.
@@ -673,6 +657,41 @@ class Eligibility:
                     for name, by_person in self.index["rows_of"].items() if name in self.data}
             # Coverage windows split at these people's dated memberships and authority: prepare them once.
             self.row_contexts[present] = {**rows, '_trial_boundary_inputs': coverage_boundary_inputs({**self.data, **rows})}
+        errors = None
+        for shifts in self.supervised(shifts, changed, replacements, commitments):
+            found = self.pair_errors(shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone)
+            errors = found if errors is None or not found else errors
+            if not found:
+                break
+        # The recipient cannot take the offered duty whatever they give back (see `recipient`).
+        self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
+                                   and f.get("person_id") == recipient_id for f in errors)
+        findings = staff_overlap_labels(errors)
+        findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
+                    for f in findings]
+        findings = list({(f["code"], f["message"]): f for f in findings}.values())  # Two gaps can read the same.
+        return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
+                                 findings=findings).model_dump()
+
+    def supervised(self, shifts, changed, replacements, commitments):
+        """These sessions with each trainee who comes by the swap under somebody there who may supervise them, one way after
+        the other: the two may swap if one of them passes. Nobody who may: the sessions as they are, for the check to say."""
+        data = {**self.data, '_supervision_commitments': commitments}
+        ways = [shifts]
+        for index, shift in enumerate(shifts):
+            for p in shift['participants'] if shift['id'] in changed else ():
+                if p['id'] not in replacements or not (intervals := trainee_intervals(data, shift, p)):
+                    continue
+                able = sorted(q['person_id'] for q in shift['participants'] if q is not p
+                              and all(qualified_supervisor(data, shift, q, a, b) for a, b in intervals))
+                if able:
+                    ways = [[*way[:index], {**shift, 'participants': [
+                        {**q, 'supervisor_person_id': pid} if q is p else q for q in shift['participants']]}, *way[index + 1:]]
+                        for way in ways for pid in able]
+        return ways
+
+    def pair_errors(self, shifts, focus, touched, neighbours, adjacent, people, changed, commitments, present, zone):
+        """What the shared check has against these sessions as the swap would leave them."""
         trial = {**self.data, "shifts": shifts, "focus_ids": sorted(focus),
             '_staffing_selection_source': self.index['fast'], '_participation_cache': {}, '_series_candidate_cache': {},
             '_categories_cache': {}, '_capabilities_cache': {},
@@ -695,16 +714,7 @@ class Eligibility:
                 '_partial': {'shifts': adjacent, 'people': people, 'include_resources': True, 'reuse_sessions': True}},
                 explain_findings=False, session_cache=checks)
         # Staff receive the validator's messages, never private input rows or unrelated duty/person identifiers.
-        errors = [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
-        # The recipient cannot take the offered duty whatever they give back (see `recipient`).
-        self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
-                                   and f.get("person_id") == recipient_id for f in errors)
-        findings = staff_overlap_labels(errors)
-        findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
-                    for f in findings]
-        findings = list({(f["code"], f["message"]): f for f in findings}.values())  # Two gaps can read the same.
-        return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
-                                 findings=findings).model_dump()
+        return [f for f in result["session_findings"] + result["person_findings"] if f["severity"] == "error"]
 
     def explain(self, finding, public_ids):
         """Name only the offered duty or duties explicitly selected by the participants."""
@@ -813,6 +823,29 @@ def audience_states(db, rows):
                                  'no_eligible_recipients_reason': stored_audience_reason(payload.get('no_eligible_recipients_reason')),
                                  "no_eligible_recipients": payload.get("audience_count") == 0 and not payload.get("audience_pending") and not payload.get("audience_failed")}
             for payload in db.scalars(select(m.Outbox.payload).where(m.Outbox.event_key.in_(keys)))} if keys else {}
+
+
+def supervision(db, rows):
+    """{swap: who comes by it as a trainee, and the supervisor named for them} for the swaps that wait for approval: nobody
+    asked the two whom they want, so they read the name before it counts."""
+    waiting = [row for row in rows if row.status == "reviewing"]
+    if not waiting:
+        return {}
+    A, S = m.Assignment, m.Shift
+    duty = (S.assignment_type_id, S.location_id, S.start)
+    given = {ident: tuple(at) for ident, *at in db.execute(select(A.id, *duty).join(S, S.id == A.shift_id).where(
+        A.id.in_([ident for row in waiting for ident in (row.first_assignment_id, row.second_assignment_id) if ident])))}
+    named = {(workspace, person, *at): supervisor for workspace, person, supervisor, *at in db.execute(
+        select(S.workspace_id, A.person_id, A.supervisor_person_id, *duty).join(S, S.id == A.shift_id).where(
+            S.workspace_id.in_([row.workspace_id for row in waiting]), A.supervisor_person_id.is_not(None),
+            A.person_id.in_({pid for row in waiting for pid in (row.proposer_person_id, row.recipient_person_id)})))}
+    if not named:
+        return {}
+    called = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+        m.Person.id.in_({pid for key, supervisor in named.items() for pid in (key[1], supervisor)}))).all())
+    return {row.id: [{"person_id": person, "person": called[person], "supervisor_person_id": supervisor, "supervisor": called[supervisor]}
+                     for taken, person in ((row.first_assignment_id, row.recipient_person_id), (row.second_assignment_id, row.proposer_person_id))
+                     if taken in given and (supervisor := named.get((row.workspace_id, person, *given[taken])))] for row in waiting}
 
 
 def open_stamp(db, department_id):
@@ -1160,15 +1193,15 @@ def pair_hash(row):
                           **({"kind": row.kind} if row.kind == "give" else {})})
 
 
-def event(db, actor, row, action, reason, detail=None, *, notify=True):
+def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=False):
     db.flush()
     event_id = m.uid()
     db.add(m.SwapEvent(id=event_id, swap_id=row.id, actor_id=actor.identity_id, action=action,
                        pair_hash=pair_hash(row), reason=reason, detail=detail))
     payload = {"swap_id": row.id, "person_ids": [pid for pid in (row.proposer_person_id, row.recipient_person_id) if pid]}
     pending = row.open_offer and row.recipient_person_id is None and action in {"offered", "reopened"}
-    # Publication can be refused again after reapproval without changing protected consent.
-    key = f"swap:{row.id}:{event_id if action == 'publish_refused' else row.revision}:{action}"
+    # Publication can be refused again after reapproval, and a change prepared again, without changing protected consent.
+    key = f"swap:{row.id}:{event_id if repeated or action == 'publish_refused' else row.revision}:{action}"
     if pending:
         payload.update(person_ids=[row.proposer_person_id] if action == "reopened" else [],
                        open_offer_step="offered", audience_pending=True)
@@ -1208,15 +1241,33 @@ def semantic_content(shifts):
     return snapshot_hash(sorted(cleaned, key=snapshot_hash))
 
 
-def expected_content(db, publication, row):
+def expected_content(db, publication, row, data):
+    """What the two colleagues agreed, as the change must hold it: the published rota with each of them on the other's duty,
+    in their own role there. `data` is the change's own snapshot, which knows their ranks and skills."""
     from .schedule import in_force_snapshot
     shifts = copy.deepcopy(in_force_snapshot(db, publication)["shifts"])
     replacements = {row.first_assignment_id: row.recipient_person_id}
     if row.kind == 'exchange':
         replacements[row.second_assignment_id] = row.proposer_person_id
     for shift in shifts:
-        shift['participants'] = replaced_participants(shift['participants'], replacements)
-    return semantic_content(shifts)
+        shift['participants'] = joined_participants(data, shift, replacements)
+    return agreed_content(db, publication, row, shifts)
+
+
+def comers(publication, row):
+    """{who comes to a duty by this swap: that duty, as published}."""
+    taken = {row.first_assignment_id: row.recipient_person_id, row.second_assignment_id: row.proposer_person_id}
+    return {taken[p['id']]: shift for shift in publication.snapshot['shifts'] for p in shift['participants'] if p['id'] in taken}
+
+
+def agreed_content(db, publication, row, shifts):
+    """`semantic_content` without the supervisor of whoever comes by the swap: the two did not agree on that person, whom the
+    preparation names and the approver sees. Everybody else's stays in it, so no other change rides along."""
+    from .published_changes import slot
+    came = {(person, slot(shift)) for person, shift in comers(publication, row).items()}
+    return semantic_content([{**shift, 'participants': [
+        {**p, 'supervisor_person_id': None} if (p['person_id'], slot(shift)) in came else p for p in shift['participants']]}
+        for shift in shifts])
 
 
 def swap_rota_name(db, publication, row):
@@ -1241,7 +1292,10 @@ def prepare(db, actor, row, value):
     from apps.api.workspace_baselines import capture_draft_baseline
     capture_draft_baseline(db, workspace, actor.identity_id,
                            reason="Captured draft baseline for swap workspace")
-    desired = expected_content(db, publication, row)
+    from .schedule import in_force_snapshot
+    desired = expected_content(db, publication, row, domain_snapshot(
+        db, workspace, own_shifts=[{**shift, 'workspace_id': workspace.id} for shift in in_force_snapshot(db, publication)['shifts']],
+        include_fairness=False, include_objectives=False, include_manifest=False))
     row.workspace_id, row.expected_content_hash, row.status = workspace.id, desired, "reviewing"
     row.revision += 1
     db.flush()
@@ -1249,15 +1303,13 @@ def prepare(db, actor, row, value):
     if value.urgency == "urgent":
         from .reviews import resolve_route
         resolve_route(db, workspace)
-    from .schedule import in_force_snapshot
     mapping = planning.copy_snapshot_into(db, actor, workspace, in_force_snapshot(db, publication))
     if row.kind == "give":
         before = planning.workspace_content(db, workspace)
         participant = db.get(m.Assignment, mapping[row.first_assignment_id])
-        participant.person_id = row.recipient_person_id
+        planning.replace_participants(db, actor, workspace, before, {participant.id: row.recipient_person_id}, pick=True)
         for key, field in planning.assignment_source(actor, 'swap').items():
             setattr(participant, key, field)
-        participant.revision += 1
         shift = db.get(m.Shift, participant.shift_id)
         if shift.series_id:
             shift.series_modified = True
@@ -1267,8 +1319,8 @@ def prepare(db, actor, row, value):
     else:
         result = planning.swap(db, actor, s.Command(kind="draft.swap", expected_revision=workspace.revision,
             payload={"workspace_id": workspace.id, "first_assignment_id": mapping[row.first_assignment_id],
-                     "second_assignment_id": mapping[row.second_assignment_id], "reason": value.reason}))
-    require(semantic_content(workspace_shifts(db, workspace.id)) == desired,
+                     "second_assignment_id": mapping[row.second_assignment_id], "reason": value.reason}), pick=True)
+    require(agreed_content(db, publication, row, workspace_shifts(db, workspace.id)) == desired,
             "SWAP_CONTENT_CHANGED", "Prepared amendment differs from the consented duties", 409)
     return result
 
@@ -1334,11 +1386,30 @@ def automatically_publish(db, row):
         with db.begin_nested():
             return automatic_lifecycle(db, actor, row, "publish")
     except Problem as exc:
+        if result := with_another_supervisor(db, actor, row):
+            return result
         detail = {"code": exc.code, "message": exc.message}
         if isinstance(exc.details, dict) and exc.details.get('stale_approval'):
             detail['stale_approval'] = True
         event(db, actor, row, "publish_refused", exc.message, detail)
         return {}
+
+
+def with_another_supervisor(db, actor, row):
+    """The supervisor named for whoever comes can no longer take them: another one is named, and the change goes back to the
+    approver, who sees the new pair. Nothing where that is not the reason, or where nobody else may."""
+    workspace = db.get(m.Workspace, row.workspace_id)
+    try:
+        if not supervisors_now(db, actor, workspace, row, named=True):
+            return None  # refused for another reason: the approval stands
+        with db.begin_nested():
+            before = workspace.content_revision
+            automatic_lifecycle(db, actor, row, "reopen")
+            result = automatic_lifecycle(db, actor, row, "submit")
+            require(workspace.content_revision != before, 'SWAP_STATE', 'The supervisor did not change', 409)
+            return result
+    except Problem:
+        return None
 
 
 def archive_amendment(db, row):
@@ -1542,16 +1613,49 @@ def undo(db, actor, row, reason):
     return again
 
 
-def validate_publication(db, workspace):
+def supervisors_now(db, actor, workspace, row, *, named=False):
+    """[(place, supervisor)] of whoever comes by this swap as a trainee and has another supervisor now than in the change: the
+    one named stays while they may take them, else the next is chosen as at the preparation. `named`: only where one was named."""
+    from .published_changes import slot
+    from .supervisor_options import name_supervisors
+    came = {(person, slot(shift)) for person, shift in comers(db.get(m.Publication, row.publication_id), row).items()}
+    content = {'shifts': copy.deepcopy(workspace_shifts(db, workspace.id))}
+    seats = [(shift['id'], p, p.get('supervisor_person_id')) for shift in content['shifts'] for p in shift['participants']
+             if (p['person_id'], slot(shift)) in came and (p.get('supervisor_person_id') or not named)]
+    if not seats:
+        return []
+    name_supervisors(db, actor, workspace, content, [(shift_id, p['person_id']) for shift_id, p, _ in seats], pick=True)
+    return [(p['id'], p.get('supervisor_person_id')) for _, p, was in seats if p.get('supervisor_person_id') != was]
+
+
+def keep_supervised(db, actor, workspace):
+    """Before a swap goes to the approver: whoever comes by it as a trainee keeps the supervisor in the change while that one
+    may still take them; else the next is named as at the preparation, and the two are told, not asked again. True if one changed."""
+    row = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
+    if row is None or row.status != 'reviewing':
+        return False
+    lost = supervisors_now(db, actor, workspace, row)
+    for place, supervisor in lost:
+        seat = db.get(m.Assignment, place)
+        seat.supervisor_person_id = supervisor
+        seat.revision += 1
+    if lost:
+        event(db, actor, row, "supervisor", "The supervisor named before can no longer take this", repeated=True)
+    return bool(lost)
+
+
+def validate_publication(db, workspace, data=None):
     row = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
     if row is None:
         return None
     publication = assert_live(db, row)
     require(row.status == "reviewing" and row.confirmed_at is not None and row.counteroffered_at is not None,
             "SWAP_CONSENT_REQUIRED", "Both unexpired staff consents must remain active through publication", 409)
-    require(workspace.base_publication_id == publication.id and row.expected_content_hash == expected_content(db, publication, row)
-            and row.expected_content_hash == semantic_content(workspace_shifts(db, workspace.id)),
-            "SWAP_CONTENT_CHANGED", "Candidate no longer contains only the exact consented duties; start a new request", 409)
+    data = data or domain_snapshot(db, workspace, include_fairness=False, include_objectives=False, include_manifest=False)
+    require(workspace.base_publication_id == publication.id and row.expected_content_hash == expected_content(db, publication, row, data)
+            and row.expected_content_hash == agreed_content(db, publication, row, workspace_shifts(db, workspace.id)),
+            "SWAP_CONTENT_CHANGED", "This change does not hold exactly what the two colleagues agreed, each in their own role. "
+            "Decline the swap in Requests; the two can then agree it again.", 409)
     # A change that an earlier release prepared has none of them: every check of it asked too little, and so would the
     # version it publishes. Both people agree again and it is prepared anew.
     from .rota_adjustments import lost_adjustments

@@ -1498,6 +1498,14 @@ and a desktop window narrowed below it gets the same rule at once.
   the approver's "Closes the session". Someone already away (approved leave or Can't make it) gets Replace first
   in the footer and no Mark absent; a staged change shows in the panel in words with its Undo, and a staged closing
   reads "This session is closed". There is no month-wide amendment form for these.
+- Replacing the team lead, or somebody a trainee is named to, is the same one step on a published rota:
+  the person's card says who leads and who supervises each trainee afterwards. The new person does where they may;
+  otherwise somebody already on the session, and several who may are a choice before Assign appears. Two or more
+  trainees are decided together: only combinations that pass the check are offered, and a choice for one narrows the
+  others' lists. While another team
+  lead stays who may lead, and the rules ask for no more of them, nobody is asked about the lead. Where no rule asks for
+  a lead the duty has none afterwards, and the card offers to name one ("Nobody" stands there first). Nothing is handed
+  over without a word; the review step, the change list and the approver's "What changes" repeat it.
 - Replace opens inside the session panel with "‹ Back to session" and no tabs: Reason (Sick · Leave · Other), search,
   the shared candidate list (the first candidate is the only primary; a clash or leave row never offers "Break rule and
   assign"), then Review: WAS / NOW, one line "Passes every check". Its help covers the changed sessions, duties that

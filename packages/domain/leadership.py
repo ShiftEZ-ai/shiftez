@@ -686,6 +686,46 @@ def nomination_failures(data, shift, participant, *, boundaries, existing_order=
     return existing_order.get(pid, [])
 
 
+def has_rule(data, shift):
+    """Whether any rule or the duty's type needs a team lead at some time of this duty. One that only says who may lead, or
+    how many at most, needs none."""
+    return any(rule['minimum'] for rule in requirements(data, shift, aware(shift['start']), aware(shift['end'])))
+
+
+def still_led(data, shift):
+    """Whether this duty has a team lead as it stands: somebody marked as one may lead it, and at every time they are as
+    many as the rules ask for. Without such a rule whoever is marked leads."""
+    leads = [p for p in shift['participants'] if p.get('team_lead')]
+    start, end = aware(shift['start']), aware(shift['end'])
+    if not leads or not has_rule(data, shift):
+        return bool(leads)
+    def may(seat):
+        others = {**shift, 'participants': [p for p in shift['participants'] if p is not seat]}
+        return not nomination_failures(data, others, seat, boundaries=lead_order_boundaries(data, others))
+    return any(may(seat) for seat in leads) and enough_leads(data, shift)
+
+
+def enough_leads(data, shift, before=None):
+    """Whether this duty has as many team leads at every time as the rules ask for. With `before`, the same duty before a
+    change, a time that was short already may stay as it was: the check blames a change only for what it makes worse."""
+    from .validation import coverage_boundaries
+    start, end = aware(shift['start']), aware(shift['end'])
+    # A rule for simultaneous duties counts them together, so the duty is counted as it stands here.
+    views = [({**data, 'shifts': [duty if row['id'] == duty['id'] else row for row in data.get('shifts', ())]}, duty)
+             for duty in (shift, before) if duty]
+    points = sorted(set().union(*(coverage_boundaries(view, duty, start, end) for view, duty in views)))
+    def lead(row, rule):
+        # Another duty can begin or end within this interval: its group says how many lead in each part.
+        return min((group['available'] for group in row.get('_groups', ()) if group['key'] == requirement_key(rule)),
+                   default=rule['minimum']) if _concurrent(rule) else row['available']
+    for a, b in zip(points, points[1:]):
+        rows = [counts(view, duty, a, b) for view, duty in views]
+        if rows[0] and any(lead(rows[0], rule) < min([rule['minimum'], *(lead(row, rule) for row in rows[1:] if row)])
+                           for rule in rows[0]['_requirements']):
+            return False
+    return True
+
+
 def counts(data, shift, a, b, *, available=None, scheduled=None):
     """The shared numeric population: qualified available minima, all factual flags for maxima."""
     from .validation import rule_coverage_people

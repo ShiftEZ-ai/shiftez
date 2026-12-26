@@ -105,7 +105,7 @@ def test_unknown_name_behaves_like_a_password_account(browser, live_server, view
 
 
 @pytest.mark.parametrize("code,message", [
-    ("UNPROVISIONED_IDENTITY", "Your identity needs an active departmental role binding"),
+    ("UNPROVISIONED_IDENTITY", "You don’t have access to a department yet. Ask your admin to give you a role."),
     ("FORBIDDEN", "No access to this department"),
 ])
 def test_password_access_refusal_leaves_the_password_field_valid(browser, live_server, code, message):

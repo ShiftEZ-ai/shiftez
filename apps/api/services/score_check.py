@@ -144,6 +144,28 @@ def _corrected(extraction, assignment, *, replace_cell=True):
     return candidate
 
 
+def _with_period_days(reading, parsed, source, read):
+    """Date a completed AI reading for its file's new period. Everything else the provider read stays as it is.
+
+    A duty the period leaves out takes the day its own cell has in that period, as a grid of day numbers does in another
+    month. Days the earlier period did not cover add the cells the provider has not read.
+    """
+    reading = copy.deepcopy(reading)
+    days = {a['cell_ref']: a['date'] for a in parsed['assignments']}
+    for item in reading['assignments']:
+        if not source.starts_on <= date.fromisoformat(item['date']) < source.ends_on:
+            item['date'] = days.get(item['cell_ref'], item['date'])
+    known = {r['cell_ref'] for kind in ('assignments', 'unparsed') for r in reading[kind]}
+    added = [a for a in parsed['assignments'] if a['cell_ref'] not in known
+             and not (all(read) and read[0] <= date.fromisoformat(a['date']) < read[1])]
+    reading['assignments'] += added
+    for kind, label, key in (('people', 'as_written', 'person'), ('duty_codes', 'code', 'duty_code'),
+                             ('clinics', 'as_written', 'clinic')):
+        missing = {a[key] for a in added} - {r[label] for r in reading[kind]}
+        reading[kind] += [r for r in parsed[kind] if r[label] in missing]
+    return reading
+
+
 def _effective_extraction(source, decisions):
     extraction = source.extraction or {}
     tabular = source.format in {'csv', 'tsv', 'xlsx'}
@@ -484,10 +506,15 @@ def update(db, actor, command, settings):
             extraction = copy.deepcopy(source.extraction)
             extraction['files'][0]['group'] = source.group
             source.extraction = extraction
-        if ({'starts_on', 'ends_on'} & edit.model_fields_set
-                and source.format in {'csv', 'tsv', 'xlsx'} and source.extraction_job_id is None):
-            source.extraction = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
-                                                       **extraction_context(db, actor, source, dated_people=True))
+        if {'starts_on', 'ends_on'} & edit.model_fields_set and source.format in {'csv', 'tsv', 'xlsx'}:
+            read = [previous['files'][-1][key] or previous[key] for key in ('starts_on', 'ends_on')]
+            covered = all(read) and source.starts_on and read[0] <= source.starts_on and source.ends_on <= read[1]
+            # A completed AI reading already holds every day of a shorter period; the effective extraction filters it.
+            if source.extraction_job_id is None or source.extraction and source.starts_on and not covered:
+                parsed = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
+                                                **extraction_context(db, actor, source, dated_people=True))
+                source.extraction = (parsed if source.extraction_job_id is None else
+                                     _with_period_days(source.extraction, parsed, source, read))
     batch.revision += 1
     if time_only:
         return {**view(db, actor, batch), 'previous_value': previous}

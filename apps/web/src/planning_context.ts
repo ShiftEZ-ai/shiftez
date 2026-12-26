@@ -6,7 +6,7 @@ import type {Row} from './types.js';
 import {TEAM_PROBLEM_WORDS} from './generated.js';
 import type {PlanningExclusion,PlanningRecordReference,PeriodReadiness,PlanningContextInput,ReadinessShortfall,RequirementEvidence,FindingObservationSummary,FindingFixHint} from './generated.js';
 import {dockPanel} from './side_panel.js';  // lists are docked panels (UX › controls C26)
-import {measureWords} from './rule_catalogue.js';
+import {measureWords} from './rule_words.js';
 
 /** Why someone is ruled out, keyed by the contract's typed codes (a new code fails the build here). */
 export const EXCLUSION_WORDS:Record<PlanningExclusion['code'],string>={UNAVAILABLE:'Recorded unavailability',RESTRICTION:'Active scheduling restriction',

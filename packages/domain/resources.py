@@ -173,6 +173,7 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
 
     Without pools, each duty's checks read only its own envelope, definition and the fixed catalogue: `replay`, private
     to trials on one immutable snapshot, keeps them by duty object so an unchanged duty repeats them without work."""
+    from .validation import duty_room
     report = add
     preview = data.get("_preview_openings")
     current = preview if preview is not None else data.get("_current_openings")
@@ -237,7 +238,8 @@ def evaluate_resources(data, definitions, shifts, focus, add, ancestor_ids, vali
             if not valid_dates(pool, a, b, data["organisation"]["timezone"]):
                 report("RESOURCE_INACTIVE", "Required resource pool is inactive or outside its effective interval", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
-            if pool.get("location_id") and pool["location_id"] not in ancestor_ids(data, shift["location_id"]):
+            area = (data.get("_duty_places") or {}).get("pools", {}).get(pool_id, pool.get("location_id"))
+            if area and area not in duty_room(data, shift["location_id"])[1]:
                 report("RESOURCE_LOCATION", "This pool is limited to a different location subtree", sid,
                     a=a, b=b, extra={"resource_pool_id": pool_id})
             for source in opening_sources:

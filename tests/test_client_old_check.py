@@ -39,7 +39,7 @@ SETUP = """
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
   if(input.locked)shifts[0].locked=true;
   if(input.closed)shifts[0].cancelled=true;
-  if(input.absent)shifts[0].absence_reports=[{person_id:'a',status:'approved'}];
+  if(input.absent)shifts[0].absence_reports=[{person_id:input.absent===true?'a':input.absent,status:'approved'}];
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
@@ -511,6 +511,7 @@ SAID = {
     'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
     'waiting': ({'changed': True}, 'Checking', 'Unknown'),
     'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
+    'one double-booked, another absent': ({'booked': True, 'absent': 'b', 'cover': 'filled'}, 'Double-booked · 1 more', 'Double-booked'),
     'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
     'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
     'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),

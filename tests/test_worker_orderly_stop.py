@@ -875,6 +875,23 @@ def test_an_error_of_the_main_lane_never_throws_away_a_computed_check(h, two, mo
     assert (row['status'], row['attempts'], row['error_code']) == ('succeeded', 1, None) and row['result']
 
 
+def test_a_hand_over_that_fails_at_its_limit_can_still_say_so(monkeypatch):
+    """Its last try ends at the limit; its transaction is ended and the failure logged after that. The process must not be
+    gone by then: nobody would find out why the job waits for its lease."""
+    monkeypatch.setattr(orderly_stop, 'HAND_OVER_SECONDS', .2)
+    never, said = threading.Event(), threading.Event()
+
+    def fails_at_the_limit(job_id, attempt, *, deadline, **_):
+        never.wait(max(0, deadline - time.monotonic()) + .3)
+        said.set()
+
+    stop = OrderlyStop(fails_at_the_limit)
+    stop.hold('job', 1)
+    stop.ask()
+    stop.wait()
+    assert said.is_set()
+
+
 @pytest.mark.parametrize('job', ['a search', 'a short job that does not end', 'a result that is never stored', 'a short job that ends'])
 def test_how_long_a_stop_waits_for_a_job(monkeypatch, job):
     monkeypatch.setattr(orderly_stop, 'BRIEF_SECONDS', .2)

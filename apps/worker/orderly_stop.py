@@ -17,6 +17,7 @@ BRIEF_SECONDS = 3  # for a short job, such as a check, to end by itself; a searc
 STORE_SECONDS = 6  # from the signal on, for a result that is there and only has to be stored
 SAVE_SECONDS = 4  # for the best schedule since the last heartbeat; without it the job is handed over all the same
 HAND_OVER_SECONDS = 12  # for all jobs, from the signal on
+GIVE_UP_SECONDS = 2  # more, for a hand-over given up at that limit to end its transaction and log that it failed
 END_SECONDS = 20  # then the process ends, whatever still runs
 
 
@@ -129,9 +130,9 @@ class OrderlyStop:
             held.handed.set()
 
     def wait(self):
-        """Until every job is handed over or the time for it is up."""
+        """Until every job is handed over, or the time for it is up and those that failed have said so."""
         with self._lock:
-            threads, until = list(self._threads), self._deadline
+            threads, until = list(self._threads), self._deadline + GIVE_UP_SECONDS
         for thread in threads:
             thread.join(max(0, until - time.monotonic()))
 

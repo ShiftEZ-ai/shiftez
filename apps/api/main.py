@@ -42,7 +42,6 @@ from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
-from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
@@ -1371,14 +1370,19 @@ def create_app(settings: Settings | None = None, engine=None):
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
     }}})
     def schedule_download(request: Request, value: s.ScheduleExportInput):
-        from .services.schedule_export import download
+        from .services.schedule_export import coverage_check, download
         limit_exports(request)
         admit_before_writer(request, csrf=True)
         reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+        # The List's own check, made or read before the audited write begins.
+        live = None
+        if isinstance(value.source, s.ScheduleExportPublished):
+            with duty_reader() as db:
+                live = coverage_check(db, actor_for(request, db), value)
         with transaction(reader, write=True, serialize=False) as db:
             actor = actor_for(request, db, write=True)
-            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
-            return download(db, actor, value, request.state.correlation_id)
+            return download(db, actor, value, request.state.correlation_id, live=live)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -3653,23 +3657,8 @@ def create_app(settings: Settings | None = None, engine=None):
                        if any(p["person_id"] == actor.person_id for p in sh["participants"])]
                 require(bool(own), "NOT_FOUND", "Publication not found", 404)
                 return published_staffing(pub, own, org)
-            from .services.read_projections import cached, input_stamp
-            from .services.published_inputs import publication_input_changes
-            from .snapshots import current_toolchain_digest
-            from packages.domain.input_manifest import check_key, digest
-            stamp = digest([input_stamp(db, workspace), tag])
-            def build(_, stale):
-                data = domain_snapshot(db, workspace, operational=True)
-                key = check_key(data, current_toolchain_digest())
-                # An edit elsewhere that no check reads (a clinic's description) keeps the stored check: same result.
-                if isinstance(stale, dict) and stale.get("check_key") == key and "evaluation" in stale:
-                    evaluation = stale["evaluation"]
-                else:
-                    evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
-                return {"evaluation": evaluation, "check_key": key,
-                        "input_changes": publication_input_changes(db, pub, actor.organisation_id)}
-            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
-                           reuse=True)[workspace.id]
+            from .services.published_coverage import live_check
+            entry = live_check(db, actor, pub, workspace, tag)
             result = without_round_evidence(dict(entry["evaluation"]))
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
@@ -3740,7 +3729,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from packages.domain.participation import mark_absent
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
-                    db, actor, pub, projection['shifts'], projection['timezone']))
+                    db, actor, pub, projection['shifts'], projection['timezone']), person_id)
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')

@@ -385,7 +385,7 @@ def test_css_has_zero_toolbar_order_overrides_and_sources_use_named_slots():
     app_src = (WEB_SRC / 'app.ts').read_text(encoding='utf-8')
     planner_tools_src = (WEB_SRC / 'planner_tools.ts').read_text(encoding='utf-8')
     assert 'weekLayoutSwitch' not in planner_tools_src
-    assert "collectionToolbar({label:'Schedule',key:'schedule',period:[nav]," in app_src
+    assert "collectionToolbar({label:'Schedule',key:'schedule',folds:true,period:[nav]," in app_src
     assert 'calendarLayout:phone&&' in app_src
     assert "onWholeUse(bar,'.planner-bar','.add-session',loadWhole)" in app_src
 

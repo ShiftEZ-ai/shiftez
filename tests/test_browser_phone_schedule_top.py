@@ -1,0 +1,80 @@
+"""The top of a phone's Schedule: what it keeps in sight, what Rota tools holds, and where the focus goes back to."""
+import re
+
+import pytest
+from playwright.sync_api import expect
+
+from .test_browser import browser, live_server, navigate, planner_tool, reads_settled, sign_in  # noqa: F401
+from .test_browser_requests import PHONE
+
+pytestmark = pytest.mark.browser
+
+
+def _draft(h, checked=True):
+    person = h.seed['people'][0]
+    w = h.workspace('Phone top', '2026-10-04', '2026-10-11')
+    for day in (5, 6):
+        w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', [person])['workspace']
+    return h.lifecycle(w, 'validate')['workspace'] if checked else w
+
+
+def _open(page, w):
+    navigate(page, f"schedule/week/2026-10-05?edit={w['id']}")
+    expect(page.locator('.ag-day').first).to_be_visible()
+    reads_settled(page)
+
+
+def test_a_phone_schedule_starts_with_the_rota_and_keeps_the_rest_one_press_away(browser, live_server, h):
+    w = _draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
+    try:
+        _open(page, w)
+        bar = page.locator('.topbar .planner-bar')
+        assert [b.get_attribute('aria-label') for b in bar.locator('button:visible').all()][-2:] == ['Rota tools', 'Add session']
+        assert page.locator('.ag-day').first.bounding_box()['y'] < PHONE['height'] / 3
+        tools = page.get_by_role('button', name='Rota tools', exact=True)
+        # Each panel opened from Rota tools gives the focus back to it.
+        for item, panel, close in (('Auto-schedule', page.locator('#auto-panel'), 'Close auto-schedule'),
+                                   ('How to read this schedule', page.locator('.wk-panel'), 'Close help')):
+            planner_tool(page, item)
+            expect(panel).to_be_visible()
+            panel.get_by_role('button', name=close, exact=True).click()
+            expect(panel).not_to_be_visible()
+            expect(tools).to_be_focused()
+        planner_tool(page, 'Submit for review…')
+        expect(page.get_by_role('dialog', name=re.compile('^Submit'))).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_phone_says_in_rota_tools_why_submit_waits(browser, live_server, h):
+    w = _draft(h, checked=False)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
+    try:
+        _open(page, w)
+        expect(page.locator('.topbar').get_by_text(re.compile('complete check|Waits for'))).to_be_hidden()
+        page.get_by_role('button', name='Rota tools', exact=True).click()
+        item = page.get_by_role('menuitem', name=re.compile('^Submit for review…'))
+        expect(item).to_have_attribute('aria-disabled', 'true')
+        expect(item.locator('.hint')).to_have_text(re.compile('complete check|Waits for the rota check'))
+    finally:
+        context.close()
+
+
+def test_a_phone_search_in_use_stays_in_sight_when_its_tools_fold(browser, live_server, h):
+    w = _draft(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
+    try:
+        _open(page, w)
+        fold = page.locator('.planner-toolbar > .dt-fold')
+        search = page.get_by_role('searchbox', name='Search sessions', exact=True)
+        expect(search).to_be_hidden()
+        fold.click()
+        search.fill('nobody at all')
+        expect(page.locator('.ag-item')).to_have_count(0)
+        fold.click()
+        expect(fold).to_have_attribute('aria-expanded', 'false')
+        expect(search).to_be_visible()
+        expect(page.locator('.planner-toolbar > .dt-saved')).to_be_hidden()
+    finally:
+        context.close()

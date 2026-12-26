@@ -5578,7 +5578,8 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   let undoButton:HTMLButtonElement|null=null,redoButton:HTMLButtonElement|null=null,rotaHealth:HTMLElement|null=null,statusPill:HTMLElement|null=null,auto:HTMLButtonElement|null=null,help:HTMLButtonElement|null=null,tools:HTMLButtonElement|null=null,driftButton:HTMLElement|null=null;
   const currentAuto=()=>document.querySelector<HTMLButtonElement>('.auto-button');
   const closeAuto=()=>{schedulingSettings.open=schedulingSettings.editing=false;const panel=document.getElementById('auto-panel');if(panel)panel.hidden=true;currentAuto()?.setAttribute('aria-expanded','false');};
-  const returnFromAuto=()=>{closeAuto();currentAuto()?.focus();};
+  // A phone reaches Auto-schedule through Rota tools: the focus goes back there.
+  const returnFromAuto=()=>{closeAuto();const b=currentAuto();(b?.getClientRects().length?b:document.querySelector<HTMLElement>('.planner-bar [data-rota-tools]'))?.focus();};
   const side=sidePanel(el('aside',{class:'auto-panel',id:'auto-panel','aria-label':'Auto-schedule'}),{key:'auto-schedule',width:420,
     close:returnFromAuto,dismiss:closeAuto});
   const autoOpen=draft&&schedulingSettings.open;
@@ -5755,7 +5756,14 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       const free=(label:string,glyph:IconName,run:()=>unknown)=>menuItem(label,glyph,()=>{close();return run();}),item:typeof free=(...a)=>hold(free(...a));
       // Labelled sections, one icon per tool: check the rota, edit it, share it; discarding comes last on its own.
       const section=(group:string,...items:HTMLElement[]):DomMenuEntry[]=>items.length?[{group,items}]:[];
+      // A phone's bar keeps the name, the state, Undo and Add (app.css .planner-bar): help, Auto-schedule and a waiting
+      // Submit or Merge are here, each acting as its own button, with why it waits.
+      const inBar=(b:HTMLElement|null|undefined,glyph:IconName,label=b?.getAttribute('aria-label')||b?.textContent||''):HTMLElement[]=>{
+        if(!b||!phoneQuery.matches)return [];
+        const why=b.getAttribute('aria-disabled')==='true'?b.dataset.tip||'':'',i=menuItem(label,glyph,()=>{close();b.click();},{},why);
+        return [why?notYet(i,why):i];};
       return [
+        ...section('Rota',...[...workflow.querySelectorAll<HTMLElement>('[data-step]')].flatMap(b=>inBar(b,'send')),...inBar(auto,'sparkle'),...inBar(help,'help')),
         ...section('Check',menuItem('Rules in this rota','rules',()=>{close();onWhole(()=>openRotaRules())();},{},(w.rule_adjustments||[]).length?plural((w.rule_adjustments||[]).length,'change'):''),free('Who’s available','people',onWhole(()=>openRotaRules('people'))),...(!w.archived_at&&((fixSum&&(fixSum.must||fixSum.could))||(draft&&(!fresh||pending||unfinished||cancelled||waiting)))?[hold(menuItem('Fix list','check',()=>{close();openIssues(w.id);},{},reading?'':results?(results.failed?CHECK_RESULTS_FAILED:CHECK_RESULTS_LOADING):fixSum?.must?`${fixSum.must} must fix`:fixSum?.could?`${fixSum.could} could improve`:waiting?'Checking…':'Not checked'))]:[]),...(toResolve?[menuItem('Resolve problems one by one','target',()=>{close();resolveNow(whole!);},{},plural(toResolve,'step'))]
             // A window: offered while the summary has must-fix items, its steps counted on the whole rota it reads.
             :draft&&fresh&&!whole&&fixSum?.must?[item('Resolve problems one by one','target',onWhole(()=>{const d=held(w.id);if(d)resolveNow(d);}))]:[]),
@@ -6461,7 +6469,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     sync:()=>tbar.sync()};};
   const settings=(panel:HTMLElement,_changed:()=>void,close:()=>void)=>viewSettings(settingsSpec(close),panel,close);
   scheduleSettings=settingsSpec;
-  const tbar=collectionToolbar({label:'Schedule',key:'schedule',period:[nav],
+  const tbar=collectionToolbar({label:'Schedule',key:'schedule',folds:true,period:[nav],
     // One box, named by what it finds in this view (SR-07): people in People, sessions elsewhere; Year has none (SR-10).
     search:{value:schedView==='year'?'':schedView==='people'?peopleView.find:searchText,label:schedView==='people'?'Search people':'Search sessions',placeholder:schedView==='year'?'Not in Year':schedView==='people'?'Person or code':'Search',wait:schedView==='people'?150:300,
       onInput:q=>{if(schedView==='people')peopleView.find=q;else searchText=q;},apply:()=>{if(schedView==='people')refreshPeople();else refilter();},

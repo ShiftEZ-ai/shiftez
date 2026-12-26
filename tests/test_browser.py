@@ -1102,10 +1102,21 @@ def press_escape(page):
     page.keyboard.press("Escape")
 
 
+def unfold(page):
+    """A phone's Schedule keeps Search and its tools behind one button: open it (nothing to do elsewhere)."""
+    fold = page.locator('#main .dt-toolbar.folds > .dt-fold')
+    if fold.count() and fold.get_attribute('aria-expanded') == 'false':
+        fold.click()
+
+
 def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
     button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
+    fold = scope.locator('.dt-fold[aria-expanded="false"]')  # a phone's Schedule: its tools open first, as a person does
+    expect(button.or_(fold).first).to_be_visible()
+    if not button.count():
+        fold.click()
     if button.get_attribute("aria-expanded") != "true":
         button.click()
     panel = page.get_by_role("dialog", name=name, exact=True)
@@ -1252,6 +1263,18 @@ def planner_tool(page, item):
     page.get_by_role("menu", name=name, exact=True).get_by_role("menuitem", name=re.compile(rf"^{re.escape(item)}( |$)")).first.click()
 
 
+def bar_step(page, name):
+    """Press a step of the rota's top bar (Auto-schedule, How to read this schedule, Submit for review…): a phone's bar
+    keeps the name, the state, Undo and Add, and has the rest in Rota tools."""
+    button = page.get_by_role('button', name=name, exact=True)
+    tools = page.get_by_role('button', name='Rota tools', exact=True)
+    expect(button.or_(tools).first).to_be_visible()
+    if button.count():
+        button.click()
+    else:
+        planner_tool(page, name)
+
+
 def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
@@ -1328,10 +1351,15 @@ def open_scheduling(page):
     """The auto-schedule panel opens from the planner header and stays open while the page re-renders. It also opens by
     itself when the page finds a run going: with the pointer there before the state is read, as a person's is, the press
     still opens it (app.ts pressAuto, issue 4451)."""
-    button=page.get_by_role("button",name=re.compile(r"^Auto-schedule(?: · proposal ready)?$"))
-    button.hover()
-    if button.get_attribute("aria-expanded")!="true":
-        button.click()
+    button=page.locator(".planner-bar .auto-button")
+    expect(button).to_be_attached()
+    if not button.is_visible():  # a phone keeps it in Rota tools
+        if button.get_attribute("aria-expanded")!="true":
+            planner_tool(page,"Auto-schedule")
+    else:
+        button.hover()
+        if button.get_attribute("aria-expanded")!="true":
+            button.click()
     expect(page.locator("#auto-panel")).to_be_visible()
 
 

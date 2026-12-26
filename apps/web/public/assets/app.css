@@ -2748,6 +2748,14 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
   .topbar.has-planner{padding-inline:var(--space-2);column-gap:var(--space-1)}
   .topbar .planner-bar>.actions{gap:var(--space-1)}
 }
+/* A phone reads and makes small edits: help, Auto-schedule and Submit (with why it waits) are in Rota tools (app.ts inBar).
+   Submit comes back while it works, and with a reason that offers a way on (a save to retry, to cancel or to look up). */
+@media(max-width:720px){
+  .planner-bar:has([data-rota-tools])>:is(.auto-button,[data-at-once],.icon-button[aria-label="How to read this schedule"]),
+  .planner-bar:has([data-rota-tools])>.actions>[data-step]:not([aria-busy=true],:has(+.why-unavailable button)),
+  .planner-bar:has([data-rota-tools])>.actions>[data-step]:not([aria-busy=true])+.why-unavailable:not(:has(button)){display:none}
+  .topbar .planner-bar>.actions{margin-inline-start:auto}
+}
 @media(max-width:600px){.ov-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space-2)}.ov-stat:last-child:nth-child(odd){grid-column:1/-1}.ov-stat{padding:var(--space-2-5) var(--space-3)}.ov-stat strong{font-size:var(--text-2xl)}.ov-stat small{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);white-space:normal}}
 .coverage-table th[scope=row]{text-align:left;max-width:min(440px,34vw)}  /* a long duty or place name truncates (full in the tooltip); the days stay in view */
 .cov-name{display:flex;align-items:baseline;gap:var(--space-1-5);min-width:0;font-weight:600}.cov-name>.lane-dot{flex:none}
@@ -3290,6 +3298,18 @@ th:hover>.dt-resize::after{background:var(--control-line)}
   .planner-toolbar>.wk-nav .wk-tz{flex-basis:100%;padding:0 var(--space-0-5)}
   .planner-toolbar .toolbar-search{flex:1 1 100%}
   .planner-toolbar .toolbar-search input{width:100%}
+  /* The Schedule's tools on a phone: the dates and one button; Search and the tools open under them. */
+  .dt-toolbar.folds{flex-wrap:wrap;column-gap:var(--space-0-5);padding-bottom:var(--space-2)}
+  .dt-toolbar.folds>.wk-nav{flex:1 1 calc(100% - 50px);min-width:0}  /* with its button it fills the first row, so an opened tool never joins it and squeezes the dates */
+  .dt-toolbar.folds>.wk-nav strong{flex:0 1 auto;white-space:normal;overflow:visible;line-height:1.2;text-align:center}  /* long dates take two lines beside Today, never an ellipsis */
+  .dt-toolbar.folds>.wk-nav>button{flex:none}
+  .dt-toolbar.folds>.wk-nav>button:disabled{display:none}  /* Today, when it is already shown */
+  .dt-toolbar.folds>.dt-fold{position:relative;flex:none}
+  .dt-toolbar.folds>.dt-fold[aria-expanded=true]{background:var(--accent-soft);color:var(--accent-text)}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count{position:absolute;top:var(--space-0-5);right:var(--space-0-5)}
+  .dt-toolbar.folds>.dt-fold>.dt-tool-count:empty{display:none}
+  .dt-toolbar.folds:not(.find-open)>.dt-search-wrap,.dt-toolbar.folds:not(.tools-open)>.dt-tool{display:none}
+  .dt-toolbar.folds.tools-open>.dt-saved{flex:1 1 40%}
   /* Every collection toolbar keeps exact DESIGN.md and DOM/Tab order (WCAG 2.2 SC 2.4.3 — zero CSS `order:` overrides):
      Saved view → period (full row when present) → context → Search (full row) → Filter, Group, Sort, View settings as
      44 px named icon tools → secondary actions → filtered strip. */

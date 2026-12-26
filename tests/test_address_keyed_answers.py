@@ -3,7 +3,6 @@
 Python may give a dead object's address to a new one. Here it always does, at once: every place that keys an answer by
 address has to keep the object alive, or the second object gets the first one's answer."""
 import weakref
-from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -120,8 +119,7 @@ def test_each_minimum_gets_its_own_ended_sessions(reused):
 
 def test_each_limit_gets_its_own_daily_ceiling(reused):
     reused(quota_capacity)
-    capacity = object.__new__(quota_capacity.DutyCapacity)
-    capacity.data, capacity.budgets, capacity.zone, capacity.fixed_days = {}, {}, timezone.utc, defaultdict(dict)
+    capacity = quota_capacity.DutyCapacity({'organisation': {'timezone': 'UTC'}, 'workspace': {}, 'shifts': [], 'focus_ids': [], 'policies': []})
     a = datetime(2026, 10, 4, tzinfo=timezone.utc)
 
     def ceiling(maximum):

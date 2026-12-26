@@ -987,6 +987,13 @@ def _(h, kind):
     return Change('coordinator', {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON})
 
 
+@case('closure.update', 'closure.remove')
+def _(h, kind):
+    value = {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON}
+    row = h.command('coordinator', 'closure.create', value)['record']
+    return Change('coordinator', {'reason': REASON} if kind.endswith('remove') else {**value, 'end': at(6, '13:00')}, row)
+
+
 @case('staff_import.preview')
 def _(h, kind):
     from .test_staff_import import csv_of, row

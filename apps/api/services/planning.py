@@ -3593,7 +3593,7 @@ def swap(db, actor, command, *, pick=False):
     updated_pair = {row['id']: row for row in snapshots.shift_records(db, [a, b])}
     after = {**before, 'shifts': [updated_pair.get(row['id'], row) for row in before['shifts']]}
     # Planning group and definition authority over the exchange first, so a refused group never learns which pairing
-    # would fail. Then each seat keeps its link while its person changes: both sides' final pairings need authority.
+    # would fail. Then the final pairings of both sides need authority.
     require_change_authority(db, actor, workspace, before, after=after)
     require_pairing_authority(db, actor, workspace, [updated_pair[a.id], updated_pair[b.id]],
                               saved_sessions(before))

@@ -25,6 +25,11 @@ export const availabilityForm=leaveForms.opens('availabilityForm');
 const reviews=lazy(()=>import('./rule_review.js'));
 export const ruleReview=reviews.opens('ruleReview');
 
+const receipts=lazy(()=>import('./receipts.js'));
+export const announcementReceipts=receipts.opens('announcementReceipts');
+const email=lazy(()=>import('./email.js'));
+export const emailPanel=email.opens('emailPanel');
+
 export const bulkChanges=lazy(()=>import('./bulk_change.js'));
 export const openChange=bulkChanges.opens('openChange');
 export const openStaged=bulkChanges.opens('openStaged');

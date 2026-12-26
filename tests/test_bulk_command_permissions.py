@@ -80,6 +80,8 @@ HEAD_ROLES = {
     'catalogue.undo_create': ('admin',),
     'catalogue.update': ('admin',),
     'closure.create': ('admin', 'coordinator'),
+    'closure.remove': ('admin', 'coordinator'),
+    'closure.update': ('admin', 'coordinator'),
     'date_set.adjust': ('admin',),
     'date_set.copy_next_year': ('admin',),
     'date_set.delete': ('admin',),

@@ -78,7 +78,7 @@ def test_coordinator_follows_the_setup_guide_without_admin_actions(browser, live
         # The guide should only link to sections the coordinator can use.
         nav = page.get_by_role("navigation", name="Configuration sections")
         sections = nav.get_by_role("button")
-        allowed_sections = {"setup", "scheduling_groups", "tags", "auto_schedule", "department_content"}
+        allowed_sections = {"setup", "scheduling_groups", "tags", "auto_schedule", "department_content", "closures", "events", "email"}
         expect(sections).to_have_count(len(allowed_sections))
         assert set(sections.evaluate_all("buttons => buttons.map(button => button.dataset.section)")) == allowed_sections
         expect(nav.locator("[data-section=auto_schedule]")).to_have_count(1)

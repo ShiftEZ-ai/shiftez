@@ -58,3 +58,11 @@ document.body.appendChild=()=>{throw new Error('a message');};
 const end=await tv.viewActions({key:'planner',noun:'sessions',saved,activeId:'a',current:()=>({}),dirty:()=>true,done:()=>{done++;}})[act]('Other name').catch(e=>e.message);
 console.log(JSON.stringify([end,sent,done]));""")
     assert got == ['a message', 0, 0]  # its words: test_browser_access_and_views_follow.py
+
+
+def test_groups_hidden_in_a_view_belong_to_its_grouping(client_modules):
+    got = views(client_modules, r"""
+const by=(group_by,look)=>({planner:{mode:'week',group_by},...look}),look={look:{schedule:{layout:'grid',hiddenGroups:['a']}}},saved={...view('v',1),definition:by('service',look)};
+console.log(JSON.stringify([tv.keptLook(saved,by('service')),tv.keptLook(saved,by('person')),saved.definition.look.schedule.hiddenGroups,tv.keptLook(view('w',1,'week'),by('person'))]));""")
+    kept = {'look': {'schedule': {'layout': 'grid', 'hiddenGroups': ['a']}}}
+    assert got == [kept, {'look': {'schedule': {'layout': 'grid'}}}, ['a'], {}]

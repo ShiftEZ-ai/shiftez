@@ -189,6 +189,7 @@ def test_open_editor_updates_inherited_strength_after_moving_a_line_past_its_don
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_a_blank_strength_reads_as_applied_in_the_list_editor_and_both_pack_formats(browser, live_server, h):
     children = blank_strength_children(h)
     named = {e['id']: e['name'] for e in RULE_CATALOGUE_V2}
@@ -264,6 +265,7 @@ UNREAD = ('Some strengths couldn’t be read here because they depend on duty, r
 UNRESOLVED_WORDS = 'Strength couldn’t be read'
 
 
+@pytest.mark.todays_rules
 def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_pack(browser, live_server, h):
     """The server's applied strengths for the two children are replaced in every catalogue, detail and check answer:
     the workload child varies (Mandatory and High), the allocation child could not be read."""
@@ -341,6 +343,7 @@ def test_a_varying_strength_and_one_that_couldnt_be_read_in_the_list_editor_and_
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_list_strength_summary_matches_visible_line_badges_for_future_ended_and_no_one_lines(browser, live_server, h):
     """Future and ended lines show their known applied strength on the Rules list, while an active blank-strength
     line reaching no one today hides its candidate strengths from both the line and the rule summary."""
@@ -485,7 +488,7 @@ def test_staffing_combination_editor_keyboard_and_phone(browser, live_server, h)
         group = page.get_by_role('dialog', name='Group B')
         # A bottom sheet on a phone: measured once its open animation has finished.
         edges = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right];
         }''')
@@ -546,7 +549,7 @@ def test_staffing_combination_editor_round_trips_through_a_desktop_proposal(brow
         group = page.get_by_role('dialog', name='Group C')
         # A popover beside its button on a desktop, not a phone's edge-to-edge bottom sheet.
         left, right, width = group.evaluate('''async node => {
-            await Promise.all(node.getAnimations().map(a => a.finished));
+            await Promise.allSettled(node.getAnimations().map(a => a.finished));
             const r = node.getBoundingClientRect();
             return [r.left, document.documentElement.clientWidth - r.right, r.width];
         }''')
@@ -681,6 +684,7 @@ def active_facts(h, person):
     return quota, decide(h, offer)['fact']
 
 
+@pytest.mark.todays_rules
 def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser, live_server, h):
     converted_world(h)
     context, page = themed(browser, live_server, 'coordinator')
@@ -696,10 +700,10 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
             expect(main.locator('li.rt-ln')).to_have_count(4)
             expect(main.locator('li.rt-ln').filter(has_text='duties per calendar week')).to_have_count(1)
             expect(main.locator('li.rt-ln').filter(has_text='scheduled hours in any 7 days')).to_have_count(1)
-            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(0)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per calendar day')).to_have_count(0)
             shot(page, 'catalogue', view['width'], 'light')
             collection_filter(page, main, 'Lines: Valid', 'Ended')
-            expect(main.locator('li.rt-ln').filter(has_text='duties per day')).to_have_count(1)
+            expect(main.locator('li.rt-ln').filter(has_text='duties per calendar day')).to_have_count(1)
             main.get_by_role('button', name=re.compile('^Filter')).click()
             page.locator('.dt-pop').get_by_role('button', name='Clear all filters', exact=True).click()
             page.keyboard.press('Escape')
@@ -720,6 +724,7 @@ def test_v2_list_hides_empty_and_ended_but_collection_filters_reach_both(browser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_empty_catalogue_and_filtered_empty_keep_the_shared_controls(browser, live_server, h):
     flag(h, legacy=False)
     [seeded] = h.get('coordinator', '/api/rules/catalogue?version=2')['entries']
@@ -810,6 +815,7 @@ TRAINEE_RANKS = 'trainee_category_ids'
 assert NO_UPPER_LIMIT['field'] is None and SUPERVISION['safety'] and TRAINEE_RANKS in SUPERVISION['line_settings'][SUPERVISION_KIND]
 
 
+@pytest.mark.todays_rules
 def test_supervision_line_with_no_upper_limit_is_created_edited_and_stored_without_a_maximum(browser, live_server, h):
     """Issues 2139 and 2145: Supervision names its allowed-ranks tick "Only these ranks" (panel, table column, accessible
     name), names both limits when a maximum and the tick are both set ("Up to 2; only these ranks"), and clearing Maximum
@@ -958,6 +964,7 @@ def role_permissions_world(h, role):
 
 
 # By name: each width gets a role that edits rules and roles that only read them.
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('role,width,theme', [(role, *VIEWS[i % 2]) for i, role in enumerate(sorted(READERS))], ids=sorted(READERS))
 def test_role_permissions_on_catalogue_and_person_facts(browser, live_server, h, role, width, theme):
     original, person = role_permissions_world(h, role)
@@ -1542,6 +1549,7 @@ def test_rule_page_states_exception_eligibility(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_approver_can_review_a_live_catalogue_rule_from_detail_actions(browser, live_server, h):
     """QA-049: an active catalogue rule keeps the live-rule check in its detail menu and starts the policy review read."""
     flag(h, legacy=False)
@@ -1560,6 +1568,7 @@ def test_approver_can_review_a_live_catalogue_rule_from_detail_actions(browser, 
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
     """UX-16: the catalogue rule page shows how the rule fares in the draft being planned and lets an approver retire it."""
     flag(h, legacy=False)
@@ -1582,6 +1591,7 @@ def test_catalogue_rule_page_has_retire_and_in_draft(browser, live_server, h):
 
 
 
+@pytest.mark.todays_rules
 def test_catalogue_retire_waiting_for_a_second_approval_keeps_the_rule(browser, live_server, h):
     """With two approvals required, the first approver's retire says it waits (never "retired") and its Undo withdraws."""
     flag(h, legacy=False)
@@ -1609,6 +1619,7 @@ def test_catalogue_retire_waiting_for_a_second_approval_keeps_the_rule(browser, 
     assert (again['approval']['approvals_received'], again['approval']['complete'], again['record']['status']) == (1, False, 'active')
 
 
+@pytest.mark.todays_rules
 def test_reach_popover_shows_shortfall_for_minimum_lines(browser, live_server, h):
     """RU-16: a minimum line's reach lists who is short ("2 of 3, short") with the bar beside the words."""
     flag(h, legacy=False)
@@ -1632,6 +1643,7 @@ def test_reach_popover_shows_shortfall_for_minimum_lines(browser, live_server, h
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_retiring_a_revised_rule_says_the_version_it_replaced_applies_again(browser, live_server, h):
     """revise 11 h to 8 h, then Retire: the server restores 11 h, and the dialog and message say so."""
     flag(h, legacy=False)
@@ -1666,6 +1678,7 @@ def test_retiring_a_revised_rule_says_the_version_it_replaced_applies_again(brow
     assert entry['rule']['id'] == first['id'] and entry['rule']['status'] == 'active'
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,theme', [(1440, 'light'), (390, 'dark')])
 def test_a_click_on_a_live_rules_note_opens_its_line_not_an_edit(browser, live_server, h, width, theme):
     """H-14: one click on a live rule's Note shows the line (its whole note in the line's panel), never a free-text
@@ -1708,6 +1721,7 @@ def test_old_rule_link_opens_its_v2_rule_and_unknown_id_says_so(browser, live_se
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browser, live_server, h):
     from .test_rule_catalogue_api import entry
     flag(h, legacy=False)
@@ -1767,6 +1781,7 @@ def test_mixed_catalogue_reviews_native_spread_and_keeps_allocation_order(browse
         approver.close()
 
 
+@pytest.mark.todays_rules
 def test_quota_settings_recover_before_proposing(browser, live_server, h):
     flag(h, legacy=False)
     person = h.seed['people'][1]

@@ -469,7 +469,9 @@ def test_4146_edge_withdraw_after_return(h, client_modules):
                          target=sent['id'], revision=sent['revision'])['workspace']
     val_cand = h.command('coordinator', 'job.create', {'workspace_id': returned['id'], 'kind': 'validation'},
                          revision=returned['revision'])['job']['id']
-    assert process_one(h.app.state.engine)
+    while process_one(h.app.state.engine):  # the coordinator's own Withdraw above queued a check of the draft too
+        pass
+    assert h.get('coordinator', f'/api/jobs/{val_cand}/status')['job']['status'] == 'succeeded'
     pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']
     h.command('coordinator', 'publication.changes.withdraw', {'reason': 'Withdraw returned change set'},
               target=pub, revision=pending['revision'])
@@ -696,7 +698,7 @@ const runScenario = async (movedInputs) => {
     serverChecking = () => true, workersKnown = () => true, probeWorkers = () => {}, reprobeWorkers = () => Promise.resolve(),
     ownSavingNow = () => false, keepCheckRow = () => {}, forgetReads = () => {},
     inputsMoved = () => movedInputs,
-    forgetWholeRead = () => {}, checkViewDraft = () => 'w1', readAfresh = () => {}, adoptCheckActivity = () => {},
+    forgetWholeRead = () => {}, forgetDayNumbers = () => {}, checkViewDraft = () => 'w1', readAfresh = () => {}, adoptCheckActivity = () => {},
     checkBusy = () => busy, loadNavBadges = () => Promise.resolve(),
     checkStoppable = () => {}, say = () => {}, reportError = () => {}, sessionChanged = () => false, transientRead = () => false,
     stoppedWords = () => ({ lead: '', cause: '' }), checkRefused = () => false, CHECK_AGAIN = 'Check again',

@@ -7,7 +7,7 @@ If this file disagrees with code or config, code wins; update this file in the s
 ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota planning and CP-SAT auto-scheduling system built to serve any organisation, sector, or clinical department without hard-coding tenant or domain specifics (e.g., institution, industry, department, clinic, rank, or person).
 
 - **Backend & worker:** FastAPI (`apps/api`), background worker (`apps/worker`), CP-SAT scheduling & domain logic (`packages/domain`), shared contracts (`packages/contracts`), SQLAlchemy + Alembic (`migrations/`).
-- **Frontend:** Vanilla TypeScript (`apps/web`) compiled directly with `tsc` (`apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).
+- **Frontend:** Vanilla TypeScript (`apps/web`) compiled with `tsc`, then bundled and minified with `esbuild` into a few Brotli and gzip files (`scripts/bundle_web.mjs`, `apps/web/dist`), strict CSP (no inline styles; see [DESIGN.md](DESIGN.md)).
 - **Scope:** Phone view covers daily essentials only (schedule, duties/colleagues, inbox/announcements, requests/swaps, calendar sync); configuration, rules authoring and auto-scheduling are desktop-only.
 - **Dynamic, row-driven configuration:** Prefer structured, row-driven records and in-app configuration over hardcoded branches or static special cases. Rules and settings evaluate dynamically at duty time across dimensions including person, rank, skill, programme, rotation type, cohort, tag, clinic, location (+ descendants), duty type, weekday, and time. Operator settings are edited in-app (with defaults, validation, Undo, and audit); deployment values live in environment/config only.
 
@@ -24,8 +24,8 @@ Define every shared concept once across backend and frontend—never duplicate d
 
 - **Setup:**
   - `npm ci --ignore-scripts`
-  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/hosted-lint.lock`
-- **Build web:** `npm run build`
+  - `pip install --require-hashes -r requirements/build.lock -r requirements/test.lock -r requirements/postgres.lock -r requirements/policy.lock -r requirements/hosted-lint.lock` (Linux x86-64, Python 3.13; otherwise see README)
+- **Build web:** `npm run build` (the compiled modules are in `.run/web-build/modules`; the build also adds one file per module, such as `dom.js`, so a browser test can import the running app's own modules. The app never loads those files, and the image has none)
 - **Run API + worker (dev):** `python scripts/dev.py` (requires `npm run build` first; initialize local DB with `python scripts/manage.py migrate` or `python scripts/manage.py init-demo`)
 - **Seed a synthetic department (local):** `python -m scripts.golden_department --local http://127.0.0.1:8000 --size s --shape clinic --seed 0` (sizes, shapes and the test helper: README, Synthetic Departments)
 - **Regenerate contracts:** `npm run contracts`

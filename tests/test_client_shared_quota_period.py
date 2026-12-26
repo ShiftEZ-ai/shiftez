@@ -1,0 +1,220 @@
+"""A person's own line that begins or ends inside a counted period: two numbers of one rule hold in it, each for its own
+days. No screen may set the person's whole count against one of them; a broken one still shows as over.
+
+The rows are the check's own (packages/domain/quotas.py); the screens are the real compiled client in Node."""
+import json
+import subprocess
+from itertools import product
+
+import pytest
+
+from packages.domain.quotas import project_report
+from packages.domain.rule_map import adjusted_rules
+from packages.domain.validation import evaluate
+
+from .test_client_autoschedule_live import FAKE_DOM, TOTALS_DOM, node
+from .test_dated_person_quota import P, line, named, on, rota, rule
+from .test_planner_totals import run
+from .test_print_paper_layout_defects import PRINT_DOM
+from .rota_strategies import RANK, uid
+
+# measure: (what the rule counts, the total's key, what one eight-hour duty adds)
+MEASURES = {'duties': ('duties', 1), 'scheduled_hours': ('hours', 8), 'session_units': ('session_units', 1)}
+WORKED = [0, 2, 3, 4]  # Monday, Wednesday, Thursday, Friday of the first week
+WEEK, MONTH, ROTA = range(7), range(-13, 17), range(28)  # the shown days; the month is June 2027
+WINDOWS = {'week': (WEEK, {'window_alignment': 'calendar_week', 'starts_on': on(-35), 'ends_on': on(63)}),
+           'month': (MONTH, {'window_alignment': 'calendar_month', 'starts_on': on(-35), 'ends_on': on(63)}),
+           'whole rota': (ROTA, {'starts_on': on(0), 'ends_on': on(28)})}
+OWN = {'first part': [(None, 3)], 'last part': [(3, None)], 'middle': [(2, 4)], 'two lines': [(None, 2), (4, None)],
+       'whole': [(None, None)], 'none': []}
+SHOW = "i.cases.map(c=>{const m=t.indexQuotas(c.rows,c.days,c.rota)(c.person,c.key);return m?[m.row?m.row.amount:null,!!m.over||t.quotaOver(m.row),m.period!=='']:null;})"
+
+
+def block(metric, window):
+    return {'settings': {'block_quota': {'metric': metric, **WINDOWS[window][1]}}}
+
+
+def rows_of(policies, worked=WORKED):
+    data = {**rota(None, worked), 'policies': policies}
+    report = evaluate(data)['quota_report']
+    assert report['complete']
+    return report
+
+
+def case(report, metric, shown=WEEK, rows=None):
+    read = ('policy_id', 'person_id', 'line', 'line_id', 'metric', 'comparison', 'amount', 'actual', 'status', 'starts_on', 'ends_on', 'scope')
+    return {'rows': [{k: row[k] for k in read if k in row} for row in rows or report['rows'] if row['person_id'] == P], 'days': [on(d) for d in shown], 'person': P, 'key': MEASURES[metric][0],
+            'rota': {'starts_on': on(0), 'ends_on': on(28)}}
+
+
+def own_rule(metric, window, everyone, number, days, who=None):
+    unit = MEASURES[metric][1]
+    return rule(line('all', {'max': everyone * unit}, **block(metric, window)),
+                *[line(f'own{n}', {'max': number * unit}, span, who or named(P), **block(metric, window)) for n, span in enumerate(days)])
+
+
+def expected(metric, everyone, number, days, shown):
+    """[the number the whole count stands against, over], worked out from the days alone."""
+    unit, whole = MEASURES[metric][1], [(shown[0] if a is None else a, shown[-1] + 1 if b is None else b) for a, b in days]
+    held = [{d for d in WORKED if a <= d < b} for a, b in whole]
+    if any(a <= shown[0] and shown[-1] < b for a, b in whole):
+        return [number * unit, len(WORKED) > number, False]
+    if not days:
+        return [everyone * unit, len(WORKED) > everyone, False]
+    broken = any(len(part) > number for part in held) or len(set(WORKED) - set().union(*held)) > everyone
+    return [None, True, False] if broken else None
+
+
+@pytest.mark.parametrize('window', WINDOWS)
+def test_the_whole_count_is_never_set_against_a_number_for_a_part(client_modules, window):
+    shown, cases, want = WINDOWS[window][0], [], []
+    for metric, (name, days), everyone, number in product(MEASURES, OWN.items(), (2, 5), (5, 1, 0)):
+        cases.append(case(rows_of([own_rule(metric, window, everyone, number, days)]), metric, shown))
+        want.append(((metric, name, everyone, number), expected(metric, everyone, number, days, shown)))
+    got = [answer for n in range(0, len(cases), 12) for answer in run(client_modules, SHOW, {'cases': cases[n:n + 12]})]
+    assert [(tag, answer) for (tag, _), answer in zip(want, got, strict=True)] == want
+    assert {None if answer is None else answer[0] is None for _, answer in want} == {None, True, False}
+
+
+def test_a_line_for_a_rank_shares_a_period_too(client_modules):
+    who = {'conditions': [{'field': 'category_ids', 'op': 'any', 'values': [RANK]}]}
+    report = rows_of([own_rule('duties', 'week', 2, 5, [(2, None)], who)])
+    assert run(client_modules, SHOW, {'cases': [case(report, 'duties')]}) == [None]
+
+
+def test_a_line_of_another_period_keeps_its_number(client_modules):
+    """One rule: 2 a week for everyone, 5 for the person from Wednesday, and 9 a month for everyone."""
+    policy = own_rule('duties', 'week', 2, 5, [(2, None)])
+    policy['definition']['rule']['lines'] += rule(line('month', {'max': 9}, **block('duties', 'month')))['definition']['rule']['lines']
+    report = rows_of([policy])
+    assert run(client_modules, SHOW, {'cases': [case(report, 'duties'), case(report, 'duties', MONTH)]}) == [None, [9, False, False]]
+
+
+@pytest.mark.parametrize('number,shown', [(5, [6, False, False]), (2, [None, True, False])])
+def test_a_second_rule_gives_its_own_number_and_never_hides_a_broken_one(client_modules, number, shown):
+    other = {**rule(line('other', {'max': 6}, **block('duties', 'week'))), 'id': 'f' * 8 + '-0000-4000-8000-' + '0' * 12, 'name': 'Another rule'}
+    for order in (1, -1):
+        report = rows_of([own_rule('duties', 'week', 2, number, [(2, None)]), other][::order])
+        assert run(client_modules, SHOW, {'cases': [case(report, 'duties', rows=report['rows'][::order])]}) == [shown]
+
+
+def rows_as(names, policy_ids, amounts, periods=((0, 7), (2, 7), (-13, 17))):
+    """A week's row, the person's own from Wednesday and a month's, with what the week's row calls the own line."""
+    scope = {'conditions': {'match': 'all', 'conditions': [{'field': 'outranked_by', 'op': 'none', 'values': names}]}}
+    return [{'person_id': P, 'policy_id': policy, 'line': n, 'line_id': f'line-{n}', 'metric': 'duties', 'comparison': 'maximum', 'amount': amount,
+             'actual': 0, 'status': 'met', 'starts_on': on(a), 'ends_on': on(b), 'scope': {'conditions': None} if n else scope}
+            for n, (policy, amount, (a, b)) in enumerate(zip(policy_ids, amounts, periods, strict=True))]
+
+
+ADJUSTED = [{'policy_id': 'rule', 'line_id': 'line-1', 'number': 'max', 'mode': 'set', 'amount': 6}]
+
+
+@pytest.mark.parametrize('names,changes,shown', [
+    (['rule:line-1'], [], None), (['rule:line-1#max#mandatory'], [], None),
+    (['live-limit:line-1'], [], None),  # an own number of 0 in a rule approved after the rota began
+    (['rule:made-for-this-rota'], ADJUSTED, None),  # "Allow for this rota" on the own line
+    (['rule:somebody-elses'], [], [2, False, False]),
+    (['rule:made-for-this-rota'], [{**ADJUSTED[0], 'line_id': 'line-2'}], [2, False, False]),  # another person's line and the month's
+    (['rule:made-for-this-rota'], [{**ADJUSTED[0], 'policy_id': 'another'}], [2, False, False])])
+def test_a_line_is_known_under_each_name_the_server_has_for_it(client_modules, names, changes, shown):
+    given = case(None, 'duties', rows=rows_as(names, ['rule'] * 3, (2, 5, 9)))
+    given['rota']['rule_adjustments'] = changes
+    assert run(client_modules, SHOW, {'cases': [given]}) == [shown]
+
+
+@pytest.mark.parametrize('own,change,shown', [
+    (5, {'amount': 6}, None), (5, {'amount': 6, 'person_id': P}, None), (5, {'amount': 6, 'starts_on': on(3), 'ends_on': on(5)}, None),
+    (2, {'amount': 1}, [None, True, False]), (5, {'line': 'all', 'amount': 3}, None)],
+    ids=['own line', 'for the person', 'two days', 'broken', "everyone's line"])
+def test_a_line_changed_for_this_rota_shares_the_period_too(client_modules, own, change, shown):
+    policy, change = own_rule('duties', 'week', 2, own, [(2, None)]), {'line': 'own0', **change}
+    entry = {'id': 'c' * 8 + '-0000-4000-8000-' + '0' * 12, 'policy_id': policy['id'], 'line_id': uid(change.pop('line')), 'number': 'max', 'mode': 'set',
+             'person_id': None, 'starts_on': on(0), 'ends_on': on(28), **change}
+    given = case(rows_of([adjusted_rules(policy, [entry])]), 'duties')
+    given['rota']['rule_adjustments'] = [entry]
+    assert run(client_modules, SHOW, {'cases': [given]}) == [shown]
+
+
+def test_a_persons_own_reading_leaves_the_conditions_out(client_modules):
+    """The rows of one person's card name no conditions; the shared week is known by the rule's other line."""
+    report = project_report(rows_of([own_rule('duties', 'week', 2, 5, [(2, None)])]), P)
+    assert any('scope' not in row for row in report['rows'])
+    assert run(client_modules, SHOW, {'cases': [case(report, 'duties')]}) == [None]
+
+
+def test_the_person_card_counts_session_units_against_a_number_for_all_of_them(client_modules):
+    """Four units in the week. Two and five hold in parts of it: no number. A rule for all of it: its maximum, not its minimum."""
+    periods = []
+    for policy in (own_rule('session_units', 'week', 2, 5, [(2, None)]),
+                   rule(line('all', {'min': 0, 'max': 5}, **block('session_units', 'week')))):
+        report = project_report(rows_of([policy]), P)
+        periods.append({'starts_on': on(0), 'ends_on': on(7), 'quotas': report['rows']})
+    got = node(client_modules, 'person_hours.js', f"console.log(JSON.stringify({json.dumps(periods)}.map(p=>m.unitQuota(p,{json.dumps(P)})?.amount??null)));")
+    assert got == [None, 5]
+
+
+# Every screen with totals: the Schedule, People, the bench under the grid, and a run going live -------------------------------------------------------------------------------------------
+
+SCREENS = """
+  const days=input.days,at=(d,h)=>`${d}T${String(h).padStart(2,'0')}:00:00Z`,person=input.person;
+  const shifts=input.worked.map((d,n)=>({id:'s'+n,assignment_type_id:'t',type_snapshot:{name:'Clinic',definition:{}},service_ids:['sv'],location_id:'l',start:at(d,8),end:at(d,16),
+    participants:[{id:'a'+n,person_id:person,start:at(d,8),end:at(d,16),participation:'staff'}]}));
+  const ctx={me:{identity_id:'i',person_id:null,roles:[],organisation:{timezone:'UTC',week_start:1,input_revision:1,availability_revision:1},department:{}},permits:()=>false,
+    catalogues:{people:[{id:person,revision:1,active:true,display_name:'Staff Example',short_code:'S1',tags:[]}],assignment_types:[{id:'t',name:'Clinic',short_code:'CL'}],
+      services:[{id:'sv',name:'Service'}],locations:[{id:'l',name:'Room'}],categories:[],memberships:[],rotation_types:[]}};
+  const hooks={name:label.displayName,code:p=>p?.short_code||'',details(){},view(){},menu(){},selected:new Set()};
+  Object.assign(week.weekView,{totals:[{key:'duties',on:true},{key:'hours',on:true}],look:{heading(){},folded(){},table:{everyone:()=>true,leave:()=>false,day(){},chip(){},people:()=>()=>0}}});
+  people.peopleView.rotations=false;
+  const over=n=>n.classList.contains('over')||n.querySelectorAll('.over').length>0;
+  const out=input.reports.map(rows=>{
+    const data={workspace:{id:'w',revision:1,status:'draft',starts_on:input.rota.starts_on,ends_on:input.rota.ends_on,validation:{findings:[],coverage:[],quota_report:{rows}}},shifts,wishes:[]};
+    const row=grid.scheduleGrid(ctx,data,shifts,days,{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'},0,hooks).querySelector(`.pg-row[data-row-person="${person}"]`).querySelector('.pg-hours');
+    const totals=people.peopleTimeline(ctx,data,shifts,hooks,false,days).querySelectorAll('[data-total]').filter(n=>['duties','hours'].includes(n.dataset.total));
+    const load=bench.peopleBench({data,ctx,days,hooks,key:{mark(){}},dayOf:s=>s.start.slice(0,10),time:()=>'08:00',hour:()=>8,session(){},fill(){},grid:document.createElement('div')},0).querySelector('.wg-load');
+    const text=n=>[...n.childNodes].map(c=>typeof c==='string'?c:c.textContent).join('').replace(/\\s+/g,' ').trim();
+    return {schedule:[row.textContent.trim(),over(row)],people:totals.map(n=>[n.textContent.trim(),over(n)]),bench:[load.textContent.trim(),over(load),load.dataset.tip]};});
+  console.log(JSON.stringify(out));
+"""
+
+
+def screens(client_modules, policies):
+    names = {'label': 'person_label', 'week': 'planner_week', 'people': 'planner_people', 'grid': 'schedule_grid', 'bench': 'wb_bench'}
+    script = PRINT_DOM + ''.join(f"\nconst {name}=await import({json.dumps((client_modules / f'{module}.js').as_uri())});" for name, module in names.items())
+    given = {'days': [on(d) for d in WEEK], 'worked': [on(d) for d in WORKED], 'person': P, 'rota': {'starts_on': on(0), 'ends_on': on(28)},
+             'reports': [rows_of([policy])['rows'] for policy in policies]}
+    done = subprocess.run(['node', '--input-type=module', '-e', script + '\nconst input=JSON.parse(process.argv[1]);' + SCREENS, json.dumps(given)],
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr[-1500:]
+    return json.loads(done.stdout)
+
+
+def test_the_schedule_and_people_show_the_plain_count_and_mark_a_broken_part(client_modules):
+    got = screens(client_modules, [own_rule('duties', 'week', 2, n, [(2, None)]) for n in (5, 2)]
+                  + [own_rule('scheduled_hours', 'week', 2, n, [(2, None)]) for n in (5, 2)]
+                  + [own_rule('duties', 'week', 2, 5, [(None, None)])])
+    plain, broken = '4 · 32 h', '4 · 32 h over their limit'
+    assert [(x['schedule'], x['people'], x['bench'][:2]) for x in got] == [
+        ([plain, False], [['4', False], ['32 h', False]], [plain, False]),
+        ([plain, True], [['4', True], ['32 h', False]], [broken, True]),
+        ([plain, False], [['4', False], ['32 h', False]], [plain, False]),
+        ([plain, True], [['4', False], ['32 h', True]], [broken, True]),
+        (['4 / 5 · 32 h', False], [['4 / 5', False], ['32 h', False]], ['4 / 5', False])]
+    assert not any('/' in x['bench'][2] for x in got[:4])
+
+
+@pytest.mark.parametrize('number,over', [(5, False), (2, True)])
+def test_the_live_hours_of_a_run_keep_the_mark_and_name_no_number(client_modules, number, over):
+    """The hours cell as People draws it for a shared week (no target). One more duty moves the hours; the check's mark stays."""
+    given = case(rows_of([own_rule('scheduled_hours', 'week', 2, number, [(2, None)])]), 'scheduled_hours')
+    options, totals = (json.dumps((client_modules / f'{name}.js').as_uri()) for name in ('generation_options', 'planner_totals'))
+    got = node(client_modules, 'autoschedule_live.js', FAKE_DOM + TOTALS_DOM + f"""
+      const v={json.dumps(given)},over={json.dumps(over)},settings=(await import({options})).animationSettings(undefined);
+      const S={{s:{{start:v.days[1]+'T08:00:00Z',end:v.days[1]+'T16:00:00Z'}}}},f={{add(o){{o.first?.();o.write();o.last?.();o.play?.();}}}};
+      const ctx={{shift:s=>S[s],day:s=>S[s].start.slice(0,10),duty:()=>({{code:'C',hue:'teal',name:'Clinic',time:''}}),name:p=>p,label:p=>p}};
+      const mk=(tag,cls,data={{}})=>{{const n=document.createElement(tag);n.className=cls;Object.assign(n.dataset,data);return n;}};
+      const grid=mk('div','people-grid'),row=mk('div','pg-row person-group',{{rowPerson:v.person}});for(const d of v.days)row.append(mk('div','pg-cell',{{day:d}}));
+      const h=mk('div','pg-hours'+(over?' over':''),{{total:'hours',hours:'32',of:'',target:''}}),text=mk('span','');if(over)h.append(mk('svg','icon'));text.textContent='32 h';h.append(text);row.append(h);grid.append(row);
+      grid.quotaOf=(await import({totals})).indexQuotas(v.rows,v.days,v.rota);const match=grid.quotaOf(v.person,'hours');
+      m.play(m.peopleView(grid,ctx),[{{t:'fill',s:'s',p:v.person}}],settings,f,true);
+      console.log(JSON.stringify([!!match?.over,match?.row??null,text.textContent,h.className.includes('over'),h.getAttribute('aria-label')]));""")
+    assert got == [over, None, '40 h', over, 'Hours: 40 h' + (' · over target' if over else '')]

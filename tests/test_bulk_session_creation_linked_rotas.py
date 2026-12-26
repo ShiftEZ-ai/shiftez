@@ -8,6 +8,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import bulk, planning
 from .test_bulk import REASON, preview
+from .test_manual_attachment_pairing import pairing_setup
 
 
 DATABASES = ['h', pytest.param('pg', marks=pytest.mark.postgres)]
@@ -134,6 +135,38 @@ def test_one_rota_is_still_written_and_checked_once(h, monkeypatch):
     assert checked == [draft['id']]
     assert sorted(inserts) == ['assignments', 'shifts']
     assert len(h.detail(draft)['shifts']) == 3
+
+
+def test_linked_rota_bulk_pairing_respects_supervisor_limit(h):
+    flexible, constrained, first, second, duty = pairing_setup(h, 'required')
+    earlier, later = linked(h, ('2026-10-12', '2026-10-19'), ('2026-10-19', '2026-10-26'))
+
+    def supervised_creation(draft, day, trainee):
+        start, end = f'{day}T08:00:00+02:00', f'{day}T12:00:00+02:00'
+        participants = [
+            {'person_id': trainee, 'start': start, 'end': end, 'participation': 'trainee'},
+            {'person_id': first, 'start': start, 'end': end, 'participation': 'supervisor'},
+            {'person_id': second, 'start': start, 'end': end, 'participation': 'supervisor'},
+        ]
+        return {'item_kind': 'shift.create', 'target_id': draft['id'], 'expected_revision': draft['revision'],
+                'payload': {'workspace_id': draft['id'], 'assignment_type_id': duty,
+                            'location_id': h.seed['locations'][0], 'service_ids': [h.seed['services'][0]],
+                            'start': start, 'end': end, 'attributes': {}, 'participants': participants}}
+
+    # Apply the later rota first to reproduce the old visibility gap. The batch must still name the
+    # constrained trainee's required supervisor before choosing for the linked rota's flexible trainee.
+    result = h.command('coordinator', 'bulk.apply', {'reason': REASON, 'items': [
+        supervised_creation(later, '2026-10-19', flexible),
+        supervised_creation(earlier, '2026-10-18', constrained),
+    ]})
+    assert result['counts']['changed'] == 2
+    rows = {draft['id']: h.detail(draft)['shifts'][0] for draft in (earlier, later)}
+    pairs = {
+        draft_id: next(person['supervisor_person_id'] for person in row['participants']
+                       if person['person_id'] == trainee)
+        for draft_id, row, trainee in ((earlier['id'], rows[earlier['id']], constrained),
+                                       (later['id'], rows[later['id']], flexible))}
+    assert pairs == {earlier['id']: first, later['id']: second}
 
 
 def test_a_check_is_never_stored_while_sessions_of_the_batch_are_unwritten(h, monkeypatch):

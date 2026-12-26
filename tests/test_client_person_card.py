@@ -5,9 +5,13 @@ import re
 
 import pytest
 
+from packages.domain.quotas import project_report
+
 from .test_client_app_fragments import node
 from .test_client_bidi import DOM_GLOBALS
 from .test_client_person_summary import CARD, LISTS, summary
+from .test_client_shared_quota_period import own_rule, rows_of
+from .test_dated_person_quota import P, on
 
 NOW = '2026-12-24T09:00:00Z'
 TAGS = [f'Tag {i}' for i in range(12)]
@@ -94,6 +98,15 @@ def test_next_says_what_the_duties_share_once(client_modules):
     ids=['within', 'over', 'no limit', 'one session', 'one and a half'])
 def test_hours_say_their_limit_and_period(client_modules, periods, said):
     assert dict(drawn(client_modules, card(workload={'periods': periods}), LISTS))['Hours'] == said
+
+
+@pytest.mark.parametrize('days,said', [((0, 7), '4/ 5 sessions'), ((2, None), '4sessions')], ids=['for all of the period', 'from its third day'])
+def test_sessions_stand_against_the_persons_own_dated_number(client_modules, days, said):
+    """Two for everyone, five for this person on dates of their own. Two numbers inside one period: the plain count."""
+    report = project_report(rows_of([own_rule('session_units', 'week', 2, 5, [days])]), P)
+    rows = [{**row, 'person_id': 'p1'} for row in report['rows']]
+    counted = {**period('this_rota', on(0), on(7), 32, units=4), 'quotas': rows}
+    assert dict(drawn(client_modules, card(workload={'periods': [counted]}), LISTS))['Hours'] == f'32hthis rota{said}this rota'
 
 
 def test_the_card_draws_a_colleague_and_oneself_as_before(client_modules):

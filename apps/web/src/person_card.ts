@@ -15,7 +15,7 @@ import {appliesWords} from './rule_view.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {lastIncludedDate} from './date_picker.js';
 import {tagChips,whoChips} from './person_chips.js';
-import {hoursNow,PERIOD_WORDS} from './person_hours.js';
+import {hoursNow,unitQuota,PERIOD_WORDS} from './person_hours.js';
 import {awayLines,cardFacts,cardCurrent,cardRead,dutyWords} from './person_summary.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
@@ -124,7 +124,7 @@ function draw(ctx:Context,p:Row,card:PersonCard,types:ContactType[],hooks:CardHo
   const schedule=card.actions.includes('schedule.open')?link('Open in Schedule',()=>ctx.navigate(`schedule/week/${next?toLocal(next.start,zone).slice(0,10):today}?person=${encodeURIComponent(p.id)}`)):null;
   const addLeave=card.actions.includes('availability.record')&&hooks.leave?link('Add leave',hooks.leave):null;
   return [who,group('Today',...duties),group('Next',said.shared?el('div',{class:'pc-shared'},said.shared):null,...coming),group('Leave',firstOf(leave,3,['absence','absences'],'pc-body',opened)),
-    group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone)),group('Can do',...canDo(ctx,card,today,opened)),
+    group('Contact',contacts.list,contacts.add),group('Hours',...hoursFacts(card,zone,p.id)),group('Can do',...canDo(ctx,card,today,opened)),
     card.rules?group('Rules',rulesCount(card.rules.length,card.rules_incomplete||0,hooks.tab)):null,schedule||addLeave?el('div',{class:'pc-links'},schedule,addLeave):null].filter((x):x is HTMLElement=>!!x);
 }
 /** How many rules apply, and how many could not be worked out (an incomplete count never reads as complete); it opens the
@@ -150,7 +150,7 @@ function activeSince(ctx:Context,id:string,today:string):string{
 
 /** Hours (and session units) as a number, against their limit or target where there is one. Over the limit is said by a
  *  mark and by how much, never by colour alone. */
-function hoursFacts(card:PersonCard,zone:string):HTMLElement[]{
+function hoursFacts(card:PersonCard,zone:string,person:string):HTMLElement[]{
   const h=hoursNow(card,zone),out:HTMLElement[]=[];
   if(h){
     const over=h.maximum!=null&&h.hours>h.maximum,bar=h.maximum==null?null:el('span',{class:'pr-bar'+(over?' err':''),'aria-hidden':'true'},el('span',{class:'pr-fill'}));
@@ -160,9 +160,9 @@ function hoursFacts(card:PersonCard,zone:string):HTMLElement[]{
   }
   const period=card.workload?.periods.find(x=>x.key==='this_rota')||card.workload?.periods.find(x=>x.key==='this_month');
   if(period&&typeof period.totals.session_units==='number'&&period.totals.session_units){
-    const target=((period.quotas||[]) as Row[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
+    const target=unitQuota(period,person)?.amount;
     const units=unitNum(period.totals.session_units);
-    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target?.amount!=null?`/ ${unitNum(Number(target.amount))} `:''}${units==='1'&&target?.amount==null?'session':'sessions'}`),el('small',{},PERIOD_WORDS[period.key])));
+    out.push(el('div',{class:'pc-num small'},el('b',{},units),el('span',{},`${target!=null?`/ ${unitNum(target)} `:''}${units==='1'&&target==null?'session':'sessions'}`),el('small',{},PERIOD_WORDS[period.key])));
   }
   return out;
 }

@@ -248,11 +248,12 @@ def test_a_day_s_panel_names_whom_the_page_names(browser, live_server, h, role):
         assert everyone[a] in on_page and (role == 'staff' or on_page == {everyone[x] for x in (a, b, c)})
         head.click()
         panel = panel_of(page)
-        people = panel.locator('[data-details^="person:"]')
+        shown = panel.get_by_role('tabpanel')  # a tab opened before stays in the page, hidden
+        people = shown.locator('[data-details^="person:"]')
         for tab in ('Clinics', 'On duty'):
             panel.get_by_role('tab', name=re.compile('^' + tab)).click()
             expect(people).to_have_count(len(on_page))
-            assert named(panel) == on_page and '—' not in ''.join(people.all_inner_texts())
+            assert named(shown) == on_page and '—' not in ''.join(people.all_inner_texts())
         if role == 'staff':
             panel.get_by_role('tab', name='Clinics').click()
             panel.locator('[data-details^="clinic:"]').first.click()

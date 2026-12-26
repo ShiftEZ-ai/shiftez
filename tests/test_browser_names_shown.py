@@ -9,6 +9,9 @@ from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
 from .test_browser_fairness_dashboard import group_by, october, published_month, section
 from .test_browser_home import PHONE, populated
 from .test_browser_home_today import changed, home
+from .test_browser_new_schedule_layouts import show_new
+from .test_browser_overflow import ALLOW, GUARD_SETTLED
+from .test_browser_schedule import october as october_rota
 from .test_browser_screens_accessibility import NAMES
 
 pytestmark = pytest.mark.browser
@@ -69,3 +72,40 @@ def test_homes_day_and_weeks_are_named_by_what_they_show(browser, live_server, h
     with home(browser, live_server, 'staff', {'width': 1440, 'height': 1000}) as page:
         expect(page.locator('#main .hw-item').first).to_be_visible()
         named(page, '#main .home-weeks', 'hw-item')
+
+
+LAYOUTS = {'day': ['wl-dh'], 'coverage': ['wl-dh', 'wl-cell'], 'month': ['wl-month-week', 'wl-day-head', 'wl-line', 'wl-out'],
+           'year': ['wl-yc'], 'week': ['pchip', 'iss-mark'], 'people': []}
+
+
+@pytest.mark.parametrize('layout', LAYOUTS)
+def test_the_new_schedule_is_named_by_what_it_shows_and_cuts_no_ring_or_width(browser, live_server, h, layout):
+    """Days, week buttons, session lines, cells and people: the words on them begin their name. Beside them in the same
+    picture: no ring lies outside the box that clips it, and nothing is wider than its place."""
+    _, d = october_rota(h)  # 14 October is staffed, 15 October has nobody
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/{layout}/2026-10-15?edit={d['id']}")
+        if layout == 'week':  # the published days beside the draft: grey names, read beside the page
+            expect(page.locator('#schedule-view .sd-greychip').first).to_be_visible()
+        named(page, '#schedule-view', *LAYOUTS[layout])
+        page.keyboard.press('Shift')  # keyboard modality: a focused control draws its ring
+        found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True})
+        assert not found, found
+        page.set_viewport_size({'width': 1024, 'height': 768})  # narrow cells: a pill shows its shorter form or the person's code
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        named(page, '#schedule-view')
+    finally:
+        context.close()
+
+
+def test_a_phones_schedule_is_named_by_what_it_shows(browser, live_server, h):
+    _, d = october_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    try:
+        for layout in ('week', 'month', 'day'):
+            navigate(page, f"schedule/{layout}/2026-10-15?edit={d['id']}")
+            expect(page.locator('#schedule-view')).to_be_visible()
+            named(page, '#schedule-view')
+    finally:
+        context.close()

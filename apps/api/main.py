@@ -73,7 +73,7 @@ from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
-from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
+from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
@@ -1040,7 +1040,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, training
+        from .services import access, bulk_staged, organisation_settings, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1049,6 +1049,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
+                    if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
                     "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,
@@ -1696,6 +1698,9 @@ def create_app(settings: Settings | None = None, engine=None):
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
+        if kind in {'services', 'locations'}:
+            from .services.catalogue import with_code
+            out = [with_code(kind, row) for row in out]
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases
@@ -1802,7 +1807,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v5", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v6", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),
@@ -3405,7 +3410,8 @@ def create_app(settings: Settings | None = None, engine=None):
             from .services.people import duty_ranks
             data['shifts'] = duty_ranks(db, actor.department_id, data['shifts'], org.timezone)
             data['shifts'] = session_actions(db, actor, data['shifts'])
-            data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'))
+            data['workspace']['validation'] = finding_actions(db, actor, data['workspace'].get('validation'),
+                                                              own={row['id'] for row in own_shifts if row['workspace_id'] == workspace.id})
             from .services.former_staff import published_check
             data['workspace']['validation'] = published_check(db, workspace, data['workspace']['validation'])
             external = []
@@ -4148,14 +4154,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       workspace_id, starts_on, ends_on))
 
     @app.get("/api/policies/applies")
-    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False):
+    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False,
+                          days: int = Query(1, ge=1, le=7)):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
-        that could not be worked out by name, than a refusal."""
+        that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
+        `day` on, in one answer."""
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id), partial=partial)
+            day = day or independence.today(db, actor.department_id)
+            if days > 1:
+                return week_for_person(db, actor, person_id, day, days)
+            return rules_for_person(db, actor, person_id, day, partial=partial)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

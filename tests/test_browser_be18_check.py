@@ -280,6 +280,7 @@ def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, br
         context.close()
 
 
+@pytest.mark.both_looks
 def test_undo_on_hand_edit_settles_footer_after_dropped_status_poll_and_sse_reconnect(h, browser, live_server):
     """Issue 3092: Undo on a hand edit followed by a dropped connection on the job-status poll and SSE stream while the
     check is still running (then finishes on the server) must recover without showing 'Check stopped' or leaving

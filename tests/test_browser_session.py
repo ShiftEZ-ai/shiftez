@@ -37,6 +37,7 @@ def submit_typed(page, h, w, typed):
 def identify_again(shade, username):
     """The sign-in is identifier first: the username or email (prefilled and hidden on a remembered account's chip),
     Continue, then the password step. Returns the password field and its Sign in button."""
+    expect(shade.locator('form')).to_be_visible()  # the page is covered before the form is there
     field = shade.get_by_label('Username or email', exact=True)
     if field.is_visible():
         field.fill(username)

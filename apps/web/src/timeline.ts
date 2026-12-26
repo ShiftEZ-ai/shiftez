@@ -1,4 +1,4 @@
-import {opens,opensForm,shownName,el,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
+import {opens,opensForm,shownName,el,emptyLine,icon,groupToggle,check,select,hoverCard,popover,phoneQuery,WEEKEND_DAYS,weekOrder,departmentToday,PALETTE,plural,type Child,type IconName,type Legend} from './dom.js';
 import {describePerson,spokenName} from './person_label.js';
 import {observeSize} from './loading.js';
 import {segment} from './view_settings.js';
@@ -454,13 +454,13 @@ export function timelineAgenda(spec:{label:string;rows:TimelineRow[];start:strin
         hero));}
     const months=new Map<string,Bar[]>();for(const b of bars)if(b!==now){const m=b.start<spec.start?spec.start.slice(0,7):b.start.slice(0,7);months.set(m,[...(months.get(m)||[]),b]);}
     for(const [m,list] of months)root.append(section(fmt(m+'-01',{month:'long',year:'numeric'}),list.map(b=>item(b)))!);
-    if(!root.children.length)root.append(el('p',{class:'muted'},'Nothing in these months.'));
+    if(!root.children.length)root.append(emptyLine('Nothing in these months.'));
     return root;
   }
   const soon=dayOf(dayNumber(today)+14),of=(f:(b:Bar)=>boolean)=>spec.rows.flatMap(r=>{const b=r.bars.find(f);return b?[item(b,r)]:[];});
   root.append(...[section('Away now',of(b=>on(b)&&AWAY.includes(b.style))),section('Elsewhere now',of(b=>on(b)&&!!b.external)),
     section('Starting in the next 2 weeks',of(b=>b.start>today&&b.start<=soon&&b.style!=='plan'))].filter(Boolean) as HTMLElement[]);
-  if(!root.children.length)root.append(el('p',{class:'muted'},'No one is away, elsewhere or starting something in the next 2 weeks.'));
+  if(!root.children.length)root.append(emptyLine('No one is away, elsewhere or starting something in the next 2 weeks.'));
   if(spec.full){const b=el('button',{type:'button',class:'button secondary small'},'Show the timeline');b.addEventListener('click',spec.full);
     root.append(el('p',{class:'tl-ag-note muted'},'The timeline is made for wider screens. ',b));}
   return root;

@@ -69,8 +69,76 @@ EXCEPTION = ('id', 'revision', 'department_id', 'policy_id', 'policy_revision', 
 
 def _entries(publication):
     """The entry names of the publication's own date sets, in one order: a kept rule names an entry by its place here."""
-    return sorted({entry['name'] for row in (publication.snapshot.get('date_sets') or {}).values()
-                   for entry in row.get('entries') or () if entry.get('name')})
+    def names(date_sets):
+        return {entry['name'] for row in (date_sets or {}).values() for entry in row.get('entries') or () if entry.get('name')}
+    own = names(publication.snapshot.get('date_sets'))
+    # Entries only the check knew come last: an earlier release, which does not read them, keeps every other place.
+    return sorted(own) + sorted(names((checked_lists(publication.snapshot) or {}).get('date_sets')) - own)
+
+
+def moved_lists(lists, drafts, department_id):
+    """What the publication keeps of the lists its mandatory limits were checked on: those of its own department (or of
+    no department) that moved since the draft. `drafts`: the draft's rows by kind, for an entry that is gone today."""
+    from packages.domain.input_manifest import FIELDS
+    from .workspace_baselines import sized_by_working_days
+    kept, moved = {}, {}
+    for kind, idents in (lists[1] if lists else {}).items():
+        if kind == 'working_days':
+            continue
+        rows, before = lists[0][kind], drafts.get(kind) or {}
+
+        def own(ident):
+            row = rows.get(ident) or before.get(ident) or {}
+            return 'department_id' in row and row['department_id'] in (None, department_id)
+        if not (mine := {ident for ident in idents if own(ident)}):
+            continue
+        # What a check reads of a row, and its name for the finding. Whom a tag holds stays by id; nobody's own row is kept.
+        kept[kind] = {ident: {key: json_value(row[key]) for key in ('name', *FIELDS[kind]) if key in row}
+                      for ident, row in rows.items() if own(ident)}
+        if kind == 'tags':  # an older rule names a tag by its name
+            mine |= {view[ident]['name'].lower() for view in lists[2] for ident in mine & view.keys()}
+        moved[kind] = sorted(mine)
+    # The working days that sized a quota of this rota in a part of its period; an earlier release ignores them.
+    days = lists and lists[1].get('working_days')
+    if days and any(sized_by_working_days(policy, days['moved']) for policy in drafts['policies']):
+        for calendars in ('department_calendar', 'clinic_calendars'):
+            days = {**days, calendars: {ident: row for ident, row in days[calendars].items() if row['department_id'] in (None, department_id)}}
+    else:
+        days = None
+    return {'lists': kept, 'moved': moved, **({'working_days': json_value(days)} if days else {})} if moved or days else None
+
+
+def checked_lists(snapshot):
+    """Today's lists as they were at the publish check, by kind; None where none had moved, or before they were kept."""
+    kept = (snapshot.get('fairness_qualification') or {}).get('checked_lists')
+    return kept['lists'] if kept else None
+
+
+def bind_checked_lists(result, kept, *, operational):
+    """Give a rota that was published the lists its mandatory limits were checked on, as `live_safety_inputs` gave the
+    draft. `kept`: its publication's `checked_lists`."""
+    from .workspace_baselines import _ISSUED_QUALIFICATION_DEFINITIONS, bind_todays_lists
+    if not kept:
+        return
+    lists, moved = kept['lists'], kept['moved']
+    if 'places' in kept:
+        result['_duty_places'] = json_value(kept['places'])
+    # An operational check reads present ranks and skills for every rota.
+    lists = json_value({kind: rows for kind, rows in lists.items() if not (operational and kind in _ISSUED_QUALIFICATION_DEFINITIONS)})
+    moved = {kind: set(idents) for kind, idents in moved.items() if kind in lists}
+    # Another department's entries are not kept: they are read as the draft held them.
+    department = result['workspace']['department_id']
+    lists = {kind: {**{ident: row for ident, row in (result.get(kind) or {}).items() if row.get('department_id', department) != department}, **rows}
+             for kind, rows in lists.items()}
+    if 'working_days' in kept:
+        moved['working_days'] = json_value(kept['working_days'])
+    if 'tags' in lists:
+        lists['_safety_person_tags'] = {ident: {'tags': row.get('tags') or []} for ident, row in result['people'].items()}
+    bind_todays_lists(result, (lists, moved, (result.get('tags') or {}, lists.get('tags') or {})))
+    if lists and any(row.get('_current_safety_scope') for row in result['policies']):
+        result.setdefault('_current_safety_scope_inputs', lists)
+    result.update({duty: lists[kind] for duty, kind in (
+        ('_duty_categories', 'categories'), ('_duty_capabilities', 'capabilities'), ('_duty_programmes', 'programmes')) if kind in lists})
 
 
 def _clean(value, places, unknown):
@@ -214,7 +282,7 @@ def _bindings(db, wanted, issued, publication):
 def _supported():
     """What this release can read of a row. Another release may answer differently, so a kept answer names it."""
     from packages.contracts.rule_catalogue import CATALOGUE_REGISTRIES
-    known = [FORMAT, sorted(KEPT), sorted((version, sorted(entries)) for version, entries in CATALOGUE_REGISTRIES.items())]
+    known = [FORMAT, 'checked_lists', 'places', 'working_days', sorted(KEPT), sorted((version, sorted(entries)) for version, entries in CATALOGUE_REGISTRIES.items())]
     return hashlib.sha256(json.dumps(known).encode()).hexdigest()[:16]
 
 

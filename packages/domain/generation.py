@@ -48,7 +48,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 73: only sessions that take place count for a shared team lead, over midnight too (#4837).
 # 73: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 # 73: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-ALGORITHM_VERSION = "bounded-greedy-73"
+# 74: candidates are ranked and tried against mandatory limits on today's lists in an open draft (#4592).
+ALGORITHM_VERSION = "bounded-greedy-74"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -432,7 +433,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
 
     `live`: a captured draft offer also needs a current approved, unpaused, non-volunteer version.
     Only explicitly historical reads pass False."""
-    from .validation import location_type_allowed, location_validity_findings
+    from .validation import duty_room_kind, location_type_allowed, location_validity_findings
 
     services, types, places = choices
     if not services or not types or not places:
@@ -449,7 +450,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             locations.append(place)
             continue
         row = data['locations'][place]
-        kind = data.get('location_types', {}).get(row.get('location_type_id'))
+        kind = duty_room_kind(data, place)
         if (kind and available(kind) and available(row)
                 and not any(location_validity_findings(data, place, start, end))):
             locations.append(place)
@@ -474,7 +475,7 @@ def overtime_duties(data, policy, pid, start, end, choices, *, allowed=None, liv
             if 'categories' in data and not qualified(data, pid, shift, definition, start, end):
                 continue
             for place in locations:
-                if place is not None and not location_type_allowed(definition, data['locations'][place]):
+                if place is not None and not location_type_allowed(data, definition, place):
                     continue
                 duty = {**shift, 'location_id': place, 'id': (*shift['id'], place)}
                 if (allocation_policy_matches(data, policy, duty, pid)
@@ -2427,16 +2428,18 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
             quota_need = {}
             a, b = aware(shift['start']), aware(shift['end'])
             zone = data['organisation']['timezone']
+            today = safety_scope_inputs(data, {'_current_safety_scope': True})  # the lists a mandatory number is checked on
             for row in (baseline.get('quota_report') or {}).get('rows', []):
+                lists = today if row['severity'] == 'mandatory' else data
                 # A clinic/week-specific shortfall must not trigger trials in an
                 # unrelated duty. The final validator still calculates credit.
                 if (row['status'] in {'below_minimum', 'below_target'}
                         and (not row['assignment_type_ids'] or shift['assignment_type_id'] in row['assignment_type_ids'])
                         and overlaps(a, b, local_midnight(date.fromisoformat(row['starts_on']), zone),
                                      local_midnight(date.fromisoformat(row['ends_on']), zone))
-                        and scope_applies(data, row['scope'], row['person_id'], shift, a, b)
+                        and scope_applies(lists, row['scope'], row['person_id'], shift, a, b)
                         and ('count_bucket' not in row or counting_key(row) in bucket_keys(
-                            scope_tree(row['scope']), rule_holds(data, row['person_id'], shift, a, b)))):
+                            scope_tree(row['scope']), rule_holds(lists, row['person_id'], shift, a, b)))):
                     quota_need[row['person_id']] = quota_need.get(row['person_id'], 0) + max(0, -row['difference'])
             coverage_needed = [f for f in finding_observations(baseline) if f['code'] in PLACEMENT_GAPS
                 and (f['shift_id'] == shift['id'] or shift['id'] in (f.get('detail') or {}).get('affected_shift_ids', []))]

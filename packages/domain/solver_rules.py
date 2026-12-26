@@ -51,7 +51,8 @@ from .rule_serialization import stored_definition
 # 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 # 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
 # 93: hours published in other rotas count once against a limit for a period (#5016).
-COMPILER_VERSION = 'cp-sat-93'
+# 94: mandatory limits and the pairings of supervision continuity are built on today's lists in an open draft (#4592).
+COMPILER_VERSION = 'cp-sat-94'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

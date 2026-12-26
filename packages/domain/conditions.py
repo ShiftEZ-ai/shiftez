@@ -31,7 +31,7 @@ _SNAPSHOT_FACT_KEYS = (
     'programme_memberships', 'eligibilities', 'availability', 'categories', 'capabilities',
     'programmes', 'cohorts', 'rotation_types',
     'locations', 'types', 'services', 'date_sets', 'tags', 'mentorships', 'policies',
-    '_duty_categories', '_duty_capabilities', '_current_safety_scope_inputs',
+    '_duty_categories', '_duty_capabilities', '_duty_programmes', '_duty_places', '_current_safety_scope_inputs',
     'generation_role_bindings', '_safety_person_tags', '_project_clinic_skills',
 )
 _FACT_KEY_SET = frozenset(_SNAPSHOT_FACT_KEYS)
@@ -123,7 +123,7 @@ def freeze_key(value):
     return ('other', str(value))
 
 
-COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities')
+COVER_DUTY_AUTHORITY_KEYS = ('_duty_categories', '_duty_capabilities', '_duty_programmes')
 COVER_AUTHORITY_KEYS = (*COVER_DUTY_AUTHORITY_KEYS, '_current_safety_scope_inputs')
 
 
@@ -385,7 +385,8 @@ SAFETY_SCOPE_DEFINITIONS = {
 FLAT_ONE = {'programme_ids': 'programme_id', 'rotation_type_ids': 'rotation_type_id',
             'assignment_type_ids': 'assignment_type_id', 'location_ids': 'location_id'}
 _LEGACY_SAFETY_SCOPE_FIELDS = {single: many for many, single in FLAT_ONE.items()} | {
-    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids'}
+    'category_id': 'category_ids', 'trainee_category_ids': 'category_ids', 'overflow_category_ids': 'category_ids',
+    'from_location_id': 'location_ids', 'to_location_id': 'location_ids'}
 
 
 def safety_scope_uses_changes(definition, changes, *, tag_views=()):
@@ -453,11 +454,29 @@ def safety_scope_inputs(data, selector):
     view = {**data, **current, '_current_safety_scope_inputs': None, '_date_set_cache': None,
             **{key: {} for key in ('_categories_cache', '_capabilities_cache', '_scope_interval_cache',
                                    '_person_dates_cache', '_scope_matches_cache', '_bucket_keys_cache', '_cover_trigger_cache')}}
+    if days := current.get('_working_days'):
+        # A quota in a part of its period is sized by today's working days.
+        services = data.get('services') or {}
+        view.update(department={**(data.get('department') or {}), **days['department']},
+                    operating_calendars={**(data.get('operating_calendars') or {}), **days['department_calendar'], **days['clinic_calendars']},
+                    services={**services, **{ident: {**services[ident], 'calendar_id': calendar}
+                                             for ident, calendar in days['clinics'].items() if ident in services}})
+    if (lines := data.get('_line_index_cache')) is not None:
+        # Kept strengths are named by person, not by the lists they were read with: each set of lists keeps its own.
+        view['_line_index_cache'] = lines.setdefault(('today', id(current)), (current, {}))[1]
     if owned:
         view = data.safety_view = EvaluationSnapshot(view)  # Its own facts, so its own answers.
     elif cache is not None:
         cache['_current_safety_scope_view'] = data, view
     return view
+
+
+def published_places(data, places):
+    """Read a publication's duties in the places it was issued with, also where a limit reads today's lists."""
+    if places is None:
+        return {'locations': data.get('locations', {})}
+    current = data.get('_current_safety_scope_inputs')
+    return {'locations': places, **({'_current_safety_scope_inputs': {**current, 'locations': places}} if current else {})}
 
 
 def with_tags(data, *, explain=False):
@@ -493,7 +512,14 @@ def with_tags(data, *, explain=False):
         status = p.get('status', 'active')
         if status != 'proposed' and (status != 'active' or not p.get('active', True)):
             return p
-        binding = live if p.get('_current_safety_scope') and 'tags' in live else data
+        if p.get('_todays_lists') is True:
+            # Its mandatory limits name today's members, the rest of the rule the draft's.
+            today = tagged(p, live if 'tags' in live else data)
+            fields = ('definition', '_authored_scope', '_v2_source_lines', '_v2_base_variants')
+            return {**tagged(p, data), '_todays_lists': {key: today[key] for key in fields if key in today}}
+        return tagged(p, live if p.get('_current_safety_scope') and 'tags' in live else data)
+
+    def tagged(p, binding):
         tags = binding.get('tags') or {}
         d = p['definition']
         if (d.get('rule') or {}).get('kind') == 'catalogue':  # a catalogue rule names tags on its lines' who and where
@@ -2086,7 +2112,8 @@ def scope_has_duty_witness(data, scope, person_id, a, b, department_id, *, limit
 
 
 def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=4096, budget=None):
-    from .validation import ancestor_ids, person_rows, within_dates
+    from .validation import ancestor_ids, duty_room, person_rows, within_dates
+    data = safety_scope_inputs(data, next((scope for scope in scopes if scope.get('_current_safety_scope')), {}))
     scopes = selector_scopes(data.get('policies', []), scopes, data.get('_line_index_cache'), person_id=person_id)
     named = {field: set() for field in ('capability_ids', 'service_ids', 'assignment_type_ids', 'location_ids')}
     date_selections, date_conditions, skill_presence = set(), [], False
@@ -2170,7 +2197,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         if location.get('department_id') != department_id:
             continue
         key = (tuple(sorted(named['location_ids'] & set(ancestor_ids(data, lid)))),
-               tuple(not kinds or location.get('location_type_id') in kinds for kinds in allowed))
+               tuple(not kinds or duty_room(data, lid)[0] in kinds for kinds in allowed))
         locations.setdefault(key, lid)
     if not types or not locations:
         raise ScopeContextLimit('Duty types and locations are required to resolve clinic-scoped quota subjects')
@@ -2180,7 +2207,7 @@ def _scope_duty_contexts(data, scopes, person_id, a, b, department_id, *, limit=
         for key, tid in types.items():
             _, purpose, shared, permitted = key
             for lid in locations.values():
-                if permitted and data['locations'][lid].get('location_type_id') not in permitted:
+                if permitted and duty_room(data, lid)[0] not in permitted:
                     continue
                 for size in range(0 if purpose != 'staffed' else 1, min(max_services if shared else 1, len(available_services)) + 1):
                     for clinics in combinations(available_services, size):
@@ -2294,12 +2321,13 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
     out = []
     versioned = multiple_versions(live)
-    for p in live:
+    split = any(p.get('_todays_lists') for p in live)
+    for p in _on_both_lists(live, versioned) if split else live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(catalogue_source_policy(p, versioned)))
+            out.extend(expand(p if '_catalogue_source_id' in p else catalogue_source_policy(p, versioned)))
             continue
         for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
             definition = copy['definition']
@@ -2309,7 +2337,8 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
             out.append(copy)
-    if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
+    if not split and not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions')
+                             for p in live):
         return out
     resolved = []
     for policy in out:
@@ -2322,14 +2351,35 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 continue
             policy = {k: v for k, v in policy.items() if k != '_draft_exclusions'}
         safety = safety_rule(definition) and not policy.get('_advisory_catalogue_slot')
-        if safety and policy.get('_skip_safety_scope'):
+        ordinary = not safety and definition['severity'] == 'mandatory'
+        # True marks the safety limits of a rule, 'mandatory' its other mandatory limits (`_on_both_lists`).
+        skipped, current = policy.get('_skip_safety_scope'), policy.get('_current_safety_scope')
+        if (safety and skipped in (True, 'all') or ordinary and skipped in ('mandatory', 'all')
+                or current == 'mandatory' and not ordinary):
             continue
-        if safety and policy.get('_current_safety_scope'):
+        if safety and current or ordinary and current == 'mandatory':
+            rule = definition['rule']
             policy = {**policy, 'definition': {**definition,
                 'scope': {**definition['scope'], '_current_safety_scope': True},
-                'rule': {**definition['rule'], '_current_safety_scope': True}}}
+                # Every read checks a goal's fields and leaves one with an unknown field out.
+                'rule': rule if rule['kind'] == 'balance_goal' else {**rule, '_current_safety_scope': True}}}
         resolved.append(policy)
     return resolved
+
+
+def _on_both_lists(policies, versioned):
+    """A rule that names an entry changed since the draft was made, read twice under its one id: its ordinary mandatory
+    limits on today's lists, everything else on the draft's. Its lines keep apart what each reading finds."""
+    for p in policies:
+        if not (today := p.get('_todays_lists')):
+            yield p
+            continue
+        p = {key: value for key, value in p.items() if key != '_todays_lists'}
+        yield {**p, '_skip_safety_scope': 'all' if p.get('_skip_safety_scope') else 'mandatory'}
+        source = catalogue_source_policy(p, versioned).get('_catalogue_source_id', p['id'])
+        yield {**{key: value for key, value in p.items() if key != '_skip_safety_scope'},
+               **(today if isinstance(today, dict) else {}),
+               '_current_safety_scope': 'mandatory', '_catalogue_source_id': f'{source}:today'}
 
 
 def _is_range(rule):

@@ -1346,6 +1346,9 @@ def _publication_reference_strings(snapshot):
     from apps.api.snapshots import COVER_CATALOGUE_KEYS
 
     qualifications = (snapshot.get('fairness_qualification') or {}) if isinstance(snapshot, dict) else {}
+    if 'checked_lists' in qualifications:  # Whole lists, kept to read a rule; they use none of their entries.
+        qualifications = {key: value for key, value in qualifications.items() if key != 'checked_lists'}
+        snapshot = {**snapshot, 'fairness_qualification': qualifications}
     cover = qualifications.get('cover')
     if not isinstance(cover, dict) or 'format' in cover:
         return json_strings(snapshot)

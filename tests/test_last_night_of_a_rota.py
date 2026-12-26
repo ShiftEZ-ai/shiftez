@@ -265,3 +265,84 @@ def test_the_person_card_shows_a_drafts_last_night_until_it_ends(h):
             f'{yesterday}T20:00:00+02:00', f'{today}T08:00:00+02:00', people=[own])
     card = h.get('coordinator', f'/api/people/{own}/card')
     assert [(duty['start'][:13], duty['end'][:13]) for duty in card['today']] == [(f'{yesterday}T18', f'{today}T06')]
+
+
+@pytest.mark.parametrize('ends,rows', [
+    ('2026-10-11', [('2026-10-04', '2026-10-11', 4, 1), ('2026-10-11', '2026-10-12', 8, 0)]),  # the next week has a row of its own
+    ('2026-10-10', [('2026-10-04', '2026-10-11', 12, 1)])], ids=['at the end of a week', 'within a week'])
+def test_every_hour_of_the_last_night_is_in_a_week_and_in_a_month(h, ends, rows):
+    """The report's total had 12 hours, its weeks and its months 4."""
+    day = int(ends[-2:]) - 1
+    w = h.shift(h.workspace('Rota', '2026-10-04', ends), f'2026-10-{day:02}T20:00:00+02:00', f'2026-10-{day + 1:02}T08:00:00+02:00',
+                people=h.seed['people'][:1])['workspace']
+    url = f"/api/reports/{h.publish(w)['publication_id']}"
+    total = h.get('coordinator', url)['rows'][0]
+    assert (total['scheduled_hours'], total['assignments']) == (12, 1)
+    weeks, months = (h.get('coordinator', f'{url}?grouping={by}')['rows'] for by in ('week', 'month'))
+    assert [(r['period_start'], r['period_end'], r['scheduled_hours'], r['assignments']) for r in weeks] == rows
+    for period in (weeks, months):
+        for key in ('scheduled_hours', 'assignments', 'reserved_hours', 'overtime_offered_hours', 'workload_credit'):
+            assert sum(r[key] for r in period) == pytest.approx(total[key]), key
+
+
+def test_a_month_that_begins_after_the_rota_has_its_hours_once_on_screen_and_in_the_file(h):
+    """The night of 31 October: four hours in October, eight in November, all in the report of its own rota."""
+    import csv
+    import io
+    own, other = h.seed['people'][:2]
+    a = h.shift(h.workspace('Rota A', '2026-10-25', '2026-11-01'), '2026-10-31T20:00:00+02:00', '2026-11-01T08:00:00+02:00', people=[own])['workspace']
+    first = f"/api/reports/{h.publish(a)['publication_id']}?grouping="
+    b = h.shift(h.workspace('Rota B', '2026-11-01', '2026-11-08'), '2026-11-04T08:00:00+02:00', '2026-11-04T12:00:00+02:00', people=[other])['workspace']
+    following = f"/api/reports/{h.publish(b)['publication_id']}?grouping="
+    for grouping, begins in (('month', ['2026-10-25', '2026-11-01']), ('week', ['2026-10-25', '2026-11-01'])):
+        rows = h.get('coordinator', first + grouping)['rows']
+        assert [(r['person_id'], r['period_start'], r['scheduled_hours']) for r in rows] == [(own, begins[0], 4), (own, begins[1], 8)]
+        assert {r['person_id'] for r in h.get('coordinator', following + grouping)['rows']} == {other}
+        assert h.get('staff', first + grouping)['rows'] == rows
+        text = h.client('coordinator').get(first + grouping + '&format=csv').text
+        table = csv.DictReader(io.StringIO(text.split('\n', 1)[1]))  # the first line describes the file
+        assert [(r['period_start'], float(r['scheduled_hours'])) for r in table] == list(zip(begins, (4, 8)))
+
+
+def test_a_gap_after_midnight_of_the_last_night_is_not_outside_the_rota(h):
+    """It is a gap in this rota's own duty. The weekly limit that reaches into the days after the rota still says so."""
+    own = h.seed['people'][0]
+    h.policy({'kind': 'minimum_cover', 'minimum': 2})
+    h.policy({'kind': 'max_hours', 'hours': 7, 'window': 'week'})
+    w = h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own], seed_restricted=True)['workspace']
+    check = h.detail(w)['workspace']['validation']
+    marks = lambda code: {f['outside_rota'] for f in check['findings'] if f['code'] == code}
+    assert marks('SCOPED_COVERAGE_GAP') == {False}
+    assert marks('MAX_HOURS') == {True}
+    evidence = [row for cause in check['fix_list']['causes'] for row in cause['evidence'] if row['code'] == 'SCOPED_COVERAGE_GAP']
+    assert evidence and not any(row['outside_rota'] for row in evidence)
+
+
+def test_overtime_offered_is_not_counted_in_the_hours_after_the_rota():
+    """A long duty can run over the start of one more week. The offer ends with the rota, and no row goes below nothing."""
+    from packages.domain.reports import METRIC_VERSION, workload, workload_breakdown
+    person = 'synthetic'
+    snapshot = {'metric_version': METRIC_VERSION, 'timezone': 'Etc/GMT-2', 'week_start': 6, 'input_revision': 1, 'availability_revision': 1,
+                'workspace': {'starts_on': '2026-10-04', 'ends_on': '2026-10-10', 'status': 'published'}, 'people': {person: {'display_name': 'Synthetic'}},
+                'overtime_offered_intervals': {person: [('2026-10-09T00:00:00+02:00', '2026-10-20T00:00:00+02:00')]},
+                'shifts': [{'id': 'long', 'cancelled': False, 'type_snapshot': {'definition': {}}, 'participants': [
+                    {'person_id': person, 'start': '2026-10-09T22:00:00+02:00', 'end': '2026-10-11T10:00:00+02:00'}]}]}
+    total, weeks = workload(snapshot)['rows'][0], workload_breakdown(snapshot)['rows']
+    assert (total['scheduled_hours'], total['overtime_offered_hours']) == (36, 24)
+    assert [(r['period_start'], r['scheduled_hours'], r['overtime_offered_hours']) for r in weeks] == [('2026-10-04', 26, 24), ('2026-10-11', 10, 0)]
+
+
+def test_the_person_card_shows_a_duty_of_36_hours_that_began_two_days_ago(h):
+    """A rota that ended a day earlier than yesterday can still have a duty running, as a draft and once published."""
+    from datetime import timedelta, timezone
+    from packages.domain.time import now
+    own, today = h.seed['people'][0], now().astimezone(timezone(timedelta(hours=2))).date()
+    began, over = today - timedelta(days=2), today - timedelta(days=1)
+    typ = h.configure('assignment_types', {'name': 'Long call', 'starts_on': '2020-01-01',
+        'definition': {'maximum_duration_minutes': 2160, 'requirements': [{'minimum': 1}]}})['record']
+    w = h.shift(h.workspace('Rota that ended', str(today - timedelta(days=8)), str(over)),
+                f'{began}T23:00:00+02:00', f'{today}T11:00:00+02:00', people=[own], typ=typ['id'])['workspace']
+    seen = lambda: [(duty['status'], duty['start'][:13]) for duty in h.get('coordinator', f'/api/people/{own}/card')['today']]
+    assert seen() == [('draft', f'{began}T21')]
+    h.publish(w)
+    assert seen() == [('published', f'{began}T21')]

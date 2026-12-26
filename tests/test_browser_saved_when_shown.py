@@ -14,7 +14,7 @@ pytestmark = pytest.mark.browser
 # Every painted state: the messages on screen and which copy of the grid stands beside them (each drawn page has its own).
 FRAMES = """() => { const seen = window.__frames = [], ids = new Map(); const look = () => {
   const view = document.querySelector('#schedule-view'); if (view && !ids.has(view)) ids.set(view, ids.size);
-  seen.push([[...document.querySelectorAll('#toast-tray .toast>span')].map(n => n.textContent), ids.get(view) ?? -1]);
+  seen.push([[...document.querySelectorAll('#toast-tray .toast:not([hidden])>span')].map(n => n.textContent), ids.get(view) ?? -1]);
   requestAnimationFrame(look); }; look(); }"""
 
 

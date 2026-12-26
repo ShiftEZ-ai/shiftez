@@ -1526,7 +1526,7 @@ and a desktop window narrowed below it gets the same rule at once.
   picture of one page of several says so at its top. A switch that changes nothing for the sheet and
   format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
 - **A filtered sheet says so**, whatever is off: one short line, "Filtered: Clinic A · 12 of 31 people", on every page and picture,
-  under the web page's title and in a last column of the CSV (a line of its own would be read as its header or as a duty). It
+  and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and the file's name ends in "filtered". It
   stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
   from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
   missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken

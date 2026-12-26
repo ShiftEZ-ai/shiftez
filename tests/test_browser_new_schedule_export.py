@@ -555,8 +555,10 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
             if line:
                 expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
             expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)
-        rows = as_data(dialog, 'As in the list').inner_text().split('\n')
-        assert [r.split(',')[-1] for r in rows if r][:2] == ['Filtered', line] if line else 'Filtered' not in rows[0], rows
+        # A machine reads the data: its columns stay the same, and the window says what is left out.
+        rows, said = as_data(dialog, 'As in the list').inner_text().split('\n'), dialog.locator('#export-summary')
+        assert 'Filtered' not in rows[0], rows
+        expect(said).to_have_text(re.compile(f' · Filtered: {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
 
     try:
         for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
@@ -601,8 +603,8 @@ def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_do
                 expect(preview.locator('.export-filters').first).to_have_text('Filtered: ' + sheet)
             else:
                 expect(preview.locator('.export-filters')).to_have_count(0)
-            rows = [r.split(',')[-1] for r in as_data(dialog, 'As in the list').inner_text().split('\n') if r]
-            assert (rows[0] == 'Filtered', rows[1] == data) == (bool(data), bool(data)), (part, rows)
+            assert 'Filtered' not in as_data(dialog, 'As in the list').inner_text().split('\n')[0]
+            expect(dialog.locator('#export-summary')).to_have_text(re.compile(f' · Filtered: {re.escape(data)}$' if data else r'^\d+ rows? · (?!.*Filtered)'))
             dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
             expect(preview.locator('.export-page').first).to_be_visible()
             page.keyboard.press('Escape')

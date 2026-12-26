@@ -21,7 +21,7 @@ import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
-import {filteredColumn,filteredWords,type LeftOut} from './export_filtered.js';
+import {filteredWords,type LeftOut} from './export_filtered.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -1118,8 +1118,8 @@ export function csvCell(v:string):string{
 }
 /** Rows of fields as CSV text: CRLF after every row (the file adds the BOM). */
 export const csvText=(rows:string[][])=>rows.map(r=>r.map(csvCell).join(',')).join('\r\n')+'\r\n';
-/** CSV of the view's table (List, Coverage): headers, then each row, as shown; `filtered`: what is left out, in a last column. */
-export function csvOf(view:HTMLElement,filtered=''):string|null{
+/** CSV of the view's table (List, Coverage): headers, then each row, as shown. */
+export function csvOf(view:HTMLElement):string|null{
   const copy=cleanCopy(view,normalise({include:[]})),table=copy.querySelector('table');
   // A cell's words as read: hidden labels left out, parts apart, people in a list separated by "; ", a place or service
   // drawn by its code as its name (data-words). A team's rows are people too: one per "; ", without the "Sup" word.
@@ -1132,12 +1132,12 @@ export function csvOf(view:HTMLElement,filtered=''):string|null{
     // People × Days: a line per person drawn (its name, each day's duties), then the view's totals in its order and names.
     const grid=copy.querySelector('.people-grid'),head=grid?.querySelector(':scope>.pg-head'),people=[...grid?.querySelectorAll(':scope>.pg-row.person-group')||[]];
     if(!head||!people.length)return null;
-    return csvText(filteredColumn([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
-      ...people.map(r=>[...r.children].map((c,i)=>text(i?c:c.querySelector('strong')||c)))],filtered));
+    return csvText([['Person',...[...head.children].slice(1).map(c=>c.classList.contains('pg-day')?c.getAttribute('aria-label')||text(c):text(c))],
+      ...people.map(r=>[...r.children].map((c,i)=>text(i?c:c.querySelector('strong')||c)))]);
   }
   // Columns without a visible heading (row actions) are not data.
   const named=[...table.rows[0]?.cells||[]].map(c=>!!text(c));
-  return csvText(filteredColumn([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)),filtered));
+  return csvText([...table.rows].map(r=>[...r.cells].filter((_,i)=>named[i]!==false).map(text)));
 }
 
 // ---- Bundles: several views and date ranges in one download ----
@@ -1309,8 +1309,11 @@ export const withLayout=(srcs:ExportSource[],layout:Layout|null,several=false):E
  *  parts has one header. */
 export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|null{
   const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!),include);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
-  return rows.length?csvText(filteredColumn(rows,filteredWords(srcs,false,true))):null;
+  return rows.length?csvText(rows):null;
 }
+/** What a CSV leaves out. Machines read the file, so its rows and columns never depend on a filter: the window says it, and
+ *  the file's name that something is. */
+const leftOfData=(srcs:ExportSource[])=>srcs[0].layout?filteredWords(srcs,false,true):filteredWords(srcs.slice(0,1));
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
 function settleWeb(root:HTMLElement,s:Print):boolean{
   const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`,true);
@@ -1866,7 +1869,7 @@ export function exportDialog(host:ExportHost){
     /** How many sessions a chosen layout draws, and what it leaves out, for the summary. */
     const layoutNotes=(srcs:ExportSource[])=>{if(!s.layout)return '';const ms=srcs.filter(z=>z.schedule).map(z=>modelOf(z.schedule!,z.layout!,s.include)),out=leftOut(ms);
       return (s.format==='csv'?` · ${plural(ms.reduce((a,m)=>a+m.drawn,0),'session')}`:'')+(out?' · '+out:'');};
-    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs,s.include):csvOf(srcs[0].view,filteredWords(srcs.slice(0,1)));
+    const csvNow=(srcs:ExportSource[])=>srcs[0].layout?layoutCsv(srcs,s.include):csvOf(srcs[0].view);
     /** Fits what the preview holds to its box, and again whenever the box changes size (a first draw can finish before the
      *  dialog has one; a phone turns). A web page is scaled while that stays readable. Sheets show one whole page where
      *  there is height for it, so a sheet is judged as a sheet; the rest scroll beneath. */
@@ -1965,7 +1968,7 @@ export function exportDialog(host:ExportHost){
           const csv=csvNow(srcs);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}`:'';
+          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
         const laid=await pagesOfAsync(srcs,s,layoutOpts(stale));
@@ -2111,7 +2114,7 @@ export function exportDialog(host:ExportHost){
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=fileTitle(src,print);
         if(print.format==='html'){const file=await htmlOf(from,print,()=>closed);if(!file)return;download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
-        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
+        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from)?' filtered':'')+'.csv');}
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
           printPdf(laid.doc,print,name);

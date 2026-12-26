@@ -49,6 +49,3 @@ export function filteredWords(srcs:readonly Sheet[],details=false,data=false):st
   const count=counted(srcs),rest=unseen(srcs,data),names=most(z=>z.left?.names||[]);
   return [...(details?most(z=>z.filters):count?[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])]:[]),count,...rest].filter(Boolean).join(' · ');
 }
-/** Rows of data with that line as a last column: a line of its own would be read as the header, or as one more record. */
-export const filteredColumn=(rows:string[][],line:string):string[][]=>!line||!rows.length?rows
-  :rows.map((r,i)=>[...r,...Array.from({length:Math.max(0,rows[0].length-r.length)},()=>''),i?line:'Filtered']);

@@ -86,22 +86,15 @@ def test_the_view_names_what_it_hides_and_a_published_sheet_nothing_about_a_pers
     assert named({'status': ['open']}, said=['open']) == [[], []]
 
 
-def test_data_says_it_in_a_last_column_and_a_web_page_under_its_title(client_modules):
+def test_a_web_page_says_it_under_its_title_and_the_columns_of_data_never_change(client_modules):
     code = """const l = layout(input.key), src = {...input.src, schedule: input.data, layout: l, left: input.left};
         const text = async include => (await htmlOf([src], {...p.STANDARD, include}, () => false)).split('</style>')[1];
         return (async () => ({csv: layoutCsv([src], []), plain: layoutCsv([{...src, left: null}], []), page: input.key === 'bars' ? '' : await text([]), titled: input.key === 'bars' ? '' : await text(['title', 'filters'])}))();"""
     for key in ('services', 'people', 'bars', 'list'):
         out = run(client_modules, code, {'key': key, 'src': SOURCE, 'data': KEPT, 'left': LEFT}, htmlOf='schedule_export', layoutCsv='schedule_export')
         rows, plain = (list(csv.reader(io.StringIO(out[k]))) for k in ('csv', 'plain'))
-        assert [r[:-1] for r in rows] == plain, key
-        assert (rows[0][-1], {r[-1] for r in rows[1:]}) == ('Filtered', {'Clinic A · 2 of 3 people'}), key
+        assert rows == plain and 'Filtered' not in rows[0], key
         if out['page']:
             page, titled = (re.sub('<[^>]*>', '', out[k]) for k in ('page', 'titled'))
             assert 'Filtered: Clinic A · 2 of 3 people' in page, key
             assert 'Filtered: Service: Clinic A · 2 of 3 people' in titled, key
-
-
-def test_a_filter_with_a_formula_in_its_name_stays_text(client_modules):
-    out = run(client_modules, "return layoutCsv([{...input.src, schedule: input.data, layout: layout('list'), left: {...input.left, names: ['=1+1']}}], []);",
-              {'src': SOURCE, 'data': KEPT, 'left': LEFT}, layoutCsv='schedule_export')
-    assert {r[-1] for r in list(csv.reader(io.StringIO(out)))[1:]} == {"'=1+1 · 2 of 3 people"}

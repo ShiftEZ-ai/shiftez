@@ -4,6 +4,7 @@ is on screen and usable before the section has been read. Desktop only (DESIGN.m
 import pytest
 from playwright.sync_api import expect
 
+from .conftest import grant_branding_editor
 from .test_browser import browser, config_section, live_server, navigate, sign_in, wait_held  # noqa: F401
 
 pytestmark = pytest.mark.browser
@@ -19,8 +20,10 @@ def finder(page):
     return page.get_by_role('combobox', name='Search settings', exact=True)
 
 
-@pytest.mark.parametrize('kinds', [('department', 'swaps', 'changes', 'reminders', 'display', 'sign_in_sessions', 'ai'), ('notifications', 'names', 'branding')])
+@pytest.mark.parametrize('kinds', [('department', 'swaps', 'changes', 'reminders', 'display', 'sign_in_sessions', 'ai'), ('notifications', 'names', 'branding'), ('organisation',)])
 def test_every_setting_the_search_offers_is_on_its_page(browser, live_server, h, kinds):
+    if 'organisation' in kinds:  # its own settings show only to whoever may change them
+        grant_branding_editor(h)
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         # Not on this page while another switch is off (Names & codes' own label design) or without email.

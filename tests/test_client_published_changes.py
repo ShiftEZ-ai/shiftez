@@ -15,6 +15,23 @@ def test_the_send_button_is_named_after_its_step(client_modules):
         ['Send for urgent approval', 'Send for approval', 'Send 3 changes for approval']
 
 
+def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_modules):
+    assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role},id=>id)).concat(m.roleWords(undefined,id=>id))") == \
+        [' · Trainee', ' · Supervisor', '', '', '']
+    assert run(client_modules, "m.roleWords({role:'trainee',supervisor_person_id:'s1'},id=>id.toUpperCase())") == ' · Trainee · supervised by S1'
+    assert run(client_modules, "m.roleWords({role:'staff',overtime_left:true},id=>id)") == ' · as ordinary work, it was overtime before'
+
+
+def test_a_chosen_supervisor_goes_with_the_trainee_and_the_question_is_gone(client_modules):
+    trainee = {'status': 'warn', 'findings': [{'code': 'SUPERVISOR_CHOICE_REQUIRED'}], 'supervision': {'choice_required': True,
+        'proposal': None, 'choices': [{'supervisor_person_id': s, 'proposal': {'supervisor_person_id': s}} for s in ('s1', 's2')]}}
+    body = f"(()=>{{const c={json.dumps(trainee)};m.withSupervisor(c,'s2');return [c.status,c.findings,c.supervision.proposal.supervisor_person_id];}})()"
+    assert run(client_modules, body) == ['ok', [], 's2']
+    trainee['findings'].append({'code': 'MAX_HOURS'})
+    body = f"(()=>{{const c={json.dumps(trainee)};m.withSupervisor(c,'nobody');const was=c.status;m.withSupervisor(c,'s1');return [was,c.status,c.findings.length];}})()"
+    assert run(client_modules, body) == ['warn', 'warn', 1]
+
+
 def staged(client_modules, row, d):
     return run(client_modules, f'm.stagedRow({json.dumps(row)},{d})')
 

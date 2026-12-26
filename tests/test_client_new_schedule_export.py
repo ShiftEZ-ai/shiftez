@@ -36,7 +36,7 @@ def test_an_export_never_changes_the_tab(client_modules):
     got = run(client_modules, """
       const tab=full({status:['away'],hiddenGroups:['x']});let state=v.toSaved('schedule',tab).definition,writes=0,shows=0;
       const store={view:tab,meta:{id:'week',locked:true,builtin:true},on:()=>()=>{},find:()=>'other',open:()=>{writes++;},change:()=>{writes++;return false;}};
-      const page=new m.PageView(store,{read:()=>state,show:d=>{state=d;shows++;}},()=>{});page.settle(true);
+      const page=new m.PageView(store,{read:()=>state,show:d=>{state=d;shows++;},opened(){}},()=>{});page.settle(true);
       const at=x=>{state=v.toSaved('schedule',full(x)).definition;page.settle();page.keep();return [page.view.layout,page.view.range,page.view.status,page.view.hiddenGroups];},out=[],before=state;
       page.lend();out.push(at({range:'2weeks'}),at({layout:'month',range:'month'}));
       state=before;page.lend(null,true);out.push(at({}));

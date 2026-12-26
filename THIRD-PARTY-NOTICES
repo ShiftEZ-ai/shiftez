@@ -17,6 +17,9 @@ Icons: some icons in apps/web/src/dom.ts are derived from Lucide (ISC) / Feather
 
 Test-only (not distributed with the product): hypothesis, Mozilla Public License 2.0.
 
+Build-only (not distributed with the product): esbuild (0.28.2), MIT; TypeScript (5.9.3), Apache License 2.0.
+  Source: https://github.com/evanw/esbuild and https://github.com/microsoft/TypeScript
+
 RUNTIME DEPENDENCY INVENTORY
 
 Derived from the audited runtime.lock and optional postgres.lock closure in licences.md.

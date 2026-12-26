@@ -274,10 +274,9 @@ def test_the_words_name_the_role_only_where_it_changed():
     assert duty_changes_text({"removed": [], "added": [duty]}, "UTC") == ("No duty", at)
 
 
-@pytest.mark.parametrize('sent', [True, False], ids=['the withdrawal was sent', 'the worker stood still'])
-def test_a_supervisor_changed_while_the_rota_was_archived_is_told_once_when_it_comes_back(rotas, sent):  # noqa: F811
-    """The trainee's own part of the duty stays as it was. Whoever is beside them on it hears nothing of the change."""
-    h = rotas
+def beside_a_trainee(h):
+    """The staff member is a trainee on 5 October, with two who may supervise them and a colleague. Returns the published rota,
+    who the two are and what gives the people of the duty with one of the two as the supervisor."""
     trainee = h.get('staff', '/api/me')['person_id']
     old, new = [pid for pid in h.seed['people'] if pid != trainee][:2]
     beside = colleague(h, 'Fictional colleague', supervises=False)
@@ -289,8 +288,23 @@ def test_a_supervisor_changed_while_the_rota_was_archived_is_told_once_when_it_c
     start, end = day(5, '08:00', '12:00')
     seat = lambda pid, **more: {'person_id': pid, 'start': start, 'end': end, **more}
     team = lambda supervisor: [seat(old), seat(new), seat(beside), seat(trainee, participation='trainee', supervisor_person_id=supervisor)]
-    published = h.publish(h.shift(h.workspace('Running rota', '2026-09-28', '2026-10-14'), start, end, typ=typ, people=team(old))['workspace'])
+    rota_with = lambda name, supervisor: h.shift(h.workspace(name, '2026-09-28', '2026-10-14'), start, end, typ=typ, people=team(supervisor))['workspace']
+    published = h.publish(rota_with('Running rota', old))
     deliver(h)
+    return published, old, new, team, rota_with
+
+
+def heard(h, before):
+    return {role: [message for _, message in inbox(h, role)[:len(inbox(h, role)) - count]] for role, count in before.items()}
+
+
+@pytest.mark.parametrize('changed', [True, False], ids=['another supervisor', 'the same supervisor'])
+@pytest.mark.parametrize('sent', [True, False], ids=['the withdrawal was sent', 'the worker stood still'])
+def test_a_supervisor_changed_while_the_rota_was_archived_is_told_once_when_it_comes_back(rotas, sent, changed):  # noqa: F811
+    """The trainee's own part of the duty stays as it was. Whoever is beside them on it hears nothing of the change, and where
+    nothing changed nobody hears anything."""
+    h = rotas
+    published, old, new, team, _ = beside_a_trainee(h)
     archive(h, published['workspace'])
     if sent:
         deliver(h)
@@ -298,13 +312,28 @@ def test_a_supervisor_changed_while_the_rota_was_archived_is_told_once_when_it_c
     draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-14',
                       'replaces_publication_id': published['publication_id']})['workspace']
     [duty] = h.detail(draft)['shifts']
-    h.publish(edit(h, draft, duty, team(new))['workspace'])
+    h.publish(edit(h, draft, duty, team(new))['workspace'] if changed else draft)
     deliver(h)
     deliver(h)
-    fresh = {role: [message for _, message in inbox(h, role)[:len(inbox(h, role)) - count]] for role, count in before.items()}
-    assert len(fresh['staff']) == 1 and '05 Oct' in fresh['staff'][0]
+    fresh = heard(h, before)
     assert len(fresh['beside']) == int(sent)  # their duty is back, or never was gone for them
-    if not sent:
-        assert 'new supervisor' in fresh['staff'][0] and 'as trainee' not in fresh['staff'][0]
-    shown = h.get('staff', '/api/notifications')['notifications'][0]['duty_changes']['added']
-    assert [d['supervisor'] for d in shown] == [name_of(h, new)]
+    assert len(fresh['staff']) == int(sent or changed)
+    if changed:
+        assert '05 Oct' in fresh['staff'][0] and 'as trainee' not in fresh['staff'][0]
+        assert sent or 'new supervisor' in fresh['staff'][0]
+        shown = h.get('staff', '/api/notifications')['notifications'][0]['duty_changes']['added']
+        assert [d['supervisor'] for d in shown] == [name_of(h, new)]
+
+
+@pytest.mark.parametrize('changed', [True, False], ids=['another supervisor', 'the same supervisor'])
+def test_the_same_duty_in_a_new_rota_with_another_supervisor_is_told_as_changed(rotas, changed):  # noqa: F811
+    """A rota on the days of an archived one: the very same duty is not gone, but one under somebody else is another one."""
+    h = rotas
+    published, old, new, _, rota_with = beside_a_trainee(h)
+    draft = rota_with('New rota', new if changed else old)
+    archive(h, published['workspace'])
+    before = {'staff': len(inbox(h))}
+    h.publish(draft)
+    deliver(h)
+    deliver(h)
+    assert len([message for message in heard(h, before)['staff'] if 'new supervisor' in message]) == int(changed)

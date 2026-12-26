@@ -7546,6 +7546,7 @@ export type SeriesOverlapPreview = {
   "conflict_token": string;
   "unresolved_times"?: Array<SeriesTimeIssue>;
   "invalid_duration_dates"?: Array<string>;
+  "invalid_duration_reasons"?: Record<string, string>;
   "conflict_check_incomplete"?: boolean;
 };
 
@@ -7557,6 +7558,7 @@ export type SeriesOverlapPreviewItem = {
   "conflicts": Array<SeriesOverlapConflict>;
   "unresolved_times"?: Array<SeriesTimeIssue>;
   "invalid_duration_dates"?: Array<string>;
+  "invalid_duration_reasons"?: Record<string, string>;
   "conflict_check_incomplete"?: boolean;
 };
 

@@ -13,7 +13,7 @@ from packages.domain.recurrence import (SeriesResourceUnknown, expand_dated, fix
                                         occurrence_participants, stored_series_definition, template_bookings,
                                         usable_occurrences, with_series_state)
 from packages.domain.generation import MANIFEST as GENERATION_LIMITS, assignment_fixed
-from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, local_midnight,
+from packages.domain.time import (LocalTimeChoiceMismatch, aware, configured_duration_matches, day_words, duration_refusal, local_midnight,
                                   local_stamp, within_duty_duration_limit)
 from packages.domain.participation import shifted_segments
 from packages.domain.validation import (INTERNAL_CHECK_KEYS, evaluate, attached_to, qualified_supervisor, trainee_intervals,
@@ -2074,8 +2074,8 @@ def require_session_setup(typ, definition, start, end, zone, service_ids, attrib
     require(definition.session_unit_basis == 'fixed', 'FIXED_SESSION_UNITS_REQUIRED',
             'Update this duty type to count session units per complete assignment')
     s.validate_attributes(definition, attributes)
-    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes),
-            "DURATION_LIMIT", "Duration exceeds the assignment type's maximum")
+    require(within_duty_duration_limit(start, end, definition.maximum_duration_minutes, zone),
+            "DURATION_LIMIT", duration_refusal(typ.name, start, end, definition.maximum_duration_minutes, zone))
     require(len(service_ids) <= 1 or definition.allow_shared_services, "UNSUPPORTED_SHARED_DUTY", "Type does not support a reviewed common duty")
     require(definition.purpose != "staffed" or bool(service_ids), "SERVICE_REQUIRED", "A staffed duty needs at least one service")
 
@@ -2350,7 +2350,9 @@ def series_left_out(db, actor, series, definition, occurrences):
         code, message = 'VALUE_INVALID', safe_message(str(refusal))
     else:
         return None
-    return {'series_id': series.id, 'name': series.name, 'code': code, 'message': s.FINDING_MESSAGES.get(code, message)}
+    return {'series_id': series.id, 'name': series.name, 'code': code,
+            # This limit's own sentence says more: the length, the limit and a clock change. It concerns one date.
+            'message': f"{day_words(occurrence['occurrence_on'])}: {message}" if code == 'DURATION_LIMIT' else s.FINDING_MESSAGES.get(code, message)}
 
 
 def require_added(count, left_out):
@@ -3615,9 +3617,10 @@ def copy_shifts(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False):
+def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False, named=None):
     """Hand these places of a draft over ({assignment id: person id}): whoever comes is what `joined_participants` says, and
-    `name_supervisors` names their supervisor (`supervisors`, `pick`: see there). `before` is the draft's content."""
+    `name_supervisors` names their supervisor (`supervisors`, `pick`: see there; `named`: {trainee who comes: whom an earlier
+    form of the same change named}, who stays while they may). `before` is the draft's content."""
     from packages.domain.validation import joined_participants
     from .supervisor_options import name_supervisors
     touched = {row['id']: row for row in before['shifts'] if any(p['id'] in replacements for p in row['participants'])}
@@ -3625,6 +3628,9 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
     after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements)]}
              for ident, row in touched.items()}
     was = {p['id']: p for row in touched.values() for p in row['participants']}
+    for p in (p for row in after.values() for p in row['participants'] if named and p['person_id'] != was[p['id']]['person_id']):
+        if p['participation'] == 'trainee':
+            p['supervisor_person_id'] = named.get(p['person_id'])
     name_supervisors(db, actor, workspace, {**before, 'shifts': [after.get(row['id'], row) for row in before['shifts']]}, [
         (ident, p['person_id']) for ident, row in after.items() for p in row['participants']
         if p['person_id'] != was[p['id']]['person_id']], supervisors, pick=pick)
@@ -3647,7 +3653,7 @@ def refusal_details(findings):
         for row in findings if row.get('severity') == 'error']}
 
 
-def swap(db, actor, command, *, pick=False):
+def swap(db, actor, command, *, pick=False, named=None):
     value = s.DraftSwap.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     before = workspace_content(db, workspace)
@@ -3667,7 +3673,7 @@ def swap(db, actor, command, *, pick=False):
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         {**row, 'participants': [{**p, 'person_id': exchanged.get(p['id'], p['person_id'])} for p in row['participants']]}
         for row in before['shifts']]})
-    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick)
+    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
     for participant in (one, two):
         for key, field in assignment_source(actor, 'swap').items():
             setattr(participant, key, field)
@@ -4147,7 +4153,9 @@ def series_occurrences(snapshot, series, definition, start, end, *, time_issues=
                                     occurrences, issues, invalid_dates)
         issues.sort(key=lambda issue: (issue['occurrence_on'], issue['field'] == 'end'))
         if time_issues is None:
-            require_series_times(issues, invalid_dates)
+            from .series_conflicts import duration_reasons
+            require_series_times(issues, invalid_dates, duration_reasons(
+                definition, snapshot['types'][series.assignment_type_id], timing, snapshot['organisation']['timezone']))
         return usable
     except SeriesResourceUnknown as error:
         require(False, 'RESOURCE_UNKNOWN', str(error), 422, {'resource_pool_id': error.pool_id})
@@ -4633,8 +4641,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
-                "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
+        if not reviews.inputs_match(workspace, data):
+            swap_id = db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
+            raise Problem(409, "STALE_INPUTS", swaps.BEING_PREPARED if swap_id else
+                          "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.",
+                          {"swap_id": swap_id} if swap_id else None)
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
         with db.no_autoflush:
@@ -4715,6 +4726,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        swaps.watch_before_publication(db, workspace.department_id)
         freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
@@ -4767,6 +4779,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
         person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
+        if trimmed:
+            from .published_changes import continue_swaps
+            continue_swaps(db, actor, trimmed, publication)
         wishes.published(db, actor, workspace, publication, zone)
         db.flush()
         db.info.pop('_isolated_publication', None)

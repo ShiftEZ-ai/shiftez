@@ -15,7 +15,7 @@ def live_stamp(db, workspace, tag):
     return digest([read_projections.input_stamp(db, workspace), tag])
 
 
-def live_check(db, actor, publication, workspace, tag, *, own_only=False, seconds=None):
+def live_check(db, actor, publication, workspace, tag, *, seconds=None):
     """{evaluation, input_changes, stamp}, kept until an input changes. `seconds`: CheckLate rather than a longer wait."""
     from apps.api.snapshots import current_toolchain_digest, domain_snapshot
     from .published_inputs import publication_input_changes
@@ -40,8 +40,8 @@ def live_check(db, actor, publication, workspace, tag, *, own_only=False, second
         else:
             data['_check_budget'] = in_time
             evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
-        changes = [] if own_only else publication_input_changes(db, publication, actor.organisation_id)
-        return {'evaluation': evaluation, 'check_key': key, 'input_changes': changes}
+        return {'evaluation': evaluation, 'check_key': key,
+                'input_changes': publication_input_changes(db, publication, actor.organisation_id)}
 
     stamp = live_stamp(db, workspace, tag)
     entry = read_projections.cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,

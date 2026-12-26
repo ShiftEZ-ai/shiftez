@@ -5,7 +5,7 @@ import json
 import subprocess
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -15,6 +15,7 @@ from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .governance_support import identity
 from .test_be18_command_latency import edit, worker_up
 from .test_print_paper_layout_defects import PRINT_DOM
+from .test_published_staffing import approval_ends, at
 from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source
 from .test_series_overlap_publications import imported_publication
 
@@ -146,6 +147,34 @@ def test_what_changed_since_publication_is_in_the_file_as_in_the_list(h, rota, c
     assert now == in_list(h, client_modules, source) and now[both] == "Covered" and now[other] not in ("Covered", "Unknown")
     # Who reads the stored check in the List reads it in the file as well.
     assert in_file(h, source, "programme_lead") == in_list(h, client_modules, source, "programme_lead")
+
+
+def test_files_give_staff_the_staffing_as_published(h, monkeypatch):
+    """As the Schedule does: a coordinator's file has the staffing as it stands now, a programme lead's as it was published.
+    A staff member's file is about their duties alone, stays as it was, and asks for no new check."""
+    own, peer = h.seed["people"][:2]
+    identity(h, "programme_lead", ["programme_lead"])
+    two = h.configure("assignment_types", {"name": "Synthetic duty for two", "starts_on": "2020-01-01",
+                                           "definition": {"requirements": [{"minimum": 2}]}})["record"]["id"]
+    rota = h.shift(h.workspace("Synthetic duties"), at(6, 8), at(6, 12), people=[own, peer], typ=two)
+    duty = rota["shift_id"]
+    source = published_source(h, h.publish(h.lifecycle(rota["workspace"], "validate")["workspace"])["publication_id"])
+
+    def staff_reads():
+        staffing = h.get("staff", f"/api/publications/{source['id']}/coverage")["evaluation"]["coverage"]
+        assert [(row["shift_id"], row["places_open"], row["status"]) for row in staffing] == [(duty, 0, "covered")]
+        return download(h, "staff", source, include_findings=True).text
+
+    published = staff_reads()
+    assert "Coverage" not in published and [row["Session ID"] for row in csv_rows(download(h, "staff", source))] == [duty]
+    assert in_file(h, source) == in_file(h, source, "programme_lead") == {duty: "Covered"}
+    approval_ends(h, peer, "2026-10-05")
+    assert in_file(h, source)[duty] not in ("Covered", "Unknown")
+    assert in_file(h, source, "programme_lead") == {duty: "Covered"}
+    monkeypatch.setattr(published_coverage, "evaluate", lambda *a, **k: pytest.fail("Staff read what was published"))
+    with transaction(h.app.state.engine, write=True) as db:
+        db.execute(delete(m.WorkspaceReadProjection))
+    assert staff_reads() == published
 
 
 def test_somebody_in_three_sessions_at_once_leaves_the_other_sessions_their_coverage(h, client_modules):

@@ -1606,6 +1606,11 @@ export type ContactDial = {
   "join"?: "wait" | "pause";
 };
 
+export type ContactDialPart = {
+  "value": string;
+  "dial_target"?: string | null;
+};
+
 export type ContactFormat = {
   "pattern"?: string | null;
   "max_length"?: number;
@@ -1964,6 +1969,7 @@ export type DirectoryContact = {
   "sort_order": number;
   "value": string;
   "dial_target"?: string | null;
+  "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
 };
@@ -8439,6 +8445,7 @@ export type VisibleContact = {
   "sort_order": number;
   "value": string;
   "dial_target"?: string | null;
+  "dial_parts"?: Array<ContactDialPart> | null;
   "can_edit": boolean;
   "legacy_field"?: string | null;
 };

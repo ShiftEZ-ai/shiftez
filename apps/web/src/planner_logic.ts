@@ -87,7 +87,9 @@ export function pageOf(workspace:Row,range:PlanRange,day:string,weekStart=6){
 }
 
 export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filters:PlannerViewDefinition){
-  const label=(kind:string,id:string)=>labelOf((catalogues[kind]||[]).find(row=>row.id===id));
+  // Each record's name once per search, not a walk of its list per session and person.
+  const names=new Map<string,Map<string,Row>>();
+  const label=(kind:string,id:string)=>{let by=names.get(kind);if(!by){names.set(kind,by=new Map());for(const row of catalogues[kind]||[])if(!by.has(row.id))by.set(row.id,row);}return labelOf(by.get(id));};
   const search=(filters.search||'').toLocaleLowerCase();
   return shifts.filter(shift=>(!filters.location_id||shift.location_id===filters.location_id)
     &&(!filters.assignment_type_id||shift.assignment_type_id===filters.assignment_type_id)

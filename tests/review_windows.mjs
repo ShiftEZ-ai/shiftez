@@ -4,6 +4,7 @@ const folder=process.env.CLIENT;export const mod=f=>import(new URL(f,pathToFileU
 const source=fs.readFileSync(folder+'/app.js','utf8');
 const main=document.createElement('main');main.id='main';body.append(main);
 export const api=await mod('api.js'),dom=await mod('dom.js'),kept=await mod('kept_answers.js'),governance=await mod('governance.js');
+await (await mod('page_code.js')).plannerCode.load();  // as on the Schedule, where these windows open
 const imported={};
 for(const m of source.matchAll(/^import \{([^}]*)\} from '\.\/([\w.]+)';/gm)){let from;try{from=await mod(m[2]);}catch(e){throw new Error(m[2]+' '+e.message);}
   for(const n of m[1].split(',').map(x=>x.trim()).filter(Boolean)){const [a,b]=n.split(' as ');imported[b||a]=from[a];}}

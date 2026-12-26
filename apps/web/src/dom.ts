@@ -1354,7 +1354,13 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   if (openPopover?.anchor === anchor) { openPopover.tryClose(); return; }
   // Replacing a popover removes its contents: keep the outer opener as the new panel's visible anchor.
   if (openPopover?.node.contains(anchor)) anchor = openPopover.anchor;
-  openPopover?.close();
+  // Opening another popover is still navigation away from the current one. Give a dirty form the same
+  // Keep editing / Discard changes choice as Escape and an outside press instead of dropping its fields.
+  if (openPopover) {
+    const previous = openPopover;
+    previous.tryClose();
+    if (openPopover === previous) return () => {};
+  }
   const panel = el('div',{class:'popover',role:'dialog','aria-label':options.label});
   const g = guard(panel, close, true);
   // preventDefault: a popover inside a modal dialog closes alone (a cancelled Escape keydown is no close request for the dialog).
@@ -1441,7 +1447,13 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
   return close;
 }
 /** A page change (a nav item, Back, a link) closes any open popover, even one on the frame (account menu, inbox). */
-export function closePopover() { openPopover?.close(); }
+/** Closes the current popover through its dirty-form guard. Returns false while that question is open. */
+export function closePopover(): boolean {
+  const current = openPopover;
+  if (!current) return true;
+  current.tryClose();
+  return openPopover !== current;
+}
 let pendingAdopt: {key: string; anchor: HTMLElement} | null = null;
 let awaited: {key: string} | null = null;
 /** After a redraw: a popover or picker whose button is gone moves to the new button with the same key, or closes
@@ -1452,7 +1464,7 @@ export function closeOrphanPopover() {
     // Only an awaited key: a keyless popover (undefined) never matches no adoption awaited.
     if (awaited && awaited.key === openPopover.key && !(next && next.key === openPopover.key && next.anchor.isConnected)) pendingAdopt = next;
     else if (next && next.key === openPopover.key && next.anchor.isConnected) adoptPopover(next.key, next.anchor);
-    else openPopover.close();
+    else openPopover.tryClose();
   }
   closeOrphanPicker();
 }
@@ -2863,7 +2875,13 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     if (tip !== undefined) b.dataset.tip = tip;
   };
   b.addEventListener('click', e => {
-    if (saved) { disarm(); return; }  // the second click: let the action run
+    if (saved) {
+      // A browser double-click dispatches two clicks and then a dblclick. Treating its second click as
+      // confirmation turns a single gesture into an irreversible action. Keyboard activation still has
+      // detail 0 and remains a deliberate second press.
+      if (Number((e as MouseEvent).detail) > 1) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+      disarm(); return;
+    }  // the second click: let the action run
     if (when && !when()) return;
     // A submit button with an incomplete form lets the browser say what is missing first.
     if (b instanceof HTMLButtonElement && b.type === 'submit' && b.form && !probeValidity(b.form)) return;
@@ -2871,6 +2889,9 @@ export function armed<T extends HTMLElement>(b: T, confirmLabel = 'Confirm?', wh
     announce(`Press again to confirm: ${arm(b.getBoundingClientRect().width + 'px')}`);
     // F16 (T2): no time limit; a press that quietly undid itself read as nothing happening. Leaving, focus or Escape disarm.
   }, {capture: true});
+  // A control with an irreversible click action must never also be activated by a dblclick handler.
+  // The click listener above handles the first two events, while this closes the browser's extra activation path.
+  b.addEventListener('dblclick', e => { e.preventDefault(); e.stopImmediatePropagation(); }, {capture: true});
   function arm(width: string) {
     if (key && armedNow && armedNow.b !== b) armedNow.disarm();
     name = b.getAttribute('aria-label'); tip = b.dataset.tip;

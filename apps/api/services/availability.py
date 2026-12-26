@@ -18,7 +18,7 @@ from . import independence, scheduling_facts, leave_types, overtime_availability
 from .audit_log import (ABSENCE_WITHDRAWAL_REASON, AMBIGUOUS_DECISION_REASON, REQUEST_WITHDRAWAL_REASON, command_event,
                         erased_people, hidden_withdrawal_reason, is_shared_decision, project_shared_decision, shared_decision_evidence,
                         SHARED_DECISION_STATES, shared_decision_narratives, withdrawal_wording, without_overtime_withdrawal)
-from .leave_disclosure import leave_display_mode, leave_wording
+from .leave_disclosure import disclosure_scope, leave_display_mode, leave_wording
 from . import collection_filters
 from apps.api.services.common import neutral_rota_name
 from .conditional_reads import revision_etag
@@ -425,12 +425,12 @@ def _withdraw_retracted_approval(db, actor, absence):
     must not stay Approved without its leave."""
     request = _record_request(db, actor, absence)
     A = m.Availability
-    if request is None or request.kind not in LEAVE_APPROVAL_REQUEST_KINDS or request.status != "approved" or db.scalar(select(A.id).where(
+    if request is None or request.kind != "leave" or request.status != "approved" or db.scalar(select(A.id).where(
             A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
         return
     request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id,
                        "withdrawn_approval": _withdrawn_approval(request, [absence], retracted_record=absence.id)}
-    request.status, request.decision_reason, request.decided_at = "withdrawn", withdrawal_wording(request.kind), m.now()
+    request.status, request.decision_reason, request.decided_at = "withdrawn", REQUEST_WITHDRAWAL_REASON, m.now()
     request.revision += 1
     _request_event(db, actor, request, "request.withdraw", RECORD_RETRACTED_REASON)
 
@@ -483,8 +483,9 @@ def list_for_window(db, actor, start, end):
     department = current_request_parent(db, m.Department, actor.department_id)
     items = leave_types.names(db, actor.department_id,
         [record(row, exclude=("private_reason",)) for row in rows[:AVAILABILITY_LIST_LIMIT]])
+    scope = disclosure_scope(db, actor, [(item['person_id'], item['start']) for item in items])
     for item in items:
-        if leave_display_mode(department, actor, item['person_id']) == 'none':
+        if leave_display_mode(department, actor, item['person_id'], on=item['start'], scope=scope) == 'none':
             item.update(leave_type_id=None, leave_type='', leave_type_name='')
     return {"availability": items, "availability_partial": len(rows) > AVAILABILITY_LIST_LIMIT}
 
@@ -1431,7 +1432,8 @@ def absence_report_record(row, actor=None, db=None, *, include_private_reason=Fa
     item['decision_reason'] = request_decision_reason(db, actor, row, erased=erased, reason=item['decision_reason'])
     if row.kind == 'absence_report':
         department = current_request_parent(db, m.Department, actor.department_id) if actor and db else None
-        item['details'] = _absence_report_details(department, actor, row, item['details'])
+        item['details'] = _absence_report_details(department, actor, row, item['details'],
+                                                  scope=disclosure_scope(db, actor, [(row.person_id, row.start)]))
         item['absence_progress'] = ('waiting_for_approval' if row.status == 'submitted' else
             'finding_cover' if row.status == 'approved' else row.status)
     return item
@@ -1644,8 +1646,8 @@ def _pending_queries(db, actor, open_swap_ids=None):
     return pending
 
 
-def _absence_report_details(department, actor, report, details):
-    wording = leave_wording(department, actor, report) if report is not None else {}
+def _absence_report_details(department, actor, report, details, *, scope=None):
+    wording = leave_wording(department, actor, report, scope=scope, on=getattr(report, 'start', None)) if report is not None else {}
     fields = {'absence_reason', 'note', 'document_reference'}
     return {**{key: value for key, value in (details or {}).items() if key not in fields | {'reporter_category'}},
             **{key: wording[key] for key in fields if key in wording}}
@@ -1746,7 +1748,10 @@ def project_absence_receipt(db, actor, kind, result, *, receipt=None):
     department = current_request_parent(db, m.Department, actor.department_id) if reports else None
     for ident, node in targets:
         node.pop('private_reason', None)
-        node['details'] = _absence_report_details(department, actor, reports.get(ident), node.get('details'))
+        report_row = reports.get(ident)
+        node['details'] = _absence_report_details(department, actor, report_row, node.get('details'),
+                                                  scope=disclosure_scope(db, actor, [(report_row.person_id, report_row.start)])
+                                                  if report_row else None)
 
 
 def _for_me_sources(sources, pending_queries):

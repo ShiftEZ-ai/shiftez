@@ -19,7 +19,7 @@ from packages.domain.recurrence import inactive
 from packages.domain.time import aware, local_midnight
 from packages.domain.validation import _qualification_key, effective_type_definition, evaluate, index_person_rows, qualified
 from . import bulk_selection, former_staff, leave_types, training
-from .leave_disclosure import availability_kind, leave_wording
+from .leave_disclosure import availability_kind, disclosure_scope, leave_wording
 from .schedule_view import staff_rows, staff_safe_findings
 
 
@@ -556,6 +556,8 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
                        if source == "programme_memberships" else {}),
                     **({"service_id": row.get("service_id")} if source == "grants" else {})})
     lo, hi = local_midnight(start, str(zone)), local_midnight(end, str(zone))
+    leave_scope = disclosure_scope(db, actor, [(row["person_id"], row.get("start")) for row in data["availability"]
+                                    if row.get("person_id") and row.get("start")])
     if {"leave", "time_away", "protected_time"} & layers:
         availability = [row for row in data["availability"] if not row.get("pattern_id")]
         typed = leave_types.names(db, dep, availability)
@@ -565,10 +567,12 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
             kind = "protected_time" if row["kind"] == "protected_time" else "leave" if row["kind"] in leave_types.LEAVE_KINDS else "time_away"
             if kind not in layers:
                 continue
-            wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"])
+            wording = leave_wording(department, actor, SimpleNamespace(**row), row["leave_type_name"],
+                                    scope=leave_scope, on=row["start"])
             wording.pop("note", None)
             label = "Protected time" if kind == "protected_time" else wording.pop("label")
-            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(department, actor, row["person_id"], row["kind"]),
+            append(row, kind, "availability", label, "recorded", {"availability_kind": availability_kind(
+                department, actor, row["person_id"], row["kind"], on=row["start"], scope=leave_scope),
                 "counts_as_unavailable": row["counts_as_unavailable"], **wording})
         if "time_away" in layers:
             for row in data["availability"]:
@@ -654,7 +658,9 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
         append(row, "pending", "requests", "Leave request" if row["kind"] == "leave" else
             row["kind"].replace("_", " ").capitalize(), "submitted",
             {"request_kind": row["kind"], "rotation_id": row.get("rotation_id"),
-             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"])} if (row.get("details") or {}).get("availability_kind") else {})})
+             **({"availability_kind": availability_kind(department, actor, row["person_id"], row["details"]["availability_kind"],
+                                                         on=row.get("start"), scope=leave_scope)}
+                 if (row.get("details") or {}).get("availability_kind") else {})})
 
     density = defaultdict(Counter)
     if "duty_density" in layers:

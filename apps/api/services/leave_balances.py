@@ -11,7 +11,7 @@ from apps.api.errors import require
 from packages.contracts import schemas as s
 from packages.domain.time import aware, local_midnight
 from .independence import today
-from .leave_disclosure import leave_wording
+from .leave_disclosure import disclosure_scope, leave_wording
 
 
 BALANCE_LEAVE_KINDS = ('approved_leave', 'recorded_leave')
@@ -205,10 +205,13 @@ def balances(db, actor, person_id, *, request=None, policy=None):
     result = []
     requested_interval = [(request.start, request.end)] if request is not None else []
     department = db.get(m.Department, actor.department_id) if request is not None else None
+    scope = disclosure_scope(db, actor, [(request.person_id, request.start)]) if request is not None else None
     for key, name in db.execute(select(m.LeaveType.id, m.LeaveType.name).where(
             m.LeaveType.department_id == actor.department_id, m.LeaveType.id.in_(by_type)).order_by(m.LeaveType.sort_order, m.LeaveType.name)):
         lines, intervals = by_type[key], usage[key]
-        visible_type = (leave_wording(department, actor, request, name).get('leave_type_id')
+        visible_type = (leave_wording(department, actor, request, name,
+                                      scope=scope,
+                                      on=request.start).get('leave_type_id')
                         if request is not None else key)
         for starts in years:
             amount = _allowance(lines, starts)

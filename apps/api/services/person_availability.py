@@ -6,7 +6,7 @@ from sqlalchemy import or_, select
 from apps.api import models as m
 from apps.api.auth import require_role
 from apps.api.serialization import record
-from .leave_disclosure import leave_wording
+from .leave_disclosure import disclosure_scope, leave_wording
 from . import leave_types
 from .person_record import require_person
 
@@ -37,18 +37,22 @@ def list_availability(db, actor, person_id, start, end):
     team = actor.permits("coordinator", "approver")
     names = {row['id']: row['leave_type_name'] for row in leave_types.names(db, actor.department_id,
              [record(row) for row in rows[:2000] + requests[:2000]])}
+    leave_scope = disclosure_scope(db, actor, [(row.person_id, row.start) for row in rows[:2000] + requests[:2000]]
+                                   + [(row.person_id, row.starts_on) for row in patterns[:2000]])
     return {"person_id": person_id, "start": start.isoformat(), "end": end.isoformat(),
             "leave_reason_display": department.leave_reason_display,
             "availability": [{**record(row, exclude=("private_reason", "leave_type")),
-                              **leave_wording(department, actor, reports.get(row.request_id) or row, names[row.id])}
+                              **leave_wording(department, actor, reports.get(row.request_id) or row, names[row.id],
+                                              scope=leave_scope, on=row.start)}
                              for row in rows[:2000]],
             "requests": [{**record(row, exclude=("private_reason", "decision_reason", *(() if team else ("workspace_id",)))),
                           **leave_wording(department, actor, SimpleNamespace(
                               person_id=row.person_id, kind="approved_leave", leave_type="", leave_type_id=row.leave_type_id,
-                              private_reason=row.private_reason), names[row.id])}
+                              private_reason=row.private_reason), names[row.id], scope=leave_scope, on=row.start)}
                          for row in requests[:2000]],
             "patterns": [{**record(row, exclude=("note",)), **leave_wording(department, actor, SimpleNamespace(
-                person_id=row.person_id, kind="weekly_unavailable", leave_type="", private_reason=row.note))}
+                person_id=row.person_id, kind="weekly_unavailable", leave_type="", private_reason=row.note),
+                scope=leave_scope, on=row.starts_on)}
                          for row in patterns[:2000]],
             "availability_partial": len(rows) > 2000, "requests_partial": len(requests) > 2000,
             "patterns_partial": len(patterns) > 2000, "balances_supported": False}

@@ -27,7 +27,7 @@ from .common import bump_inputs, expected, history, outbox, scoped
 from .workspace_access import access_record
 from . import former_staff, notification_audience, planning, pwa, reviews, schedule, swaps, wishes
 from .planning_preparation import command_id
-from .leave_disclosure import leave_wording, with_leave_wording
+from .leave_disclosure import disclosure_scope, leave_wording, with_leave_wording
 
 
 PUBLISHED_CHECK_VERSION = 9
@@ -459,9 +459,11 @@ def _disclosed_change(change, db, actor):
     if actor is None:
         return {key: value for key, value in change.items() if key not in {'absence_reason', 'reason'}}
     department = current_request_parent(db, m.Department, actor.department_id)
-    row = SimpleNamespace(kind='absence_report', person_id=None, private_reason=change.get('absence_reason'),
+    row = SimpleNamespace(kind='absence_report', person_id=change.get('person_id'), private_reason=change.get('absence_reason'),
+                          start=change.get('start'),
                           details={'reporter_category': change.get('absence_reason')})
-    wording = leave_wording(department, actor, row, own=False)
+    wording = leave_wording(department, actor, row, own=False,
+                            scope=disclosure_scope(db, actor, [(row.person_id, row.start)]), on=row.start)
     return {key: value for key, value in change.items()
             if key not in {'absence_reason', 'reason'}} | (
         {'absence_reason': wording['absence_reason']} if wording.get('absence_reason') else {})

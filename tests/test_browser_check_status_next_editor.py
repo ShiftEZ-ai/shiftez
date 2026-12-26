@@ -20,7 +20,7 @@ pytestmark = pytest.mark.browser
 FIRST, DAYS, SESSIONS = date(2027, 3, 1), 31, 500
 # Every painted state of the save message beside the edited chip: a message shown for one frame is still recorded.
 WATCH = """([shift, person]) => { const seen = window.__seen = []; const look = () => {
-  const said = [...document.querySelectorAll('#toast-tray .toast')].some(t => /session saved/i.test(t.textContent));
+  const said = [...document.querySelectorAll('#toast-tray .toast:not([hidden])')].some(t => /session saved/i.test(t.textContent));
   const chip = document.querySelector(`#schedule-view .pchip[data-shift="${shift}"][data-person="${person}"]`);
   seen.push([said, chip?.getAttribute('aria-label') || '']); requestAnimationFrame(look); }; look(); }"""
 
@@ -81,7 +81,9 @@ def drawn(shift):
 def open_editor(page, target):
     """The session editor of a drawn chip, once its supervisor list is ready."""
     shift, person, _ = target
-    page.locator(drawn(shift)).first.click(position={'x': 8, 'y': 8})  # on a narrow name the middle is its ⋯
+    chip = page.locator(drawn(shift)).first
+    # On a narrow name the middle is its ⋯; on a Day bar the start is.
+    chip.click(position={'x': 8, 'y': 8} if chip.evaluate("n => n.classList.contains('pchip')") else None)
     panel = page.locator('.wk-panel')
     whole, edit = panel.get_by_text('Whole session', exact=True), panel.get_by_role('button', name='Edit session', exact=True)
     expect(whole.or_(edit).first).to_be_visible(timeout=20000)

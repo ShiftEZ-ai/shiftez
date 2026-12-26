@@ -21,7 +21,7 @@ export interface LeftOut{names:string[];/** Whether anything filters; else the s
   /** A view with a row for each person, as it is drawn: who has a row, and who would have one. */rows?:{drawn:string[];all:string[]}|null;
   /** Sessions the view keeps, but wholly outside the hours it draws ("07:00–19:00"). */hours?:{of:string;sessions:string[]}|null;
   /** Sessions it keeps on weekdays it hides; `told`: its own headings show which days it has. */days?:{told:boolean;sessions:{id:string;day:string}[]}|null}
-interface Sheet{filters:string[];left?:LeftOut|null;layout?:{kind:string;rows:string;columns:string}|null;schedule?:{sessions:readonly {id:string;participants:readonly {person_id:string}[]}[]}}
+interface Sheet{filters:string[];left?:LeftOut|null;layout?:{kind:string;rows:string;columns:string;closed:boolean}|null;schedule?:{days:readonly string[];sessions:readonly {id:string;day:string;closed?:boolean;participants:readonly {person_id:string}[]}[]}}
 
 const NAMED=2,LONGEST=40;
 const cut=(t:string)=>t.length>LONGEST?t.slice(0,LONGEST-1).trimEnd()+'…':t;
@@ -40,23 +40,25 @@ function counted(srcs:readonly Sheet[]):string{
   // With nobody left (only open places), the sessions say more than "0 of 31 people".
   return known&&kept.people.size&&said(all.people,kept.people,'person','people')||said(all.sessions,kept.sessions,'session','sessions');
 }
-/** "2 sessions outside 07:00–19:00", "3 sessions on Sat, Sun": what a view keeps and draws nowhere, where nothing on the
- *  sheet shows it. `data`: rows for each duty, without the days of a sheet's headings. */
-function unseen(srcs:readonly Sheet[],data:boolean):string[]{
-  const late=new Set<string>(),off=new Map<string,string>();let hours='';
-  for(const {left:l,layout:x} of srcs){
+/** "2 sessions outside 07:00–19:00", "3 sessions on Sat, Sun", "2 closed sessions left out": what a view keeps and draws
+ *  nowhere, where nothing on the sheet shows it. `data`: rows for each duty, without the days of a sheet's headings.
+ *  `status`: off, a chosen layout leaves closed sessions out (they would read as ones that are on), as with its own switch off. */
+function unseen(srcs:readonly Sheet[],data:boolean,status:boolean):string[]{
+  const late=new Set<string>(),shut=new Set<string>(),off=new Map<string,string>();let hours='';
+  for(const {left:l,layout:x,schedule:z} of srcs){
+    if(x&&z&&!(x.closed&&status))for(const s of z.sessions)if(s.closed&&z.days.includes(s.day))shut.add(s.id);
     if(!x&&l?.hours){hours=l.hours.of;for(const id of l.hours.sessions)late.add(id);}  // a chosen layout has no hours of the view's
     if(l?.days&&!(x?x.kind==='bars'?!data:x.kind==='grid'&&[x.rows,x.columns].some(k=>k==='day'||k==='weekday'):l.days.told))for(const s of l.days.sessions)off.set(s.id,s.day);}
   const at=[...new Set([...off.values()].map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3));
-  return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at.join(', ')}`]:[])];
+  return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at.join(', ')}`]:[]),...(shut.size?[`${plural(shut.size,'closed session')} left out`]:[])];
 }
 /** The line itself: "Filtered: Clinic A · 12 of 31 people", "Filtered by person · 12 of 31 people". */
 export const filteredLine=(words:string)=>`Filtered${words.startsWith('by ')?'':':'} ${words}`;
-/** The line without its word: the filters written out where *Active filters* is on, else at most two by name, and how much
+/** The line without its word. `include`: what the file says; with *Active filters* the filters written out, else at most two by name, and how much
  *  of the schedule is left; '' where nothing is left out and nothing is to be written out. */
-export function filteredWords(srcs:readonly Sheet[],details=false,data=false):string{
+export function filteredWords(srcs:readonly Sheet[],include:readonly string[],data=false):string{
   // A group hidden in one week may have nobody in the next: the part that names most stands for all.
   const most=(of:(z:Sheet)=>string[])=>srcs.map(of).reduce((a,b)=>b.length>a.length||b.length===a.length&&b.join('').length>a.join('').length?b:a,[]);
-  const count=counted(srcs),rest=unseen(srcs,data),names=most(z=>z.left?.names||[]);
-  return [...(details?most(z=>z.filters):count?[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])]:[]),count,...rest].filter(Boolean).join(' · ');
+  const count=counted(srcs),rest=unseen(srcs,data,include.includes('status')),names=most(z=>z.left?.names||[]);
+  return [...(include.includes('filters')?most(z=>z.filters):count?[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])]:[]),count,...rest].filter(Boolean).join(' · ');
 }

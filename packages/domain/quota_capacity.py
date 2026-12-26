@@ -6,7 +6,9 @@ from fractions import Fraction
 from functools import cached_property
 from zoneinfo import ZoneInfo
 
+from .assignment_override import limit_excuse
 from .conditions import active_rules, counting_views, reported_rule_id
+from .draft_assignment_rules import LIMIT_CODES
 from .generation_scope import population_allows, selected_session_ids
 from .recurrence import inactive
 from .time import aware, duration_hours, merge_intervals
@@ -216,11 +218,13 @@ class DutyCapacity:
         if key not in self.budgets:
             rule = policy['definition']['rule']
             spend = []
+            excused = limit_excuse(self.data, policy, LIMIT_CODES[rule['kind']], self.data.get('_kept_overlap_pairs', ()))
             day = lo.astimezone(self.zone).date()
             for shift, p, a, b in self.fixed_days.get(pid, {}).get(day, ()):
                 self.check()
                 if ((rule.get('include_overtime', True) or not p.get('overtime'))
-                        and workload_matches(self.data, policy, pid, shift, a, b)):
+                        and workload_matches(self.data, policy, pid, shift, a, b)
+                        and not excused(shift['id'], p)):
                     spend.append((a, b))
             if rule['kind'] == 'max_hours':
                 used = sum((min(hi, b) - max(lo, a)) // timedelta(microseconds=1)

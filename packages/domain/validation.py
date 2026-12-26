@@ -66,7 +66,8 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
-ENGINE_VERSION = "manual-core-95"
+# 97: duties worked before a rota was archived go on counting beside it (#4840).
+ENGINE_VERSION = "manual-core-97"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}

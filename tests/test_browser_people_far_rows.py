@@ -68,7 +68,8 @@ def opened(browser, live_server, w, day, view):
     page.wait_for_function(f"n => document.querySelectorAll('{GRID}>.person-group').length >= n", arg=MANY, timeout=PAGE_LOAD_MS)
     settled(page)
     # Chrome gives a screen reader the cells of a row once it is near; each row says its place among all from the start.
-    assert page.evaluate(f'''() => {{const g = document.querySelector('{GRID}'), rows = [...g.querySelectorAll('[role=row]')];
+    # Said a frame after the grid is drawn, so waited for: a live update may draw it again at any moment.
+    page.wait_for_function(f'''() => {{const g = document.querySelector('{GRID}'), rows = [...g.querySelectorAll('[role=row]')];
       return g.getAttribute('aria-rowcount') === String(rows.length) && rows.every((r, i) => r.getAttribute('aria-rowindex') === String(i + 1));}}''')
     assert page.locator(GRID).evaluate('g => g.matches(".sg-grid")') == (view != 'People')
     return context, page

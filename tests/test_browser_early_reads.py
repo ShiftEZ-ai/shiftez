@@ -139,3 +139,21 @@ def test_a_page_drawn_without_a_start_ends_the_early_reads(browser, live_server,
         assert page.evaluate('() => rotaEarly.replies.size') == 0
     finally:
         context.close()
+
+
+def test_a_read_only_a_draft_has_is_never_asked_for_ahead(browser, live_server, h):
+    """What changed in the department since a draft began is refused once the draft is submitted or published (409)."""
+    draft = h.workspace('Early draft', '2026-10-04', '2026-10-11')
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        page.evaluate('a => {location.hash = a;}', f"#schedule/week/2026-10-04?edit={draft['id']}")
+        expect_loaded(page, 'schedule')
+        with page.expect_response(re.compile('/baseline/refresh-preview$')):
+            page.reload()
+        expect_loaded(page, 'schedule')
+        page.wait_for_function(KNOWN)
+        reads = page.evaluate("() => JSON.parse(localStorage.getItem('rota.first-reads')).reads[location.hash]")
+        assert any(draft['id'] in path for path in reads)
+        assert not [path for path in reads if path.endswith('/baseline/refresh-preview')]
+    finally:
+        context.close()

@@ -359,6 +359,8 @@ function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
  *  startup.ts asks for it on the next start while the app's code is still loading. Addresses only (dates, ids, settings),
  *  never an answer or typed text; forgotten with the account's other device memory (account_memory.ts). */
 const FIRST_READS='rota.first-reads',FIRST_READ_ADDRESSES=6;
+/** Not asked for ahead: the server refuses it once the draft has moved on, which the page knows only from the rota's own read. */
+const DRAFT_ONLY=/\/baseline\/refresh-preview$/;
 let firstReads:Set<string>|null=null;
 export function beginFirstReads(){firstReads=new Set();}
 export function endFirstReads(me:Me,address:string){
@@ -385,7 +387,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
   // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
   const early=options.method||onSession?null:earlyReply(path,options.signal);
-  if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path))firstReads?.add(path);
+  if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
   const asked=early?.at??Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};

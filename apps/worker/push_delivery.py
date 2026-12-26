@@ -376,6 +376,8 @@ def claim_pending(engine, settings):
             if not claims and organisation_faults.database_fault(exc):
                 raise
             break  # what is claimed must be sent: a timed duty alert is not claimed twice
+    else:
+        organisation_faults.passed(engine, 'pushes')
     return claims
 
 

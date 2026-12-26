@@ -495,6 +495,7 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
 
 
 _cover_checked = WeakKeyDictionary()  # engine -> the clock minute in which nothing was due
+_cover_look_ended = WeakKeyDictionary()  # engine -> the organisation a look ran out of time at: the next one starts after it
 
 
 def due_cover_checks(engine, now, limit):
@@ -502,7 +503,8 @@ def due_cover_checks(engine, now, limit):
     department's rotas. Sessions start on whole minutes, so an alert is still found on the first pass of the minute it is
     due. While something is found every pass looks again: a large backlog, or a write that was put off, never waits.
 
-    An organisation whose look fails waits a minute for its next look, but not for its other notices."""
+    An organisation whose look fails waits a minute for its next look, but not for its other notices. A look that takes
+    too long makes way for the notices, and the next pass goes on with the organisations it did not reach."""
     from . import cover_alerts
     minute = now.replace(second=0, microsecond=0)
     if _cover_checked.get(engine) == minute:
@@ -511,8 +513,14 @@ def due_cover_checks(engine, now, limit):
     with transaction(engine) as db:
         organisations = list(db.scalars(select(m.Organisation.id).where(
             m.Organisation.paused_at.is_(None), m.Organisation.id.not_in(resting)).order_by(m.Organisation.id)))
-    found, left = {}, limit
+    ended = _cover_look_ended.pop(engine, '')
+    organisations.sort(key=lambda organisation_id: organisation_id <= ended)
+    found, left, started = {}, limit, time.monotonic()
     for organisation_id in organisations:
+        if time.monotonic() - started >= DISPATCH_SECONDS:
+            return found
+        _touch_alive_file()
+        _cover_look_ended[engine] = organisation_id
         try:
             with transaction(organisation_engine(engine, organisation_id)) as db:
                 checks = cover_alerts.due_checks(db, organisation_id, now, left)
@@ -527,6 +535,8 @@ def due_cover_checks(engine, now, limit):
             left -= len(checks)
             if left <= 0:
                 break
+    _cover_look_ended.pop(engine, None)
+    organisation_faults.passed(engine, 'cover alerts')
     if not found:
         _cover_checked[engine] = minute
     return found
@@ -577,7 +587,7 @@ def catch_up_dropped_alerts(engine):
 def _catch_up_failed(engine, exc):
     """Log it. Whether the database was busy or away: then nothing was marked, and a minute later it is asked again."""
     log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
-    away = organisation_faults.database_fault(exc)
+    away = organisation_faults.everyones(exc)
     if away:
         _dropped_alerts_looked[engine] -= 540
     return away
@@ -622,9 +632,10 @@ def dispatch_due(engine):
             if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
                 if organisation_faults.database_fault(exc):
                     raise
-                break
+                return departments
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break
+    organisation_faults.passed(engine, 'notices')
     return departments
 
 
@@ -2465,7 +2476,8 @@ _app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
-    if ALIVE_FILE:
+    """Tell the container's health check that the worker is well. It is not while the database refuses its work for long."""
+    if ALIVE_FILE and not organisation_faults.lasting():
         with open(ALIVE_FILE, 'w') as handle:
             handle.write(m.now().isoformat())
 
@@ -2505,7 +2517,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        if ping:
+        if ping and not organisation_faults.lasting():
             ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})

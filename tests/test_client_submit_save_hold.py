@@ -987,7 +987,9 @@ def test_footer_says_a_refused_save_while_another_is_unconfirmed(client_modules)
     (unless the rota in view was checked)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + r"""
-let dialogs=[];document.querySelectorAll=()=>dialogs;const {automatic}=api,ownSave=()=>true;
+// The sign-in over a kept page is never the window a save was refused in, though it stands on top.
+const cover=new EventTarget();let dialogs=[];document.querySelectorAll=q=>q.includes(':not(.login-resume)')?dialogs:[...dialogs,cover];
+const {automatic}=api,ownSave=()=>true;
 """ + cut(source, CHECK_FRAGMENT) + cut(source, r"\n(let saveErrorIn = null;\nwindow\.addEventListener\('rota-save-failed'.*?)\nwindow\.setInterval") + r"""
 const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'shift.action',code:'INVALID',message:'Refused'}}));
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};

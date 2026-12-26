@@ -6,7 +6,7 @@ from datetime import timedelta
 from threading import Event
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -545,6 +545,39 @@ def test_back_after_a_minute_exactly_the_people_who_were_sent_the_withdrawal_hea
         assert title == 'Your duties in October rota changed' and message.startswith('Was: No duty') and date in message
 
 
+def test_back_names_only_the_duties_still_to_come(rotas, monkeypatch):  # noqa: F811
+    from .clock_support import freeze_clock
+    h = rotas
+    old = h.publish(rota(h, 'October rota', '10-03', '10-10', (3, '10:00', '12:00'), (5, *MORNING)))['workspace']
+    deliver(h)
+    archived = archive(h, old)
+    deliver(h)
+    assert '03 Oct 2026 10:00' in inbox(h)[0][1] and '05 Oct 2026 08:00' in inbox(h)[0][1]
+    later = m.now() + timedelta(minutes=90)  # half past ten
+    freeze_clock(monkeypatch, lambda: later)
+    h.lifecycle(archived, 'restore')
+    deliver(h)
+    title, message = inbox(h)[0]
+    assert title == 'Your duties in October rota changed' and message.startswith('Was: No duty')
+    assert '05 Oct 2026 08:00' in message and '03 Oct' not in message
+
+
+def test_a_message_that_waits_to_go_to_a_phone_stays_back_while_its_rota_is_archived(rotas):  # noqa: F811
+    h = rotas
+    _, _, w = two_people(h)
+    deliver(h)
+    archived = archive(h, w)
+    deliver(h)
+
+    def reached():
+        with transaction(h.app.state.engine) as db:
+            notes = db.scalars(select(m.Notification).where(m.Notification.identity_id == h.seed['identities']['staff']).order_by(m.Notification.seq))
+            return [(note.title, pwa.notification_reaches(db, note)) for note in notes]
+    assert reached() == [('October rota published', False), ('Your duties in October rota changed', True)]
+    h.lifecycle(archived, 'restore')
+    assert reached()[0] == ('October rota published', True)
+
+
 def test_back_before_the_worker_sent_anything_nobody_hears_of_it_however_late(rotas):  # noqa: F811
     h = rotas
     _, _, w = two_people(h)
@@ -775,8 +808,14 @@ def test_a_restore_while_the_worker_sends_waits_and_tells_the_same_people(pg, mo
             delivery = pool.submit(deliver, h)
             assert sending.wait(20)
             pressed = pool.submit(h.lifecycle, archived, 'restore')
-            Event().wait(.5)
-            assert not pressed.done()  # it waits for the delivery under way
+            waits = text("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE 'SELECT outbox%'")
+            with h.app.state.engine.connect() as probe:
+                for _ in range(200):  # Restore stands at the notices and waits for the delivery under way.
+                    if (waiting := probe.scalar(waits)) or pressed.done():
+                        break
+                    probe.rollback()
+                    Event().wait(.1)
+            assert waiting and not pressed.done()
         finally:
             go_on.set()
         delivery.result(30)

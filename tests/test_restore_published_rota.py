@@ -180,6 +180,7 @@ def test_leave_approved_meanwhile_needs_a_second_person_through_the_draft(rotas)
     found = effect(h, archived)
     [row] = found['conflicts']
     assert (row['kind'], row['code'], row['person_id'], found['alone']) == ('reason', 'UNAVAILABLE', person, False)
+    assert row['what'] == 'On approved leave or away'
     assert 'Private note' not in str(found)
     # A reason alone is no way round the second person.
     for reasons in ((), [(row['key'], 'Agreed with the person')]):
@@ -478,6 +479,29 @@ def test_a_limit_added_meanwhile_leaves_the_rota_as_published_and_a_safety_rule_
     h.policy({'kind': 'max_consecutive_duty_days', 'assignment_type_ids': [h.seed['type']], 'maximum': 1})
     assert {(c['code'], c['kind']) for c in effect(h, archived)['conflicts']} == {('CONSECUTIVE_DUTY_DAYS', 'solve')}
     assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
+
+
+def test_a_limit_that_only_the_neighbouring_rota_was_published_with_stops_restore(rotas):  # noqa: F811
+    """The rota that comes back never had this limit, so its own check says nothing: only the check of its neighbour does."""
+    h = rotas
+    archived = archive(h, duties(h, 'October rota', '2026-10-04', '2026-10-11', ('10-09', '08:00', '12:00'), ('10-10', '08:00', '12:00')))
+    h.policy({'kind': 'max_consecutive_days', 'maximum': 2})
+    duties(h, 'Next rota', '2026-10-11', '2026-10-18', ('10-11', '08:00', '12:00'))
+    [row] = effect(h, archived)['conflicts']
+    assert row['code'] == 'CONSECUTIVE_DAYS' and {d['rota'] for d in row['duties']} == {'October rota', 'Next rota'}
+    assert restore(h, archived, status=409)['error']['details']['conflicts'] == [row]
+    assert h.detail(archived)['workspace']['archived_at']
+
+
+def test_a_duty_type_that_needs_more_people_today_stops_restore(rotas):  # noqa: F811
+    h = rotas
+    typ = {'name': 'Night team', 'starts_on': '2020-01-01', 'definition': {'requirements': [{'minimum': 1}]}}
+    made = h.configure('assignment_types', typ)['record']
+    archived = archive(h, duties(h, 'October rota', '2026-10-04', '2026-10-11', ('10-05', '08:00', '12:00', made['id'])))
+    h.configure('assignment_types', {**typ, 'definition': {'requirements': [{'minimum': 2}]}}, made['id'], made['revision'])
+    [row] = effect(h, archived)['conflicts']
+    assert (row['kind'], row['code']) == ('solve', 'COVERAGE_GAP') and row['what'].startswith("Today's requirement:")
+    assert restore(h, archived, status=409)['error']['details']['conflicts'] == [row]
 
 
 def edited(h, old, rule):

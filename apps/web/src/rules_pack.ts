@@ -8,6 +8,7 @@ import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
 import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
+import {operands} from './conditions.js';
 import {TERMS} from './terms.js';
 import {get,onSessionReset} from './api.js';
 import {linesOf,lineWords,settingsOf,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
@@ -32,7 +33,6 @@ export const ruleSet=(fp?:string|null)=>(fp||'').slice(0,12).toUpperCase().repla
 const TERM_FIELDS=['category_ids','capability_ids','programme_ids','rotation_type_ids','cohort_ids','tags','service_ids','location_ids','assignment_type_ids','date_set_ids'];
 const termField=(f:string)=>f==='eligible_service_ids'?'service_ids':f;
 const FIELD=new Map<string,{label:string;kind:string}>(CONDITION_FIELD_DEFINITIONS.map(d=>[d.key,{label:d.label,kind:d.kind}]));
-const operands=(t:Conditions|null|undefined):{field:string;value:string}[]=>(t?.conditions||[]).flatMap(c=>'conditions' in c?operands(c):(c.values||[]).map(v=>({field:c.field,value:String(v)})));
 const REVIEW='This record does not approve, change or activate any rule.';
 // Above the rules when any printed strength couldn't be read (UNRESOLVED): reloading cannot supply missing duty, role
 // or period facts, so state honestly why it is absent and where to check those lines.

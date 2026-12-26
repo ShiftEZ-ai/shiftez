@@ -54,6 +54,11 @@ def csv_rows(response):
     return list(csv.DictReader(StringIO(response.content.decode("utf-8-sig"), newline="")))
 
 
+def coverage_of(row):
+    """Its head says when the check is not current. None: a file without the column."""
+    return next((value for name, value in row.items() if name.startswith("Coverage")), None)
+
+
 def workbook_rows(content):
     # Follow the actual OPC relationships and require all strings to be inline, including hostile labels.
     with ZipFile(BytesIO(content)) as workbook:
@@ -180,7 +185,7 @@ def test_workbook_and_grouped_csv_share_one_scoped_presence_projection(h):
     ]
     assert [(row["Reserved start"], row["Reserved end"]) for row in split] == [(local(start), local(end))] * 2
     assert all(row["Person"] == "" for row in day[-2:])
-    assert [row["Coverage"] for row in day if row["Status"] == "Cancelled"] == [""]
+    assert [coverage_of(row) for row in day if row["Status"] == "Cancelled"] == [""]
     assert "Synthetic private" not in repr(workbook)
 
     expected = [{**row, "Person": "'" + hostile} if row["Person"] == hostile else row for row in day]
@@ -284,7 +289,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         validation = copy.deepcopy(db.get(m.Publication, source["id"]).validation)
     target = next(row for row in validation["coverage"] if row["shift_id"] == both)
     validation["coverage"] = [
-        {**row, "status": "gap"} if row["shift_id"] == both else row
+        {**row, "status": "gap", "required": 3, "available_eligible": 2, "places_open": 1} if row["shift_id"] == both else row
         for row in validation["coverage"]
     ]
     validation["findings"] = [*validation["findings"], {
@@ -292,8 +297,7 @@ def test_published_coverage_exports_a_mandatory_gap_label(h, publication, monkey
         "start": target["start"], "end": target["end"],
     }]
     from apps.api.services import schedule_export
-    monkeypatch.setattr(schedule_export, "_published_validation",
-                        lambda publication, shifts, stored: files.coverage_index(validation))
+    monkeypatch.setattr(schedule_export, "_live_validation", lambda *_: (files.coverage_index(validation), ""))
     rows = csv_rows(download(h, "coordinator", source))
     assert {row["Coverage"] for row in rows if row["Session ID"] == both} == {"Mandatory headcount gap"}
     assert {row["Coverage"] for row in rows if row["Session ID"] == other} == {"Covered"}
@@ -312,7 +316,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
         original = copy.deepcopy(db.get(m.Workspace, checked["id"]).validation)
     h.policy({"kind": "min_rest", "hours": 11})
     stale = csv_rows(download(h, "coordinator", source))
-    assert {item["Coverage"] for item in stale} == {"Unknown"}
+    assert {coverage_of(item) for item in stale} == {"Unknown"} and "Coverage" not in stale[0]
     with transaction(h.app.state.engine) as db:
         assert db.get(m.Workspace, checked["id"]).validation == original
     for mutation in (
@@ -323,7 +327,7 @@ def test_draft_coverage_requires_a_current_complete_check(h):
     ):
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = mutation(copy.deepcopy(original))
-        assert {item["Coverage"] for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
+        assert {coverage_of(item) for item in csv_rows(download(h, "coordinator", source))} == {"Unknown"}
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, checked["id"]).validation = original
 
@@ -362,12 +366,12 @@ def test_coverage_does_not_hide_a_gap_from_an_unrelated_error(h, publication):
          "start": "2026-10-04T12:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"},
     ]
     shift = {"id": shift_id, "start": "2026-10-04T08:00:00+00:00", "end": "2026-10-04T16:00:00+00:00"}
-    assert files._coverage_value(shift, validation) == "Unknown"
+    assert files._coverage_value(shift, validation) == "Must fix"
     validation["findings"] = []
     assert files._coverage_value(shift, validation) == "Unknown"
 
 
-def test_coverage_never_claims_covered_with_an_unresolved_global_error():
+def test_an_error_that_names_no_session_leaves_each_session_as_the_list_shows_it():
     receipt = {
         "fingerprint": "f",
         "input_manifest": {"format": FORMAT, "token": "f",
@@ -381,7 +385,7 @@ def test_coverage_never_claims_covered_with_an_unresolved_global_error():
                       "end": "2026-01-01T09:00:00Z", "status": "covered"}],
     }
     shift = {"id": "shift", "start": "2026-01-01T08:00:00Z", "end": "2026-01-01T09:00:00Z"}
-    assert files._coverage_value(shift, receipt) == "Unknown"
+    assert files._coverage_value(shift, receipt) == "Covered"
     malformed = {**receipt, "findings": ["not a finding"]}
     assert files._coverage_value(shift, malformed) == "Unknown"
     malformed_nested = {**receipt, "findings": [{
@@ -450,7 +454,7 @@ def test_incomplete_or_malformed_coverage_intervals_export_unknown(h):
         db.get(m.Workspace, checked["id"]).validation = truncated
     try:
         rows = csv_rows(download(h, "coordinator", source))
-        assert {row["Coverage"] for row in rows} == {"Unknown"}
+        assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.get(m.Workspace, checked["id"]).validation = original
@@ -514,7 +518,7 @@ def test_malformed_findings_and_stored_checks_fail_closed(h):
             with transaction(h.app.state.engine, write=True) as db:
                 db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=mutated))
             rows = csv_rows(download(h, "coordinator", source))
-            assert {row["Coverage"] for row in rows} == {"Unknown"}
+            assert {coverage_of(row) for row in rows} == {"Unknown"}
     finally:
         with transaction(h.app.state.engine, write=True) as db:
             db.execute(update(m.Workspace).where(m.Workspace.id == checked["id"]).values(validation=original))
@@ -595,7 +599,7 @@ def test_csrf_rate_limit_and_serialization_failure_leave_no_audit(h, monkeypatch
     assert client.post(s.SCHEDULE_EXPORT_PATH, json=value, headers={"x-csrf-token": ""}).status_code == 403
     assert client.post(s.SCHEDULE_EXPORT_PATH + "?include_colleagues=true", json=value).status_code == 422
 
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise ValueError("Synthetic serialization failure")
 
     with monkeypatch.context() as patch:
@@ -749,7 +753,7 @@ def test_a_download_of_a_filtered_view_says_so_in_its_name_and_its_data_keeps_it
 
 
 def test_a_filtered_file_of_an_old_check_says_both(h):
-    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in every row."""
+    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in the table."""
     draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
     draft = h.shift(draft, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][0]])["workspace"]
     checked = h.lifecycle(draft, "validate")["workspace"]
@@ -758,5 +762,6 @@ def test_a_filtered_file_of_an_old_check_says_both(h):
     now = book()
     h.policy({"kind": "min_rest", "hours": 11})  # the check no longer holds
     old = book()
-    assert [{row["Coverage"] for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert [{coverage_of(row) for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert "Coverage" in now["Schedule"][0] and "Coverage (not checked since the last change)" in old["Schedule"][0]
     assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]

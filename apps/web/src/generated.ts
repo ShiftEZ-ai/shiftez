@@ -7520,6 +7520,7 @@ export type SettingsHistoryEntry = {
   "first"?: boolean;
   "department"?: string | null;
   "undo"?: SettingsUndo | null;
+  "no_restore"?: boolean;
 };
 
 export type SettingsUndo = {
@@ -8910,7 +8911,7 @@ export const GENERATION_WEIGHT_PRESETS = {"department_defaults": {"label": "Depa
 export const USUAL_ASSIGNEES_FIXED_DEFAULT = true as const;
 export const WEEKDAY_SHORT_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 export const STRENGTH_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "critical": "Critical"} as const;
-export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent": "Absent \u00b7 needs cover"} as const;
+export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent": "Absent \u00b7 needs cover", "needs_cover": "Needs cover", "must": "Must fix"} as const;
 export const ABSENT_WORD = "absent" as const;
 export const SCORE_WEIGHT_LABELS = {"coverage": "Coverage", "rules": "Rules & targets", "fairness": "Fairness", "preferences": "Preferences", "stability": "Stability"} as const;
 export const SCORE_WEIGHT_HELP = {"coverage": "Desired places filled. Required places always come first.", "rules": "Advisory rules and quota targets kept.", "fairness": "Work shared evenly.", "preferences": "Allocation preferences and wishes met.", "stability": "Few changes from the rota before a run."} as const;

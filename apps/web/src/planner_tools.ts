@@ -325,10 +325,12 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
       for(const id of new Set(ids))findingsOf.set(id,[...findingsOf.get(id)||[],f]);
     }
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
+    // An error counts for every session it names, also for those it only shares (a handover, a quota): none of them is "Covered".
+    const failed=(s:Row)=>(findingsOf.get(s.id)||[]).some(f=>f.severity==='error');
     const facts=scheduleFacts(data,zone);
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>coverageRowsOf(data.workspace,s.id);
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current&&!old.has(String(s.id)));
-    const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!errs.has(s.id)?c.headcount?coverageText(c):'':errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
+    const found=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>old.has(String(s.id))&&!failed(s)?c.headcount?coverageText(c):'':failed(s)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
     const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted after it. A gap counts once: the open

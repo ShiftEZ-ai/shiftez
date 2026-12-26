@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from ortools.sat.python import cp_model
 
 from .assignment_override import limit_excuse
-from .cp_sat import runs
+from .cp_sat import runs, session_reach
 
 from .conditions import counting_views, has_session_lines, scope_tree
 from .draft_assignment_rules import LIMIT_CODES
@@ -76,6 +76,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         pairs_by_trainee[sid, pid].append((supervisor, pair))
 
     flags = {}
+    reaches = session_reach(data)
 
     def either(xs):
         """A literal that is true exactly when any of xs is; one per distinct set of duties."""
@@ -150,7 +151,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
             for row in entries:
                 key = row[0]['id'], row[2], row[3]
                 if row[0]['id'] in focus and key not in applies:
-                    applies[key] = policy_applies(data, policy, pid, row[0], row[2], row[3])
+                    applies[key] = (reaches(policy, row[0], row[2], row[3])
+                                    and policy_applies(data, policy, pid, row[0], row[2], row[3]))
             focal = [row for row in entries if row[0]['id'] in focus and applies[row[0]['id'], row[2], row[3]]
                 and (rule.get('include_overtime', True) or not row[1]['overtime'])]
             if not focal:

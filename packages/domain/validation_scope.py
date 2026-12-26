@@ -46,6 +46,18 @@ def assignment_scope(data, before, after):
     return {'shifts': shifts, 'people': people, 'dates': dates, 'include_resources': True}
 
 
+def edit_scope(data, before, after, people):
+    """What a check that reuses a complete one refreshes when only `people`'s seats changed on these sessions."""
+    scope = {**assignment_scope(data, before, after), 'people': people}
+    # A leave finding names all of the person's duties during leave, even on other dates.
+    leave_people = {row['person_id'] for row in data.get('availability', ()) if row['kind'] == 'approved_leave'} & people
+    if leave_people:
+        focus = set(data['focus_ids'])
+        scope['shifts'].update(row['id'] for row in data['shifts'] if row['id'] in focus
+                               and any(p['person_id'] in leave_people for p in row['participants']))
+    return scope
+
+
 def bounded_assignment_scope(data, before, after, *, masks=None):
     """Close an assignment edit over the canonical rule-map reach.
 

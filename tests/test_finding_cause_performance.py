@@ -8,7 +8,7 @@ import uuid
 import pytest
 
 from packages.contracts.schemas import PolicyDefinition, TypeDefinition
-from packages.domain import quotas, validation
+from packages.domain import finding_causes, quotas, validation
 from packages.domain.validation import evaluate
 from .test_performance_budget import python_budget
 from .test_quota_subject_performance import department_quota_preparation
@@ -84,29 +84,29 @@ def department_coverage_causes(department_quota_preparation):
                 for n in range(8)]
     data['policies'].extend(policies)
     before = copy.deepcopy(data)
-    pools, participant_work = Counter(), 0
-    original = validation.rule_coverage_people
+    built, explained, prepare = Counter(), [], finding_causes.FindingCauses.__init__
 
-    def counted(data, shift, a, b, **kwargs):
-        nonlocal participant_work
-        if len(shift['participants']) == len(people):
-            assert kwargs.get('presence') == {(shift['id'], pid): [(a, b)] for pid in people}, \
-                'Synthetic candidates already have known full-segment presence'
-            pools[(shift['id'], a, b)] += 1
-            participant_work += len(shift['participants'])
-        return original(data, shift, a, b, **kwargs)
+    class Pools(dict):
+        def __setitem__(self, key, pool):
+            built[key] += 1
+            super().__setitem__(key, pool)
+
+    def prepared(causes, *args, **kwargs):
+        prepare(causes, *args, **kwargs)
+        causes.coverage_pools = Pools()
+        explained.append(causes)
 
     with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(validation, 'rule_coverage_people', counted)
+        monkeypatch.setattr(finding_causes.FindingCauses, '__init__', prepared)
         gc.collect()
         began = time.process_time()
         checked = evaluate(data)
         elapsed = time.process_time() - began
-    return data, before, checked, {p['id'] for p in policies}, pools, participant_work, elapsed
+    return data, before, checked, {p['id'] for p in policies}, built, explained, elapsed
 
 
 def test_populated_session_causes_share_eligible_person_pools_at_department_scale(department_coverage_causes):
-    data, before, checked, policy_ids, pools, work, elapsed = department_coverage_causes
+    data, before, checked, policy_ids, pools, explained, elapsed = department_coverage_causes
     from packages.domain.finding_causes import COVERAGE_CODES
     from packages.domain.validation import finding_observations
 
@@ -121,7 +121,9 @@ def test_populated_session_causes_share_eligible_person_pools_at_department_scal
     # Eight matching rules and the duty floor reuse one synthetic person pool per authority segment.
     assert set(pools.values()) == {1}, (pools, elapsed)
     assert len(pools) <= len(data['shifts']) * 2, (len(pools), elapsed)
-    assert work == len(data['people']) * len(pools), (work, elapsed)
+    # Who qualifies is asked once per kind of duty between two dates at which it can change, not once per segment.
+    causes, = explained
+    assert len(causes.qualified_people.found) * 10 <= len(pools), elapsed
 
 
 @pytest.mark.cpu_budget

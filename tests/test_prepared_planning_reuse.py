@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, timedelta
 
+import copy
 import pytest
 from sqlalchemy import event
 
@@ -704,7 +705,7 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
         'person_id': h.seed['people'][0], 'start': shift['start'], 'end': shift['end']}}])
     original_prepare = generation_reconciliation.solve_selection
     original_hash = generation_reconciliation.snapshot_hash
-    original_copy = generation_reconciliation.deepcopy
+    original_copy = copy.deepcopy
     proposal_hashes = []
     proposal_copies = []
 
@@ -713,10 +714,10 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
             proposal_hashes.append(value)
         return original_hash(value)
 
-    def track_copy(value):
+    def track_copy(value, *memo):
         if isinstance(value, dict) and 'additions' in value and 'status' in value:
             proposal_copies.append(1)
-        return original_copy(value)
+        return original_copy(value, *memo)
 
     def prepared(**inputs):
         plan = original_prepare(**inputs)
@@ -729,7 +730,7 @@ def test_apply_keeps_the_complete_proposal_guard(harness, monkeypatch, change_pr
 
     monkeypatch.setattr(generation_reconciliation, 'solve_selection', prepared)
     monkeypatch.setattr(generation_reconciliation, 'snapshot_hash', track_hash)
-    monkeypatch.setattr(generation_reconciliation, 'deepcopy', track_copy)
+    monkeypatch.setattr(copy, 'deepcopy', track_copy)
     monkeypatch.setattr(jobs, 'snapshot_hash', track_hash)
     result = post(h, 'generation.apply', {'workspace_id': workspace['id'], 'job_id': job['id'],
                   'reason': 'Apply with current proposal evidence'}, revision=workspace['revision'])

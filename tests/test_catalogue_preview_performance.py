@@ -90,10 +90,10 @@ def test_changed_side_retains_original_finding_key_deduplication(monkeypatch, di
     unchanged = {'findings': [], 'error_count': 0, 'warning_count': 0}
     changed = {'findings': [first, last], 'error_count': 2, 'warning_count': 0}
     checks = {'before': unchanged, 'after': changed} if direction == 'introduced' else {'before': changed, 'after': unchanged}
-    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data])
+    monkeypatch.setattr(preview_service, 'evaluate', lambda data, **kwargs: checks[data['fingerprint']])
     result = preview_service.evaluate_preview({'response': {}, 'workspaces': [{
         'workspace_id': 'synthetic', 'name': 'Key identity', 'status': 'published',
-        'before': 'before', 'after': 'after', 'saved': None}]})['impacts'][0]
+        'before': {'fingerprint': 'before'}, 'after': {'fingerprint': 'after'}, 'saved': None}]})['impacts'][0]
     assert result[direction] == [last]
     assert result['after_error_count' if direction == 'introduced' else 'before_error_count'] == 2
 
@@ -140,13 +140,15 @@ def test_comparisons_preserve_explained_contract_and_bound_explanation_work(caus
     monkeypatch.setattr(preview_service, 'evaluate', checked)
     actual = preview_service.evaluate_preview(prepared)
     assert actual == expected and prepared == frozen
-    assert calls[:2] == [False, False] and sum(calls) == len(explanations) == full_checks
-    assert len(calls) == 2 + full_checks
+    # Two rotas with the same inputs need one comparison check.
+    compared = 1 if scenario == 'unchanged' else 2
+    assert calls[:compared] == [False] * compared and sum(calls) == len(explanations) == full_checks
+    assert len(calls) == compared + full_checks
     saved = actual['impacts'][0]['saved_draft_validation']
     assert any((f.get('detail') or {}).get('derived_findings') for f in saved['findings'])
     assert any(f.get('cause') and f.get('fix_hints') for f in saved['findings'])
     print(json.dumps({'scenario': scenario, 'original_explained_checks': 3,
-                      'comparison_checks': 2, 'explained_checks': full_checks}))
+                      'comparison_checks': compared, 'explained_checks': full_checks}))
 
 
 @pytest.mark.parametrize('published', [False, True])

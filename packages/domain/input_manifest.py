@@ -91,13 +91,16 @@ CHECK_UNREAD = {
     **dict.fromkeys(('operating_calendars', 'resource_pools', 'categories', 'capabilities', 'location_types',
                      'locations', 'services', 'programmes', 'rotation_types', 'cohorts'), ('description', 'revision')),
     **dict.fromkeys(('departments', '_live_safety_departments'), ('revision', 'catalogue_revision')),
+    # A person's directory entry. Their name, tags and active dates are read, and stay.
+    'people': ('revision', 'title', 'work_email', 'work_phone', 'work_extension', 'pager', 'staff_number',
+               'directory_section', 'directory_order', 'colour'),
 }
 CHECK_UNREAD_RECORDS = {'organisation': ('revision', 'input_revision', 'availability_revision'),
                         'department': ('revision', 'catalogue_revision')}
 
 
-def check_key(data, toolchain_digest):
-    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+def check_inputs(data):
+    """What `evaluate(data)` reads: two rotas of one toolchain with equal inputs have equal checks."""
     def without(row, fields):
         return {key: value for key, value in row.items() if key not in fields}
     keyed = {name: {ident: without(row, CHECK_UNREAD[name]) for ident, row in data[name].items()}
@@ -107,7 +110,12 @@ def check_key(data, toolchain_digest):
                if isinstance(data.get(name), dict)}
     rest = {key: value for key, value in data.items() if key not in keyed and key not in records and key != 'input_manifest'}
     # The snapshot's sidecar read store (Fair-share read findings) reaches the check's findings too.
-    return digest([toolchain_digest, rest, keyed, records, getattr(data, 'read_quality', None)])
+    return [rest, keyed, records, getattr(data, 'read_quality', None)]
+
+
+def check_key(data, toolchain_digest):
+    """Equal keys give equal `evaluate(data)` results, so a stored check is reused across catalogue bookkeeping edits."""
+    return digest([toolchain_digest, *check_inputs(data)])
 
 
 def bound_policy_ids(data, *, include_seed_lines=True):

@@ -253,3 +253,24 @@ def test_null_generation_insert_clears_done_marker_and_next_pass_fills_it(reques
     assert fill_supersessions(engine, settings=settings) == 1
     with transaction(engine) as db:
         assert db.get(m.Job, job_id).supersedes == []
+
+
+@pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
+def test_the_newest_run_is_known_without_reading_any_frozen_input(request, backend):
+    h = request.getfixturevalue(backend)
+    _, alone = old_runs(h, 'alone', [('succeeded', 'both', None), ('failed', 'both', None), ('dismissed', 'both', None)])
+    _, replaced = old_runs(h, 'replaced', [('succeeded', 'first', None), ('succeeded', 'both', None)])
+    engine, statements = h.app.state.engine, []
+
+    def seen(_connection, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    with transaction(engine) as db:
+        runs = {job.id: job for job in db.scalars(select(m.Job).where(m.Job.id.in_([*alone, *replaced])))}
+        event.listen(engine, 'before_cursor_execute', seen)
+        try:
+            assert superseded_runs(db, [runs[alone[0]]]) == set() == superseded_runs(db, [runs[replaced[1]]])
+            assert len(statements) == 2 and not any('input_snapshot' in text for text in statements)
+            assert superseded_runs(db, list(runs.values())) == {replaced[0]}
+        finally:
+            event.remove(engine, 'before_cursor_execute', seen)

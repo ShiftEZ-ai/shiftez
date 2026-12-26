@@ -2206,9 +2206,9 @@ export function notify(message: string, tone = 'success', action?: {label:string
   // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
   const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else whenPressEnds(tray, () => { if (!working) done(); }); };
   const time = () => { since = Date.now(); if (!options?.stay) timer = window.setTimeout(expire, left); };
-  if (drawn) { const session = sessionKey(); void drawn.then(fresh => { if (session !== sessionKey()) item.remove(); if (!item.isConnected) return;
+  if (drawn) { const session = sessionKey(); void drawn.catch(() => false).then(fresh => { if (session !== sessionKey()) item.remove(); if (!item.isConnected) return;
     if (!fresh) { item.classList.remove(tone); item.classList.add('warning'); if (tone !== 'warning') item.prepend(icon('alert')); item.querySelector(':scope>span')!.append(' This page isn’t up to date yet.'); }
-    item.hidden = false; delete item.dataset.waits; scheduleStackToasts(tray); time(); }); }
+    tray.prepend(item); item.hidden = false; delete item.dataset.waits; scheduleStackToasts(tray); time(); }); }  // the newest only now
   else time();
   if (options?.stay) return done;
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };

@@ -885,7 +885,10 @@ def review(db, actor, policy_id, *, decision=None):
             'new_or_worse_count': len(completed_result.get('new_or_worse_findings') or []) if complete else 0,
             'requires_acknowledgement': effect['status'] != 'ready' or not no_new_problems(completed_result),
             'summary': effect.get('summary') or 'Effect not established; an approver may decide with a recorded reason.'})
-    relations = {}
+    relations, leaving = {}, {}
+    if policy.kind == 'catalogue' and policy.status == 'proposed':
+        from .rule_leavers import of_proposal
+        leaving = {'leavers': of_proposal(db, actor, policy.definition, predecessors, policy.ends_on)}
     if policy.kind == 'catalogue':
         # Use the editor's dated population reach as well as its limit resolver;
         # an unrelated rank's line must not be described as binding this person.
@@ -914,7 +917,7 @@ def review(db, actor, policy_id, *, decision=None):
         summary.setdefault('summary', reason)
     may_approve = (not any(e.get('repair_evidence') for e in effects)
                    or independent_policy_approver(db, actor, policy))
-    return {**protection, 'relations': relations, **summary, 'effect': effects,
+    return {**protection, 'relations': relations, **leaving, **summary, 'effect': effects,
             'ready': all(e['status'] == 'ready' and not e['activation_blocker'] for e in effects),
             'can_decide': may_approve and effects_allow_decision(effects),
             'requires_acknowledgement': any(e['requires_acknowledgement'] for e in effects)}
@@ -961,14 +964,18 @@ def relax_seed(db, actor, policy_id, value):
     a, b = when(policy.definition['rule'], line)
     require((not a or str(a) <= str(value.starts_on)) and (not b or str(value.ends_on) <= str(b)),
             'RELAX_PERIOD', 'Choose dates within the binding line', 422)
-    seed = {**deepcopy(line), 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
+    # What the line counts, as the rule's own page reads it: from the line itself, never from the week below.
+    from packages.contracts.rule_catalogue import workload_fields
+    rule = policy.definition['rule']
+    lines = [{**deepcopy(row), **workload_fields(rule, row)} for row in rule['lines']]
+    seed = {**lines[no], 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': [value.person_id]}]},
         'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'source_bindings': {}, 'source_default': None}
     return {'catalogue_id': policy.definition['rule']['id'],
             'catalogue_version': policy.definition['rule'].get('catalogue_version', 1),
             'expected_policy_id': policy.id, 'expected_revision': policy.revision,
             'binding_line_id': line['id'], 'binding_line_no': no + 1, 'line': seed,
-            'lines': [*policy.definition['rule']['lines'], seed], 'scope': 'rota', 'needs_approval': False,
+            'lines': [*lines, seed], 'scope': 'rota', 'needs_approval': False,
             'adjustment': {'policy_id': policy.id, 'line_id': line['id'], 'person_id': value.person_id,
                 'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'mode': 'set',
                 'number': number, 'amount': line['numbers'][number].get('value')},

@@ -107,7 +107,7 @@ def test_the_browser_fixture_runs_cyclic_gc_only_on_the_test_thread_after_its_co
     collect = gc.collect
     try:
         gc.collect = lambda *a: events.append(('collected', gc.isenabled()))
-        fixture = test_browser.browser.__wrapped__(session, request)
+        fixture = test_browser.browser.__wrapped__(session, request, 'earlier')
         next(fixture)
         assert not gc.isenabled()
         with pytest.raises(StopIteration):

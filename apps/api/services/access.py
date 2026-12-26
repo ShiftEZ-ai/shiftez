@@ -201,6 +201,19 @@ def keep_developer(db, identity_ids, department_id=None):
                     "Keep at least one Developer: give someone else the Developer role first", 409)
 
 
+def keep_admin(db, department_id, identity_ids):
+    """Removing sign-ins that hold or will hold Admin here must leave another lasting Admin. Commands run one at a time
+    (the writer lock), so two removals cannot each count on the other."""
+    from .independence import today as local_today
+    held = db.scalar(select(m.RoleBinding.id).join(m.Identity, m.Identity.id == m.RoleBinding.identity_id).where(
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.department_id == department_id,
+        m.RoleBinding.role == "admin", m.RoleBinding.revoked.is_(False), m.Identity.disabled.is_(False),
+        or_(m.RoleBinding.ends_on.is_(None), m.RoleBinding.ends_on > local_today(db, department_id))).limit(1))
+    require(held is None or other_role_holders(db, department_id, identity_ids, "admin"), "LAST_ADMIN",
+            "Keep at least one admin: first give the Admin role, with no end date, to someone else who can sign in. "
+            "Then remove this person's details", 409)
+
+
 def keep_installation_admin(db, actor, *, binding_id=None, identity_ids=()):
     """Keep cover in every affected organisation and the installation under the command writer lock."""
     if db.info.get("bulk"):
@@ -488,7 +501,7 @@ def require_role_change(db, actor, role, *, grant=False):
     allowed = s.PERMISSIONS[permission]
     if permission == "access.installation_admin":
         require(actor.permits(*allowed), "FORBIDDEN",
-                f"Ask an {s.ROLE_LABELS[role]} to change this access", 403)
+                f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this access", 403)
         if db is not None and db.info.get("bulk"):
             # Bulk commands defer flushing; read revocations already made by this batch.
             db.flush()
@@ -498,7 +511,7 @@ def require_role_change(db, actor, role, *, grant=False):
                 db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",
-                    f"Ask an {s.ROLE_LABELS[role]} to change this role", 403)
+                    f"Ask an {s.ROLE_LABELS[s.INSTALLATION_ADMIN_ROLE]} to change this role", 403)
         return
     if permission == "role.grant":
         require_role(actor, *allowed)

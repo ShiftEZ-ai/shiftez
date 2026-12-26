@@ -11,6 +11,7 @@ from packages.domain.time import aware
 from packages.domain.validation import weakens_type_staffing
 from .clock_support import freeze_clock
 from .governance_support import identity
+from .legacy_lead import historical_type
 from .test_catalogue_preview import preview
 from .test_operations import batch, csv_source, mappings
 
@@ -55,6 +56,36 @@ def test_effective_duty_staffing_bounds(before, after, weakens):
     assert (before, after) == original
 
 
+def lasting(maximum, *rows):
+    """A duty type with this maximum and rows of (from, to, minimum, maximum)."""
+    return {'maximum_duration_minutes': maximum, 'requirements': [
+        dict(zip(('from_minute', 'to_minute', 'minimum', 'maximum'), row)) for row in rows]}
+
+
+@pytest.mark.parametrize(('before', 'after', 'weakens'), [
+    pytest.param(lasting(720, (0, None, 2, 5)), lasting(960, (0, None, 2, 5)), False, id='until-the-end-stays'),
+    pytest.param(lasting(720, (0, 720, 2, 5)), lasting(960, (0, None, 2, 5)), False, id='written-end-becomes-the-end'),
+    pytest.param(lasting(720, (0, None, 2, 5)), lasting(960, (0, 960, 2, 5)), False, id='new-end-written'),
+    pytest.param(lasting(720, (0, None, 2, 5)), lasting(960, (0, 720, 2, 5)), True, id='ends-at-the-old-maximum'),
+    pytest.param(lasting(720, (0, 720, 2, 5)), lasting(960, (0, 720, 2, 5)), True, id='same-minutes-longer-duty'),
+    pytest.param(lasting(720, (0, None, 2, None)), lasting(960, (0, 959, 2, None)), True, id='last-minute-missing'),
+    pytest.param(lasting(720, (0, None, 0, 5)), lasting(960, (0, 720, 0, 5)), True, id='only-the-upper-limit-ends'),
+    pytest.param(lasting(720, (0, None, 2, None)), lasting(960, (0, 800, 2, None), (800, None, 1, None)), True,
+                 id='fewer-after-the-old-maximum'),
+    pytest.param(lasting(720, (0, None, 2, None)), lasting(960, (0, 800, 2, None), (800, None, 3, None)), False,
+                 id='more-after-the-old-maximum'),
+    pytest.param(lasting(720, (0, 600, 2, None)), lasting(960, (0, 600, 2, None)), False, id='ended-earlier-before'),
+    pytest.param(lasting(720, (0, 600, 2, None), (600, None, 1, None)), lasting(960, (0, 600, 2, None), (600, None, 1, None)),
+                 False, id='two-parts-stay'),
+    pytest.param(lasting(960, (0, 600, 2, None)), lasting(720, (0, 600, 2, None)), False, id='shorter-duty-same-part'),
+    pytest.param(lasting(960, (0, 600, 2, None)), lasting(720, (0, 500, 2, None)), True, id='shorter-duty-part-cut'),
+])
+def test_a_changed_maximum_keeps_the_limits_until_the_end_of_the_duty(before, after, weakens):
+    original = deepcopy((before, after))
+    assert weakens_type_staffing(before, after) is weakens
+    assert (before, after) == original
+
+
 def skilled_definition(*clauses, distinct=False, **segment):
     return definition(capabilities=[{'capability_id': skill, 'minimum': count} for skill, count in clauses],
                       distinct_capability_seats=distinct, **segment)
@@ -66,6 +97,12 @@ capability_edits = pytest.mark.parametrize(('before', 'after', 'weakens'), [
     pytest.param(skilled_definition(('first', 1)), skilled_definition(('second', 1)), True, id='swap-skill'),
     pytest.param(skilled_definition(('first', 1), ('second', 1), distinct=True),
                  skilled_definition(('first', 1), ('second', 1)), True, id='distinct-seats-off'),
+    pytest.param({**skilled_definition(('first', 1)), 'maximum_duration_minutes': 720},
+                 {**skilled_definition(('first', 1), to_minute=720), 'maximum_duration_minutes': 960}, True,
+                 id='longer-duty-without-the-skill'),
+    pytest.param({**skilled_definition(('first', 1)), 'maximum_duration_minutes': 720},
+                 {**skilled_definition(('first', 1)), 'maximum_duration_minutes': 960}, False,
+                 id='longer-duty-with-the-skill'),
     pytest.param(skilled_definition(('first', 1)), skilled_definition(('first', 2)), False, id='raise-minimum'),
     pytest.param(skilled_definition(('first', 1)), skilled_definition(('first', 1), ('second', 1)), False,
                  id='add-clause'),
@@ -158,6 +195,20 @@ def test_tightening_applies_and_a_mixed_reduction_waits_as_one_version(h):
             ('catalogue.update', h.seed['identities']['admin'], REASON),
             ('rule.propose', h.seed['identities']['admin'], REASON),
             ('policy.activate', h.seed['identities']['approver'], 'Independent staffing review')}
+
+
+def test_staffing_proposal_for_retained_team_lead_preserves_lead_when_payload_omits_it(h):
+    duty = historical_type(h, {'name': 'Synthetic retained lead duty', 'starts_on': '2020-01-01',
+        'definition': {**definition(), 'lead': {'most_turns': 2, 'most_turns_per': 'week'}}})
+
+    saved = save(h, duty, edit(duty, 1, 3))
+    proposal = saved['staffing_proposal']
+    assert proposal['source_revision'] == duty['revision']
+    assert saved['record'] == duty
+
+    activated = decide(h, proposal)['record']
+    assert activated['definition']['lead'] == duty['definition']['lead']
+    assert activated['definition']['requirements'][0]['minimum'] == 1
 
 
 @capability_edits

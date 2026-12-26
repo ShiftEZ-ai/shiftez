@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, route_fetch, wait_held  # noqa: F401
 from .legend_guard import legend_entries
 from .test_browser import whole_list, view_settings, pick_calendar_layout, close_popover
 from .test_browser import fix_pill
@@ -47,20 +47,16 @@ def _submitted_fix_list_rota_seed(h):
 
 
 @pytest.mark.parametrize('viewport,scheme', SIZES)
-def test_a_doctors_coming_up_keeps_each_clinic_on_one_line(browser, live_server, h, viewport, scheme):
-    """SW3-C-14: on a desktop Home, Coming up was a 340 px column where every clinic name wrapped to two or three lines
-    beside a mostly empty main column."""
+def test_a_doctors_coming_up_shows_every_clinic_whole(browser, live_server, h, viewport, scheme):
+    """SW3-C-14: each duty ahead names its whole clinic, in the calendar's day on a desktop and in its row on a phone."""
     place = _my_duties_with_clinic_seed(h)
     context, page = sign_in(browser, live_server, 'staff', viewport, color_scheme=scheme, route='home')
     try:
-        clinics = page.locator('.home-duty-list .home-clinic')
+        clinics = page.get_by_role('region', name='Coming up').locator('.home-clinic' if viewport['width'] < 721 else '.hw-item .hw-label')
         expect(clinics.first).to_be_visible()
         assert clinics.count() >= 2
         expect(clinics).to_have_text([place] * clinics.count())
-        if viewport['width'] >= 500:
-            assert clinics.evaluate_all(f'ns => ns.map({LINES})') == [1] * clinics.count()
-        else:
-            assert clinics.evaluate_all('ns=>ns.every(n=>n.scrollWidth<=n.clientWidth && n.scrollHeight<=n.clientHeight)')
+        assert clinics.evaluate_all('ns=>ns.every(n=>n.scrollWidth<=n.clientWidth && n.scrollHeight<=n.clientHeight)')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     finally:
         context.close()
@@ -185,8 +181,9 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         expect(page.get_by_role('tooltip')).to_have_text(tip)
         # WCAG 2.4.3 / 2.4.7: the background redraw rebuilds the toolbar; keyboard focus stays on View settings, visibly.
         target.evaluate('b => {window.focusedBeforeRedraw = b;}')
-        for route in held:
-            route.continue_()
+        for route in held:  # with news: one that only repeats what the page shows draws nothing again
+            reply = route_fetch(route)
+            route.fulfill(response=reply, json={**reply.json(), 'rules_note': 'Synthetic note.'})
         page.wait_for_function('() => !window.focusedBeforeRedraw.isConnected')  # the toolbar was rebuilt
         expect(target).to_be_focused()
         assert target.evaluate("b => b.matches(':focus-visible')")

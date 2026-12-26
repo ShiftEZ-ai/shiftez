@@ -216,7 +216,7 @@ FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimation
 
 def middle(node):
     """The centre of a message's button, once its message has stopped moving."""
-    node.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+    node.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
     box = node.bounding_box()
     return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 

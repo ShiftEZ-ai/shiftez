@@ -19,6 +19,7 @@ from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, reads_settled, route_fetch, sign_in, wait_held  # noqa: F401
 from .test_browser_check_status_next_editor import FIRST, choose, month, open_editor
 from .test_browser_p2_groups import DESKTOP, fork, open_merge, put, real_rota, run_jobs
+from .test_browser_save_maybe_stored import no_receipt_can_be_read, save_without_an_answer
 
 pytestmark = pytest.mark.browser
 
@@ -55,6 +56,12 @@ def _assert_step_held_and_blocked(page, step_btn, commands, *, blocked_kind='wor
     page.keyboard.press('Space')
     expect(page.locator('dialog[open]')).to_have_count(0)
     assert len([c for c in commands if c == blocked_kind]) == before
+
+
+def _save_ended(page, save):
+    """How the save whose promise the page keeps under this name ended. Aborting a held request only tells the browser; the
+    page's hold ends when the page has heard of it, so that is waited for before the page is asked or pressed once."""
+    return page.wait_for_function('name => window[name]', arg=save).json_value()
 
 
 def _trigger_all_four_redraws(page, submit, commands, *, expect_tip=None, expect_way_out=False):
@@ -208,6 +215,7 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
 
     try:
         page.clock.install()
+        no_receipt_can_be_read(page)
         page.locator('#schedule-view .team-box').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
@@ -299,6 +307,41 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         context.close()
 
 
+def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_ends(browser, live_server, h):
+    """The doubt ends by itself while the session's panel is still open, which holds back the redraw of the bar. The
+    rota check that the save queued has not run: Submit goes on waiting for it (#3996)."""
+    w, (first, _, _), names = month(h, 12)
+    worker_up(h)
+    h.live_worker = True
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
+                            route=f"schedule/month/{FIRST}?edit={w['id']}")
+    try:
+        page.locator('#schedule-view .team-box').first.wait_for()
+        submit = page.locator('.rota-decisions [data-rota-step]')
+        expect(submit).not_to_have_attribute('aria-disabled', 'true')
+        box = open_editor(page, first)
+        choose(page, box, names[first[2]])
+        dock = page.locator('.dock-panel')
+        save_without_an_answer(page, dock, page.get_by_role('button', name='Save draft session', exact=True), 'shift.update')
+        expect(page.locator('#save-state')).to_contain_text('Saved', timeout=15000)
+        _refresh_worker_heartbeat(h)
+        assert h.detail(w)['workspace']['validation_current'] is False
+        expect(dock).to_have_count(1)
+        expect(submit).to_have_attribute('data-step-holds', 'checking')
+        expect(submit).to_have_attribute('aria-disabled', 'true')
+        expect(submit).to_have_attribute('data-tip', re.compile(r'^Waits for the rota check'))
+        while process_one(h.app.state.engine):
+            pass
+        dock.get_by_role('button', name='Cancel', exact=True).click()
+        discard = dock.get_by_role('button', name='Discard changes', exact=True)
+        if discard.is_visible():
+            discard.click()
+        expect(submit).not_to_have_attribute('aria-disabled', 'true', timeout=20000)
+    finally:
+        page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
 def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_server, h):
     """P0-1 + P0-3 + Part E in real Chromium:
     1. bulk.apply Undo of 'Add sessions' ('shift.undo_batch', no workspace_id in payload) holds Submit with
@@ -353,6 +396,7 @@ def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_
         page.evaluate("() => window.importBundle('api.js').then(async m => (await m.probeSession()).adopt())")
         held.pop().abort('failed')
         page.unroute('**/api/commands')
+        assert _save_ended(page, '__sessSave') == 'SESSION_CHANGED'
 
         # Must NOT hang on 'Saving…' or 'Waits for the rota check · 0:00'; must show unconfirmed + 'Check the rota'.
         assert page.evaluate("() => window.importBundle('api.js').then(m => m.ownSavingNow())") is False
@@ -415,7 +459,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         rev_now = h.detail(w)['workspace']['revision']
         page.evaluate("""([id, rev]) => {
           window.__dialogSave = window.importBundle('api.js').then(m =>
-            m.command('workspace.context', {context_draft_id: null, reason: 'save while dialog open'}, id, rev).catch(() => null));
+            m.command('workspace.context', {context_draft_id: null, reason: 'save while dialog open'}, id, rev).catch(e => e.code));
         }""", [w['id'], rev_now])
         wait_held(page, held_saves)
 
@@ -428,6 +472,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         # 3. Convert that held save to unconfirmed via session adopt while dialog is still open -> dialog says CHANGE is unconfirmed!
         page.evaluate("() => window.importBundle('api.js').then(async m => (await m.probeSession()).adopt())")
         held_saves.pop().abort('failed')
+        assert _save_ended(page, '__dialogSave') == 'SESSION_CHANGED'
         confirm_btn.click()
         expect(dlg.locator('[aria-live="assertive"]')).to_contain_text('Couldn’t confirm whether your last change was saved', timeout=15000)
         assert 'workspace.submit' not in commands
@@ -436,6 +481,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
         context.close()
 
 
+@pytest.mark.both_looks
 def test_approve_publish_and_second_tab_isolation(browser, live_server, h):
     """Approve (submitted rota) and Publish (approved rota) stay held across Search redraws with honest
     saving wording (never 'Waits for the rota check'), block mouse & keyboard, and a second tab stays isolated."""
@@ -634,6 +680,7 @@ def test_merge_with_its_panel_closed_holds_submit_with_cancel_beside_it(browser,
         context.close()
 
 
+@pytest.mark.both_looks
 def test_undo_and_redo_under_way_hold_submit(browser, live_server, h):
     """The top bar's Undo and its message's Redo, each with a held reply: Submit waits for them and sends nothing."""
     w = h.shift(h.workspace('Synthetic rota'))['workspace']

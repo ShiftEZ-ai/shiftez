@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, navigate  # noqa: F401
-from .test_browser_rule_catalogue import flag
+from .test_browser_rule_catalogue import duplicate, flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 from .test_browser_rules_catalogue_scale import LINES, big_rule
 from .test_browser_rules_workbench import WEEK, at, cap, opened
@@ -161,6 +161,38 @@ def test_safety_lines_that_all_apply_are_named_and_opened(browser, live_server, 
         expect(page.locator('.wr-card')).to_have_count(1)
         card.get_by_role('button', name='Open line 2', exact=True).click()
         expect(page.locator('.rc-line-panel')).to_contain_text('Line 2 of 2')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_line_names_the_line_it_overrides_by_the_number_shown_on_it_beside_a_copy(browser, live_server, h):
+    """Every line duplicated, then two of the first ones removed: line 2 is a copy of line 1, and the lines after it keep
+    the numbers they show, also in the words of the editor."""
+    flag(h, legacy=False)
+    tagged = at('tags', tag_people(h, 'evening_course', h.seed['people'][1:2]))
+    lines = [cap(4, who=tagged), cap(5), cap(3, who=person(h.seed['people'][0]))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+
+    def numbered(n):
+        return page.locator('#main .wr-card').filter(has=page.locator('.wr-no').filter(has_text=re.compile(f'^{n}$')))
+    try:
+        page.get_by_label('Select Workload limit', exact=True).check(force=True)
+        duplicate(page)
+        page.get_by_role('button', name='Clear selection', exact=True).click()
+        panel = page.locator('.rc-line-panel')
+        for row, left in ((lines[1], 5), (lines[2], 4)):
+            shown_line(page, row).locator('.wr-num').click()  # by its card: a link would ask first, with changes not proposed yet
+            expect(panel).to_contain_text(f'of {left + 1}')
+            remove = panel.get_by_role('button', name=re.compile('^Remove (this )?line'))
+            remove.click()
+            remove.click()  # the second press confirms
+            expect(page.locator('#main .wr-card')).to_have_count(left)
+        expect(numbered(3)).to_contain_text('5')
+        numbered(4).locator('.wr-num').click()
+        expect(panel).to_contain_text('Line 4 of 4')
+        expect(panel.locator('.rc-relation')).to_contain_text('Overrides line 3')
         assert errors == []
     finally:
         context.close()

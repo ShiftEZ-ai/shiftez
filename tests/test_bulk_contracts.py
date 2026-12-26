@@ -10,6 +10,7 @@ from apps.api.commands import command_roles
 from apps.api.services.bulk_selection import collection_readers
 from packages.contracts import schemas as s
 from scripts.generate_contracts import render
+from tests.generated_tables import generated_table
 
 
 def identifier():
@@ -186,8 +187,7 @@ def test_generated_registry_and_types_share_the_exact_server_inputs():
     for name in ('BulkApply', 'BulkApplyResult', 'BulkPreview', 'BulkSelection', 'BulkResolved', 'BulkRowsInput', 'BulkRows',
                  'BulkStagedRow', 'BulkStagedList', 'AvailabilityUpdate', 'RelationshipUpdateDates'):
         assert (f'export type {name} =' in source or f'export interface {name} ' in source) and name in schemas
-    line = next(line for line in source.splitlines() if line.startswith('export const BULK_COLLECTIONS = '))
-    exported = json.loads(line.removeprefix('export const BULK_COLLECTIONS = ').removesuffix(' as const;'))
+    exported = generated_table('BULK_COLLECTIONS')
     assert exported == json.loads(json.dumps(s.bulk_collection_registry(command_roles, collection_readers)))
     assert all(collection['schema'] is None or collection['schema'] in schemas
                for collection in s.BULK_COLLECTIONS.values())

@@ -17,6 +17,12 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
+  /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
+  role?:'staff'|'trainee'|'supervisor'|null;
+  /** Who supervises that person, when they are a trainee there. */
+  supervisor_person_id?:string|null;
+  /** The person who left worked overtime there, and the new one does not. */
+  overtime_left?:boolean;
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
@@ -24,13 +30,17 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   /** SW-06 (maintenance): a sent change an approver returned — who, when and why. Still `submitted` until the coordinator takes
    *  the set back (withdraw), which makes it editable and undoable again. */
   returned?:{by_name?:string|null;at:string;reason:string}|null;
+  /** Another change of this rota was published first: this one goes on, on the session as it is now (`session_changed`), had
+   *  been sent and must be sent again (`send_again`), or ended (`ended`: why, and its sessions as they are now). */
+  session_changed?:boolean;send_again?:boolean;
+  ended?:{code:string;message:string;at:string;dismissed?:boolean;sessions:{id:string;start:string;end:string;person_ids:string[]}[]};
   reach?:PublicationChangeReach}
 /** Whether an urgent approval route is configured (D5): Urgent is offered only when `active`. */
 export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
 export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
-  target_assignment_id?:string;absence_reason?:string;reason:string}
+  target_assignment_id?:string;supervisor_person_id?:string|null;absence_reason?:string;reason:string}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
 export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}
@@ -39,7 +49,7 @@ const at=(publication:string)=>`/api/publications/${encodeURIComponent(publicati
 /** Kept out of shared helpers: the hidden workspace's revision is the change list's (expected_revision). */
 const revisionOf=(set:{workspace?:Row|null})=>set.workspace?.revision as number|undefined;
 
-export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes');
+export const pendingChanges=(publication:string)=>get<ChangeSet>(at(publication)+'/pending-changes',{fresh:true});
 /** One change; the server creates or reuses the publication's hidden draft (D12). The first change needs no revision. */
 export const makeChange=(publication:string,change:ChangeCommand,set?:{workspace?:Row|null})=>
   command<ChangeReply>('publication.change',{...change},publication,set?revisionOf(set):undefined);

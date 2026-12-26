@@ -702,8 +702,9 @@ def test_dispatch_reconciles_event_windows_as_availability_and_catalogue(h, monk
     from apps.api.db import retry_write
     department = h.seed['department_id']
     calls = []
-    monkeypatch.setattr(announcements, 'reconcile', lambda db: set())
-    monkeypatch.setattr(events, 'reconcile', lambda db: {department})
+    monkeypatch.setattr(announcements, 'reconcile', lambda db, organisation_id: set())
+    monkeypatch.setattr(events, 'unreconciled', lambda db: {h.seed['organisation_id']})
+    monkeypatch.setattr(events, 'reconcile', lambda db, organisation_id: {department})
     monkeypatch.setattr(live, 'signal', lambda db, topic, **change: calls.append((topic, change)))
     assert retry_write(h.app.state.engine, worker.dispatch_batch) == {department}
     assert calls == [(department, {'scope': 'inbox', 'id': department}),

@@ -5,32 +5,35 @@ its words), never from Must fix 0 alone; and a run without a score of its own ne
 # safety-of-meaning assertions (never ready without a valid candidate; only a strictly current candidate claims its
 # proof) are maintenance's, unchanged:
 # - issue cards: issueCard was replaced by the one issue list ; the since badge is read from its cards.
-# - "Still to fix": one row plus "N more causes in the Fix list" (D76, ), not three rows.
+# - "Still to fix": one row, the rest behind their count in place (D76; run_findings.ts, tests/test_client_run_findings.py).
 # - changes by cause: "Other changes" comes last, with word counts (SW-04, ).
 # - proof words: their own line after the numbers, not inside the outcome box ( anchors the box text).
 import json
+import re
 import subprocess
 
 import pytest
 
 from packages.contracts.rule_catalogue import FIX_LIST_WORDS
+from packages.contracts.schemas import PERMISSIONS
 from packages.domain.rota_summary import generation_fix_lists
 from .test_client_app_fragments import cut
 from .test_client_autoschedule_live import GLOBALS, FAKE_DOM
 
 FACTS = {'scoreDelta': None, 'before': {'must': 2, 'could': 0, 'checked_at': None, 'places_filled': 2, 'places_total': 2, 'places_open': 0},
          'after': {'must': 0, 'could': 0, 'checked_at': None, 'places_filled': 2, 'places_total': 2, 'places_open': 0},
-         'afterCauses': [], 'changesByCause': [], 'conflict': None, 'currency': 'current', 'reconciliation': None}
+         'afterCauses': [], 'conflict': None, 'currency': 'current', 'reconciliation': None}
 
 
 def run(client_modules, body, data):
     script = (GLOBALS + FAKE_DOM + "document.createElementNS=(ns,t)=>new N(t);"
-              # Still to fix paints its own key (dom.ts legend) in a microtask and counts the rest on a button.
+              # The findings paint their own key (dom.ts legend) in a microtask and count the rest on a button.
               "N.prototype.addEventListener=function(){};N.prototype.replaceChildren=function(...ns){for(const k of this.children)k.remove();this._t=String();this.append(...ns);};"
               f"const m=await import({json.dumps((client_modules/'autoschedule_result.js').as_uri())});"
               "const a=JSON.parse(process.argv[1]);" + body)
     out = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps(data)],
-                         capture_output=True, text=True, check=True, timeout=15)
+                         capture_output=True, text=True, timeout=15)
+    assert not out.returncode, out.stderr[-1500:]  # Node's own words, never the whole script
     return json.loads(out.stdout)
 
 
@@ -118,18 +121,17 @@ def test_stopped_run_treats_copied_fix_lists_as_unknown(client_modules):
         const read = result => {
             const facts = m.runFacts({kind: 'generation', result});
             const head = m.resultHead(facts, {changes: 1, scoreDelta: null});
-            const changes = m.changesByCause(facts, 1);
             return {before: facts.before, after: facts.after, afterCauses: facts.afterCauses,
-                changesByCause: facts.changesByCause, missing: facts.fixListMissing,
-                head: head?.nodes[0].textContent ?? null, changes: changes ? changes.textContent : ''};
+                missing: facts.fixListMissing,
+                head: head?.nodes[0].textContent ?? null};
         };
         console.log(JSON.stringify(a.map(read)));
     """, [{**result, **fallback}, known])
     sentence = FIX_LIST_WORDS['generation_fallback']
     assert stopped['head'] is None
     assert stopped['before'] is None and stopped['after'] is None
-    assert stopped['afterCauses'] == [] and stopped['changesByCause'] == []
-    assert stopped['missing'] == sentence and stopped['changes'] == ''
+    assert stopped['afterCauses'] == []
+    assert stopped['missing'] == sentence
     assert complete['before'] == complete['after'] == before['summary']
     assert complete['missing'] == ''
     assert complete['head'] == 'Nothing must be fixed'
@@ -160,6 +162,40 @@ def test_a_current_valid_candidate_says_ready_with_its_own_proof(client_modules,
     out = head(client_modules, words)
     assert 'Ready to submit once applied.' in out['box'] and words in out['text'] and words not in out['box']
     assert 'Best schedule' not in out['text'] and 'ok' in out['tone'].split()
+
+
+def test_people_outside_the_readers_list_are_counted_with_who_can_help(client_modules):
+    """G31: the server names only the people of the reader's own list. Two others read "Unavailable record", twice."""
+    source = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function precheckIssues\(.*?\n\})')
+    issue = {'classification': 'unresolved', 'code': 'MEMBERSHIP_MISSING', 'count': 24,
+             'samples': [{'person_id': 'gone1'}, {'person_id': 'gone2', 'shift_id': 's1'}, {'person_id': 'p1'}]}
+    shift = {'id': 's1', 'start': '2026-10-05T06:00:00Z', 'type_snapshot': {'name': 'Morning clinic'}}
+    got = run(client_modules, "const {el,button,plural,helpButton,formatDate}=await import(new URL('dom.js',a.modules).href),"
+              "{issueList}=await import(new URL('issue_marker.js',a.modules).href);let catalogues={people:a.people};"
+              "const find=(k,id)=>k==='people'?catalogues.people.find(p=>p.id===id):undefined,name=(k,id)=>find(k,id)?.name??'Unavailable record',"
+              "zone=()=>'UTC',showOnSchedule=()=>{},findingCodeLabel=()=>'No current rank',PRECHECK_GROUPS=[['unresolved','Not resolved yet','info']];" + source
+              + ";const read=()=>{const n=precheckIssues({shifts:[a.shift]},[a.issue]);return [n.textContent,n.querySelectorAll('.icon-button').map(x=>x.dataset.tip)];};"
+              "const some=read();a.issue.count=3;const said=read();catalogues={people:[]};console.log(JSON.stringify([said,read(),some]));",
+              {'people': [{'id': 'p1', 'name': 'Staff 01'}], 'issue': issue, 'shift': shift, 'modules': client_modules.as_uri() + '/'})
+    (words, tips), (unread, none), (some, _) = got
+    assert '2 people not in your list' in words and 'Staff 01' in words and 'Unavailable record' not in words
+    # 24 findings, three of them shown: a number of the examples would be smaller than the truth.
+    assert 'People not in your list' in some and '2 people' not in some and 'Staff 01' in some
+    assert 'Morning clinic' in words  # the session is still the way there
+    assert tips == ['An administrator can see them.']
+    assert 'not in your list' not in unread and 'Unavailable record' not in unread and none == []  # the list is not read yet
+
+
+def test_the_proof_is_said_once(client_modules):
+    """F27: OPTIMAL, or a stage's "A better one may exist", says it; only a result that says neither keeps the line."""
+    stage = {'name': 'coverage', 'value': 0}
+    cases = [{'generation_outcome': {'status': 'OPTIMAL', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': False, 'search_status': 'FEASIBLE'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}, 'objectives': [{**stage, 'proven_optimal': True, 'search_status': 'OPTIMAL'}]},
+             {'generation_outcome': {'status': 'FEASIBLE', 'candidate': 'valid'}}]
+    said = run(client_modules, "console.log(JSON.stringify(a.cases.map(r=>{const h=m.resultHead(a.facts,{changes:1,scoreDelta:null,optimality:'the proof',proofSaid:m.proofSaid(r)});"
+               "return [h.nodes[0].textContent.includes('Ready to submit once applied.'),h.nodes.some(n=>n.textContent==='the proof')];})));", {'cases': cases, 'facts': FACTS})
+    assert said == [[True, False], [True, False], [True, True], [True, True]]
 
 
 CANDIDATE = {'status': 'candidate_feasible', 'validation': {'valid': True}, 'optimality_proven': False}
@@ -246,27 +282,25 @@ def test_the_header_proof_words_need_strict_currency_and_reviewability(client_mo
 
 
 def tile(client_modules, summary, rota, strict=True):
-    return run(client_modules, "const score=m.scoreTile(a.summary,a.rota,a.strict);"
-               "console.log(JSON.stringify({text:score.textContent,about:score.querySelectorAll('.link-button').length}));",
+    return run(client_modules, "const score=m.scoreTile(a.summary,a.strict);"
+               "console.log(JSON.stringify(score&&{text:score.textContent,about:score.querySelectorAll('.link-button').length}));",
                {'summary': summary, 'rota': rota, 'strict': strict})
 
 
 def test_a_run_without_its_own_score_never_shows_the_rotas_as_its_own(client_modules):
     rota = {'score': 99, 'uncapped_score': 99}
     out = tile(client_modules, {'score_saved': None, 'score': None}, rota)
-    assert out == {'text': 'Score now99', 'about': 0}  # the saved rota's, said as now (A-03), no About score
-    assert tile(client_modules, {'score_saved': None, 'score': None}, None)['text'] == 'Score now–'
+    assert out == ''  # no Score tile: the saved draft's score is said in the saved draft's place (issue 4548)
     own = tile(client_modules, {'score_saved': {'score': 59, 'uncapped_score': 70.5}, 'score_before': {'score': 59, 'uncapped_score': 68}}, rota)
     assert own['about'] == 1 and '70.5' in own['text'] and '+2.5 from 68' in own['text'] and '99' not in own['text']
 
 
 def test_a_run_the_rota_drifted_under_shows_no_score_of_its_own_and_no_change(client_modules):
     """maintenance's rule: a number that compares the run with the rota now is shown only for a strictly current run. Otherwise
-    the tile says the rota's score as "Score now" and no change: "from the saved rota now" would be false."""
+    there is no Score tile: "from the saved rota now" would be false, and the draft's score is not the run's."""
     rota = {'score': 99, 'uncapped_score': 99}
     run_score = {'score_saved': {'score': 59, 'uncapped_score': 70.5}, 'score_before': {'score': 59, 'uncapped_score': 68}}
-    assert tile(client_modules, run_score, rota, strict=False) == {'text': 'Score now99', 'about': 0}
-    assert tile(client_modules, run_score, None, strict=False)['text'] == 'Score now–'
+    assert tile(client_modules, run_score, rota, strict=False) == ''
     head = run(client_modules, "const f={...a.facts,scoreDelta:2.5};"
                "const text=o=>m.resultHead(f,{changes:3,scoreDelta:2.5,...o}).nodes.map(n=>n.textContent).join('|');"
                "console.log(JSON.stringify({current:text({strict:true}),drifted:text({strict:false})}));", {'facts': FACTS})
@@ -290,67 +324,81 @@ def cause(*found, level='must'):
             'sentence': 'Synthetic cause', 'meta': '', 'action': None, 'evidence': [], 'score_gain': None, 'rule_lines': [], 'acknowledgeable': False}
 
 
+FINDINGS = "const g=await import(new URL('run_findings.js',a.modules).href),still=(job,f)=>g.runFindings(job,f,{person:x=>x,at:'panel'}).still;"
+
+
 def test_issue_cards_and_still_to_fix_keep_their_badges_and_rows(client_modules):
     """The cards are the one issue list's (issue_marker.ts issueList replaced findings.ts issueCard in ), and
     Still to fix is the one next step: the top must-fix cause as its row, the rest counted (D76 run card, ).
     The cards keep the since badge; Still to fix has none (the per-cause since read the client's draftComparison)."""
     out = run(client_modules, f"const im=await import({json.dumps((client_modules/'issue_marker.js').as_uri())});"
               "const card=im.issueList([{severity:'error',words:'X',since:'changed'}]),plain=im.issueList([{severity:'error',words:'Y',detail:'d'}]);"
-              "const facts={...a.facts,afterCauses:a.causes},more=()=>{};"
-              "const bare=m.stillToFix(facts,{},more);"
+              + FINDINGS + "const facts={...a.facts,beforeCauses:[],afterCauses:a.causes},bare=still({id:'j',result:{}},facts);"
               "const q=(n,s)=>n.querySelectorAll(s).map(x=>x.textContent);"
               "console.log(JSON.stringify({card:q(card,'.issue-since'),cards:card.querySelectorAll('.issue-card').length+plain.querySelectorAll('.issue-card').length,"
-              "plain:q(plain,'.issue-since'),rows:bare.querySelectorAll('[data-level=\"must\"]').length,rest:q(bare,'.link-button'),"
+              "plain:q(plain,'.issue-since'),rows:bare.querySelectorAll('[data-level=\"must\"]').length,rest:bare.querySelector('.fix-tail').children.filter(x=>!x.hidden).map(x=>x.textContent),"
               "bare:q(bare,'.issue-since')}));",
-              {'facts': FACTS, 'causes': [cause(f) for f in PROPOSAL]})
-    assert out == {'card': ['Changed by this proposal'], 'cards': 2, 'plain': [], 'rows': 1, 'rest': ['2 more causes in the Fix list'],
+              {'facts': FACTS, 'causes': [cause(f) for f in PROPOSAL], 'modules': client_modules.as_uri() + '/'})
+    assert out == {'card': ['Changed by this proposal'], 'cards': 2, 'plain': [], 'rows': 1, 'rest': ['1 of 3', 'Show all 3'],
                    'bare': []}
 
 
-def test_changes_by_cause_name_the_cause_each_change_clears(client_modules):
-    """The server's changes_by_cause carries only {cause_id, changes} (rota_summary.generation_fix_lists): each row is
-    worded by its cause in the Fix list before the run and counted in words; changes on sessions no cause named are
-    "Other changes", last, never blank and never dropped from the total (SW-04; the same behaviour as
-    tests/test_browser_fe_c4.py test_run_changes_are_named_by_cause_and_a_busy_button_shows_its_time)."""
-    before = [{'id': 'c1', 'level': 'must', 'sentence': '1 session needs cover.', 'meta': 'Sun 4 Oct · 1 check'}]
-    facts = {**FACTS, 'beforeCauses': before, 'changesByCause': [{'cause_id': None, 'changes': 1}, {'cause_id': 'c1', 'changes': 2}]}
-    # FAKE_DOM matches selectors by class only (a tag selector matches every node), so rows are read by class.
-    out = run(client_modules, "const n=m.changesByCause(a.facts,3),q=s=>n.querySelectorAll(s).map(x=>x.textContent);"
-              "console.log(JSON.stringify({heading:n.children[0]?.textContent,rows:q('.home-need-text'),counts:q('.home-count')}));", {'facts': facts})
-    assert out == {'heading': 'Changes', 'rows': ['1 session needs cover.Sun 4 Oct · 1 check', 'Other changes'], 'counts': ['2', '1']}
-    gone = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,1).querySelectorAll('.home-need-text').map(x=>x.textContent)));",
-               {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': 'gone', 'changes': 1}]}})
-    assert gone == ['Other changes']  # a cause the before list no longer names is never a blank row
-    empty = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));", {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': []}})
-    assert empty == ''
-    # A legacy stored breakdown whose rows sum to more/less than the deduplicated total is omitted so the caller falls
-    # back to the deduplicated change list instead of showing contradictory numbers.
-    mismatch = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,2)));", {'facts': facts})
-    assert mismatch == ''
-    zero_total = run(client_modules, "console.log(JSON.stringify(m.changesByCause(a.facts,0)));",
-                     {'facts': {**FACTS, 'beforeCauses': [], 'changesByCause': [{'cause_id': None, 'changes': 0}]}})
-    assert zero_total == ''
+def test_the_saved_drafts_place_is_only_for_a_draft_and_never_says_a_score_that_is_out_of_date(client_modules):
+    """app.ts savedDraft: the one way from a run into the draft's own Fix list. The draft's score is a claim only while the
+    draft's own check is current; an archived or approved rota has no such place."""
+    draft = {'id': 'w1', 'status': 'draft', 'content_revision': 4, 'validation_current': True, 'validation': {'score': {'score': 71}}}
+    cases = [draft, {**draft, 'validation_current': False}, {**draft, 'archived_at': '2026-10-01'}, {**draft, 'status': 'approved'}]
+    source = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function savedDraft\(.*?\n\})')
+    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href),permits=()=>true,CAPABILITY={},"
+              "shownScore=x=>x.score,issueList=()=>'',openIssues=()=>{};" + source
+              + ";console.log(JSON.stringify(a.cases.map(workspace=>[null,3,4].map(applied=>{"
+              "const n=savedDraft({workspace},{applied,score:true,close(){}});return n&&n.textContent;}))));",
+              {'cases': cases, 'modules': client_modules.as_uri() + '/'})
+    assert got == [
+        ['In the saved draftScore 71Open Fix list', 'In the saved draftScore 71Changed sinceOpen Fix list', 'In the saved draftScore 71Open Fix list'],
+        ['In the saved draftOpen Fix list', 'In the saved draftChanged sinceOpen Fix list', 'In the saved draftOpen Fix list'],
+        ['', '', ''], ['', '', '']]
 
 
-def test_a_person_put_back_on_their_session_is_one_change_in_the_rows_and_in_the_total(client_modules, h):
-    """LIVE-24: Apply's number (app.ts changeCount) and the rows by cause count the server's own projection alike."""
-    p1, p2, p3 = h.seed['people'][:3]
-    w = h.workspace('Replacement count')
-    for day, people in ((5, [p1]), (6, [p2]), (7, [])):
-        w = h.shift(w, start=f'2026-10-0{day}T08:00:00+02:00', end=f'2026-10-0{day}T12:00:00+02:00', people=people)['workspace']
-    source = h.snapshot(w)
-    s1, s2, s3 = sorted(source['shifts'], key=lambda shift: shift['start'])
-    a1, a2 = s1['participants'][0], s2['participants'][0]
-    result = {'input_fingerprint': source['fingerprint'], 'additions': [
-        {'shift_id': s1['id'], 'participant': {**a1, 'id': 'new-a1', 'team_lead': True}},
-        {'shift_id': s3['id'], 'participant': {**a1, 'id': 'new-a3', 'person_id': p3, 'start': s3['start'], 'end': s3['end']}}],
-        'removals': [{'shift_id': s1['id'], 'assignment_id': a1['id'], 'person_id': p1},
-                     {'shift_id': s2['id'], 'assignment_id': a2['id'], 'person_id': p2}]}
-    count = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(function changeCount\(r\) \{.*?\n\})')
-    got = run(client_modules, count + "const total=changeCount(a.result),rows=m.changesByCause(m.runFacts(a),total);"
-              "console.log(JSON.stringify({total,rows:rows&&rows.querySelectorAll('.home-count').map(x=>Number(x.textContent))}));",
-              {'result': {**result, **generation_fix_lists(source, result)}})
-    assert got['total'] == 3 and got['rows'] and sum(got['rows']) == 3, got
+def test_who_may_read_the_drafts_fix_list_has_the_way_there_and_only_a_coordinator_the_fixes(client_modules):
+    """What the run had to keep is shown with its fixes only to who may edit the draft, and only while it is still so there."""
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    source = cut(app, r'\n(const mayEditDraft = [^\n]*;)') + ''.join(cut(app, rf'\n(function {name}\(.*?\n\}})') + ';' for name in ('savedDraft', 'stillKept'))
+    roles = ['coordinator', 'approver', 'programme_lead', 'auditor', 'staff', 'admin', 'credentialer']
+    draft = {'workspace': {'id': 'w1', 'status': 'draft'}, 'shifts': [{'id': 's1', 'participants': [{'person_id': 'p1'}]}]}
+    got = run(client_modules, "const {el,badge,button}=await import(new URL('dom.js',a.modules).href);let role='';const permits=(...c)=>c.includes(role),may=p=>a.grants[p].includes(role),"
+              "CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',AUDITOR:'auditor'},"
+              "shownScore=x=>x.score,issueList=()=>el('p',{},'Pick someone else'),openIssues=()=>{};" + source
+              + ";const said=a.roles.map(x=>{role=x;const n=savedDraft(a.draft,{close(){},kept:{}});return n&&n.textContent;});"
+              "const kept=(shift_id,person_id,now=a.draft)=>stillKept(now,{shift_id,person_id});"
+              "console.log(JSON.stringify({said,kept:[kept('s1','p1'),kept('s1','p2'),kept('s2','p1'),kept('s1','p1',null),stillKept(a.draft,undefined)]}));",
+              {'roles': roles, 'draft': draft, 'grants': {'planning.draft': PERMISSIONS['planning.draft']}, 'modules': client_modules.as_uri() + '/'})
+    reads = 'In the saved draftOpen Fix list'
+    assert dict(zip(roles, got['said'])) == {'coordinator': reads + 'Pick someone else', 'approver': reads, 'programme_lead': reads,
+                                             'auditor': reads, 'staff': '', 'admin': '', 'credentialer': ''}
+    assert got['kept'] == [True, False, False, False, False]  # taken off, or the session gone, since the run: nothing to do
+
+
+def test_changes_say_what_the_run_does_and_count_what_apply_counts(client_modules):
+    """LIVE-24: Apply's number (app.ts changeCount) is the sum of the rows, a person put back on their session being one
+    change. Each row says what the run does and on which days, never the problem it works on (issue 4548)."""
+    at = lambda day: {'start': f'2026-10-0{day}T06:00:00Z', 'end': f'2026-10-0{day}T10:00:00Z'}
+    on = lambda shift, person, day: {'shift_id': shift, 'participant': {'person_id': person, **at(day)}}
+    off = lambda shift, person, day, reason: {'shift_id': shift, 'person_id': person, 'reason': reason, **at(day)}
+    result = {'additions': [on('s1', 'p1', 5), on('s3', 'p3', 7), on('s4', 'p2', 8)], 'removals': [
+        off('s1', 'p1', 5, 'Rebalanced automatic proposal'), off('s2', 'p2', 6, 'Known unavailability overlaps'),
+        off('s4', 'p4', 8, 'Rebalanced automatic proposal')]}
+    app = (client_modules / 'app.js').read_text(encoding='utf-8')
+    source = cut(app, r"\n(const REBALANCED = [^\n]*;)") + ''.join(
+        cut(app, rf'\n(function {name}\(.*?\n\}})') + ';' for name in ('changeCount', 'changeGroups'))
+    got = run(client_modules, "const name=(_,x)=>x,dayName=x=>x,hours=()=>'',leaveLabel=()=>'away';" + source
+              + "const g=await import(new URL('run_findings.js',a.modules).href),rows=g.runDid(changeGroups(a.result,[]));"
+              "console.log(JSON.stringify({total:changeCount(a.result),none:g.runDid([]),counts:rows.querySelectorAll('.home-count').map(x=>Number(x.textContent)),"
+              "said:rows.querySelectorAll('.home-need-text').map(x=>x.children.map(k=>k.textContent))}));",
+              {'result': result, 'modules': client_modules.as_uri() + '/'})
+    assert got == {'total': 5, 'none': '', 'counts': [2, 1, 1, 1], 'said': [
+        ['places filled', 'Wed 7 Oct – Thu 8 Oct'], ['person taken off, on leave or away', 'Tue 6 Oct'],
+        ['person taken off, to balance the work', 'Thu 8 Oct'], ['person kept, changed details', 'Mon 5 Oct']]}
 
 
 def test_a_basic_scheduler_run_that_leaves_places_open_has_one_cause_to_fix(client_modules, h):
@@ -365,23 +413,22 @@ def test_a_basic_scheduler_run_that_leaves_places_open_has_one_cause_to_fix(clie
     assert process_one(h.app.state.engine)
     job = h.get('coordinator', '/api/jobs/' + created['id'])['job']
     assert job['result']['fix_list_after']['summary']['places_open'] > 1  # many places, one cause
-    got = run(client_modules, "const f=m.runFacts(a),head=m.resultHead(f,{changes:1,scoreDelta:null}).nodes[1];"
+    got = run(client_modules, FINDINGS + "const f=m.runFacts(a),head=m.resultHead(f,{changes:1,scoreDelta:null}).nodes[1];"
               "const must=head.querySelectorAll('.auto-stat').find(x=>x.textContent.startsWith('Must fix'));"
-              "console.log(JSON.stringify({must:must.textContent,tone:must.className,rows:m.stillToFix(f,{},()=>{}).querySelectorAll('[data-level=\"must\"]').length}));", job)
+              "console.log(JSON.stringify({must:must.textContent,tone:must.className,rows:still(a,f).querySelectorAll('[data-level=\"must\"]').length}));", {**job, 'modules': client_modules.as_uri() + '/'})
     assert got['must'].startswith('Must fix1') and 'err' in got['tone'].split() and got['rows'] == 1, got
 
 
-def test_still_to_fix_prefers_the_kept_absence_card(client_modules):
+def test_a_kept_absence_is_still_one_of_the_runs_own_causes(client_modules):
+    """Its card, with what to do about it, is the saved draft's (app.ts savedDraft); the run's list keeps its count."""
     absence = {**finding('UNAVAILABLE', 'p1', '', shift='s1'), 'protected': True}
     result = {'issues': [absence], 'fix_list_after': {'summary': {**FACTS['after'], 'must': 2},
               'causes': [cause(PROPOSAL[1]), cause(absence)]}}
     out = run(client_modules,
-              "const f=m.runFacts(a), issue={severity:'error',words:'On leave or away',session:'Morning session'};"
-              "const panel=m.stillToFix(f,{},()=>{},f.keptAbsence?issue:undefined);"
-              "console.log(JSON.stringify({code:f.keptAbsence?.code,card:panel.querySelector('.issue-card')?.textContent,"
-              "more:panel.querySelector('.link-button')?.textContent}));", {'result': result})
-    assert out == {'code': 'UNAVAILABLE', 'card': 'On leave or awayMorning session',
-                   'more': '1 more cause in the Fix list'}
+              FINDINGS + "const f=m.runFacts(a),panel=still(a,f);"
+              "console.log(JSON.stringify({code:f.keptAbsence?.code,rows:panel.querySelectorAll('[data-level=\"must\"]').length,"
+              "more:panel.querySelector('.fix-tail').children[0].textContent}));", {'result': result, 'modules': client_modules.as_uri() + '/'})
+    assert out == {'code': 'UNAVAILABLE', 'rows': 1, 'more': '1 of 2'}
 
 
 @pytest.mark.parametrize(('issues', 'said'), [
@@ -499,7 +546,7 @@ def test_receipt_lists_each_stage_in_search_order_with_the_proof_the_engine_reco
                        row('later_stage', 'NOT_RUN')]})
     better = ['badge warn', 'A better one may exist']
     assert got['rows'] == [
-        ['1', 'true', 'Required cover', STOP['optimal'], 'badge ok', 'Best proven'],
+        ['1', 'true', 'Required cover', '', 'badge ok', 'Best proven'],  # proven: the badge says it, once
         ['2', 'true', 'Minimum quotas · order 3', STOP['time_limit'], *better],  # CP-SAT FEASIBLE: its time ran out
         ['3', 'true', 'Desired cover', STOP['plateau'], *better],
         ['4', 'true', 'Requested work', STOP['time_limit'], *better],
@@ -542,12 +589,12 @@ def test_run_details_distinguish_a_fair_share_solver_inconsistency_from_a_timeou
 
 
 @pytest.mark.parametrize(('status', 'proven', 'words'), [
-    ('OPTIMAL', True, ['badge ok', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
+    ('OPTIMAL', True, ['badge neutral', 'Best proven']), ('FEASIBLE', False, ['badge warn', 'A better one may exist']),
     ('INFEASIBLE', False, ['', '']), ('UNKNOWN', False, ['', ''])])
 def test_a_stage_claims_only_the_proof_its_own_status_gives(client_modules, status, proven, words):
     got = stages(client_modules, {'status': 'candidate_with_gaps', 'generation_outcome': {'status': 'UNKNOWN', 'candidate': 'with_gaps'},
                                   'objectives': [row('weighted', status, proven=proven)]})
-    assert got['rows'][0][4:] == words
+    assert got['rows'][0][4:] == words  # never green for a proposal that is not valid
     assert ('A better one may exist' in got['text']) is (status == 'FEASIBLE')
 
 
@@ -608,24 +655,24 @@ def test_valid_feasible_header_never_says_proven_best_when_model_was_optimal(cli
 
 
 def test_solver_receipt_reports_valid_optimal_as_proven_best(client_modules):
-    got = receipt(client_modules, {
+    """The status verbatim; the proof sentence once, behind its "?" (Quiet screens)."""
+    result = {
         'status': 'candidate_feasible', 'validation': {'valid': True}, 'solver_status': 'OPTIMAL',
         'search_stop': {'reason': 'optimal'},
         'generation_outcome': {'status': 'OPTIMAL', 'candidate': 'valid',
                                'strict_status': None, 'optimality_proven': True},
-    })
-    assert 'Solver status: OPTIMAL' in got
-    assert 'Stop reason: proven best for these priorities' in got
-    assert 'diagnostic model:' not in got
+    }
+    got = receipt(client_modules, result)
+    assert got.startswith('Solver status: OPTIMAL') and 'Stop reason' not in got and 'proven best' not in got
+    assert receipt_tip(client_modules, result) == 'Proven best for these priorities.'
 
 
 def test_solver_receipt_falls_back_to_model_status_without_generation_outcome(client_modules):
-    got = receipt(client_modules, {
-        'status': 'candidate_feasible', 'solver_status': 'OPTIMAL',
-        'search_stop': {'reason': 'optimal'},
-    })
-    assert 'Solver status: OPTIMAL' in got
-    assert 'Stop reason: proven best for these priorities' in got
+    result = {'status': 'candidate_feasible', 'solver_status': 'OPTIMAL', 'search_stop': {'reason': 'optimal'}}
+    assert receipt(client_modules, result).startswith('Solver status: OPTIMAL')
+    assert receipt_tip(client_modules, result) == 'Proven best for these priorities.'
+    # Any other status keeps its words in the line: nothing is moved out of sight beside a result that is not proven.
+    assert 'Stop reason: search time used up' in receipt(client_modules, {**result, 'solver_status': 'FEASIBLE', 'search_stop': {'reason': 'time_limit'}})
 
 
 def test_unchanged_run_explains_when_kept_existing_assignments_blocked_improvement(client_modules):
@@ -685,6 +732,69 @@ def test_a_capacity_cause_without_a_total_names_its_requirements_not_the_engine_
     """, {'proven': True, 'causes': [cause]})
     assert got == named
     assert 'staffing total' not in got
+
+
+CAP = {'kind': 'propose_cap_change', 'rule_id': 'cap', 'line': 2, 'person_ids': ['p1'], 'starts_on': '2026-10-05', 'ends_on': '2026-10-06'}
+CLASHES = {'proven': True, 'strict_status': 'INFEASIBLE', 'causes': [
+    {'message': 'Night cover and Weekly cap cannot both be met', 'evidence': {'complete': False}, 'service_ids': ['c1'],
+     'requirements': [{'kind': 'policy', 'rule_id': 'cover', 'name': 'Night cover', 'safety': True}, {'kind': 'policy', 'rule_id': 'cap', 'name': 'Weekly cap'}],
+     'decisions': [CAP, {**CAP, 'kind': 'person_exception'}, {'kind': 'leave_open'}, {'kind': 'review_eligibility', 'person_ids': ['p1', 'p2']},
+                   {'kind': 'open_rule', 'rule_id': 'cover', 'line': 0}, {'kind': 'open_rule', 'rule_id': 'cap', 'line': 2}]},
+    *({'message': f'More cause {n}', 'evidence': {'complete': False}, 'requirements': [{'kind': 'policy', 'rule_id': 'cap', 'name': 'Weekly cap'}],
+       'decisions': [first, {'kind': 'open_rule', 'rule_id': 'cap'}]}
+      for n, first in enumerate([CAP, {**CAP, 'kind': 'person_exception'}, {'kind': 'leave_open'}]))]}
+
+
+def call(source, start):
+    """The whole call that begins at `start`: up to its closing bracket."""
+    at, depth = source.index(start) + len(start), 1
+    for end in range(at, len(source)):
+        depth += {'(': 1, ')': -1}.get(source[end], 0)
+        if not depth:
+            return source[source.index(start):end + 1], source[end + 1:]
+
+
+def test_only_who_may_change_the_draft_gets_a_control_that_changes_it_on_the_clash_card(client_modules):
+    """The card's three callers in app.ts (a proposal's review, the results window, the panel of a run without a proposal),
+    each as compiled, for the permission the server asks (planning.draft), and for the pages the person may open."""
+    rest = (client_modules / 'app.js').read_text(encoding='utf-8')
+    app, callers = rest, []
+    while 'clashCard(facts.conflict' in rest:
+        found, rest = call(rest, 'clashCard(')
+        callers.append(found)
+    assert len(callers) == 3 and all('clashHooks(' in one and 'mayEdit' not in one for one in callers)  # clashHooks alone decides
+    source = cut(app, r'\n(const mayEditDraft = [^\n]*;)') + cut(app, r'\n(function clashHooks\(.*?\n\})')
+    draft = {'workspace': {'id': 'w1', 'revision': 1, 'status': 'draft'}, 'shifts': []}
+    people = [(True, draft, True), (False, draft, True), (False, draft, False), (True, {**draft, 'workspace': {**draft['workspace'], 'status': 'approved'}}, True)]
+    # The relax form sets one class by a condition and says beside its button why it is held: both unknown to the shared fake page.
+    toggle = ("const list=Object.getOwnPropertyDescriptor(N.prototype,'classList').get;Object.defineProperty(N.prototype,'classList',{get(){"
+              "const l=list.call(this);return {...l,toggle:(c,on)=>on?l.add(c):l.remove(c)};}});"
+              "N.prototype.after=function(n){const p=this.parentElement;if(!p)return;n.remove();n.parentElement=p;p.kids.splice(p.kids.indexOf(this)+1,0,n);};")
+    got = run(client_modules, toggle + "const {el,button}=await import(new URL('dom.js',a.modules).href),clashCard=m.clashCard,facts={conflict:a.conflict};let edits=false,pages=false;"
+              "const may=p=>{if(p!=='planning.draft')throw Error(p);return edits;},allowed=()=>pages,find=(k,id)=>({name:'Rule '+id}),name=(k,id)=>k+' '+id,"
+              "openRuleSource=async()=>{},openFiltered=()=>{},navigate=()=>{},setUpRun=()=>{},refresh=async()=>{},reportError=()=>{},fillRest=()=>{},latest={},close=()=>{},"
+              "exceptionButton=()=>button('Allow an exception…',()=>{});" + source
+              + ";const read=n=>({text:n.textContent,controls:n.all().filter(x=>['button','input','textarea','select'].includes(x.tag)&&!('help' in x.dataset)).map(x=>x.tag==='button'?x.textContent:x.tag),"
+              "headings:n.all().filter(x=>x.tag==='h3').map(x=>x.textContent),empty:n.all().filter(x=>['ul','section','li'].includes(x.tag)&&!x.textContent).length});"
+              "console.log(JSON.stringify(a.people.map(([e,data,p])=>{edits=e;pages=p;const now=data,rota=data,applied=false,o={strict:false},stale='x',act=true;return ["
+              + ','.join(f'read({one})' for one in callers) + "];})));",
+              {'conflict': CLASHES, 'people': people, 'modules': client_modules.as_uri() + '/'})
+    changing = {'Relax for this rota', 'Allow for this rota…', 'Allow an exception…', 'Leave as open place', 'Run again', 'input', 'textarea', 'select'}
+    editor, reader, closed_off, approved = got
+    for card in editor:
+        assert {'Relax for this rota', 'Allow for this rota…', 'Allow an exception…', 'Open People', 'textarea'} <= set(card['controls'])
+        assert 'What you can do' in card['headings']
+    assert ['Run again' in card['controls'] for card in editor] == [True, True, False]  # where the draft is another than the run read
+    assert ['Leave as open place' in card['controls'] for card in editor] == [False, False, True]  # where a run can start
+    for card in [*reader, *closed_off, *approved]:  # no right, no pages either, or a rota that is no draft any more
+        assert not changing & set(card['controls']), card['controls']
+        for cause in ('Night cover and Weekly cap cannot both be met', 'More cause 0', 'More cause 1', 'More cause 2', 'is a safety rule'):
+            assert cause in card['text']
+        assert not re.search('choose|What you can do|Relax|Allow|Leave as open', card['text'], re.I)
+        assert card['headings'] == ['3 more causes'] and card['empty'] == 0
+    for card in [*reader, *approved]:
+        assert set(card['controls']) == {'Open People', 'Rule cover · line 1', 'Rule cap · line 3', 'Open rule'}
+    assert all(card['controls'] == [] for card in closed_off)  # a link only where the person may open its page
 
 
 def test_a_named_conflict_says_the_limit_of_its_proof_and_a_timed_out_one_its_unknown_cause(client_modules):

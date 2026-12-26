@@ -9,6 +9,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Date, and_, case, cast, func, literal, or_, select, true, tuple_
 from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
@@ -210,7 +211,14 @@ _OVERTIME_WITHDRAWAL_FIELDS = {'withdrawn_from', 'withdrawn_facts', 'previous_de
 
 
 def authentication_read_scope(actor):
-    """An operator without an admin or auditor role reads only its own sign-in activity."""
+    """An operator without an admin or auditor role reads only its own sign-in activity. Support access reads no billing:
+    not which plan was chosen or ended, and not that a plan's limit refused a change."""
+    if actor.support_grant_id is not None:
+        e = m.AuditEvent
+        said = [func.coalesce(value, '') for value in (e.detail['command_kind'].as_string(), e.detail['item_kinds'].as_string(),
+                                                        e.detail['error_code'].as_string())]
+        return and_(~e.action.startswith('billing.', autoescape=True), ~said[0].startswith('billing.', autoescape=True),
+                    ~said[1].contains('"billing.', autoescape=True), ~said[2].startswith('PLAN_', autoescape=True))
     if actor.permits('operator') and not actor.permits('admin', 'auditor'):
         e = m.AuditEvent
         # Session events name their session's owner; a first sign-in's actor is the person signing in.
@@ -1331,6 +1339,22 @@ def event_action(kind, result):
     return f"{kind}_pending" if kind in {"policy.retire", "policy.restore"} and approval and not approval["complete"] else kind
 
 
+def _closure_detail(db, result):
+    """Which location was shut, when and why, before and after: a removed closure is kept nowhere else."""
+    before, after = result.get('previous_value') or {}, result.get('record') or {}
+    places = {row.id: row for row in db.scalars(select(m.Location).where(
+        m.Location.id.in_({value['location_id'] for value in (before, after) if value})))}
+    said = lambda value, field: (places[value['location_id']].name if field == 'location' else value[field]) if value else None  # noqa: E731
+    changes = change_list({field: (said(before, field), said(after, field)) for field in ('location', 'start', 'end', 'reason')})
+    shown = after or before
+    location = places[shown['location_id']]
+    zone = ZoneInfo(db.scalar(select(m.Organisation.timezone).join(
+        m.Department, m.Department.organisation_id == m.Organisation.id).where(m.Department.id == location.department_id)))
+    when = [datetime.fromisoformat(shown[key]).astimezone(zone) for key in ('start', 'end')]
+    return {'target_label': f"{location.name}, {' – '.join(f'{at.day} {at:%b %Y %H:%M}' for at in when)}",
+            'changes': changes}
+
+
 def subject_detail(db, kind, result, *, department_id=None):
     """Persist only the subject and selected evidence needed to describe the change, never account credentials or private request text."""
     for key in ('staffing_proposal', 'staffing_decision', 'staffing_proposals'):
@@ -1339,6 +1363,8 @@ def subject_detail(db, kind, result, *, department_id=None):
             return {key: [{k: v for k, v in entry.items() if k != 'reason'} for entry in entries]}
     if kind == 'department.leave_balance_settings' and result.get('leave_allowance_changes'):
         return {'leave_allowance_changes': result['leave_allowance_changes']}
+    if kind.startswith('closure.'):
+        return _closure_detail(db, result)
     if kind == 'department.create':
         return {'target_label': result['department']['name'],
                 'first_admin_binding_id': result['first_admin_binding']['id'], 'created': result['created']}

@@ -1,5 +1,5 @@
 """Auto-schedule rationale says only what was established: skip reasons, lead turns per rule, and tier wording."""
-from packages.contracts.schemas import GenerationSummary, JobResult
+from packages.contracts.schemas import GenerationSummary, JobResult, LEAD_FIELDS
 from packages.domain import leadership
 from packages.domain.conditions import active_rules
 from packages.domain.cp_sat import generate as solve_cpsat
@@ -146,6 +146,51 @@ def test_a_lower_tier_lead_is_never_called_the_highest():
     [chosen] = leadership.lead_decision_rationale(data)[0]['selected']
     assert (chosen['reason'], chosen['message']) == (
         'highest_eligible_seniority_tier', 'Selected from the top priority tier 1 (Consultant)')
+
+
+def test_a_tier_label_names_every_kind_of_who_may_lead():
+    tables = {'category_ids': 'categories', 'programme_ids': 'programmes', 'eligible_service_ids': 'services',
+              'capability_ids': 'capabilities', 'rotation_type_ids': 'rotation_types', 'cohort_ids': 'cohorts',
+              'person_ids': 'people', 'tags': 'tags'}
+    assert set(tables) == LEAD_FIELDS  # A new field needs its own names here, not a raw id.
+    ident = _id('tier-choice')
+    for field, table in tables.items():
+        data = {table: {ident: {'id': ident, 'name': 'Synthetic choice', 'display_name': 'Synthetic choice'}}}
+        label = leadership.selection_tier_label(data, {'conditions': [{'field': field, 'op': 'any', 'values': [ident]}]})
+        assert label == 'Synthetic choice', field
+    tagged = {'tags': {ident: {'id': ident, 'name': 'Synthetic tag'}}, 'services': {}}
+    assert leadership.selection_tier_label(
+        tagged, {'conditions': [{'field': 'eligible_service_ids', 'values': [ident]}]}) == 'Synthetic tag'
+
+
+def test_an_excluding_tier_never_reads_as_the_group_it_excludes():
+    resident, fellow = _id('cat-Resident'), _id('cat-Fellow')
+    data = {'categories': {resident: {'name': 'Resident'}, fellow: {'name': 'Fellow'}}}
+
+    def label(*conditions):
+        return leadership.selection_tier_label(data, {'conditions': [{'field': 'category_ids', **c} for c in conditions]})
+
+    assert label({'op': 'any', 'values': [resident, fellow]}) == 'Resident, Fellow'
+    assert label({'op': 'none', 'values': [resident]}) == 'not Resident'
+    assert label({'op': 'none', 'values': [resident, fellow]}) == 'not Resident or Fellow'
+    assert label({'op': 'is_not', 'value': resident}) == 'not Resident'
+    # The words reach the reason a lead was chosen.
+    a, b = _id('lead-a'), _id('lead-b')
+    world = _lead_world(categories={'a': 'Consultant', 'b': 'Resident'}, selection_order=[
+        {'conditions': [{'field': 'category_ids', 'op': 'none', 'values': [resident]}]}])
+    [shift] = world['shifts']
+    shift['participants'] = [_seat(shift, a, team_lead=True), _seat(shift, b)]
+    [chosen] = leadership.lead_decision_rationale(world)[0]['selected']
+    assert chosen['message'] == 'Selected from the top priority tier 1 (not Resident)'
+
+
+def test_a_lead_decision_names_the_rules_behind_it():
+    data = _lead_world()
+    [shift] = data['shifts']
+    shift['participants'] = [_seat(shift, _id('lead-a'), team_lead=True), _seat(shift, _id('lead-b'))]
+    [decision] = leadership.lead_decision_rationale(data)
+    assert decision['rule_ids'] == [_id('lead-rule')]
+    GenerationSummary.model_validate({'lead_decisions': [decision]})
 
 
 def test_rotation_wording_names_the_tier_that_was_open():

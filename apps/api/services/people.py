@@ -123,9 +123,12 @@ def picker_person_access(db, actor, person_id, organisation, day, *, saved=False
     return person
 
 
-def period_records(db, department_id, first, last):
-    return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id,
-                cls.starts_on < last, cls.ends_on.is_(None) | (cls.ends_on > first)))]
+def period_records(db, department_id, first, last, whole=None):
+    """The dated records that touch these days. `whole`: the person whose records are all read, whatever their dates."""
+    def wanted(cls):
+        touches = (cls.starts_on < last) & (cls.ends_on.is_(None) | (cls.ends_on > first))
+        return touches if whole is None else touches | (cls.person_id == whole)
+    return {name: [record(r) for r in db.scalars(select(cls).where(cls.department_id == department_id, wanted(cls)))]
             for name, cls in {'memberships': m.Membership, 'eligibilities': m.Eligibility,
                               'grants': m.CapabilityGrant, 'rotations': m.Rotation,
                               'programme_memberships': m.ProgrammeMembership}.items()}

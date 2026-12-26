@@ -1,4 +1,4 @@
-"""A support session against every route: no write is accepted, and no read says why anyone is away."""
+"""A support session against every route: no write is accepted, and no read says why anyone is away or what they pay."""
 from datetime import date, timedelta
 
 import pytest
@@ -17,6 +17,8 @@ OPERATOR = OTHER + "operator"
 LEAVE_TYPE, CATEGORY = "SYNTHETIC_LEAVE_TYPE_77k", "sick"
 # The department's list of leave types names them all, and nobody who took one.
 TYPED = "SYNTHETIC_TYPED_WHY_AWAY_"  # what somebody types while they decide, change or cover an absence
+# What the approval does not offer: the organisation's billing, and a way into its online events.
+CHOSEN, REFUSED, JOIN = "SYNTHETIC_PLAN_CHOICE_81p", "PLAN_LIMIT_REACHED", "https://meet.example.test/synthetic-join-55q"
 LEAVE_TYPE_LISTS = {"/api/leave-types", "/api/catalogues", "/api/bulk/collections"}
 
 
@@ -107,7 +109,7 @@ def type_reasons(h, owner, person):
 
 
 @pytest.mark.timeout(300)
-def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
+def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F811
     """The department shows reasons in full, and an auditor there has just read them, so anything kept is warm."""
     h, owner, other, sibling = tenants
     world = seed_security_world(h, owner, other, sibling)
@@ -117,17 +119,27 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
         db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["staff"], action="request.create",
                             target_id=m.uid(), reason="Absence reported", correlation_id="synthetic",
                             detail={"absence_category": CATEGORY}))
+        for action, reason, detail in (("billing.plan.choose", CHOSEN, {}),
+                                       ("command.refused", "Command refused", {"command_kind": "people.create", "error_code": REFUSED}),
+                                       ("command.refused", "Command refused", {"command_kind": "billing.subscription.end", "error_code": CHOSEN})):
+            db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"], action=action,
+                                target_id=m.uid(), reason=reason, correlation_id="synthetic", detail=detail))
+        occurrences = db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == h.seed["department_id"])).all()
+        assert occurrences
+        for occurrence in occurrences:
+            occurrence.data = {**occurrence.data, "format": "online", "url": JOIN}
     typed = type_reasons(h, owner, h.seed["people"][1])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
-    problems, told = [], set()
+    problems, told = [f"{path} opens to support" for path in ("/api/billing", "/api/billing/plans")
+                      if support.get(path).status_code != 403], set()
     for path in sorted(path for method, path, _ in enumerate_routes(h.app) if method == "GET" and ("GET", path) not in PUBLIC_ROUTES):
         spec = GET_EXPECTATIONS[path]
         if spec.expected_status("auditor") != 200:
             continue
         address, params = _resolve_path(path, world, spec), {**spec.params, **_dynamic_params(world, path)}
-        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
+        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
         shown = text_body(auditor.get(address, params=params))
         told |= {secret for secret in secrets if secret in shown}
         reply = support.get(address, params=params)
@@ -143,5 +155,5 @@ def test_no_read_tells_support_why_anyone_is_away(tenants):  # noqa: F811
                 problems.append(f"{path} {search}: the auditor no longer finds the reason of {command}")
             if hidden != text_body(nothing):
                 problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
-    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values()}, "the auditor reads them, so this test can fail"
+    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

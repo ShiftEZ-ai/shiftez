@@ -9,7 +9,7 @@
 .wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
 /* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
 .wb-schedule .wk-group>*{background:var(--surface)}
-.wb-schedule .wk-group:has([aria-expanded=true])>*{background:var(--subtle)}
+.wb-schedule .wk-group.wk-group-open>*{background:var(--subtle)}
 .wb-schedule .wk-subgroup>*{background:var(--surface)}
 .wb-schedule .wk-group-head{padding-block:var(--space-0-5)}
 .wb-schedule .wk-group-head .wk-toggle strong{color:var(--ink);font-weight:600}
@@ -50,7 +50,7 @@
 .wb-schedule .wk-head .wk-bar>span{height:4px}
 .wb-schedule .wk-head .wk-day-top>.wk-cov{order:4;margin:0;font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
 .wb-schedule .wk-head .wk-day-top>.wk-wish{order:5;margin-inline-start:auto}
-.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--muted)}
+.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);line-height:1;font-variant-numeric:tabular-nums;color:var(--muted)}
 .wb-schedule .wk-head .wk-day-top>.wg-away{order:5}
 .wb-schedule .wk-head .wk-day-top:not(:has(.wk-wish))>.wg-away{margin-inline-start:auto}
 .wb-schedule .wk-head .wg-slim{column-gap:var(--space-1)}
@@ -72,7 +72,6 @@
 .wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-cell-mark){padding-inline-end:var(--space-7)}
 .wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
 .wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
-.wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
 .wb-schedule .wk-cell>.team-box.box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
 .wb-schedule .wk-cell>.team-box.box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
 .wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
@@ -190,7 +189,7 @@ button.wg-name:hover{background:var(--hover)}
 .wg-stop{background:none;color:var(--muted)}
 .wg-stop:hover{background:var(--hover);color:var(--ink)}
 .wg-pc>button:focus-visible,button.wg-name:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
-.wg-pbody[aria-busy=true] .wg-put{opacity:.6;cursor:progress}
+.wg-pbody[aria-busy=true] .wg-put{filter:grayscale(1);cursor:progress}
 .wg-pc:is(.leave,.leave-soft){background-image:repeating-linear-gradient(135deg,var(--line-soft) 0 1px,transparent 1px 6px)}
 .wg-pc.leave-soft{background-size:auto;opacity:.8}
 .wg-pr.followed>.wg-ph{box-shadow:inset 3px 0 0 var(--accent);background:var(--subtle)}

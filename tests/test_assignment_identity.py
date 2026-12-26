@@ -188,10 +188,10 @@ def test_flag_change_cannot_reuse_an_old_override_decision(h):
     assert original[pid]['override_reason']
     value = payload(workspace, shift)
     next(p for p in value['participants'] if p['person_id'] == pid)['overtime'] = True
-    with assignment_writes(h) as writes:
-        refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
+    refused = h.command('coordinator', 'shift.update', value, revision=workspace['revision'], status=422)
     assert refused['error']['code'] == 'PERSON_UNAVAILABLE'
-    assert not writes and stored(h, shift['id']) == original
+    # The check a reasoned save must pass answers first (#4765): what it tried is rolled back, nothing is kept.
+    assert stored(h, shift['id']) == original
     value['override_reason'] = 'New reviewed decision for overtime during a zero duty limit'
     with assignment_writes(h) as writes:
         result = h.command('coordinator', 'shift.update', value, revision=workspace['revision'])

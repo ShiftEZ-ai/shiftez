@@ -595,6 +595,44 @@ def refused(code, kind=OperationalError, cut=False):
     return kind("SELECT 1", {}, fault, connection_invalidated=cut)
 
 
+def test_a_disk_full_for_one_organisation_is_logged_once_a_minute_with_its_name(tenants, monkeypatch, caplog):
+    """The others are served in between, which ends the fault each time."""
+    h, owner, _, _ = tenants
+    clock = [0.0]
+    monkeypatch.setattr(organisation_faults, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    for clock[0] in range(0, 120, 2):
+        assert organisation_faults.failed(owner, "cover alerts", h.seed["organisation_id"], refused("53100"), "synthetic")
+        organisation_faults.passed(owner, "cover alerts")
+    assert [(row.message, row.organisation_id) for row in caplog.records if row.name == "rota.worker"] == [
+        ("worker_database_refuses_work", h.seed["organisation_id"])] * 2
+
+
+def test_a_full_disk_never_uses_up_the_tries_of_a_notice(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    with transaction(owner, write=True) as db:
+        made = [availability_event(db, h.seed["department_id"], h.seed["identities"]["admin"]) for _ in range(2)]
+    deliver, calls = worker.deliver_notifications, []
+
+    def full(db, event, **kwargs):
+        calls.append(event.id)
+        if len(calls) % 2 == 0:
+            raise refused("53100")
+        return deliver(db, event, **kwargs)
+
+    with monkeypatch.context() as during:
+        during.setattr(worker, "deliver_notifications", full)
+        for _ in range(6):  # five tries of its own would have ended it
+            assert dispatch_pending(owner) == set()
+    assert len(calls) == 12
+    with transaction(owner) as db:
+        rows = [db.get(m.Outbox, ident) for ident in made]
+        assert [(row.state, row.attempts, row.last_error) for row in rows] == [("queued", 0, None)] * 2
+        assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id.in_(made)).limit(1))
+    assert dispatch_pending(owner) == {h.seed["department_id"]}  # at once after the fault, and each once
+    with transaction(owner) as db:
+        assert [db.get(m.Outbox, ident).attempts for ident in made] == [1, 1]
+
+
 def test_an_error_without_a_code_is_the_organisations_own(tenants):
     """The driver raises one for a query with too many values."""
     h, owner, _, _ = tenants
@@ -635,6 +673,7 @@ def test_a_fault_of_the_whole_database_makes_nobody_wait(tenants, monkeypatch, c
         assert not alive.exists()
     [line] = [row for row in caplog.records if row.name == "rota.worker"]
     assert (line.message, line.error_code) == ("worker_database_refuses_work", failure)
+    assert line.organisation_id in {h.seed["organisation_id"], other["organisation_id"]}
     assert dispatch_pending(owner) == departments  # at once when the database is back
     push.dispatch_pending(owner, h.settings)
     monkeypatch.setattr(organisation_faults, "LASTING_SECONDS", 0)

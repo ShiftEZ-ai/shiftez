@@ -13,9 +13,11 @@ from .failure_logging import failure_code
 
 log = logging.getLogger('rota.worker')
 REST_SECONDS = 60
+LOG_SECONDS = 60  # a fault of the whole database is logged once in this time, however many passes meet it
 LASTING_SECONDS = 60  # after this long a fault of the whole database shows in the health check
 _RESTING = WeakKeyDictionary()  # engine -> {(kind of work, organisation): the time.monotonic() of its next try}
-_DATABASE_FAULTS = WeakKeyDictionary()  # engine -> {kind of work: (the time.monotonic() it began, its code)}
+_DATABASE_FAULTS = WeakKeyDictionary()  # engine -> {kind of work: the time.monotonic() it began}
+_LOGGED = WeakKeyDictionary()  # engine -> {code of a fault of the whole database: the time.monotonic() of its last line}
 _lock = threading.Lock()
 
 
@@ -49,13 +51,14 @@ def failed(engine, work, organisation_id, exc, message):
             log.warning(message, extra={'organisation_id': organisation_id, 'error_code': _code(exc), 'retry_seconds': 0})
         return True
     if _refusing(exc):
-        code = _code(exc)
+        code, now = _code(exc), time.monotonic()
         with _lock:
-            faults = _DATABASE_FAULTS.setdefault(engine, {})
-            known = code in [seen for _, seen in faults.values()]
-            faults[work] = (faults[work][0] if work in faults else time.monotonic(), code)
-        if not known:
-            log.error('worker_database_refuses_work', extra={'error_code': code})
+            _DATABASE_FAULTS.setdefault(engine, {}).setdefault(work, now)
+            logged = _LOGGED.setdefault(engine, {})
+            if say := now - logged.get(code, -LOG_SECONDS) >= LOG_SECONDS:
+                logged[code] = now
+        if say:  # with the organisation that met it: now and then it is one's own, such as a query that fills the disk
+            log.error('worker_database_refuses_work', extra={'organisation_id': organisation_id, 'error_code': code})
         return True
     rest(engine, work, organisation_id)
     log.warning(message, extra={'organisation_id': organisation_id, 'error_code': _code(exc), 'retry_seconds': REST_SECONDS})
@@ -72,7 +75,7 @@ def lasting():
     """Whether a fault of the whole database has lasted so long that the worker is not healthy."""
     now = time.monotonic()
     with _lock:
-        return any(now - since >= LASTING_SECONDS for faults in _DATABASE_FAULTS.values() for since, _ in faults.values())
+        return any(now - since >= LASTING_SECONDS for faults in _DATABASE_FAULTS.values() for since in faults.values())
 
 
 def rest(engine, work, organisation_id):

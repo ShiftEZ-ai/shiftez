@@ -190,6 +190,8 @@ def claim_batch(db, settings, event_ids):
                 event.last_error = 'PUSH_PROVIDER_PAUSED' if provider.paused else 'PUSH_PROVIDER_COOLDOWN'
                 continue
         except Exception as exc:
+            if organisation_faults.everyones(exc):
+                raise  # it says nothing about this push, which a cancellation would lose
             _cancel(event, delivery, getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')); continue
         lease = db.get(m.PushTransportLease, event.id)
         if lease is None:

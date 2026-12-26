@@ -712,6 +712,8 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             event.state, event.last_error = "available_in_app", None
             event.attempts += 1
         except Exception as exc:
+            if organisation_faults.everyones(exc):
+                raise  # it says nothing about this notice: no try is counted, and the whole batch is delivered again
             # No private payloads or raw exception messages enter operator-visible logs.
             event.attempts += 1
             event.state = "failed" if event.attempts >= 5 else "retry"

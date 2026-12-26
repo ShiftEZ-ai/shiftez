@@ -312,16 +312,15 @@ def _rota_display_end(data, person_id, first, last, shifts, quota_windows=()):
     policies = active_rules(data['policies'], context=data)
     for policy in policies:
         rule = policy['definition']['rule']
-        if rule['kind'] == 'max_consecutive_weekends' or rule.get('metric') == 'weekends':
-            if any(_applies_during(data, policy, person_id, start, end)
-                   for _, _, start, end in entries):
-                weekend = {'weekend_start': rule.get('weekend_start', weekend_defaults.weekend_start),
-                           'weekend_days': rule.get('weekend_days', weekend_defaults.weekend_days)}
-                for _, participant, _, _ in entries:
-                    for weekend_start in participant_weekends(participant, zone, weekend):
-                        weekend_end = local_midnight(weekend_start + timedelta(days=weekend['weekend_days']), zone)
-                        if weekend_end > display:
-                            display = weekend_end
+        if (rule['kind'] == 'max_consecutive_weekends' or rule.get('metric') == 'weekends') and any(
+                _applies_during(data, policy, person_id, start, end)
+                for _, _, start, end in entries):
+            weekend = {'weekend_start': rule.get('weekend_start', weekend_defaults.weekend_start),
+                       'weekend_days': rule.get('weekend_days', weekend_defaults.weekend_days)}
+            for _, participant, _, _ in entries:
+                for weekend_start in participant_weekends(participant, zone, weekend):
+                    weekend_end = local_midnight(weekend_start + timedelta(days=weekend['weekend_days']), zone)
+                    display = max(display, weekend_end)
         if rule['kind'] not in {'max_hours', 'max_duties'}:
             continue
         if not any(_applies_during(data, policy, person_id, start, end)

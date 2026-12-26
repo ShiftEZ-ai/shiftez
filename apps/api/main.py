@@ -95,6 +95,34 @@ SIGNIN_SETUP_ERRORS = frozenset({
     "OIDC_CODE_REQUIRED", "OIDC_CLIENT_AUTH_METHOD"})
 
 
+def database_grants_ready(db):
+    """Check the runtime role's baseline PostgreSQL grants without reading tenant data.
+
+    The self-hosted role template grants read access to every relation in the
+    application schema and sequence usage for generated values. Checking the
+    catalog catches a role that is connected successfully but was not granted
+    access after an upgrade. SQLite has no role grants, so its existing local
+    readiness behavior is unchanged.
+    """
+    if db.get_bind().dialect.name != "postgresql":
+        return True
+    return bool(db.scalar(text("""
+        SELECT has_schema_privilege(current_user, n.oid, 'USAGE')
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM pg_class c
+                WHERE c.relnamespace = n.oid
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
+                  AND CASE WHEN c.relkind = 'S'
+                           THEN NOT has_sequence_privilege(current_user, c.oid, 'USAGE')
+                           ELSE NOT has_table_privilege(current_user, c.oid, 'SELECT')
+                      END
+           )
+          FROM pg_namespace n
+         WHERE n.nspname = current_schema()
+    """)))
+
+
 def _deferred_logout_cleanup(engine, browser, session_id, correlation_id):
     """Finish logout side effects after the session revocation is committed."""
     if browser:
@@ -542,6 +570,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return answer({"status": "unavailable"}, 503)
         try:
             with transaction(engine) as db:
+                if not database_grants_ready(db):
+                    return answer({"status": "unavailable", "reason": "database_grants"}, 503)
                 if not schema_ready(db):
                     return answer({"status": "unavailable"}, 503)
                 if service:

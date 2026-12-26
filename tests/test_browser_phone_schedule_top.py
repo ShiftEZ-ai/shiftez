@@ -4,6 +4,8 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, planner_tool, reads_settled, sign_in  # noqa: F401
 from .test_browser_requests import PHONE
@@ -16,7 +18,11 @@ def _draft(h, checked=True):
     w = h.workspace('Phone top', '2026-10-04', '2026-10-11')
     for day in (5, 6):
         w = h.shift(w, f'2026-10-{day:02}T08:00:00+02:00', f'2026-10-{day:02}T12:00:00+02:00', [person])['workspace']
-    return h.lifecycle(w, 'validate')['workspace'] if checked else w
+    if checked:
+        return h.lifecycle(w, 'validate')['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).validation = None  # nobody checked it yet
+    return w
 
 
 def _open(page, w):
@@ -49,7 +55,7 @@ def test_a_phone_schedule_starts_with_the_rota_and_keeps_the_rest_one_press_away
 
 
 def test_a_phone_says_in_rota_tools_why_submit_waits(browser, live_server, h):
-    worker_up(h)  # each change queues the check, which nobody runs here
+    worker_up(h)  # the page asks for the check, which nobody runs here
     h.live_worker = True
     w = _draft(h, checked=False)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)

@@ -4,7 +4,6 @@ transaction, and never before. The tests' today is Saturday 3 October, 09:00."""
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
-import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
@@ -68,8 +67,7 @@ def test_only_a_publication_frees_days_and_a_failed_one_frees_none(rotas, monkey
     assert stored(h, old) == (True, None)
     with monkeypatch.context() as patch:
         patch.setattr(wishes, 'published', lambda *_, **__: (_ for _ in ()).throw(RuntimeError('Synthetic failure')))
-        with pytest.raises(RuntimeError):
-            h.lifecycle(new, 'publish')
+        h.lifecycle(new, 'publish', status=500)
     assert stored(h, old) == (True, None) and h.detail(new)['workspace']['status'] == 'approved'
     # Restore still brings all of it back. A new rota on its days has to say then how it fits.
     restore(h, archived)
@@ -182,23 +180,31 @@ def test_a_worked_duty_taken_out_is_shown_to_the_approver_and_told_to_the_person
     assert len(mine) == before + 1 and '01 Oct' in mine[0][1] and '05 Oct' in mine[0][1]
 
 
-def test_the_rest_between_the_archive_days_night_and_the_new_rotas_first_morning_is_checked_from_both_sides(rest):  # noqa: F811
-    h = rest
+def test_the_rest_between_the_archive_days_night_and_the_new_rotas_first_morning_is_checked_from_both_sides(rotas):  # noqa: F811
+    h = rotas
     a, b = h.seed['people'][:2]
     old = running(h, (B, 3, '18:00', '24:00'))
     archive(h, old['workspace'])
+    # The archived rota is changed first, and its night given to A, before anybody asks for a rest.
+    draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-04',
+                      'replaces_publication_id': old['publication_id']})['workspace']
+    [night] = h.detail(draft)['shifts']
+    draft = edit(h, draft, night, [{'person_id': a, 'start': night['start'], 'end': night['end']}])['workspace']
+    h.policy({'kind': 'min_rest', 'hours': 11})
     # From the new rota: whoever has the night cannot have the morning.
     morning = following(h, 'Next', B, (4, '06:00', '10:00'))
     assert short_rests(h, morning) == [6.0]
     morning = h.detail(morning)
     w = edit(h, morning['workspace'], morning['shifts'][0], [{'person_id': a, 'start': morning['shifts'][0]['start'], 'end': morning['shifts'][0]['end']}])['workspace']
     h.publish(w)
-    # From the archived rota, changed first: whoever has the morning cannot be given the night.
-    draft = h.command('coordinator', 'workspace.create', {'name': 'Running rota', 'starts_on': '2026-09-28', 'ends_on': '2026-10-04',
-                      'replaces_publication_id': old['publication_id']})['workspace']
-    [night] = h.detail(draft)['shifts']
-    draft = edit(h, draft, night, [{'person_id': a, 'start': night['start'], 'end': night['end']}])['workspace']
+    # From the archived rota, changed first: whoever has the morning cannot have the night.
     assert short_rests(h, draft) == [6.0]
+    # Nor can they be given it now.
+    draft = h.detail(draft)
+    kept = [{'person_id': pid, 'start': night['start'], 'end': night['end']} for pid in (b, a)]
+    swapped = edit(h, draft['workspace'], draft['shifts'][0], kept[:1])['workspace']
+    refused = edit(h, swapped, h.detail(swapped)['shifts'][0], kept[1:], status=422)['error']
+    assert refused['code'] == 'EDIT_INVALID' and {f['code'] for f in refused['details']['findings']} == {'MIN_REST'}
 
 
 def test_a_rota_archived_before_the_update_frees_its_days_the_same_way_and_each_day_counts_once(rotas):  # noqa: F811

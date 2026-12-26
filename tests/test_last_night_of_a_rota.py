@@ -155,6 +155,27 @@ def test_auto_schedule_fills_the_last_night_with_someone_rested(h):
     assert len(chosen) == 1 and chosen[0] in others
 
 
+@pytest.mark.parametrize('limit,duty,filled', [
+    ({'kind': 'max_hours', 'hours': 11, 'window': 'week'}, ('2026-10-14T08:00:00+02:00', '2026-10-14T12:00:00+02:00'), False),
+    ({'kind': 'max_hours', 'hours': 12, 'window': 'week'}, ('2026-10-14T08:00:00+02:00', '2026-10-14T12:00:00+02:00'), True),
+    ({'kind': 'min_rest', 'hours': 11}, ('2026-10-11T18:00:00+02:00', '2026-10-11T22:00:00+02:00'), False),
+    ({'kind': 'min_rest', 'hours': 11}, ('2026-10-11T19:00:00+02:00', '2026-10-11T23:00:00+02:00'), True)],
+    ids=['11 hours a week', '12 hours a week', '10 hours of rest', '11 hours of rest'])
+def test_auto_schedule_in_the_next_rota_counts_the_last_night(h, limit, duty, filled):
+    """Eight hours of the night fall in the next rota's week, and its rest begins at 08:00. Both schedulers, one person."""
+    from copy import deepcopy
+    from .test_cross_rota_scoped_rest_safety import alone, bounded_greedy, cp_sat, proposed
+    own = h.seed['people'][0]
+    h.policy(limit)
+    h.publish(h.shift(h.workspace('Rota A', *A), *LAST_NIGHT, people=[own])['workspace'])
+    data = alone(h.snapshot(h.shift(h.workspace('Rota B', *B), *duty, people=[])['workspace']), own)
+    [place] = data['focus_ids']
+    without_the_night = {**data, 'shifts': [row for row in data['shifts'] if row['id'] == place]}
+    for scheduler in (cp_sat, bounded_greedy):
+        assert proposed(scheduler(deepcopy(data), 5, deterministic=True)) == ({place} if filled else set()), scheduler.__module__
+        assert proposed(scheduler(deepcopy(without_the_night), 5, deterministic=True)) == {place}
+
+
 @pytest.fixture
 def published_night(h):
     from .governance_support import identity

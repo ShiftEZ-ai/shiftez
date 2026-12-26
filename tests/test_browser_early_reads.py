@@ -55,6 +55,13 @@ def test_retry_after_a_failed_start_asks_again(browser, live_server, h):
         context.close()
 
 
+def fairness_drawn(page):
+    """Every section of Fairness has its answer: the goal's figures are asked for only once the goals are here."""
+    expect_loaded(page, 'insights')
+    expect(page.locator('.fx-page[data-ready=true]')).to_have_count(1, timeout=60_000)
+    reads_settled(page)
+
+
 def slow_fairness(page):
     """Fairness starting with its reports answered early, its first drawing held at the list of published rotas."""
     opened_before(page, '#insights/fairness', 'insights')
@@ -94,14 +101,12 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
             route.continue_()
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
-        expect_loaded(page, 'insights')
-        reads_settled(page)
+        fairness_drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
         shown = page.locator('#main').inner_text()
         page.reload()
-        expect_loaded(page, 'insights')
-        reads_settled(page)
+        fairness_drawn(page)
         assert page.locator('#main').inner_text() == shown
     finally:
         page.unroute_all(behavior='ignoreErrors')
@@ -121,8 +126,7 @@ def test_a_role_lost_before_the_first_page_drops_what_was_read_with_it(browser, 
             route.continue_()
         page.unroute(PUBLICATIONS)
         page.unroute(bundle_file('app.js'))
-        expect_loaded(page, 'insights')
-        reads_settled(page)
+        fairness_drawn(page)
         assert asked
     finally:
         page.unroute_all(behavior='ignoreErrors')

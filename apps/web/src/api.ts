@@ -328,34 +328,41 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
     window.addEventListener('catalogue-changed',end);signal?.addEventListener('abort',end);});
 }
 /** The replies startup.ts asked for before this code was here, each taken once by the first ordinary read of its path.
- *  Never for another session: only with the cookies they were asked with, and after a sign-in or sign-out none but the
- *  public sign-in settings. Used or let go together, when the first is asked for: the live baseline is the oldest of
- *  them, so whatever changed after any of them is news to the live updates that follow (app.ts boot, onPulse). */
+ *  The live baseline is the oldest of them, so whatever changed after any of them is news to the live updates that
+ *  follow (app.ts boot, onPulse). That holds only for the start they were asked for. */
 type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController};
 type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
-/** What nobody takes ends: an unread answer would hold its connection. */
-function dropEarly(early?:EarlyReplies){early?.replies.forEach(r=>r.stop.abort());early?.replies.clear();}
+const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
+/** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
+ *  nobody takes also ends, as an unread answer would hold its connection. */
+export function endEarlyReads(){
+  pageAhead.clear();const early=earlyReplies();if(!early)return;
+  early.taken=true;early.replies.forEach(r=>r.stop.abort());early.replies.clear();
+}
+/** The one place that decides whether an early reply may still be used; in doubt none is, and the server is asked. Not
+ *  after anything was saved, forgotten or changed elsewhere (keptEpoch, which starts at 0), not when any left is older
+ *  than a read may take, and never for another session: only with the cookies they were asked with, and after a sign-in
+ *  or sign-out none but the public sign-in settings. */
 function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
-  const early=(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;if(!early)return null;
-  // From the first one on the app asks. One loaded after a read's own limit starts afresh.
-  if(!early.taken){early.taken=true;if([...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT))dropEarly(early);}
+  const early=earlyReplies();if(!early)return null;
+  early.taken=true;  // from the first read on the app asks
+  if(early.cookies!==document.cookie||(keptEpoch||sessionGeneration)&&path!=='/auth/config'
+    ||[...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT)){endEarlyReads();return null;}
   const asked=early.replies.get(path);if(!asked)return null;
   early.replies.delete(path);
-  if(early.cookies!==document.cookie||sessionGeneration&&path!=='/auth/config'){asked.stop.abort();return null;}
   // The asker's own limit or leaving ends it, as it ends a request of its own.
   const stop=()=>asked.stop.abort(signal!.reason);
   if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
   return asked;
 }
 /** What a start asks for before its first page is drawn, kept on this device for the same account at the same address:
- *  startup.ts asks for it on the next start while the app's code is still loading. Addresses only, never an answer;
- *  forgotten with the account's other device memory (account_memory.ts). */
+ *  startup.ts asks for it on the next start while the app's code is still loading. Addresses only (dates, ids, settings),
+ *  never an answer or typed text; forgotten with the account's other device memory (account_memory.ts). */
 const FIRST_READS='rota.first-reads',FIRST_READ_ADDRESSES=6;
 let firstReads:Set<string>|null=null;
 export function beginFirstReads(){firstReads=new Set();}
 export function endFirstReads(me:Me,address:string){
-  const world=globalThis as {rotaEarly?:EarlyReplies};dropEarly(world.rotaEarly);delete world.rotaEarly;
-  const reads=firstReads;firstReads=null;if(!reads?.size)return;
+  const reads=firstReads;firstReads=null;if(!reads?.size||[address,...reads].some(a=>/[?&]q=/.test(a)))return;  // no typed text
   const account=JSON.stringify([me.identity_id,me.department.id,me.roles]),day=new Date().toDateString();
   try{
     const known=JSON.parse(localStorage.getItem(FIRST_READS)||'null');
@@ -1596,8 +1603,6 @@ export function readPageAhead(paths:string[]){
   pageAhead.clear();
   for(const path of paths){const ahead=background(path);ahead.catch(()=>{/* said by the card that takes it */});pageAhead.set(path,{read:ahead,epoch:keptEpoch});}
 }
-/** The first page is drawn: what it did not take is for no later one. */
-export const endPageAhead=()=>pageAhead.clear();
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
   const ahead=scope==='page'?pageAhead.get(path):undefined;
   if(ahead){pageAhead.delete(path);if(ahead.epoch===keptEpoch)return ahead.read as Promise<T>;}

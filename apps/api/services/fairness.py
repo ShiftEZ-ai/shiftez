@@ -378,7 +378,8 @@ def in_force(db, department_id, column, archived=None):
 def _ran_on(ident, until, zone):
     """The day after the last worked one, where that day's duty ran into it: rows are kept by the day a duty begins, except
     `days_worked` (weekends are read from it), which has every day the duty touches. Asked of the duty itself, because the
-    same row could be a withdrawn duty's."""
+    same row could be a withdrawn duty's. An earlier release could publish a duty shared by two people: there the part that
+    begins after midnight keeps the weekend, but not its duty and hours."""
     L, A, S, P, V = m.FairnessLedger, m.Assignment, m.Shift, m.Publication, m.ShiftService
     duty = select(A.id).join(S, S.id == A.shift_id).join(P, P.workspace_id == S.workspace_id).where(
         P.id == ident, A.person_id == L.person_id, S.cancelled.is_(False), S.start < local_midnight(until, zone))

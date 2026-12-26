@@ -4669,13 +4669,13 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
         quota_dev_codes = set(_QUOTA_DEV_CODES.values())
         retained_q_findings = []
         for f in finding_observations({'findings': partial['previous'].get('findings', [])}):
-            is_q = (f['code'] in quota_dev_codes
-                    or (f['code'] == 'RULE_EXCEPTION' and f.get('message') == 'Approved full-block quota exception applies'))
-            if not is_q:
+            det = f.get('detail') or {}
+            # Of the approved exceptions, only a quota's says what was counted.
+            if f['code'] not in quota_dev_codes and not (
+                    f['code'] == 'RULE_EXCEPTION' and {'amount', 'actual', 'difference'} <= det.keys()):
                 continue
             if f.get('person_id') in inc_people:
                 continue
-            det = f.get('detail') or {}
             fkey = (f.get('rule_id'), f.get('start'), f.get('end'), det.get('metric'), det.get('comparison'),
                     det.get('line'), det.get('slot'), tuple(det.get('count_bucket') or ()))
             pos = policy_order_map.get(fkey)

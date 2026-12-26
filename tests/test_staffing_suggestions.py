@@ -42,6 +42,19 @@ def test_addition_options_use_same_validator_and_do_not_persist(h):
     assert 'private_reason' not in str(result) and 'type_snapshot' not in str(result)
 
 
+def test_each_option_keeps_an_approved_quota_exception_of_somebody_else(h):
+    from .test_block_quotas import quota
+    policy=quota(h,amount=0,exception=True)
+    exc=h.command('coordinator','exception.create',{'policy_id':policy['id'],'person_id':h.seed['people'][0],
+        'starts_on':'2026-10-01','ends_on':'2026-11-01','reason':'Synthetic full-block request'})['record']
+    h.command('approver','exception.approve',{'reason':'Independent synthetic decision'},exc['id'],exc['revision'])
+    w=h.shift(h.workspace(),people=[person(h.seed['people'][0])])['workspace']
+    w=h.shift(w,start='2026-10-04T14:00:00+02:00',end='2026-10-04T18:00:00+02:00',people=[])['workspace']
+    empty=next(row for row in h.detail(w)['shifts'] if not row['participants'])
+    found=ask(h,w,empty)['candidates']
+    assert [row['advisory_findings_remaining'] for row in found]==[1,1,1]
+
+
 def test_department_candidates_prepare_once_and_reuse_unchanged_checks(monkeypatch):
     from collections import Counter
     from types import SimpleNamespace

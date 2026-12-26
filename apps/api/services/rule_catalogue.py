@@ -2285,9 +2285,15 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             return n
         copies, compared = set(original), [n for n in range(len(lines)) if n not in original]
         once = row if not copies else {**row, 'definition': {**row['definition'], 'rule': {**rule, 'lines': [tagged[n] for n in compared]}}}
-        if current and not copies:
+        if current:
             from packages.domain.rule_lines import workload_limit_loosening
-            warnings.extend(workload_limit_loosening(record(current), {**once, 'status': 'active', 'active': True}))
+            line_places = {line['id']: index for index, line in enumerate(lines)}
+            for warning in workload_limit_loosening(record(current), {**once, 'status': 'active', 'active': True}):
+                if warning.get('line_id') in line_places:
+                    warning['line'] = line_places[warning['line_id']]
+                if warning.get('other_id') in line_places:
+                    warning['other'] = line_places[warning['other_id']]
+                warnings.append(warning)
         # Read without the copies: one may be a must where its original is advice, and would lend that to a narrower line.
         by_number = outranking_by_number(once)
         winning, both = _winning(once, would, by_number), _both(once, would, same=[] if rule == definition['rule'] else None)

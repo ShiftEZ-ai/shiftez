@@ -153,7 +153,8 @@ const watchPanelJob = id => {{
 }};
 const setBadge = () => {{}};
 let tabPushEnabled = false;
-const resuming = () => false;
+let signingInAgain = false;
+const resuming = () => signingInAgain;
 
 {listen_block}
 {timer_block}
@@ -417,6 +418,9 @@ watchJob('job-5'); note();
 hear('fifth');
 window.dispatchEvent(new CustomEvent('session-expired'));
 listen(); note();
+hear('covered');
+signingInAgain = true; listen(); const waiting = stream === null;  // while the page asks to sign in again none opens
+signingInAgain = false; listen(); note();
 // After a drop the first pulse still redraws what a failed refresh left, whatever it names.
 refreshFailed = true; streamBack = false;
 opened.at(-1).emit('error');
@@ -434,9 +438,9 @@ const waits = [told([]), told([]), told(end('job-5'))];
 listen(); waits.push(told(end('job-5')));
 listen(); waits.push(told(watchedJobs().map(id => end(id)[0])));
 listen(); waits.push(told(null));
-console.log(JSON.stringify({ since, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
+console.log(JSON.stringify({ since, waiting, waits, back, resumed: pulses.at(-1).streamResumed, last: streamLost }));
 """)
-    assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None]
+    assert got['since'] == [None, None, 'first', 'first', 'second', None, None, None, None, None] and got['waiting'] is True
     assert got['back'] is True and got['last'] is False
     assert got['waits'][:4] == [[None], [], [['job-5']], [['job-5'], None]]
     assert [len(detail) for detail in got['waits'][4]] == [6] and got['waits'][5] == [None]

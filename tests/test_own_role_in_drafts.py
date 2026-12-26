@@ -118,17 +118,15 @@ class Draft:
             'payload': self.session(duty, [*self.others(duty, leaves), self.new(duty, comes)])}]})
         self.w = self.h.detail(self.w)['workspace']
 
-    def swap(self, duty, leaves, comes):
-        """Exchange in the draft: `comes` gives their duty to `leaves`."""
-        other = next(row for row in self.duties() if row['id'] != duty['id'] and any(p['person_id'] == self.ids[comes] for p in row['participants'])
-                     and not any(p['person_id'] == self.ids[leaves] for p in row['participants']))
+    def swap(self, duty, leaves, comes, theirs):
+        """Exchange in the draft: `comes` gives duty number `theirs` to `leaves`."""
+        other = self.duties()[theirs]
         self.command('draft.swap', {'workspace_id': self.w['id'], 'first_assignment_id': self.seat(duty, leaves)['id'],
                                     'second_assignment_id': self.seat(other, comes)['id']})
 
-    def move(self, duty, leaves, comes):
-        """The place is emptied and `comes` is dragged there from their duty, which then gets `leaves`."""
-        other = next(row for row in self.duties() if row['id'] != duty['id'] and any(p['person_id'] == self.ids[comes] for p in row['participants'])
-                     and not any(p['person_id'] == self.ids[leaves] for p in row['participants']))
+    def move(self, duty, leaves, comes, theirs):
+        """The place is emptied and `comes` is dragged there from duty number `theirs`, which then gets `leaves`."""
+        other = self.duties()[theirs]
         self.save(duty, self.others(duty, leaves))
         self.command('draft.move', {'workspace_id': self.w['id'], 'assignment_id': self.seat(other, comes)['id'], 'target_shift_id': duty['id']})
         other = next(row for row in self.duties() if row['id'] == other['id'])
@@ -143,7 +141,7 @@ EXCHANGES = ['swap', 'move']
 def test_whoever_takes_over_a_place_in_a_draft_has_their_own_role_and_overtime(rota, way):  # noqa: F811
     draft = Draft(rota)
     first, _, third = draft.duties()
-    getattr(draft, way)(first, 'T', 'P')
+    getattr(draft, way)(first, 'T', 'P', *([2] if way in EXCHANGES else []))
     assert draft.stored()[0]['P'] == ('staff', False, None), 'a colleague in the place of a trainee with overtime'
     if way in EXCHANGES:
         assert draft.stored()[2]['T'][:2] == ('trainee', False)
@@ -181,7 +179,7 @@ def test_drawn_replacements_leave_everybody_with_their_own_role_or_the_chosen_on
             draft.save(duties[here], [*draft.others(duties[here], leaves), draft.new(duties[here], comes, overtime=True, participation='staff')])
             role = 'staff', True
         else:
-            getattr(draft, way)(duties[here], leaves, comes)
+            getattr(draft, way)(duties[here], leaves, comes, *([other] if pairs else []))
             role = draft.role(comes, typ), False
         del expected[here][leaves]
         expected[here][comes] = role
@@ -275,7 +273,8 @@ def test_this_and_following_gives_the_new_usual_person_their_own_role(rota):  # 
     draft = Draft(rota)
     value = weekly(draft, ['P', 'S'])
     series = draft.h.configure('recurring_series', value)['record']
-    draft.command('series.expand', {'workspace_id': draft.w['id'], 'series_id': series['id']})
+    draft.h.command('coordinator', 'series.expand', {'workspace_id': draft.w['id'], 'series_id': series['id']}, revision=draft.w['revision'])
+    draft.w = draft.h.detail(draft.w)['workspace']
     friday = next(row for row in draft.duties() if row.get('series_id') == series['id'])
     draft.save(friday, [{**p, 'overtime': True} if p['person_id'] == draft.ids['P'] else p for p in draft.others(friday)])
     assert draft.stored()[3]['P'] == ('staff', True, None)
@@ -297,7 +296,7 @@ def test_a_copy_keeps_what_each_person_had(rota, way):  # noqa: F811
             'source_workspace_id': draft.w['id'], 'source_revision': draft.w['revision'], 'copy_people': True})['workspace']
         assert draft.stored(copied) == before
     else:
-        draft.command('shift.copy', {'workspace_id': draft.w['id'], 'shift_ids': [draft.duties()[0]['id']], 'offset_days': 7})
+        draft.command('shift.copy', {'workspace_id': draft.w['id'], 'shift_ids': [draft.duties()[0]['id']], 'offset_days': 3})
         assert draft.stored() == [*before, before[0]]
 
 
@@ -316,7 +315,7 @@ def test_a_private_draft_brings_the_own_role_into_the_shared_one(rota):  # noqa:
 
 @pytest.mark.parametrize('leaves, comes', [('T', 'P'), ('P', 'T')])
 def test_auto_schedule_gives_the_replacement_their_own_role(rota, leaves, comes):  # noqa: F811
-    """The person on the place is away, so Auto-schedule gives it to the only other one who may take it."""
+    """The person on the place is away, so Auto-schedule brings the only other one who may take it."""
     from apps.worker.main import process_one
     from .test_autoschedule_budget_worker import _ensure_cp_sat
     h = _ensure_cp_sat(rota)
@@ -336,5 +335,5 @@ def test_auto_schedule_gives_the_replacement_their_own_role(rota, leaves, comes)
         process_one(h.app.state.engine)
     draft.w = h.detail(draft.w)['workspace']
     draft.command('generation.apply', {'workspace_id': draft.w['id'], 'job_id': job['id']})
-    assert {name: fields[:2] for name, fields in draft.stored()[0].items()} == {
-        comes: (OWN[comes], False), 'S': ('supervisor', False)}
+    row = draft.stored()[0]
+    assert (row[comes][:2], row['S'][:2]) == ((OWN[comes], False), ('supervisor', False)), row

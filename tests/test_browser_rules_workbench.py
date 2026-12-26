@@ -126,6 +126,7 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         expect(page.locator('.wr-rule')).to_have_attribute('aria-busy', 'true')
         page.unroute('**/api/rules/catalogue?**')
         expect(page.locator('.rc-waiting')).to_contain_text('waiting for approval')
+        expect(page.locator('.rc-waiting')).to_be_focused()
         expect(page.locator('.topbar').get_by_role('button', name='1 waiting')).to_be_visible()
         # The waiting rule cannot be edited; the rule in force still reads 5.
         expect(page.get_by_role('button', name='Add a line', exact=True)).to_have_count(0)
@@ -133,6 +134,26 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
         page.locator('.topbar').get_by_role('button', name='1 waiting').click()
         expect(page.get_by_role('tab', name='Waiting for approval')).to_have_attribute('aria-selected', 'true')
         expect(page.locator('.wr-item')).to_have_count(1)
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_long_name_leaves_the_proposed_number_in_view(browser, live_server, h):
+    flag(h, legacy=False)
+    who = h.configure('people', {'display_name': 'Dr Alexandria-Wilhelmina Featherstonehaugh-Cholmondeley van der Westhuizen'})['record']['id']
+    everyone, one = cap(5), cap(4, who=person(who))
+    rule = v2_rule(h, 'workload_limit', [everyone, one])
+    propose(h, 'workload_limit', [everyone, {**one, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}],
+            revision=rule['revision'], policy_id=rule['id'], catalogue_version=2, acknowledged=[one['id']])
+    context, page, errors = opened(browser, live_server, 'approver', 'rules/workload_limit')
+    try:
+        table = page.locator('.rc-waiting .rc-prop-scroll')
+        expect(table).to_contain_text('Dr Alexandria-Wilhelmina')
+        number = table.locator('tbody td').nth(3)
+        expect(number).to_contain_text('2')
+        box, cell = table.bounding_box(), number.bounding_box()
+        assert cell['x'] + cell['width'] <= box['x'] + box['width'] + 1, (cell, box)
         assert errors == []
     finally:
         context.close()

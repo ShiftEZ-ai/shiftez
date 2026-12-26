@@ -5023,6 +5023,8 @@ b.tl-more{color:var(--accent-text)}
 .rc-prop-table th{padding:var(--space-1-5) var(--space-2-5);text-align:left;font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;color:var(--muted);border-bottom:1px solid var(--line);white-space:nowrap}
 .rc-prop-table td{padding:var(--space-1-5) var(--space-2-5);vertical-align:top;border-top:1px solid var(--line);min-width:0;color:var(--ink)}
 .rc-prop-table tr:first-child td{border-top:0}
+/* A width of its own: with the list's share of 100% the column was as wide as the whole name, and the numbers stood out of view. */
+.rc-prop-table .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:220px}
 .rc-prop-table td>small{display:block}
 .rc-prop-was{margin-top:var(--space-0-5);color:var(--muted);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);text-decoration:line-through;text-decoration-color:color-mix(in srgb,var(--muted) 60%,transparent)}
 .rc-prop-gone{color:var(--ink)}

@@ -112,6 +112,21 @@ def test_weekly_maximum_replaces_only_the_matching_workload_number(metric, limit
     assert inherited(row) == {}
 
 
+def test_excluded_weekly_quota_does_not_replace_the_broad_weekly_limit():
+    """An exclusion applies to the quota's audience, not to weekly-limit precedence."""
+    row = made('duties_per_week', [
+        {'numbers': {'max': n(5)}, 'settings': {'max_duties': {}}},
+        {'who': person(A), 'numbers': {'max': n(7)}, 'settings': {'block_quota': {
+            **BLOCK, 'window_alignment': 'calendar_week', 'metric': 'duties',
+            'exclude_fixed_schedule': True,
+        }}},
+    ])
+
+    assert outranking_by_number(row) == {}
+    copies = active_rules([row])
+    assert own_exclusions(copies, 'l0', 'max') == []
+
+
 def test_the_copies_every_check_reads_before_and_after():
     """Before (a whole line replaced, as an explicit None for each number read) and after (blank inherits): the only
     difference is the minimum for everyone, which now holds for the person whose line leaves it blank."""

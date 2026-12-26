@@ -1919,6 +1919,10 @@ def _weekly_workload(kind, settings):
             return metric, 'include' if settings['include_overtime'] else 'exclude'
     elif kind == 'block_quota' and settings['window_alignment'] == 'calendar_week':
         metric = settings.get('metric')
+        # A fixed-schedule exclusion narrows the audience of this quota. It must
+        # not let the line replace a broader weekly limit for everybody else.
+        if settings.get('exclude_fixed_schedule'):
+            return None
         if (metric in ('duties', 'scheduled_hours') and not settings['assignment_type_ids']
                 and not settings['participation'] and not settings['prorate_partial_windows']
                 and not settings['prorate_department_days']

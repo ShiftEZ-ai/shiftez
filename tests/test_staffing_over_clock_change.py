@@ -557,7 +557,8 @@ def test_a_recurring_session_is_left_out_when_its_equipment_is_closed_at_the_rea
 RESOLVED = 'rows come from effective_type_definition or its view'
 SETTING = 'reads the setting itself, not a duty on a date'
 READERS = {
-    'packages/domain/time.py': {'duty_minutes': 'the rule'},
+    'packages/domain/time.py': {'duty_minutes': 'the rule',
+                                'for_the_whole_duty': 'asks only whether a row has minutes at all, never what they mean on the clock'},
     'packages/domain/validation.py': {
         'display_only_change.core': SETTING, 'weakens_type_staffing.spans': SETTING,
         'requirement_window': RESOLVED, 'coverage_boundaries': RESOLVED, 'duty_requirements': RESOLVED, 'evaluate': RESOLVED,

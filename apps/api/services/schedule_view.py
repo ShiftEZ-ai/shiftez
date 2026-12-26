@@ -20,6 +20,7 @@ from apps.api.services.date_sets import data as date_set_data
 from packages.contracts.schemas import PERMISSIONS
 from packages.contracts import schemas as s
 from packages.domain import conditions
+from packages.domain.assignment_override import REASON_ALLOWED_AVAILABILITY, has_override_reason
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
@@ -37,7 +38,7 @@ _SUMMARIES_LOCK = Lock()
 _schedule_etags: OrderedDict = OrderedDict()
 _operational_cache: OrderedDict = OrderedDict()
 _SCHEDULE_CACHE_LOCK = Lock()
-_DAYS_ETAG_VERSION = "days-v5"
+_DAYS_ETAG_VERSION = "days-v6"  # v6: a published day says who is away since
 _SESSIONS_ETAG_VERSION = "v7"  # v7: every finding carries its finding_key
 
 
@@ -360,7 +361,27 @@ def summary(db, kind, row, zone, former=None):
                          for finding in check.get('findings', [])]}
 
 
-def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False):
+def _people_away(shifts, no_reason=frozenset()):
+    """{session: (people on it who are away, how many are there)}, from its current flags (session_overlap_flags).
+    One count with the other views: planner_logic.ts absentFrom, and planner_week.ts coverOf for who still fills a place:
+    somebody kept on with a written reason, unless the absence is one of `no_reason`, which no reason can admit."""
+    result = {}
+    for shift in shifts:
+        if inactive(shift):
+            continue
+        conflicts = shift.get('double_booking_conflicts', ())
+        reported = {row['person_id'] for row in shift.get('absence_reports', ())}
+        away = reported | {row['person_id'] for row in conflicts if row['code'] in ('UNAVAILABLE', 'EXTERNAL_ROTATION')}
+        away &= {p['person_id'] for p in shift['participants']}
+        if away:
+            never = reported | {row['person_id'] for row in conflicts
+                                if row['code'] == 'TIME_OVERLAP' or row.get('availability_id') in no_reason}
+            result[shift['id']] = away, sum(p['person_id'] not in away or has_override_reason(p) and p['person_id'] not in never
+                                            for p in shift['participants'])
+    return result
+
+
+def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False, away=None):
     """Project only this viewer's permitted sessions; staff responses never include source check facts."""
     mine = source['people'].get(person_id, set()) if person_id else None
     found = [r for r in source['rows'] if (mine is None or r.id in mine)
@@ -409,6 +430,18 @@ def _day_summary(source, zone, person_id=None, allowed_ids=None, *, staff=False)
         entry["sessions_to_fix"] = 0
     for shift_id in to_fix:
         days[day_of[shift_id]]["sessions_to_fix"] += 1
+    # The stored numbers are those of the published check. `away` stands beside them: who cannot be there now, the
+    # sessions to fix only for that, and the day's places filled and people on without them.
+    gone = {shift_id: found for shift_id, found in (away or {}).items() if shift_id in day_of}
+    filled = {session['shift_id']: session['places_filled'] for session in source['sessions']}
+    for day in {day_of[shift_id] for shift_id in gone}:
+        ids = [shift_id for shift_id in gone if day_of[shift_id] == day]
+        on = {i: source.get('people_on', {}).get(i, filled.get(i, 0)) for i in ids}
+        days[day]['away'] = {
+            'people': len(set().union(*(gone[i][0] for i in ids))), 'sessions': len(ids),
+            'to_fix': len(set(ids) - to_fix),
+            'places_filled': days[day].get('places_filled', 0) - sum(max(0, filled.get(i, 0) - gone[i][1]) for i in ids),
+            'people_on': days[day].get('people_on', 0) - sum(max(0, on[i] - gone[i][1]) for i in ids)}
     return days
 
 
@@ -558,28 +591,37 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                     _schedule_etags.move_to_end(etag_key)
                     if if_none_match == cached_tag:
                         return cached_tag, None
-    cached_ops = None
+    cached_ops, away = None, {}
     if reusable:
         with _SCHEDULE_CACHE_LOCK:
             entry = _operational_cache.get(op_key)
             if entry is not None:
-                projections, created_at_now, next_expiry = entry
+                projections, created_at_now, next_expiry, away_then = entry
                 if created_at_now <= now and (next_expiry is None or now < next_expiry):
                     _operational_cache.move_to_end(op_key)
-                    cached_ops = projections
+                    cached_ops, away = projections, away_then
     if cached_ops is not None:
         now_iso = aware(now).isoformat().replace('+00:00', 'Z')
         rows = [({**source, 'operational': {**cached_ops[source['id']], 'as_of': now_iso}}
                  if source['kind'] == 'published' else source, row, version)
                 for source, row, version in rows]
     else:
-        rows = operational_sources(db, actor, rows, zone, start, end)
+        shifts = None
+        if planner:  # one reading of the current flags, for the warnings and for the days
+            shifts = session_overlap_flags(db, actor, viewer_published_shifts(
+                db, actor, [row for source, row, _ in rows if source['kind'] == 'published'], zone, start, end,
+                team=True), zone, team=True)
+            absences = {row['availability_id'] for shift in shifts for row in shift.get('double_booking_conflicts', ())
+                        if row['code'] == 'UNAVAILABLE'}
+            away = _people_away(shifts, absences and set(db.scalars(select(m.Availability.id).where(
+                m.Availability.id.in_(absences), m.Availability.kind.not_in(REASON_ALLOWED_AVAILABILITY)))))
+        rows = operational_sources(db, actor, rows, zone, start, end, shifts=shifts, flagged=planner)
         if reusable:
             projections = {s['id']: s['operational'] for s, _, _ in rows if s['kind'] == 'published'}
             next_expiry = _operational_expiry(rows)
             with _SCHEDULE_CACHE_LOCK:
                 _prune_dead_engines(_operational_cache)
-                _operational_cache[op_key] = (projections, now, next_expiry)
+                _operational_cache[op_key] = (projections, now, next_expiry, away)
                 _operational_cache.move_to_end(op_key)
                 while len(_operational_cache) > 128:
                     _operational_cache.popitem(last=False)
@@ -588,7 +630,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
     tag = etag(_DAYS_ETAG_VERSION, start, end, actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                sorted(actor.roles), planner, zone, include_colleagues, former,
                [(s["id"], v, (s.get("operational") or {}).get("fingerprint")) for s, _, v in rows],
-               events, markers, filtering['signature'])
+               events, markers, filtering['signature'], sorted((i, sorted(gone), there) for i, (gone, there) in away.items()))
     if reusable:
         next_expiry = _operational_expiry(rows)
         with _SCHEDULE_CACHE_LOCK:
@@ -645,7 +687,7 @@ def days(db, actor, start, end, if_none_match=None, collection_filter=None, *, i
                         else:
                             _summaries.pop(next(iter(_summaries)), None)
         allowed = allowed_by_source.get(source['id'], set()) if allowed_by_source is not None else None
-        for d, counts in _day_summary(found, zone, person, allowed, staff=not planner).items():
+        for d, counts in _day_summary(found, zone, person, allowed, staff=not planner, away=away).items():
             if first <= d < last:
                 result.setdefault(d, []).append({"source": source["id"], **counts})
     return tag, {"starts_on": first, "ends_on": last, "timezone": zone, "sources": [s for s, _, _ in rows],

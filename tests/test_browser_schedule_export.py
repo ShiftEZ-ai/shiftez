@@ -739,18 +739,18 @@ def test_group_png_uses_the_current_whole_range_and_draws_members(browser, live_
         expect(preview.locator(f'.pg-cell[data-day="{old}"].leave')).to_have_count(0)
         expect(preview.locator('.pg-chip').first).to_be_visible()
 
-        # pagePng mounts the paginated document it passes to the image renderer for each ZIP entry.
+        # pagePng mounts the page it passes to the image renderer, one for each ZIP entry: every one is collected.
         page.evaluate('''staffNumber => {
           window.groupPages = [];
           new MutationObserver(ms => { for (const m of ms) for (const n of m.addedNodes) {
             if (!(n instanceof HTMLElement) || !n.matches('.export-offscreen.export-png') || !n.querySelector('.export-doc')) continue;
-            window.groupPages = [...n.querySelectorAll('.export-body')].map(body => ({
+            window.groupPages.push(...[...n.querySelectorAll('.export-body')].map(body => ({
               names: [...body.querySelectorAll('.person-group .pg-name strong')].map(w => w.textContent.trim()),
               duties: [...body.querySelectorAll('.person-group .pg-chip')].map(c => [c.closest('.pg-cell').dataset.day, c.textContent.trim()]),
               away: [...body.querySelectorAll('.pg-cell.leave')].map(c => [c.dataset.day, c.getAttribute('aria-label')]),
               private: [staffNumber, 'Private absence note'].some(text => body.outerHTML.includes(text))
                 || !!body.querySelector('[data-session],[data-person],[data-row-person]')
-            }));
+            })));
           }}).observe(document.body, {childList:true});
         }''', staff_number)
         with page.expect_download() as download:
@@ -2125,8 +2125,8 @@ def test_readability_floor_setting_horizontal_week_splitting_and_page_subtitles(
     _checked_rota(h)
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 900}, route='configuration/department')
     try:
-        # 1. Department settings UI: edit Minimum print scale (%), save with audit reason, and Undo back to 80%.
-        scale_field = page.get_by_label('Minimum print scale (%)', exact=True)
+        # 1. Department details: edit Minimum print scale, save with audit reason, and Undo back to 80%.
+        scale_field = page.get_by_label('Minimum print scale', exact=True)
         expect(scale_field).to_have_value('80')
         scale_field.fill('85')
         page.get_by_role('button', name='Save settings', exact=True).click()
@@ -2250,5 +2250,25 @@ def test_making_images_progress_and_cancel_produces_zero_downloads(browser, live
         page.evaluate('async () => { while (window.__pngHold.length) window.__pngHold.shift()(); await new Promise(r => setTimeout(r, 20)); }')
         assert downloads == []
         expect(page.locator('.export-offscreen')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_printed_month_stacks_each_days_services_inside_the_day(browser, live_server, h):
+    """Services on the same day go one under the other: side by side they made the month wider than its page."""
+    from .test_browser_schedule import october, show
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        show(page, f"schedule/month/2026-10-14?edit={d['id']}")
+        dialog, preview = open_export(page)
+        expect(preview.locator('.sp-block').first).to_be_visible()
+        wrong = preview.locator('.sp-mo-cell').evaluate_all('''cells => cells.flatMap(c => {
+            const day = c.getBoundingClientRect();
+            c.append(...[0, 1].map(() => c.querySelector('.sp-block')?.cloneNode(true)).filter(Boolean));
+            return [...c.querySelectorAll(':scope > .sp-block')].filter(b => b.getBoundingClientRect().right > day.right + 1).map(() => c.dataset.day);
+        })''')
+        assert wrong == [], wrong
+        expect(dialog).not_to_contain_text('wider than the page')
     finally:
         context.close()

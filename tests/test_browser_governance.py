@@ -12,7 +12,7 @@ import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
 from .governance_support import identity, swap_automation
-from .test_browser import wait_held, department_tab, browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
+from .test_browser import browser, live_server, sign_in, navigate, save_dialog, decide, TEST_PASSWORD
 from .test_browser import whole_list, route_fetch, wait_held, reconnect
 
 pytestmark = pytest.mark.browser
@@ -62,7 +62,7 @@ def test_inactive_staff_keeps_personal_pages_without_forbidden_swap_background_r
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=20000)
         navigate(page,'home')
         expect(page.get_by_role('heading', name='Coming up', exact=True)).to_be_visible()
-        expect(page.get_by_text('You have no duties coming up.', exact=True)).to_be_visible()
+        expect(page.get_by_text('No published rota includes you yet.' if viewport['width'] > 720 else 'You have no duties coming up.', exact=True)).to_be_visible()
         navigate(page,'insights/workload')
         expect(page.get_by_role('heading', name='Nothing published yet', exact=True)).to_be_visible()
         # Without staff swap access there is no swap to offer: New request leaves Swap out, and nothing reads /api/swaps.
@@ -363,9 +363,8 @@ def test_swap_publication_notice_waits_for_all_steps_and_quorum_in_real_ui(brows
 
 
 def test_department_settings_save_the_swap_automation_and_reload_it(browser, live_server, h):
-    context, page = sign_in(browser, live_server, "admin", route="configuration/department")
+    context, page = sign_in(browser, live_server, "admin", route="configuration/swaps")
     try:
-        department_tab(page, "Swaps")
         pane = page.locator(".config-pane")
         prepare = pane.get_by_role("checkbox", name="Prepare automatically when both agree", exact=True)
         publish = pane.get_by_role("checkbox", name="Publish automatically after final approval", exact=True)
@@ -381,7 +380,6 @@ def test_department_settings_save_the_swap_automation_and_reload_it(browser, liv
         expect(page.get_by_role("button", name="Undo", exact=True)).to_be_visible()
         assert h.get("admin", "/api/me")["department"]["swap_auto_publish"] is False
         page.reload()
-        department_tab(page, "Swaps")
         expect(page.locator(".config-pane").get_by_role("checkbox", name="Publish automatically after final approval", exact=True)).not_to_be_checked()
         expect(page.locator(".config-pane").get_by_role("checkbox", name="Prepare automatically when both agree", exact=True)).to_be_checked()
     finally:
@@ -395,14 +393,13 @@ def test_a_failed_route_list_keeps_the_configured_swap_route_on_an_unrelated_sav
     context, page = sign_in(browser, live_server, "admin")
     try:
         page.route("**/api/review-routes**", lambda route: route.fulfill(status=503, json={"detail": "Unavailable"}))
-        navigate(page, "configuration/department")
-        department_tab(page, "Swaps")
+        navigate(page, "configuration/swaps")
         pane = page.locator(".config-pane")
         picker = pane.get_by_label("Who approves swaps", exact=True)
         expect(picker).to_be_disabled()
         expect(picker).to_have_value(dedicated["id"])
         expect(pane.get_by_text("Couldn’t load the review routes.", exact=False)).to_be_visible()
-        department_tab(page, "General")
+        navigate(page, "configuration/department")
         pane.get_by_label("Department name", exact=True).fill("Renamed department")
         pane.get_by_role("region", name="Unsaved changes").get_by_role("button", name="Save settings", exact=True).click()
         dialog = page.get_by_role("dialog")
@@ -425,14 +422,13 @@ def test_a_retired_swap_route_stays_while_unrelated_settings_save(browser, live_
     # Preserve a historical retired selection; current commands refuse retiring the selected route.
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Department, h.seed["department_id"]).swap_review_route_id = dedicated["id"]
-    context, page = sign_in(browser, live_server, "admin", route="configuration/department")
+    context, page = sign_in(browser, live_server, "admin", route="configuration/swaps")
     try:
-        department_tab(page, "Swaps")
         pane = page.locator(".config-pane")
         picker = pane.get_by_label("Who approves swaps", exact=True)
         expect(picker).to_have_value(dedicated["id"])
         expect(picker.locator("option:checked")).to_contain_text("no longer active")
-        department_tab(page, "General")
+        navigate(page, "configuration/department")
         pane.get_by_label("Department name", exact=True).fill("Renamed department")
         pane.get_by_role("region", name="Unsaved changes").get_by_role("button", name="Save settings", exact=True).click()
         dialog = page.get_by_role("dialog")
@@ -627,6 +623,7 @@ def test_self_approval_is_marked_in_review_strip(browser, live_server, h, scheme
         context.close()
 
 
+@pytest.mark.both_looks
 def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live_server, h):
     submitter = identity(h, 'submitter', ['coordinator', 'approver'])
     w = h.shift(h.workspace())['workspace']
@@ -777,6 +774,7 @@ def _seed_same_summary_rota(h):
 
 @pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
                                            ('dark', {'width': 390, 'height': 844})])
+@pytest.mark.both_looks
 def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h, scheme, viewport):
     """SR-32 / A5–A6: the approver decides on the summary the coordinator submitted with (one component): the same tiles
     and the Fix list's gate, without the coordinator's Open fix list."""

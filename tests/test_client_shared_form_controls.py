@@ -2,7 +2,7 @@
 1. Sign-in Department choice uses the shared searchable picker on desktop and phone (no short-list native fallback).
 2. Print or export dialog uses house controls and the shared searchable picker in top-layer <dialog> popovers for
    Preset, What, Range, Page break, Paper, Orientation, and Scale.
-3. Insights Exports uses the shared searchable picker for Report breakdown and Personal calendar (Person) while
+3. Insights Exports uses the shared searchable picker for Report breakdown and One person’s duties (Person) while
    keeping the disabled Download .sr-only aria-describedby reason and placeholder intact until a person is picked.
 4. Configuration Name and logo uses the house file picker for emblem and wordmark, clean section headings without
    native <fieldset> borders, and a house secondary button for "Use default".
@@ -47,6 +47,19 @@ class FakeCustomEvent extends FakeEvent {
 }
 
 class FakeNode {
+  static DOCUMENT_POSITION_PRECEDING = 2;
+  static DOCUMENT_POSITION_FOLLOWING = 4;
+  // The order on the page: a form with several bad fields asks which comes first.
+  compareDocumentPosition(other) {
+    if (other === this) return 0;
+    const path = n => { const way = []; for (; n; n = n.parentNode) way.unshift(n); return way; };
+    const mine = path(this), theirs = path(other), at = mine.findIndex((n, i) => n !== theirs[i]);
+    if (at === 0) return 1;  // not on the same page
+    if (at < 0) return 16 | 4;  // the other is inside this one
+    if (!theirs[at]) return 8 | 2;
+    const beside = mine[at - 1].childNodes;
+    return beside.indexOf(theirs[at]) < beside.indexOf(mine[at]) ? 2 : 4;
+  }
   constructor(nodeType = 1) {
     this.nodeType = nodeType;
     this.parentNode = null;
@@ -849,8 +862,8 @@ console.log(JSON.stringify({
 
 
 def test_insights_exports_pickers_and_personal_calendar_disabled_reason(client_modules):
-    """Screen 3: Report breakdown and Personal calendar (Person) open the shared searchable picker (even on coarse-pointer
-    phone with short lists), and Personal calendar keeps its disabled Download .sr-only aria-describedby reason intact."""
+    """Screen 3: Report breakdown and One person’s duties (Person) open the shared searchable picker (even on coarse-pointer
+    phone with short lists), and One person’s duties keeps its disabled Download .sr-only aria-describedby reason intact."""
     out = run_node(client_modules, r"""
 phoneMatches = true;
 coarseMatches = true;
@@ -863,7 +876,7 @@ const grouping = dom.select('Report breakdown', [
   {value: 'month', label: 'Monthly'},
 ], '', false);
 const workloadRow = fairness.exportDownloadRow(
-  'Workload CSV',
+  'Hours per person',
   'Duties and hours per person.',
   'scheduled-workload.csv',
   () => '/api/reports/pub-1?format=csv' + (grouping.input.value ? '&grouping=' + grouping.input.value : ''),
@@ -884,7 +897,7 @@ document.body.append(dom.el('ul', {class: 'export-list'}, workloadRow, calendarR
 
 const personSel = calendarRow.querySelector('select');
 const placeholder = personSel.querySelector('option[value=""]');
-const go = calendarRow.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Download Personal calendar');
+const go = calendarRow.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Download One person’s duties');
 const why = calendarRow.querySelector('.sr-only');
 
 const beforePick = {
@@ -929,7 +942,7 @@ console.log(JSON.stringify({beforePick, breakdownAfter, afterPick}));
         'placeholder': 'Choose a person',
         'value': '',
         'disabled': True,
-        'describedBy': 'export-why-personal-calendar',
+        'describedBy': 'export-why-one-person-s-duties',
         'whyText': 'Choose a person to download.',
         'groupingHasPopup': 'dialog',
         'personHasPopup': 'dialog',
@@ -955,23 +968,25 @@ def test_refused_insights_download_reaches_the_button_error_handler(client_modul
 const {exportDownloadRow} = await import(MODULE_URL + 'fairness.js');
 const {ApiError} = await import(MODULE_URL + 'api.js');
 const refusal = new ApiError('RATE_LIMITED', 'Too many reports or exports', 429);
-const row = exportDownloadRow('Workload CSV', '', 'workload.csv', () => '/api/reports/report',
-  async () => { throw refusal; });
+let asked = 0;
+const row = exportDownloadRow('Hours per person', '', 'workload.csv', () => '/api/reports/report',
+  async () => { asked++; throw refusal; });
 document.body.append(dom.el('div', {id:'toast-tray'}), row);
-const go = row.querySelector('button');
-const click = go.listeners.get('click')[0].fn();
-const pending = go.disabled;
-await click;
-console.log(JSON.stringify({pending, error: document.querySelector('.toast.error')?.textContent}));
+const go = row.querySelector('button'), press = () => go.listeners.get('click')[0].fn();
+press(); press();
+const pending = go.getAttribute('aria-busy') === 'true', once = asked;
+await new Promise(done => setTimeout(done));
+console.log(JSON.stringify({pending, once, busy: go.getAttribute('aria-busy') === 'true', error: document.querySelector('.toast.error')?.textContent}));
 process.exit(0);
 """)
-    assert out['pending'] is True
+    assert out['pending'] is True and out['once'] == 1  # a second press never asks for the same file again
+    assert out['busy'] is False
     assert 'Too many reports or exports' in out['error']
 
 
 def test_branding_name_and_logo_uses_house_file_picker_section_headings_and_button(client_modules):
-    """Screen 4: Configuration Name and logo dialog uses house file pickers (no raw native file control),
-    section headings without <fieldset>/<legend>, house secondary button for 'Use default', and zero inline styles."""
+    """Screen 4: Configuration Name and logo uses house file pickers (no raw native file control) in ordinary setting
+    rows, 'Use default' as on every row, and zero inline styles."""
     out = run_node(client_modules, r"""
 const statusPayload = {
   can_edit: true,
@@ -1003,19 +1018,17 @@ globalThis.fetch = async () => ({
 });
 
 const branding = await import(MODULE_URL + 'branding_settings.js');
-const panel = await branding.brandingPanel();
+const host = {me: () => ({department: {id: 'd1', revision: 1}, organisation: {id: 'o1', revision: 1}}), may: () => true, saved: async () => {}, patched() {}, discard() {}, reload() {}, setLeave() {}, navigate() {}, calendars: () => [], opens: () => false};
+const panel = document.createElement('div');
 document.body.append(panel);
+await branding.brandingSection(panel, host, () => true);
 
-const editBtn = panel.querySelectorAll('button').find(b => b.textContent.trim() === 'Edit');
-editBtn.click();
-const dialog = document.querySelector('dialog.dialog');
-
-const sections = dialog.querySelectorAll('.brand-pick');
-const fieldsets = dialog.querySelectorAll('fieldset');
-const legends = dialog.querySelectorAll('legend');
+const sections = panel.querySelectorAll('.set-row').filter(r => r.querySelector('.brand-pick'));
+const fieldsets = panel.querySelectorAll('fieldset');
+const legends = panel.querySelectorAll('legend');
 
 const inspectPick = sec => {
-  const heading = sec.querySelector('h3.brand-pick-title');
+  const heading = sec.querySelector('.set-name');
   const reset = sec.querySelectorAll('button').find(b => b.textContent.trim() === 'Use default');
   const box = sec.querySelector('.file-input-box');
   const nativeInput = box?.querySelector('input.file-input-native');
@@ -1023,12 +1036,11 @@ const inspectPick = sec => {
   const nameReadout = box?.querySelector('.file-input-name');
   const label = nativeInput ? document.querySelector(`label[for="${nativeInput.id}"]`) : null;
   return {
-    tag: sec.tagName,
-    labelledBy: sec.getAttribute('aria-labelledby'),
+    labelledBy: sec.querySelector('.brand-pick').getAttribute('aria-labelledby'),
     headingId: heading?.id,
     headingText: heading?.textContent,
     resetClass: reset?.className,
-    resetHidden: reset?.hidden,
+    resetHidden: reset?.parentElement.hidden,
     hasFileBox: !!box,
     inputType: nativeInput?.type,
     inputTabIndex: nativeInput?.tabIndex,
@@ -1066,15 +1078,14 @@ const afterInvalid = {
   errorVisible: !sections[0].querySelector('.field-error[data-auto]')?.hidden,
 };
 
-// Clicking "Use default" clears the file, resets filename readout to "No file chosen", clears error, and hides Use default.
+// "Use default" clears the file, resets its readout to "No file chosen", clears the error and goes.
 const emblemReset = sections[0].querySelectorAll('button').find(b => b.textContent.trim() === 'Use default');
 emblemReset.click();
 const afterReset = {
   fileName: emblemName.textContent,
   inputInvalid: emblemInput.getAttribute('aria-invalid'),
   triggerInvalid: emblemTrigger.getAttribute('aria-invalid'),
-  resetHidden: emblemReset.hidden,
-  resetRowHidden: emblemReset.parentElement.hidden,
+  resetHidden: emblemReset.parentElement.hidden,
 };
 
 console.log(JSON.stringify({
@@ -1094,10 +1105,8 @@ console.log(JSON.stringify({
         ['Emblem', 'Wordmark'],
         ['Emblem image', 'Wordmark image'],
     ):
-        assert pick['tag'] == 'SECTION'
         assert pick['labelledBy'] == pick['headingId'] and pick['headingText'] == expected_title
-        assert 'button' in pick['resetClass'].split() and 'secondary' in pick['resetClass'].split()
-        assert 'ghost' not in pick['resetClass'].split()
+        assert 'link-button' in pick['resetClass'].split()
         assert pick['resetHidden'] is False
         assert pick['hasFileBox'] is True
         assert pick['inputType'] == 'file' and pick['inputTabIndex'] == -1
@@ -1122,7 +1131,6 @@ console.log(JSON.stringify({
         'inputInvalid': None,
         'triggerInvalid': None,
         'resetHidden': True,
-        'resetRowHidden': True,
     }
 
 
@@ -1136,9 +1144,8 @@ def test_app_css_styles_house_file_picker_and_branding_sections_cleanly():
     assert 'display:none' not in native_rule.group(1)
     assert '.file-input-box:has(.file-input-native[aria-invalid=true])' in css
     assert '.file-input-native)' in css  # excluded from the phone 44 px input target rule
-    assert '.brand-pick{' in css and 'border-top:1px solid var(--line)' in css
-    assert '.brand-pick-title{' in css
-    # Branding dialog must not use <fieldset> or ghost styling for Use default.
+    assert '.set-control.brand-pick{' in css
+    # Name and logo is ordinary setting rows: no <fieldset>, and no button of its own for Use default.
     src = BRANDING_TS.read_text(encoding='utf-8')
     assert "el('fieldset'" not in src
-    assert "button('Use default'" in src and "'secondary small'" in src
+    assert "button('Use default'" not in src

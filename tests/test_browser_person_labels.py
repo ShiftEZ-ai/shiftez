@@ -92,8 +92,7 @@ def test_home_today_names_people_on_duty_with_the_label(browser, live_server, h,
     page.emulate_media(color_scheme=scheme)
     try:
         today = page.locator('#main .home-today')
-        today.get_by_role('button', name='Show people', exact=True).click()
-        chips = today.locator('.home-today-people .rp.person')
+        chips = today.locator('.home-strip-now .rp.person')
         expect(chips.first).to_be_visible()
         for i in range(chips.count()):
             chip = chips.nth(i)
@@ -121,10 +120,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
         expect(name).to_have_attribute('data-tip', full[pid])
         shown = name.evaluate('n=>n.firstChild.textContent')
         assert shown != full[pid] and shown.endswith(full[pid].split()[-1]), shown
-        if view['width'] > 720:
-            expect(who).to_have_accessible_name(re.compile('^' + re.escape(f'{shown}, {full[pid]}: open')))  # says both
-        else:  # a phone: the name is not a button (M29); the full name is read after the label
-            expect(name).to_contain_text(f'{shown}, {full[pid]}')
+        expect(who).to_have_accessible_name(re.compile(f'^{re.escape(shown)}(, [^:]+)?: {re.escape(full[pid])}, (.+, )?open$'))  # what it shows, then the full name, on a phone too
         shot(page, 'where-is-everyone', view, scheme)
     finally:
         context.close()
@@ -157,7 +153,7 @@ def test_duty_team_shows_the_label_and_says_the_full_names(browser, live_server,
 @pytest.mark.parametrize('view,scheme', VIEWS)
 def test_department_person_label_names_people_and_keeps_its_history(browser, live_server, h, view, scheme):
     """D75/D80: with person labels on, the department's own Person label (row-versioned display settings) is the default
-    everywhere; Configuration › Names & codes edits it with the shared editor and lists every saved version with Restore."""
+    everywhere; Configuration › Names & codes edits it with the shared editor, and its History lists every save with Undo or Restore."""
     short_names(h)
     department = h.get('admin', '/api/me')['department']
     h.command('admin', 'department.display', {'person_labels_enabled': True, 'reason': 'Department person label',
@@ -175,10 +171,12 @@ def test_department_person_label_names_people_and_keeps_its_history(browser, liv
         names = main.get_by_role('radiogroup', name='Name', exact=True)
         expect(names.get_by_role('radio', name='F. Lastname', exact=True)).to_have_attribute('aria-checked', 'true')
         expect(main.locator('.names-label .vs-prop[data-part="title"]')).to_have_count(0)
-        history = main.locator('section.panel', has=page.get_by_role('heading', name='History', exact=True))
-        expect(history).to_contain_text('Current')
-        expect(history.get_by_role('button', name='Restore', exact=True).first).to_be_visible()
         shot(page, 'names-person-label', view, scheme)
+        # Its save is the newest in the one settings history, and can be undone there.
+        page.locator('.config-pane').get_by_role('button', name='History', exact=True).click()
+        newest = page.get_by_role('region', name='Settings history').locator('.sh-item').first
+        expect(newest).to_contain_text('Department person label')
+        expect(newest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
     finally:
         context.close()
 
@@ -210,6 +208,7 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
     row's tip is the full name. The grid and print share this rule (person_label.ts distinctNames)."""
     from .test_browser_qa_planner import clinic, settled
     from .test_browser import pick_view
+    from .test_browser_person_hover import reads_whole
     clash, unique = 'Dr Fictional Avery Lewis', 'Dr Fictional Avery Example'
     first, second, other = ((lambda c: (c.get('record') or c)['id'])(h.configure('people', {'display_name': n})) for n in (FULL, clash, unique))
     typ = clinic(h)
@@ -226,6 +225,6 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
         name = lambda pid: page.locator(f'#schedule-view .pg-row[data-row-person="{pid}"] .pg-name strong')
         for pid, full, shown in ((first, FULL, FULL), (second, clash, clash), (other, unique, 'Dr F. Example')):
             expect(name(pid)).to_have_text(shown)
-            expect(name(pid)).to_have_attribute('title', full)
+            reads_whole(page, name(pid), full)
     finally:
         context.close()

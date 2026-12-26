@@ -1014,8 +1014,7 @@ def test_each_workload_department_validation_and_scheduler_cpu_budget(department
 
 @pytest.fixture(scope='module')
 def department_preparation_163_people(scale_harness):
-    data, _ = seed_department_preparation(scale_harness('pg'))
-    return data
+    return seed_department_preparation(scale_harness('pg'))
 
 
 def seed_department_preparation(h):
@@ -1074,7 +1073,7 @@ def seed_department_preparation(h):
     assert len(data['policies']) == len(active_ids)
     assert {(p['id'], p['status']) for p in data['policies']} == {(pid, 'active') for pid in active_ids}
     assert not any(s['participants'] for s in data['shifts'])
-    return data, sum(stored.values())
+    return data
 
 
 @pytest.mark.cpu_budget

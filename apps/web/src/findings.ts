@@ -1,4 +1,4 @@
-import {el,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -25,6 +25,32 @@ export function findingMessage(f:Finding):string{
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
+/** One finding of someone who could take a place, in words. */
+export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
+export type ReasonLine={finding:Row;text:string};
+/** Every reason once, in the server's order; the same words of several rules or periods say how often. */
+const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on every key: worked out once for each answer
+export function reasonLines(c:Row):ReasonLine[]{
+  const held=linesOf.get(c.findings);if(held)return held;
+  const by=new Map<string,Row[]>();
+  for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
+  linesOf.set(c.findings,lines);return lines;
+}
+/** Advice the server found but did not send (past its limit; what blocks is always sent). */
+export const reasonsCut=(c:Row)=>Math.max(0,Number(c.findings_total||0)-(c.findings as Row[]).length);
+export const cutWords=(cut:number)=>`${cut} more, not listed here. The rota’s check lists them once this is saved.`;
+/** Warnings in words: up to three, else the first two and "+N more" that opens them all (mouse, keyboard and touch). */
+export function warningLines(c:Row,who:string,line:(r:ReasonLine)=>HTMLElement):HTMLElement[]{
+  const all=reasonLines(c),few=all.length+reasonsCut(c)>3?all.slice(0,2):all;
+  return [...few.map(line),...(all.length+reasonsCut(c)>few.length?[moreReasons(c,few.length,who,['warning','warnings'])]:[])];
+}
+/** The "+2 more" beside the `shown` first reasons: the true number that is not shown; it opens every one the server sent. */
+export const moreReasons=(c:Row,shown:number,who:string,noun:[string,string]=['reason','reasons'])=>{
+  const all=reasonLines(c),cut=reasonsCut(c),total=all.length+cut,said=cut?`show ${all.length} of ${total}`:`show all ${total}`;
+  const more=overflowMore(total-shown,noun,{all:total,of:`for ${who}`,action:said,title:noun[1][0].toUpperCase()+noun[1].slice(1),
+    list:()=>[...all.map(r=>r.text),...(cut?[cutWords(cut)]:[])],attrs:{'data-tip':said[0].toUpperCase()+said.slice(1)}});
+  more.append(' more');return more;};
 /** What to do, by the same code, when it refuses an edit (D65, DL-048). */
 export const FINDING_NEXT:Readonly<Record<string,string>>={SUPERVISION_PAIRING:'Assign or restore one first.',ATTACHMENT_PAIRING:'Pair them first.',LEAD_GAP:'Set who leads that session first, or make both changes together.',SUPERVISION_GAP:'Add a supervisor first, or add both together.'};
 /** Why an auto-schedule run stopped or did not start, by its error code (DL-049): the one place these words live. */
@@ -92,7 +118,7 @@ export function refusalText(message:string,details:unknown):string{
   return first&&generic?[prefix,generic.lead,first].filter(Boolean).map(end).join(' '):message;
 }
 
-/** How leave shows (Configuration › Department settings): the server only sends `leave` as far as the setting allows
+/** How leave shows (Configuration › Department details): the server only sends `leave` as far as the setting allows
  *  (apps/api/services/leave_disclosure.py); this only words what arrived. */
 export type Leave={type:string;starts_on:string;ends_on:string;note?:string};
 export const LEAVE_DISPLAY_CHOICES=[{value:'none',label:'Hidden: only “on leave or away”'},{value:'type',label:'Type and dates'},{value:'details',label:'Type, dates and note'}];
@@ -100,8 +126,12 @@ let leaveDisplay='type',leaveViewer='';
 export const setLeaveDisplay=(value:unknown,viewer?:string|null)=>{leaveDisplay=typeof value==='string'?value:'type';leaveViewer=viewer||'';};
 /** The department's active leave types (GET /api/leave-types, every role), for the Type picker and colours. */
 let leaveTypeList:Row[]=[];
-export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;};
+let leaveTypesError:unknown=null;
+export const setLeaveTypes=(list:Row[])=>{leaveTypeList=list;leaveTypesError=null;};
 export const leaveTypes=()=>leaveTypeList;
+/** Why the leave types could not be read; null once they were (an empty list then means there are none). */
+export const setLeaveTypesUnread=(error:unknown)=>{leaveTypesError=error;};
+export const leaveTypesUnread=()=>leaveTypeList.length?null:leaveTypesError;
 /** A leave's type as this reader may see it: their own always; someone else's unless the department hides it. Only a
  *  recorded type (`leave_type_id`); the server's fallback words for other kinds ("Off duty") are not a type. */
 export const leaveTypeName=(r:Row)=>r.leave_type_id&&r.leave_type_name&&(r.person_id===leaveViewer||leaveDisplay!=='none')?String(r.leave_type_name):'';
@@ -198,8 +228,15 @@ export function outsideRota(f:Row):string{
   const span=days%7?`${days}-day`:`${days/7}-week`;
   return f.reach?`From the ${span} ${f.reach==='before'?'look-back before':'look-ahead after'} this rota (${dates})`:`Counted over ${dates}, partly outside this rota`;
 }
-/** A finding's numbers and, when its rule window reaches outside the rota, that window: shown beside every issue's details. */
-export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f)].filter(Boolean).join(' · ');
+/** The duty of another rota that a rest, next-day or overlap finding is about ("with Night, Sat 10 Oct 20:00–08:00, in
+ *  Rota A (4–10 Oct 2026)"), so that the planner knows where to go (series_conflicts.py neighbour_duties). */
+function otherDuty(f:Row):string{
+  const o=((f.detail||{}) as Row).other_duty as {rota:string;duty:string;starts_on:string;ends_on:string;start:string;end:string}|undefined,zone=departmentTimeZone();
+  return o?`with ${o.duty}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}, in ${o.rota} (${spanLabel(o.starts_on+'T00:00:00Z',o.ends_on+'T00:00:00Z','UTC')})`:'';
+}
+/** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
+ *  issue's details. */
+export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */
@@ -218,18 +255,20 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;
   if(p.status==='prorated')return `${p.configured_amount} prorated to ${p.numerator}/${p.denominator} → ${p.amount}`;
   const basis=p.basis==='eligible_duty_days'?'eligible duty days'
     :p.basis==='countable_session_days'?'matching session days'
     :p.basis==='rotation_weekdays'?'rotation weekdays'
     :'working days';
-  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+  const own=p.counted_days==null?'':'the days this rule counts';
+  const away=!own||(p.working_days??0)<(p.full_working_days??0);
+  return `${p.configured_amount} prorated by ${[away?basis+prorationDays(p):'',own].filter(Boolean).join(' and ')}`;
 };
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
@@ -241,7 +280,9 @@ export const prorated=(p?:ProrationLike|null)=>{
     :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
   const days=prorationDays(p);
-  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  const own=p.counted_days==null?'':`${num(p.kept_days??0)} of ${num(p.counted_days)} days this rule counts`;
+  const whole=own&&!plan&&p.working_days>=p.full_working_days;
+  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}`;
   if(p.status)return ` (${explicitStatus[p.status]}, ${body})`;
   const hasAmounts=p.configured_amount!=null&&p.amount!=null;
   if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;
@@ -379,3 +420,10 @@ export function openPlaceIssue(p:Row,who:(id:string)=>string,title:string,sessio
     // The people listed by name are not counted again ("3 people unavailable"): only those ruled out by eligibility.
     more:Object.entries((p.unusable||{}) as Record<string,number>).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};
 }
+/** One place of a replacement plan (apps/api/services/issues.py best_replacements): what the stand-in takes over beside the duty, and what `left` says nobody free can. */
+export type Taken={team_lead?:boolean;trainee_ids?:readonly string[];left?:readonly string[]};
+/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the change is saved. */
+export const leftToChoose=(r:Taken):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');
+/** The same place in words, for a plan about to be saved: "leads the team · nobody free can be the supervisor". */
+export const takesOver=(r:Taken):string=>{const left=leftToChoose(r);
+  return [r.team_lead?'leads the team':'',r.trainee_ids?.length?`supervises ${plural(r.trainee_ids.length,'trainee')}`:'',left.length?`nobody free can be ${left.join(' or ')}`:''].filter(Boolean).join(' · ');};

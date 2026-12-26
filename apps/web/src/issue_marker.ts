@@ -139,7 +139,7 @@ function cardItem(i:Issue):HTMLElement{
  *  a run's issues and prechecks, the auto-schedule review, a save's new issues. The same sentence is one item, its sessions
  *  as chips (the Fix list's cause and chips model); an item with card fields is one card. An item on one session, and each
  *  chip, is a button that shows its session; the list ends with "Open all in Fix list (N)" when the reader has one.
- *  `limit`: items before "N more" (`expand`: a "Show all N" button instead); `label`: the list's accessible name;
+ *  `limit`: items before "Show all N" ("N more" where Open all has the rest, or `expand` is false); `label`: the list's accessible name;
  *  `done`: runs before an action (a popover closes); `interactive:false`: words only (a hover card). */
 export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;label?:string;interactive?:boolean;done?:()=>void;
   /** Where the list stands for a whole Fix list (the footer's Rota health, a run's review): "Open all in Fix list (count)"
@@ -164,9 +164,22 @@ export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;l
   const open=o.openAll&&o.interactive!==false?button(`Open all in Fix list (${o.openAll.count})`,()=>{o.done?.();o.openAll!.go();},'link-button iss-all')
     :live&&nav!.canFix(xs)?button(`Open all in Fix list (${xs.length})`,()=>{o.done?.();nav!.fixList(xs);},'link-button iss-all'):null;
   const cards=all.some(g=>isCard(g[0])),ul=el('ul',{class:cards?'issue-list':'iss-lines',...(o.label?{'aria-label':o.label}:{})},...shown.map(item));
-  const more=rest<=0?null:o.expand?button(`Show all ${all.length}`,()=>{ul.append(...all.slice(shown.length).map(item));more?.remove();},'ghost small iss-more')
+  // The rest is never only a number: it opens in place, unless the list ends in the Fix list that holds it.
+  const more=rest<=0?null:(o.expand??(o.interactive!==false&&!open))?button(`Show all ${all.length}`,()=>{const added=all.slice(shown.length).map(item);ul.append(...added);more?.remove();focusShown(added[0]);},'ghost small iss-more')
     :el('p',{class:'muted iss-more'},`${rest} more`);
   return el('div',{class:'iss-list'},ul,more,open);
+}
+/** After "Show all", the keyboard is on the first row that was not there: on its own control, else on the row. */
+export function focusShown(row:HTMLElement|undefined){
+  const control=row?.querySelector<HTMLElement>('button:not([disabled]),a[href],select');
+  if(row&&!control)row.tabIndex=-1;(control||row)?.focus({preventScroll:true});
+}
+/** A long list's first `first` rows, then "Show all N", which opens the rest in place: a list of people, places or
+ *  issues never ends in a number alone. The rows left out are built when asked for. */
+export function allRows(rows:readonly (()=>HTMLElement)[],first:number,cls:string):HTMLElement{
+  const ul=el('ul',{class:cls},...rows.slice(0,first).map(row=>row()));
+  if(rows.length>first){const more:HTMLElement=el('li',{},button(`Show all ${rows.length}`,()=>{const rest=rows.slice(first).map(row=>row());more.replaceWith(...rest);focusShown(rest[0]);},'link-button'));ul.append(more);}
+  return ul;
 }
 /** The marker: a button (its popover on click or tap), or with `inside` a drawn mark the enclosing control opens. */
 export function issueMarker(xs:readonly Issue[],o:MarkerOptions):HTMLElement|null{
@@ -193,7 +206,7 @@ if(typeof document!=='undefined'&&typeof document.addEventListener==='function')
 export function openIssues(marker:HTMLElement,anchor:HTMLElement=marker){
   const d=current(marker);if(!d)return;
   const {xs,o}=d,tone=worstOf(xs);
-  popover(anchor,(panel,close)=>{const list=issueList(xs,{limit:ISSUE_LIST_LIMIT,done:close}),open=!!list.querySelector('.iss-all'),more=!!list.querySelector('.iss-more');
+  popover(anchor,(panel,close)=>{const list=issueList(xs,{limit:ISSUE_LIST_LIMIT,done:close,...(o.all?{expand:false}:{})}),open=!!list.querySelector('.iss-all'),more=!!list.querySelector('.iss-more');
     panel.append(el('div',{class:'iss-pop'},el('strong',{class:'iss-pop-title'},o.title),list,
       // Without a Fix list here (a phone, a published rota), a roll-up's own way to all of them.
       !open&&more&&o.all?button(`Show all ${xs.length} in Fix list`,()=>{close();o.all!();},'',{class:'link-button iss-all'}):null,
@@ -202,6 +215,18 @@ export function openIssues(marker:HTMLElement,anchor:HTMLElement=marker){
 }
 /** A control that holds a drawn marker (a pill): a click or tap on the mark opens its popover instead of the control. */
 export function openMarkerFrom(control:HTMLElement){openers.add(control);}
+/** What the marks drawn in these nodes say, for a "+N" that hides them (carryIssues). */
+export const issuesIn=(nodes:readonly Element[]):Issue[]=>nodes.flatMap(n=>[...(n.matches('.iss-mark')?[n]:[]),...n.querySelectorAll('.iss-mark')]
+  .flatMap(m=>{const d=data.get(m as HTMLElement);return d?d.xs.map(x=>x.where?x:{...x,where:d.o.title}):[];}));
+/** A "+N" is never quieter than what it hides: it carries the worst mark of it with the count, names every one, and a
+ *  press on the mark lists them. `wait`: the clock of a hidden session changed since its check, and its words. */
+export function carryIssues<T extends HTMLElement>(more:T,hidden:readonly Issue[],o:{title:string;key?:Legend;wait?:{mark:HTMLElement|null;words:string}|null}):T{
+  const own=more.getAttribute('aria-label')||more.textContent||'',mark=issueMarker(hidden,{title:o.title,inside:true,key:o.key}),clock=o.wait?.mark;
+  if(clock)more.append(clock);
+  if(mark){more.append(mark);openMarkerFrom(more);}
+  if(clock||mark)more.setAttribute('aria-label',[own,clock?o.wait!.words:'',mark?issueLabel(hidden):''].filter(Boolean).join(' · '));
+  return more;
+}
 /** The marker followed by its words: only where there is room (the session panel, the person card, the Fix list). */
 export function issueLine(xs:readonly Issue[],o:MarkerOptions):HTMLElement|null{
   const m=issueMarker(xs,o);if(!m)return null;

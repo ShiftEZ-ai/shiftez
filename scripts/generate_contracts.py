@@ -66,10 +66,10 @@ CLASSES += [s.WorkspaceMergePreviewInput, s.WorkspaceMergeApplyInput]
 CLASSES += [s.FixList, s.FixListLean, s.FixListDetail, s.WorkspaceSubmitInput]
 CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.SolverExclusionCount,
             s.PlanningContextInput, s.RequirementEvidenceInput, s.PeriodReadiness, s.RequirementEvidence]
-CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls]
+CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
-CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
+CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.RuleLeavers, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
             s.ScoreCheckUndoInput, s.ScoreCheckSaveInput, s.ScoreCheckBatch, s.ScoreCheckAutoInput,
             s.ScoreCheckBenchmarkInput, s.ScoreCheckBenchmarkResult, s.AiProviderProfileInput,
             s.AiProviderKeyInput, s.AiProviderProfileRecord, s.AiCallRecord]
@@ -84,7 +84,10 @@ CLASSES += [s.SupervisorOptionsInput, s.SupervisorOptionsResult]
 CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.DepartmentContentPage, s.RequestListPage,
             s.RequestListDetail, s.DirectoryResponse]
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
+CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
+            s.PlatformOrganisationChanged]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
@@ -189,11 +192,14 @@ def render():
     content += "export const AUDIT_ACTION_CATALOGUE = " + json.dumps(s.AUDIT_ACTION_CATALOGUE) + " as const;\n"
     content += "export const AUDIT_GROUPS = " + json.dumps(s.AUDIT_GROUPS) + " as const;\n"
     content += "export const GENERATION_WEIGHT_PRESETS = " + json.dumps(s.GENERATION_WEIGHT_PRESETS) + " as const;\n"
-    for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS',
+    for name in ('USUAL_ASSIGNEES_FIXED_DEFAULT', 'WEEKDAY_SHORT_LABELS', 'STRENGTH_LABELS', 'SESSION_STATE_LABELS', 'ABSENT_WORD',
                  'SCORE_WEIGHT_LABELS', 'SCORE_WEIGHT_HELP', 'RULE_KINDS', 'RULE_HELP',
                  'RULE_NUMBER_FIELD', 'RULE_TOPICS', 'FINDING_MESSAGES', 'TEAM_PROBLEM_WORDS', 'ISSUE_LIST_LIMIT', 'GENERATION_SCOPE_CAPABILITY', 'CONTACT_KIND_ACTIONS', 'DEFAULT_CONTACT_TYPES',
                  'FIX_ACTION_LABELS', 'FIX_ACTION_GROUPS', 'FIX_GROUP_LABELS', 'DIAGNOSTICS_EXPORT_FORMATS', 'DUTY_RUN_MAX_DAYS', 'DUTY_RUN_MAX_REST_HOURS',
-                 'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS'):
+                 'STAFFING_COMBINATION_KIND', 'STAFFING_COMBINATION_LIMITS', 'WEEKEND_START_DEFAULT', 'WEEKEND_DAYS_DEFAULT',
+                 'PASSWORD_LIMITS', 'CSV_IMPORT_LIMITS', 'DATE_SET_IMPORT_CHARACTERS', 'SHIFT_COPY_LIMIT',
+                 'SCHEDULE_EXPORT_MAX_ROWS', 'FAIRNESS_SESSIONS_LIMIT', 'AUTH_ACTIVITY_RANGE_MAX_DAYS',
+                 'SELF_APPROVED_RECENT_DAYS', 'TIGHT_TURNAROUND_DEFAULT_HOURS'):
         content += "export const " + name + " = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const ROTATION_BLOCK_UNITS = " + json.dumps(list(s.ROTATION_BLOCK_UNITS)) + " as const;\n"
     # A stored goal can omit its period. Resolve each measure with the same defaults as rule lines.
@@ -257,6 +263,7 @@ def render():
     content += ("export const ROLE_GRANT_PERMISSIONS = " + json.dumps(s.ROLE_GRANT_PERMISSIONS)
                 + " as const satisfies Record<(typeof ROLE_NAMES)[number], keyof typeof PERMISSIONS>;\n")
     content += "export const ROLE_LABELS = " + json.dumps(s.ROLE_LABELS) + " as const;\n"
+    content += "export const ROLE_WITH_ARTICLE = " + json.dumps(s.ROLE_WITH_ARTICLE) + " as const;\n"
     content += "export const PERMISSIONS = " + json.dumps(s.PERMISSIONS) + " as const;\n"
     content += "export const CAPABILITIES = " + json.dumps(s.CAPABILITIES) + " as const;\n"
     content += "export const APP_ROUTE_PARTS = " + json.dumps(list(s.APP_ROUTE_PARTS)) + " as const;\n"
@@ -319,6 +326,21 @@ def render():
     content += "export const BULK_COLLECTIONS = " + json.dumps(bulk_collections) + " as const;\n"
     content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
+    # What each department setting starts as (the column's own default), so Configuration can show and put back a default.
+    # Grouped settings carry their own field defaults, and the timezone is a fact about the place, never a default.
+    from apps.api import models as m
+    columns = {**dict(m.Organisation.__table__.c), **dict(m.Department.__table__.c)}
+    starting = {}
+    for name in s.DepartmentSettingsInput.model_fields:
+        default = columns[name].default if name in columns and name != 'timezone' else None
+        value = None if default is None else default.arg(None) if default.is_callable else default.arg
+        if value is not None and not isinstance(value, dict):
+            starting[name] = value
+    content += "export const DEPARTMENT_SETTING_DEFAULTS = " + json.dumps(starting) + " as const;\n"
+    content += "export const ORGANISATION_SETTING_DEFAULTS = " + json.dumps(s.OrganisationSettings().model_dump(mode='json')) + " as const;\n"
+    content += "export const ORGANISATION_SETTING_LIMITS = " + json.dumps({
+        key: {'min': field['minimum'], 'max': field['maximum']}
+        for key, field in schemas['OrganisationSettings']['properties'].items() if 'minimum' in field}) + " as const;\n"
     content += "export const COVER_ALERT_LEAD_TIMES = " + json.dumps(s.COVER_ALERT_LEAD_TIMES) + " as const;\n"
     content += "export const DUTY_REMINDER_EVENT_ID = " + json.dumps(s.DUTY_REMINDER_EVENT_ID) + " as const;\n"
     content += "export const DUTY_REMINDER_LIMITS = " + json.dumps(s.DUTY_REMINDER_LIMITS) + " as const;\n"
@@ -343,7 +365,7 @@ def render():
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT',
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT', 'PRINT_DIMENSIONS', 'PRINT_CALENDAR_AXES', 'PRINT_COLOUR_LABELS', 'PRINT_COVERAGE_KEYS', 'PRINT_TEAM_KEYS', 'PRINT_SORT_LABELS',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):

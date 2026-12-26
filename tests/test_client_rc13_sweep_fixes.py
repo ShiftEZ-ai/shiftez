@@ -16,7 +16,7 @@ def test_calendar_subscription_warns_new_link_replaces_current_and_confirms(clie
     keeps exact existing status lines intact, omits the hint while the fresh URL or unsubscribed intro is shown,
     and requires a second confirmation press on New link before issuing calendar_feed.create."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    fn = cut(source, r'\n(function subscriptionPanel\(visit\)\s*\{.*?\n\})\n/\*\*')
+    fn = cut(source, r'\n(function subscriptionPanel\(visit\)\s*\{.*?\n\})\n')
     script = f"""
 {COLLECTION_DOM}
 globalThis.location = {{ origin: 'https://rota.example', hash: '#insights/exports', pathname: '/' }};
@@ -45,7 +45,7 @@ N.prototype.dispatchEvent = function (ev) {{
   return !ev.defaultPrevented;
 }};
 const ui = await import({json.dumps((client_modules / 'dom.js').as_uri())});
-const {{ el, button, icon, menuItem, opens, armed, segmented, withIcon, note, formatDate, formatTime }} = ui;
+const {{ el, button, icon, menuItem, opens, armed, segmented, withIcon, note, whenPressEnds, formatDate, formatTime }} = ui;
 const skeleton = (_k, text) => el('div', {{ class: 'loading' }}, text || '');
 const DETAILS = [
   {{ value: 'generic', label: 'Generic' }},
@@ -148,7 +148,10 @@ process.exit(0);
 """
     got = node(script)
     hint = 'The link is shown once. Choosing ⋯ › New link replaces the current link and stops it working.'
-    assert got['unusedSmalls'] == ['Ready to add · No calendar request yet.', hint], got
+    shows = '“Duty” and times'  # what the chosen detail puts in the calendar
+    assert [s for s in got['unusedSmalls'] if s != shows] == ['Ready to add · No calendar request yet.', hint], got
+    assert shows in got['unusedSmalls'], got
+    got['fetchedSmalls'] = [s for s in got['fetchedSmalls'] if s != shows]
     assert len(got['fetchedSmalls']) == 2, got
     assert re.match(r'^Fetched by a calendar app · last ', got['fetchedSmalls'][0]), got
     assert got['fetchedSmalls'][1] == hint, got

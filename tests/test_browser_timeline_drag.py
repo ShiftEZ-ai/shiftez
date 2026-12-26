@@ -81,7 +81,7 @@ def test_a_chip_dropped_on_a_row_plans_a_rotation_and_undo_takes_it_back(browser
         expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(rf"^{types[1]['name']}, 1 Jan – 28 Jan 2027"))).to_be_visible()
         assert ("2027-01-01", "2027-01-29") in rotations_of(h, trainee)
         page.locator("#toast-tray .toast", has_text="1 rotation saved").get_by_role("button", name="Undo", exact=True).click()
-        expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(r", 1 Jan – 28 Jan 2027"))).to_have_count(0)
+        expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(r"[,:] 1 Jan – 28 Jan 2027"))).to_have_count(0)
         assert ("2027-01-01", "2027-01-29") not in rotations_of(h, trainee)
     finally:
         context.close()
@@ -134,7 +134,7 @@ def test_dragging_a_bar_moves_it_and_its_edge_resizes_it(browser, live_server, a
         expect(lane.locator(".tl-drag-tip")).to_contain_text("1 Jan – 31 Mar 2027")
         expect(lane.locator(".tl-drag-tip")).not_to_contain_text("Checking")
         page.mouse.up()
-        expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(r", 1 Jan – 31 Mar 2027"))).to_be_visible()
+        expect(region.locator(f'.tl-row[data-row="{trainee}"]').get_by_role("button", name=re.compile(r"[,:] 1 Jan – 31 Mar 2027"))).to_be_visible()
         assert ("2027-01-01", "2027-04-01") in rotations_of(h, trainee)
     finally:
         context.close()
@@ -336,7 +336,7 @@ def test_a_read_only_role_cannot_drag(browser, live_server, all_roles):
         set_layout(page, "Timeline")
         region = page.get_by_role("region", name="People timeline")
         lane = region.locator(f'.tl-row[data-row="{trainee}"] .tl-lane')
-        bar = lane.get_by_role("button", name=re.compile(r"^Rotations: Emergency, 1 Oct – 31 Oct 2026"))
+        bar = lane.get_by_role("button", name=re.compile(r"Rotations: Emergency, 1 Oct – 31 Oct 2026"))
         expect(bar).to_be_visible()
         expect(bar).not_to_have_attribute("aria-keyshortcuts", re.compile("."))
         drag(page, bar, lane, date(2027, 1, 16))
@@ -404,7 +404,7 @@ def test_a_chip_dropped_after_a_cohort_ends_goes_into_the_next_cohort(browser, l
     h = all_roles
     p, _, types, (trainee, _, _), _ = residency(h)
     nxt = h.configure("cohorts", {"name": "Fictional year 2", "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"})["record"]
-    h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"}, role="programme_lead")
+    h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"], "starts_on": "2027-07-01", "ends_on": "2028-07-01"}, role="coordinator")
     context, page = sign_in(browser, live_server, "programme_lead", {"width": 1440, "height": 900})
     try:
         region, lane = board(page, trainee)

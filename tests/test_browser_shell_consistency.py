@@ -63,7 +63,7 @@ def test_people_list_and_planner_share_one_toolbar_in_one_order(browser, live_se
         pop = page.get_by_role('dialog', name='Filter')
         pop.get_by_label('Only sessions that break a rule', exact=True).check()
         # The planner redraws behind the popover; the popover stays open and its button shows one active filter.
-        expect(tools.get_by_role('button', name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(tools.get_by_role('button', name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         expect(pop).to_be_visible()
         pop.get_by_role('button', name='Clear all filters', exact=True).click()
         expect(page.locator('#main .planner-toolbar').get_by_role('button', name='Filter', exact=True)).to_be_visible()
@@ -93,7 +93,7 @@ def test_long_dropdowns_search_short_ones_do_not_and_both_stay_in_view(browser, 
         page.keyboard.press('Escape')
         expect(search).to_have_value('')  # First Escape clears the query; the next closes this picker.
         page.keyboard.press('Escape')
-        expect(page.locator('#main .planner-toolbar').get_by_role('button', name=re.compile(r'^Filter: .+ \(1 active\)$'))).to_be_visible()
+        expect(page.locator('#main .planner-toolbar').get_by_role('button', name=re.compile(r'^Filter: .+, 1 active$'))).to_be_visible()
         # A short list has its search box too (every list does), focused.
         # SR-06: the Filter is the shared condition builder; a Location rule opens its list at once.
         add_filter(pop)

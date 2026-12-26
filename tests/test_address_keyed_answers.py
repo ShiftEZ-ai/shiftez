@@ -121,7 +121,7 @@ def test_each_minimum_gets_its_own_ended_sessions(reused):
 def test_each_limit_gets_its_own_daily_ceiling(reused):
     reused(quota_capacity)
     capacity = object.__new__(quota_capacity.DutyCapacity)
-    capacity.budgets, capacity.zone, capacity.fixed_days = {}, timezone.utc, defaultdict(dict)
+    capacity.data, capacity.budgets, capacity.zone, capacity.fixed_days = {}, {}, timezone.utc, defaultdict(dict)
     a = datetime(2026, 10, 4, tzinfo=timezone.utc)
 
     def ceiling(maximum):

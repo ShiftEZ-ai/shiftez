@@ -228,5 +228,5 @@ def test_app_wires_empty_rota_and_recurring_pickers_to_shared_helpers():
     hooks = app[app.index('const weekHooks:WeekHooks='):app.index('let listParts:')]
     assert 'pickerEmpty(' in mat and "recurring_series" in mat
     assert 'attachEmptySetup(' in fol and "recurring_series" in fol
-    assert "button('Add recurring sessions'" in auto and 'seriesMaterialise' in auto
+    assert "formButton('Add recurring sessions'" in auto and 'seriesMaterialise' in auto
     assert 'onAddRecurring:' in hooks and 'seriesMaterialise' in hooks

@@ -3,6 +3,7 @@ search, one way to record leave, the auto-schedule review counts its cards, plai
 and dark; the employee views on a phone."""
 import re
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -25,6 +26,16 @@ from .test_browser import choose_radio, close_popover, view_settings, DRAFT_CHIP
 pytestmark = pytest.mark.browser
 DESKTOP = [({'width': 1440, 'height': 1000}, 'light'), ({'width': 1024, 'height': 900}, 'dark')]
 PHONE = {'width': 390, 'height': 844}
+
+
+def schedule_read(url):
+    """The Schedule's own read of the days it shows. Staff Home reads the one day of the next duty (who you are with) from
+    the same address, and that answer can still land after Home is left."""
+    parts = urlsplit(url)
+    if parts.path != '/api/schedule/sessions':
+        return False
+    query = parse_qs(parts.query)
+    return date.fromisoformat(query['end'][0]) - date.fromisoformat(query['start'][0]) > timedelta(days=1)
 
 
 def themed(browser, origin, role, viewport, theme):
@@ -139,6 +150,14 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
         # The selection bar never calls a staffed session "open"; Lock there is instant too.
         page.locator('.wk-check').first.check()
         expect(bar).not_to_contain_text('open')
+        # A menu of one entry is a needless step: Lock alone stands in the bar.
+        expect(bar.get_by_role('button', name='Lock', exact=True)).to_be_visible()
+        expect(bar.get_by_role('button', name='More actions', exact=True)).to_have_count(0)
+        # With a locked session picked too, Lock and Unlock share the menu.
+        page.locator(DRAFT_CHIP).nth(1).click(button='right')
+        page.get_by_role('menuitem', name=re.compile('^Lock this session')).click()
+        wait_until(page, lambda: locked(h, w) == [False, True], 'The second session must be locked')
+        page.locator('.wk-check').nth(1).check()
         # A refresh already in flight when More opens replaces its bar. The same selected session stays actionable.
         draft = re.compile(rf"/api/workspaces/{w['id']}(\?.*)?$")
         more = bar.get_by_role('button', name=re.compile('More'))
@@ -176,7 +195,7 @@ def test_locking_is_one_click_with_undo_and_shows_where_it_is(browser, live_serv
             > +getComputedStyle(document.getElementById('toast-tray')).zIndex""")
         item.click()
         expect(lock_mark).to_be_visible()
-        assert locked(h, w) == [True, False]
+        assert locked(h, w) == [True, True]
         expect(page.locator('dialog.dialog')).to_have_count(0)
     finally:
         context.close()
@@ -556,7 +575,9 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
     clones = sorted(h.get('staff', '/api/publications/'+amended)['snapshot']['shifts'], key=lambda s: s['start'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('#main .home-hero')
-    upcoming = page.get_by_role('region', name='Coming up').locator('.home-duty-list li').first
+    # The duty after the next one: the list's first row on a phone, the calendar's second duty on a desktop.
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming.locator('.home-duty-list li').first if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)
     panel = page.locator('.dock-panel')
     ask = lambda container: container.get_by_role('button', name=ABSENCE_REPORT_LABEL, exact=True)
 
@@ -584,10 +605,12 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         restart_app(page)
         navigate(page, 'home')
         expect(ask(hero)).to_be_visible()
-        more = upcoming.get_by_role('button', name=re.compile('^Actions for '))
-        more.click()
-        expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
-        page.keyboard.press('Escape')
+        if viewport == PHONE:
+            upcoming.get_by_role('button', name=re.compile('^Actions for ')).click()
+            expect(page.get_by_role('menuitem', name=ABSENCE_REPORT_LABEL)).to_be_visible()
+            page.keyboard.press('Escape')
+        expect(upcoming).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
         replacements = sorted(h.get('staff', '/api/publications/'+successor)['snapshot']['shifts'], key=lambda s: s['start'])
         open_duty(replacements[0], False)
         expect(ask(panel)).to_be_visible()
@@ -606,7 +629,7 @@ def test_submitted_report_marks_only_its_own_published_duty(browser, live_server
         assert current[1]['absence_reports'] == []
         navigate(page, 'home')
         expect(hero).to_contain_text('Reported · waiting for approval')
-        expect(more).to_be_visible()
+        expect(upcoming.get_by_text('Reported', exact=True)).to_have_count(0)
     finally:
         context.close()
 
@@ -620,7 +643,8 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
     report_duty(h, pub, issued[second]['participants'][0]['id'])
     context, page = sign_in(browser, live_server, 'staff', viewport=viewport)
     hero = page.locator('.home-hero')
-    upcoming = page.get_by_role('region', name='Coming up')
+    coming = page.get_by_role('region', name='Coming up')
+    upcoming = coming if viewport == PHONE else coming.locator('.hw-item.duty').nth(1)  # the calendar also holds the next duty
     calendar = re.compile(r'/api/calendar\?.*\bperson_id=')
 
     try:
@@ -646,7 +670,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             current = next(s for s in h.get('staff', '/api/publications/'+new_pub)['snapshot']['shifts']
                            if s['start'] == issued[first]['start'])
 
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05?edit=none')
         week = fresh.value.json()
         assert week['current_input_revision'] > old['input_revision']
@@ -666,7 +690,7 @@ def test_warm_home_waits_for_calendar_after_week_observes_new_duties(browser, li
             held.hold(calendar)
             page.go_back()
             wait_held(page, held[calendar])
-            expect(upcoming.locator('.loading[aria-busy=true]')).to_be_visible()
+            expect(coming.locator('.loading[aria-busy=true]')).to_be_visible()
             expect(hero).to_be_hidden()
             with page.expect_response(lambda r: calendar.search(r.url) and r.ok) as returned:
                 held.release(calendar)
@@ -760,7 +784,7 @@ def test_staff_approval_words_follow_current_decision_after_reclassification(bro
         changed = h.command('coordinator', 'availability.update', {'kind': 'external_commitment',
             'reason': 'Record the current commitment'}, original['id'], original['revision'])['record']
         assert changed['id'] == original['id'] and changed['request_id'] == original['request_id']
-        with page.expect_response(lambda r: '/api/schedule/sessions?' in r.url and r.ok) as fresh:
+        with page.expect_response(lambda r: schedule_read(r.url) and r.ok) as fresh:
             navigate(page, 'schedule/week/2026-10-05')
         duty = next(s for s in fresh.value.json()['shifts'] if s['id'] == edited)
         assert [c['availability_id'] for c in duty['double_booking_conflicts']] == [original['id']]
@@ -887,6 +911,7 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_opening_a_rule_changes_nothing_until_turned_on(browser, live_server, h):
     viewport, theme = DESKTOP[0]
     flag(h)
@@ -913,13 +938,17 @@ def test_auto_schedule_settings_keep_priorities_apart_from_advanced(browser, liv
     try:
         open_config(page, 'Auto-schedule & scoring')
         pane = page.locator('.config-pane')
-        # How it decides holds the score weights auto-schedule optimises; search tuning is under Advanced.
-        expect(pane.get_by_role('tab', name='How it decides', exact=True)).to_have_attribute('aria-selected', 'true')
+        # Main choices holds what matters most, by name; the five weights show for a mix of the department's own. Search
+        # tuning is under Fine tuning.
+        expect(pane.get_by_role('tab', name='Main choices', exact=True)).to_have_attribute('aria-selected', 'true')
+        expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
+        pane.get_by_role('radio', name='Your own mix', exact=True).check()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_visible()
+        expect(pane.get_by_role('region', name='Unsaved changes')).to_be_hidden()  # looking at the numbers changes nothing
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_hidden()
         expect(pane).not_to_contain_text('Tolerance')
         expect(pane.get_by_label('First priority', exact=True)).to_have_count(0)
-        pane.get_by_role('tab', name='Advanced', exact=True).click()
+        pane.get_by_role('tab', name='Fine tuning', exact=True).click()
         expect(pane.get_by_label('People tried first for each place', exact=True)).to_be_visible()
         expect(pane.get_by_label('Coverage weight', exact=True)).to_be_hidden()
         assert page.evaluate('location.hash') == '#configuration/auto_schedule'

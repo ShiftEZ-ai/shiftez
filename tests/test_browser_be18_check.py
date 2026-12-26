@@ -5,13 +5,15 @@ from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts.schemas import JOB_STOPS
-from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock
-from .test_be18_command_latency import edit, worker_up
+from .test_browser import browser, holding, live_server, route_fetch, sign_in, navigate, wait_held, wait_until, pause_clock, reads_settled
+from .test_be18_command_latency import edit, optional_type, worker_up
+from .test_browser_live_scopes import command
 from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
@@ -280,6 +282,7 @@ def test_all_checks_opened_just_after_the_pages_own_check_shows_that_check(h, br
         context.close()
 
 
+@pytest.mark.both_looks
 def test_undo_on_hand_edit_settles_footer_after_dropped_status_poll_and_sse_reconnect(h, browser, live_server):
     """Issue 3092: Undo on a hand edit followed by a dropped connection on the job-status poll and SSE stream while the
     check is still running (then finishes on the server) must recover without showing 'Check stopped' or leaving
@@ -561,5 +564,170 @@ def test_reopen_after_unclaimed_check_offers_an_explicit_retry(h, browser, live_
         expect(page.locator('.toast').filter(has_text='Checked')).to_be_visible()
         expect(retry).to_have_count(0)
         assert h.detail(w)['workspace']['validation_current']
+    finally:
+        context.close()
+
+
+def test_somebody_who_only_reads_a_draft_sees_what_must_be_fixed_after_its_check_failed(h, browser, live_server):
+    """Their page never hears that a check failed: it must not say "Checking" for ever over what the last one found."""
+    w, typ, person = h.workspace(), optional_type(h), h.seed['people'][0]
+    for start, end in (('2026-10-05T18:00:00Z', '2026-10-06T04:00:00Z'), ('2026-10-06T07:00:00Z', '2026-10-06T10:00:00Z')):
+        w = h.shift(w, start, end, people=[person], typ=typ)['workspace']
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    w = h.lifecycle(h.refresh_draft_baseline(h.detail(w)['workspace']), 'validate')['workspace']
+    worker_up(h)
+    for i, s in enumerate(h.detail(w)['shifts'], 1):
+        w = edit(h, w, s, [*s['participants'], {'person_id': h.seed['people'][i], 'start': s['start'], 'end': s['end']}])['workspace']
+    with transaction(h.app.state.engine, write=True) as db:
+        job = db.scalar(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.kind == 'validation', m.Job.status == 'queued'))
+        job.status, job.error_code, job.completed_at = 'failed', 'CHECK_FAILED', m.now()
+    context, page = sign_in(browser, live_server, 'approver')
+    try:
+        navigate(page, 'schedule/week/2026-10-05?edit=' + w['id'])
+        grid = page.locator('#schedule-view')
+        expect(grid.locator('.wk-cell .iss-mark.error').first).to_be_visible()
+        expect(grid.get_by_role('img', name='Not checked since the last change').first).to_be_visible()
+        expect(grid.get_by_role('img', name=re.compile('^Checking'))).to_have_count(0)
+        expect(page.locator('.app-footer')).not_to_contain_text(CHECK_WORDS)
+    finally:
+        context.close()
+
+
+def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the_old_must_fix_only_when_no_check_is_left(h, browser, live_server):
+    """Two people: the coordinator edits, the approver has the rota open and cannot follow its job. During an ordinary
+    check their page says "Checking" and shows nothing of the old check; when that check failed, what had to be fixed
+    is back with "Not checked since the last change"; the next check's answer replaces it."""
+    from .test_browser_new_schedule_layouts import show_new
+    first, second = h.seed['people'][:2]
+    w = h.shift(h.workspace(), people=[first])['workspace']
+    w = h.shift(w, people=[first], start='2026-10-04T09:00:00+02:00', end='2026-10-04T11:00:00+02:00')['workspace']  # the same person twice
+    w = h.shift(w, people=[second], start='2026-10-07T08:00:00+02:00', end='2026-10-07T12:00:00+02:00')['workspace']
+    shift = h.detail(w)['shifts'][0]
+    # The coordinator saves on their own page: the running server names the change to every open page. One made in the test's
+    # own process is named to nobody, and a check run there moves no counter that the stream looks at every 20 s.
+    other, planner = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'approver', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={w['id']}")
+        grid = page.locator('#schedule-view')
+        marks, checking = grid.locator('.wk-cell .iss-mark.error'), grid.get_by_role('img', name=re.compile('^Checking'))
+        left = grid.get_by_role('img', name=re.compile('^Not checked since the last change'))
+        expect(marks.first).to_be_visible()
+        expect(checking).to_have_count(0)
+        worker_up(h)
+        command(planner, 'shift.update', {**{key: shift[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+                'workspace_id': w['id'], 'shift_id': shift['id'], 'participants': []}, revision=w['revision'])
+        expect(checking.first).to_be_visible()
+        expect(left).to_have_count(0)
+        expect(marks).to_have_count(0)
+        expect(grid).not_to_contain_text('0/0')
+        reads_settled(page)  # the page has asked whether a check runs, and been told that one does
+        expect(checking.first).to_be_visible()
+        expect(left).to_have_count(0)
+        shot(page, 'reader-while-checking', full_page=False)
+        with transaction(h.app.state.engine, write=True) as db:  # its check fails, and nobody tells the reader's page
+            for job in db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.status == 'queued')):
+                job.status, job.completed_at, job.error_code = 'failed', m.now(), 'JOB_FAILED'
+        expect(left.first).to_be_visible(timeout=25000)
+        expect(checking).to_have_count(0)
+        shot(page, 'reader-check-failed', full_page=False)
+        command(planner, 'workspace.validate', {'reason': 'Checked again'}, w['id'], h.detail(w)['workspace']['revision'])
+        expect(left).to_have_count(0)
+        expect(checking).to_have_count(0)
+    finally:
+        context.close()
+        other.close()
+
+
+@pytest.mark.parametrize('look', ['today', 'new'])
+def test_a_rota_sent_back_with_must_fixes_shows_no_green_day_until_it_is_checked(h, browser, live_server, look):
+    """A return clears the check: no day may show "0/0" or a full bar, and the page says that nobody checked it."""
+    from .test_browser_schedule import october, show
+    _, w = october(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        row = db.get(m.Workspace, w['id'])
+        row.status, row.submitted_at, row.submitted_fingerprint = 'submitted', m.now(), 'synthetic'
+    h.command('approver', 'workspace.reopen', {'reason': 'The open place comes first'}, w['id'], h.detail(w)['workspace']['revision'])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show(page, f"schedule/week/2026-10-14?edit={w['id']}&look={look}")
+        head = page.locator('#schedule-view').get_by_role('columnheader', name=re.compile('^14 Oct 2026'))
+        expect(head).to_have_accessible_name(re.compile('1 session · not checked yet'))
+        expect(head.locator('.wk-bar')).to_have_count(0)
+        expect(page.locator('#schedule-view .wk-head')).not_to_contain_text('0/0')
+        expect(page.locator('#schedule-view .wk-status')).to_contain_text('Not checked yet')
+        shot(page, f'returned-{look}', full_page=False)
+        page.locator('.app-footer').get_by_role('button', name=re.compile('^(Needs a check|Check)')).first.click()
+        expect(head).to_have_accessible_name(re.compile('1 of 1 places filled'))
+        expect(page.locator('#schedule-view .wk-status')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_needs_cover_on_a_rota_never_checked_keeps_every_session_and_offers_the_check(h, browser, live_server):
+    """Nothing is known of a rota no check has read (one just returned): it must not look as if nothing were missing."""
+    from .test_browser_new_schedule_export import open_tab
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled
+    _, w = october(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Workspace, w['id']).validation = None
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={w['id']}&look=new")
+        open_tab(page, 'Needs cover')
+        line = page.locator('#schedule-view .wk-status')
+        expect(line).to_contain_text('Not checked yet')
+        for shift in h.detail(w)['shifts']:
+            expect(page.locator(f'#schedule-view .wk-cell[data-session*="{shift["id"]}"]')).to_be_visible()
+        shot(page, 'never-checked-week', full_page=False)
+        # A layout without a line of its own gets the same one.
+        page.locator('.wb-bar').get_by_role('button', name=re.compile('^View settings')).click()
+        page.get_by_role('dialog', name='View settings').get_by_role('radio', name='Board', exact=True).click()
+        page.keyboard.press('Escape')
+        settled(page)
+        expect(line).to_have_count(1)
+        expect(line).to_contain_text('Not checked yet')
+        shot(page, 'never-checked-board', full_page=False)
+        line.get_by_role('button', name='Check rota', exact=True).click()
+        expect(line).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            assert db.get(m.Workspace, w['id']).validation
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver'])
+def test_ready_is_said_only_while_the_last_check_still_holds(h, browser, live_server, role):
+    """One question for the footer and the Fix list's first line, in Week, Year (which reads no session) and on the Fix
+    list page: a rota just checked is ready on each; once a change's check failed, none says so."""
+    first, second = h.seed['people'][:2]
+    w = h.lifecycle(h.shift(h.workspace(), people=[first])['workspace'], 'validate')['workspace']
+    shift, = h.detail(w)['shifts']
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900})
+    ready, gate = page.locator('.app-footer .health-pill.ok'), page.locator('#main .fix-gate')
+    pages = {'week': f"schedule/week/2026-10-04?edit={w['id']}", 'year': f"schedule/year/2026-10-04?edit={w['id']}", 'fix list': f"schedule/issues?draft={w['id']}"}
+    try:
+        for name, route in pages.items():
+            navigate(page, route)
+            expect(ready, name).to_have_text(re.compile('^Ready'))
+        expect(gate).to_contain_text('Nothing must be fixed')
+        if role == 'coordinator':  # their page asks for the next check itself
+            return
+        worker_up(h)
+        edit(h, w, shift, [{**shift['participants'][0], 'person_id': second}])
+        with transaction(h.app.state.engine, write=True) as db:  # its check fails; nobody asks for another
+            for job in db.scalars(select(m.Job).where(m.Job.workspace_id == w['id'], m.Job.status == 'queued')):
+                job.status, job.completed_at, job.error_code, job.revision = 'failed', m.now(), 'JOB_FAILED', job.revision + 1
+        page.reload()
+        for name, route in reversed(pages.items()):
+            navigate(page, route)
+            expect(page.locator('.app-footer'), name).to_contain_text(re.compile('check', re.IGNORECASE))
+            reads_settled(page)
+            expect(ready, name).to_have_count(0)
+            expect(page.locator('.app-footer'), name).not_to_contain_text('Ready')
+            shot(page, f"{role}-check-failed-{name.replace(' ', '-')}", full_page=False)
+            if name == 'fix list':
+                expect(gate).not_to_contain_text(re.compile('Nothing must be fixed|places filled'))
     finally:
         context.close()

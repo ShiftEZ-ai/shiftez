@@ -13,7 +13,7 @@ from packages.web_assets import bundle_directory, bundle_version
 
 pytestmark = pytest.mark.invariant(guards=("apps/web/", "tests/test_browser"))
 ROOT = Path(__file__).resolve().parents[1]
-PUBLIC = '<!doctype html><title>Fixture</title><script type="module" src="/assets/app.js"></script>'
+PUBLIC = '<!doctype html><meta name="rota-web-commit" content=""><title>Fixture</title><script type="module" src="/assets/app.js"></script>'
 
 
 def artifact(folder):
@@ -23,7 +23,9 @@ def artifact(folder):
     modules = {'app.js': "import {a} from './alpha.js'; import {s} from './shared.js';",
                'alpha.js': "import {d} from './deep.js'; import {s} from './shared.js';",
                'deep.js': "import {a} from './alpha.js';", 'shared.js': '', 'unrelated.js': '',
-               'build.js': "export const WEB_COMMIT = '';\n"}
+               # As the bundler writes them: a file behind an import(), and one only tests import.
+               'later-ABCD1234.js': 'import{s as a}from"./shared.js";', 'all-modules.js': ''}
+    modules['app.js'] += 'void import("./later-ABCD1234.js");'
     modules['sw.js'] = (ROOT / 'apps/web/public/assets/sw.js').read_text()
     for name, source in modules.items():
         (assets / name).write_text(source, encoding='utf-8')
@@ -39,12 +41,15 @@ def test_recursive_preloads_and_cli_produce_the_same_artifact(tmp_path, monkeypa
         f'/assets/{version(local)}/alpha.js', f'/assets/{version(local)}/deep.js', f'/assets/{version(local)}/shared.js']
     assert html.endswith(f'<script type="module" src="/assets/{version(local)}/app.js"></script>')
     assert '<title>Fixture</title>' in html
-    assert "WEB_COMMIT = '0123456'" in (bundle_directory(local) / 'build.js').read_text(encoding='utf-8')
+    assert '<meta name="rota-web-commit" content="0123456">' in html
 
     packaged = artifact(tmp_path / 'cli')
     subprocess.run([sys.executable, str(ROOT / 'scripts/preload_web.py'), str(packaged)], check=True)
     assert (packaged / 'index.html').read_bytes() == (local / 'index.html').read_bytes()
-    assert (bundle_directory(packaged) / 'build.js').read_bytes() == (bundle_directory(local) / 'build.js').read_bytes()
+    shell = (local / 'sw.js').read_text(encoding='utf-8')
+    assert (packaged / 'sw.js').read_text(encoding='utf-8') == shell
+    # The worker also keeps what an import() loads later, never the files only tests ask for.
+    assert '/later-ABCD1234.js"' in shell and 'unrelated.js' not in shell and 'all-modules.js' not in shell
 
 
 def test_missing_recursive_dependency_fails_without_rewriting_index(tmp_path):
@@ -58,7 +63,7 @@ def test_missing_recursive_dependency_fails_without_rewriting_index(tmp_path):
 def test_current_local_artifact_preloads_the_complete_reachable_graph():
     dist = ROOT / 'apps/web/dist'
     html = (dist / 'index.html').read_text(encoding='utf-8')
-    actual = re.findall(r'<link rel="modulepreload" href="/assets/([^"]+)">', html)
+    actual = re.findall(r'<link rel="modulepreload" fetchpriority="low" href="/assets/([^"]+)">', html)
     assert actual and [Path(name).name for name in actual] == module_names(dist)
 
 
@@ -85,7 +90,7 @@ def test_transitive_change_versions_the_entire_graph_and_precompression_is_exact
     assert version(a) != version(b)
     for dist in (a, b):
         path = dist / 'assets' / version(dist)
-        assert (path / 'app.js').read_text() == "import {a} from './alpha.js'; import {s} from './shared.js';"
+        assert (path / 'app.js').read_text().startswith("import {a} from './alpha.js'; import {s} from './shared.js';")
         assert list((dist / 'assets').iterdir()) == [path]
         assert gzip.decompress((path / 'shared.js.gz').read_bytes()) == (path / 'shared.js').read_bytes()
         assert (path / 'alpha.js').is_file() and (path / 'deep.js').is_file()
@@ -131,15 +136,18 @@ def test_exdev_versioning_matches_the_normal_tree(tmp_path, monkeypatch):
 
 def test_the_bundle_is_stamped_with_the_build_commit_the_server_reports(tmp_path, monkeypatch):
     # Control the compiled input: the real dist may already name a release.
-    target = artifact(tmp_path) / 'assets' / 'build.js'
+    target = artifact(tmp_path) / 'index.html'
+    before = bundle_version(tmp_path / 'assets')
     monkeypatch.delenv('ROTA_BUILD_COMMIT', raising=False)
     stamp_commit(tmp_path)
-    assert "WEB_COMMIT = ''" in target.read_text(encoding='utf-8')  # unset: empty, as the server then reports none
+    assert target.read_text(encoding='utf-8') == PUBLIC  # unset: empty, as the server then reports none
     assert build()['commit'] is None
     monkeypatch.setenv('ROTA_BUILD_COMMIT', '0123456789abcdef')
     stamp_commit(tmp_path)
-    assert "WEB_COMMIT = '0123456'" in target.read_text(encoding='utf-8')  # the same 7 characters as build()["commit"]
+    assert 'content="0123456"' in target.read_text(encoding='utf-8')  # the same 7 characters as build()["commit"]
     assert build()['commit'] == '0123456'
+    # A commit that changes no web file keeps the bundle's address: no open page downloads it again.
+    assert bundle_version(tmp_path / 'assets') == before
     monkeypatch.setenv('ROTA_BUILD_COMMIT', "x';alert(1)//")
     with pytest.raises(SystemExit):
         stamp_commit(tmp_path)
@@ -159,6 +167,25 @@ def test_shipped_assets_have_one_copy_and_all_static_links_resolve():
     assert (web / 'sw.js').is_file() and not (bundle / 'sw.js').exists()
     assert '__BUNDLE_VERSION__' not in (web / 'sw.js').read_text()
     assert '__SHELL_FILES__' not in (web / 'sw.js').read_text()
+
+
+def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
+    """A start asks for a few files. Each has a smaller Brotli copy and a gzip copy of exactly its bytes."""
+    import gzip
+    import json
+    dist = ROOT / 'apps/web/dist'
+    bundle = bundle_directory(dist)
+    start = ['app.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
+    assert len(start) <= 20, start
+    for name in start:
+        file = bundle / name
+        zipped, smaller = (file.with_name(name + suffix).read_bytes() for suffix in ('.gz', '.br'))
+        assert gzip.decompress(zipped) == file.read_bytes() and len(smaller) < len(zipped), name
+        assert not re.search(rb'\n[ \t]*(//|/\*)', file.read_bytes()), name + ' keeps its comments'
+    decoded = subprocess.run(['node', '-e', "const fs=require('fs'),z=require('zlib');process.stdout.write(JSON.stringify("
+        "process.argv.slice(1).filter(f=>!z.brotliDecompressSync(fs.readFileSync(f+'.br')).equals(fs.readFileSync(f)))))",
+        *(str(bundle / name) for name in start)], capture_output=True, text=True, check=True)
+    assert json.loads(decoded.stdout) == []
 
 
 def test_browser_probes_never_import_an_unversioned_module():

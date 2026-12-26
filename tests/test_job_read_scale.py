@@ -218,7 +218,7 @@ def test_job_history_postgres_wall_benchmark(job_history_postgres_scale):
     ("validator", "manual-core-69"), ("validator", "manual-core-70"), ("validator", "manual-core-71"),
     ("fairness", "fairness-v12"), ("fairness", "fairness-v13"), ("score", "score-v13"),
     ("validator", "manual-core-72"), ("fairness", "fairness-v14"), ("score", "score-v14"),
-    ("validator", "manual-core-73"), ("validator", "manual-core-74"),
+    ("validator", "manual-core-73"), ("validator", "manual-core-74"), ("validator", "manual-core-75"),
 ])
 def test_old_overtime_toolchain_invalidates_retained_job(component, version):
     from apps.api.services.jobs import application_recheckable

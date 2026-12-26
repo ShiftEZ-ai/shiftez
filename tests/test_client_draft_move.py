@@ -133,6 +133,8 @@ console.log(JSON.stringify({
     assert [c['value'] for c in got['choices']] == ['s-open-1', 's-open-2']
     assert 'Clinic duty' in got['choices'][0]['label'] and '08:00–12:00' in got['choices'][0]['label']
     assert 'Unit 1' in got['choices'][0]['label']
+    # Once chosen, the day's heading is out of sight: the choice says its day itself.
+    assert got['choices'][0]['label'].startswith(got['choices'][0]['group'] + ' · ')
     assert got['choices'][0]['hint'] == '1 open place'
     assert got['choices'][1]['hint'] == '2 open places'
     assert got['drop'] == {
@@ -332,7 +334,8 @@ console.log(JSON.stringify({{
   refusedHasMustFix:refusedText.includes('Must fix'),
   refusedStripsCancel:!refusedText.includes('cancel one occurrence'),
   blockedUnchangedSubmit:callsAfterResubmit===callsBeforeResubmit,
-  ordinaryName:previewText.includes('Unit 2 · Person A')&&!/[\u2068\u2069]/.test(previewText),
+  moveLine:dlg2.querySelectorAll('.fx-move').map(n=>n.textContent),
+  ordinaryName:previewText.includes('Person A')&&!/[\u2068\u2069]/.test(previewText),
   previewHasAdvisory:previewText.includes('Could improve')&&previewText.includes('Slightly above weekly average'),
   calls,undoLabel,refreshed,failures,
 }}));process.exit(0);
@@ -344,6 +347,9 @@ console.log(JSON.stringify({{
     assert got['refusedHasError'] and got['refusedHasMustFix'] and got['refusedStripsCancel']
     assert got['blockedUnchangedSubmit'] is True
     assert got['ordinaryName'] is True
+    # Who, from and to stand in one line, not in a row for each of the two sessions.
+    assert len(got['moveLine']) == 1
+    assert all(word in got['moveLine'][0] for word in ('Person A', 'Sun 4 Oct', 'Unit 1', 'Mon 5 Oct', 'Unit 2'))
     assert got['previewHasAdvisory'] is True
     assert got['undoLabel'] == 'Undo'
     assert got['refreshed'] == 1

@@ -76,13 +76,16 @@ def feed_calendar(db, token):
     require(pwa.system(db)[0].calendar_feeds_enabled, "NOT_FOUND", "Calendar not found", 404)
     feed = db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.token_hash == digest(token), m.CalendarFeed.revoked.is_(False)))
     identity = db.get(m.Identity, feed.identity_id) if feed else None
-    from apps.api.auth import current_roles
+    from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, current_roles
     # The link dies with the person's access to the department, not only with their sign-in.
     require(feed is not None and identity is not None and not identity.disabled and identity.person_id == feed.person_id
             and bool(current_roles(db, identity.id, feed.department_id)),
             "NOT_FOUND", "Calendar not found", 404)
     # The token resolved to one feed row; its department names the organisation every later read runs under.
     department = db.get(m.Department, feed.department_id)
+    # Refused, not empty: a calendar app then keeps the duties it already has.
+    require(db.get(m.Organisation, department.organisation_id).paused_at is None,
+            ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     bind_organisation(db, department.organisation_id)
     from .schedule import current_publications, zone_of
     zone = zone_of(db, feed.department_id)
@@ -118,23 +121,25 @@ def publication_calendars(db, pubs, person_id, zone):
               func.json_each(shifts.c.value, '$.participants')).table_valued(column('value', JSON), joins_implicitly=True).alias('feed_person')
     subject = people.c.value['person_id'].as_string() if postgres else func.json_extract(people.c.value, '$.person_id')
     mine = select(1).select_from(people).where(subject == person_id).correlate(shifts).exists()
-    source_ids = ids
     replacement = P.snapshot[('workspace', 'replaces_publication_id')].as_string()
-    predecessor = func.coalesce(P.supersedes_id, replacement).label('predecessor')
-    if any(pub.calendar_lineage for pub in pubs):
+    # One row per publication holds every fact kept inside its snapshot. MATERIALIZED (PostgreSQL 12, SQLite 3.35) stops
+    # the planner from moving these reads next to the sessions, where each duty would open the whole snapshot again.
+    facts = (P.id, P.department_id, P.calendar_lineage, P.supersedes_id, P.starts_on,
+             func.coalesce(P.supersedes_id, replacement).label('predecessor'),
+             P.snapshot['timezone'].as_string().label('timezone'))
+    walk = any(pub.calendar_lineage for pub in pubs)
+    source = select(*facts).where(P.id.in_(ids)).cte('feed_publications', recursive=walk).prefix_with('MATERIALIZED')
+    if walk:
         # Read same-department lineage only as far back as the first already-issued legacy version.
-        columns = (P.id, P.department_id, P.calendar_lineage, predecessor)
-        chain = select(*columns).where(P.id.in_(ids)).cte('feed_publications', recursive=True)
-        chain = chain.union(select(*columns).join(chain, and_(
-            P.id == chain.c.predecessor, P.department_id == chain.c.department_id,
-            chain.c.calendar_lineage.is_(True))))
-        source_ids = select(chain.c.id)
+        source = source.union(select(*facts).join(source, and_(
+            P.id == source.c.predecessor, P.department_id == source.c.department_id,
+            source.c.calendar_lineage.is_(True))))
     grouped, lineage = {}, {}
-    shift_rows = select(P.id, predecessor, P.calendar_lineage, P.supersedes_id, P.starts_on,
-                        P.snapshot['timezone'].as_string(), shifts.c.value).select_from(P)
-    shift_rows = shift_rows.outerjoin(shifts, mine).where(P.id.in_(source_ids))
+    shift_rows = select(P.id, source.c.predecessor, source.c.calendar_lineage, source.c.supersedes_id,
+                        source.c.starts_on, source.c.timezone, shifts.c.value).select_from(P)
+    shift_rows = shift_rows.join(source, source.c.id == P.id).outerjoin(shifts, mine)
     for publication_id, previous_id, tracked, supersedes, starts, tz, shift in db.execute(
-            shift_rows.order_by(P.id, shifts.c.ordinality if postgres else shifts.c.key)):
+            shift_rows.order_by(source.c.id, shifts.c.ordinality if postgres else shifts.c.key)):
         lineage[publication_id] = (previous_id, tracked, starts if not supersedes else None, tz or zone)
         group = grouped.setdefault(publication_id, [])
         if shift is not None:

@@ -24,7 +24,22 @@ def content():
     kinds = [{'name': 'Ward', 'places': 1}, {'places': 1, 'name': 'Ward'}, {'name': 'Ward', 'places': 1.0},
              {'name': 'Ward', 'places': True}, None, {'name': 'Ward', 'places': 1}]
     return {'workspace': {'id': 'w', 'revision': 3}, 'shifts': [
-        {'id': str(n), 'type_snapshot': kind, 'participants': [{'person_id': 'p'}], 'series_snapshot': kinds[-n], 'locked': False}
+        {'id': str(n), 'workspace_id': 'w', 'lineage_id': f'lineage-{n}', 'assignment_type_id': 'type',
+         'type_revision': 2, 'type_snapshot': kind, 'location_id': 'location', 'start': '2026-10-05T08:00:00+00:00',
+         'end': '2026-10-05T12:00:00+00:00', 'cancelled': False, 'cancellation_reason': None,
+         'closure_source_absences': [], 'closure_policy_id': None, 'auto_closed': False,
+         'locked': False, 'attributes': {'room': 'one'}, 'series_id': f'series-{n}', 'series_revision': 3,
+         'series_snapshot': kinds[-n], 'occurrence_on': '2026-10-05', 'series_modified': False,
+         'template_skipped': [], 'service_ids': ['service'],
+         'participants': [{'id': f'assignment-{n}', 'shift_id': str(n), 'person_id': 'p',
+                           'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00',
+                           'participation': 'supervisor', 'overtime': True, 'fixed': True,
+                           'source': 'manual', 'source_run_id': 'run', 'source_actor_id': 'actor',
+                           'source_at': '2026-10-04T12:00:00+00:00', 'override_reason': 'Synthetic reason',
+                           'supervisor_person_id': 'supervisor', 'team_lead': True,
+                           'segments': [{'start': '2026-10-05T08:00:00+00:00', 'end': '2026-10-05T10:00:00+00:00'},
+                                        {'start': '2026-10-05T11:00:00+00:00', 'end': '2026-10-05T12:00:00+00:00'}],
+                           'revision': 4, 'created_at': '2026-10-04T12:00:00+00:00'}]}
         for n, kind in enumerate(kinds)], '_undo_of': 'c'}
 
 
@@ -161,8 +176,10 @@ def test_a_whole_copy_with_a_mark_of_another_form_is_refused_and_nothing_moves(r
     shift = h.detail(edited)['shifts'][0]['id']
     with transaction(h.app.state.engine, write=True) as db:
         for change in db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == edited['id'])):
-            db.execute(update(m.ChangeSet).where(m.ChangeSet.id == change.id).values(
-                before_snapshot={**change.before_snapshot, **mark}))
+            damaged_copy = {**change.before_snapshot, **mark}
+            if mark == {'_form': undo_copies.FORM}:
+                damaged_copy.pop('_shared', None)
+            db.execute(update(m.ChangeSet).where(m.ChangeSet.id == change.id).values(before_snapshot=damaged_copy))
     held = saved(h, edited)
     refused = undo(h, edited, status=409)['error']
     assert refused['code'] == 'UNDO_COPY_UNKNOWN' and 'Nothing was changed' in refused['message']

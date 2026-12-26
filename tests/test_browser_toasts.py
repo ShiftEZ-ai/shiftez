@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, expect
 
-from .test_browser import browser, live_server, sign_in, open_config, open_rota, open_scheduling, save_dialog, navigate, holding, wait_until  # noqa: F401
+from .test_browser import browser, live_server, sign_in, config_section, open_config, open_rota, open_scheduling, save_dialog, save_settings, navigate, holding, wait_until  # noqa: F401
 from .test_browser_access_page import staff_identity
 from .test_browser_autoschedule_fix_outcome import CLASH_CAUSE, SUMMARY, _inject, _workspace
 from .test_browser_autoschedule_review import DESKTOP, _open, _run
@@ -18,11 +18,8 @@ MESSAGE = 'Session settings saved.'
 
 
 def save_sessions(page, minutes):
-    page.get_by_role('button', name='Edit session settings', exact=True).click()
-    dialog = page.get_by_role('dialog', name='Session settings', exact=True)
-    dialog.get_by_label('Sign out after inactivity (minutes)', exact=True).fill(str(minutes))
-    save_dialog(dialog, 'Save')
-    expect(dialog).to_have_count(0)
+    page.get_by_label('Sign out after inactivity', exact=True).fill(str(minutes))
+    save_settings(page, 'A fictional session limit')
     return page.locator('#toast-tray .toast').filter(has_text=MESSAGE)
 
 
@@ -31,7 +28,7 @@ def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_und
     before = h.get('admin', '/api/access')['sessions']['idle_minutes']
     context, page = sign_in(browser, live_server, 'admin', viewport)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 35)
         expect(toast).to_be_visible()
         # X-16: handed back from the closed dialog, the tray is restacked for the page: just above the status footer,
@@ -57,10 +54,10 @@ def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_und
 def test_ctrl_z_in_a_text_field_stays_the_fields_own_undo(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 40)
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
-        name = page.get_by_label('Department name', exact=True)
+        name = page.get_by_label('Longest session', exact=True)
         name.focus()
         page.keyboard.press('Control+z')
         expect(toast.get_by_role('button', name='Undo', exact=True)).to_be_visible()
@@ -73,7 +70,7 @@ def test_messages_stay_clear_of_a_docked_panel(browser, live_server, h):
     """G-22: an Undo message still showing when a side panel docks moves over the page column, off the panel."""
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 45)
         expect(toast).to_be_visible()
         panel = open_person(page, person(h))
@@ -91,7 +88,7 @@ def test_messages_stay_clear_of_a_pages_own_side_panel(browser, live_server, h):
     w = h.shift(h.workspace('Messages beside a panel'), people=[])['workspace']
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 55)
         toast.hover()  # its time left pauses while the pointer is over it (WCAG 2.2.1)
         open_rota(page, w['id'])
@@ -119,11 +116,11 @@ def test_messages_clear_phone_save_bar_so_save_is_clickable(browser, live_server
     """At phone width a visible toast lifts above a sticky save bar so the primary Save button stays clickable."""
     context, page = sign_in(browser, live_server, 'admin', {'width': 390, 'height': 844})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 38)
         expect(toast).to_be_visible()
-        name = page.get_by_label('Department name', exact=True)
-        name.fill('Department Toast Check')
+        name = page.get_by_label('Longest session', exact=True)
+        name.fill('20')
         bar = page.locator('.save-bar')
         save = bar.get_by_role('button', name='Save settings', exact=True)
         expect(save).to_be_enabled()
@@ -182,10 +179,10 @@ def test_alt_m_reaches_the_newest_undo_which_stays_while_focused_and_hands_focus
     before = h.get('admin', '/api/access')['sessions']['idle_minutes']
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Sign-in sessions')
         toast = save_sessions(page, 50)
         undo = toast.get_by_role('button', name='Undo', exact=True)
-        origin = page.get_by_role('button', name='Edit session settings', exact=True)
+        origin = config_section(page, 'AI & agents')
         origin.focus()
         page.keyboard.press('Alt+m')
         expect(undo).to_be_focused()
@@ -219,7 +216,7 @@ FRAMES = '() => new Promise(done => requestAnimationFrame(() => requestAnimation
 
 def middle(node):
     """The centre of a message's button, once its message has stopped moving."""
-    node.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+    node.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
     box = node.bounding_box()
     return box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
 
@@ -309,7 +306,7 @@ def test_every_message_button_acts_once_however_its_message_is_moved_meanwhile(b
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000}, has_touch=pointer == 'touch')
     acted = {}
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         for name in ('Undo', 'Redo', 'Retry', 'Open it', 'Dismiss message'):
             page.evaluate("() => document.querySelector('#toast-tray')?.replaceChildren()")
             page.evaluate(SAY, name)
@@ -340,7 +337,7 @@ def test_every_message_button_acts_once_however_its_message_is_moved_meanwhile(b
 def test_a_press_that_slides_off_a_message_button_does_nothing_and_the_message_then_moves(browser, live_server, h):
     context, page = sign_in(browser, live_server, 'admin', {'width': 1440, 'height': 1000})
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.evaluate(SAY, 'Undo')
         toast = page.locator('#toast-tray .toast').filter(has_text='Newest saved.')
         x, y = middle(toast.get_by_role('button', name='Undo', exact=True))

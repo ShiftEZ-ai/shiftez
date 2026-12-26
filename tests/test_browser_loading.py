@@ -184,6 +184,7 @@ def test_page_skeleton_gives_way_to_content(browser, live_server, width, scheme)
         held = []
         page.route('**/api/requests/all*', lambda route: held.append(route))
         page.evaluate("location.hash='requests'")
+        wait_held(page, held)
         skeleton = page.locator('#main .loading.page-sk.sk-table')
         expect(skeleton).to_be_visible()
         expect(skeleton).not_to_have_class(re.compile(r'\bsk-wait\b'))
@@ -299,15 +300,16 @@ def test_long_job_progress_reads_percent_steps_and_time_used(browser, live_serve
         context.close()
 
 
-@pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme):
+@pytest.mark.parametrize('width,scheme,todays', [(1440, 'light', True), (390, 'dark', True), (1440, 'light', False)],
+                         ids=['desktop-light', 'phone-dark', 'new-look'])
+def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme, todays):
     """Remove a person from a session (the footer's blocking list): the whole rota on the first session action (the draft
     opens on its window), then the command, whose delta patches the draft held — no session, lists in memory, rota list,
     published days or jobs; the grid is patched without a reload, scroll and selection kept."""
     from .test_leave_disclosure import rota
     from .test_browser_qa_planner_a2 import settled
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, todays_look=todays)
     scroll_states = []
 
     def record_scroll(stage):
@@ -497,12 +499,12 @@ def test_the_page_that_cannot_be_reached_is_seen_even_when_its_fade_never_runs(b
         context.close()
 
 
-START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
+START = "() => {const m=document.querySelector('#main.boot');return m&&{opacity:getComputedStyle(m.querySelector('h1')).opacity,logo:getComputedStyle(m.querySelector('.brand-logo')).opacity,words:m.querySelector('h1').textContent,moving:m.getAnimations().length};}"
 
 
 @pytest.mark.parametrize('lost', [('app.js',), ('app.js', 'startup.js'), ()])
 def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(browser, live_server, lost):
-    """Its first 300 ms show only the background. A timer ends them, never an animation; with no script it shows at once."""
+    """Its first 300 ms show only the logo. A timer ends them, never an animation; with no script it shows at once."""
     context = new_context(browser)
     page = context.new_page()
     hold_frames(page)
@@ -510,21 +512,35 @@ def test_the_start_screen_waits_without_an_animation_and_shows_without_a_script(
     page.add_init_script("""const later = setTimeout; window.setTimeout = (run, ms, ...rest) => {
       if (ms !== 300 || window.__first) return later(run, ms, ...rest);
       window.__waits = true; return later(function due() {window.__first ? run() : later(due, 10);}, ms);};""")
-    # The first look: the page's own reading as its body is parsed.
-    page.add_init_script("new MutationObserver((_, o) => {const m=document.querySelector('#main.boot h1');if(m){window.__first=(" + START + ")();o.disconnect();}}).observe(document, {childList: true, subtree: true})")
-    for name in lost:
-        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?' + re.escape(name) + '$'), lambda route: route.abort())
+    # The first look: once its body and its styles are there, the earliest it can be painted (the head's styles hold the
+    # painting, not the parsing).
+    page.add_init_script("""const look = () => {const styles = [...document.querySelectorAll('link[rel=stylesheet]')];
+      if (!window.__first && document.querySelector('#main.boot h1') && styles.length && styles.every(l => l.sheet)) window.__first = (""" + START + """)();};
+      new MutationObserver(look).observe(document, {childList: true, subtree: true}); document.addEventListener('load', look, true);""")
+    if 'startup.js' in lost:
+        page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?startup\.js$'), lambda route: route.abort())
+    # The app's own code waits for that look: running or failing sooner, it would have changed the screen.
+    waiting, looked = [], []
+    settle = lambda route: route.abort() if 'app.js' in lost else route.continue_()
+    page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: settle(route) if looked else waiting.append(route))
     page.route('**/api/me*', lambda route: None)  # never answers: the screen stays
     page.route('**/auth/config*', lambda route: None)
     try:
         page.goto(live_server, wait_until='commit')
         page.wait_for_function('() => window.__first')
         first = page.evaluate('() => window.__first')
-        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0, first
+        looked.append(True)
+        for route in waiting:
+            settle(route)
+        assert first['opacity'] == ('1' if 'startup.js' in lost else '0') and first['moving'] == 0 and first['logo'] == '1', first
         assert bool(page.evaluate('() => window.__waits')) == ('startup.js' not in lost)  # the wait is 300 ms, by a timer
         wait_until(page, lambda: page.evaluate(START)['opacity'] == '1', 'the start screen stayed blank', 10)
-        # Printed during those 300 ms (the wait set again by hand), it is on the paper.
-        page.evaluate("() => document.documentElement.classList.add('starting')")
+        page.evaluate("() => document.documentElement.classList.add('starting')")  # the wait, set again by hand
+        if lost == ('app.js',):  # a start that failed says so at once: it never waits
+            expect(page.locator('#main.boot-failed')).to_have_count(1)
+            assert page.evaluate(START)['opacity'] == '1'
+            return
+        # Printed during those 300 ms, it is on the paper.
         assert page.evaluate(START)['opacity'] == '0'
         page.emulate_media(media='print')
         assert page.evaluate(START)['opacity'] == '1'
@@ -537,7 +553,7 @@ def test_a_failed_start_never_names_the_default_brand_first(browser, live_server
     context = new_context(browser)
     page = context.new_page()
     page.add_init_script("""window.__seen=[];new MutationObserver(()=>{const m=document.querySelector('#main.boot'),t=m?.querySelector('h1')?.textContent;
-      if(m&&getComputedStyle(m).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
+      if(m&&getComputedStyle(m.querySelector('h1')).opacity!=='0'&&__seen.at(-1)!==t)__seen.push(t);}).observe(document,{childList:true,subtree:true,characterData:true,attributes:true});""")
     page.route(re.compile(r'/assets/(?:[0-9a-f]{64}/)?app\.js$'), lambda route: route.fulfill(status=502, body=''))
     page.route('**/api/branding', lambda route: route.fulfill(json={'short_name': 'Cedar', 'app_name': 'Cedar clinical rota'}))
     try:

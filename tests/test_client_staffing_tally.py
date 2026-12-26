@@ -30,7 +30,7 @@ def test_staffing_tally_overfilled_exact_underfilled_and_mixed_days(client_modul
     # Single-session overfill: 7 assigned on a session needing 2 -> 7/2, not short, over, bar clamped at 100%.
     over = tally(client_modules, [{'required': 2, 'available': 7, 'open': 0}])
     assert over == {
-        'tally': {'have': 7, 'need': 2, 'filled': 2, 'open': 0, 'short': False, 'over': True, 'pct': 100},
+        'tally': {'have': 7, 'need': 2, 'filled': 2, 'open': 0, 'short': False, 'over': True, 'pct': 100, 'old': 0, 'ended': False},
         'words': '7 of 2 places filled · overfilled',
         'gridWords': '7 of 2 places filled, overfilled',
     }
@@ -41,7 +41,7 @@ def test_staffing_tally_overfilled_exact_underfilled_and_mixed_days(client_modul
         {'required': 2, 'available': 0, 'open': 2},
     ])
     assert mixed == {
-        'tally': {'have': 7, 'need': 4, 'filled': 2, 'open': 2, 'short': True, 'over': True, 'pct': 50},
+        'tally': {'have': 7, 'need': 4, 'filled': 2, 'open': 2, 'short': True, 'over': True, 'pct': 50, 'old': 0, 'ended': False},
         'words': '7 of 4 places filled · 2 open places',
         'gridWords': '7 of 4 places filled, 2 open places',
     }
@@ -49,7 +49,7 @@ def test_staffing_tally_overfilled_exact_underfilled_and_mixed_days(client_modul
     # Exact fill: 2/2.
     exact = tally(client_modules, [{'required': 2, 'available': 2, 'open': 0}])
     assert exact == {
-        'tally': {'have': 2, 'need': 2, 'filled': 2, 'open': 0, 'short': False, 'over': False, 'pct': 100},
+        'tally': {'have': 2, 'need': 2, 'filled': 2, 'open': 0, 'short': False, 'over': False, 'pct': 100, 'old': 0, 'ended': False},
         'words': '2 of 2 places filled',
         'gridWords': '2 of 2 places filled',
     }
@@ -57,19 +57,19 @@ def test_staffing_tally_overfilled_exact_underfilled_and_mixed_days(client_modul
     # Underfilled: 1/2.
     under = tally(client_modules, [{'required': 2, 'available': 1, 'open': 1}])
     assert under == {
-        'tally': {'have': 1, 'need': 2, 'filled': 1, 'open': 1, 'short': True, 'over': False, 'pct': 50},
+        'tally': {'have': 1, 'need': 2, 'filled': 1, 'open': 1, 'short': True, 'over': False, 'pct': 50, 'old': 0, 'ended': False},
         'words': '1 of 2 places filled',
         'gridWords': '1 of 2 places filled',
     }
 
     # Composition gap (headcount met but 1 open place for skill/supervision): still short.
     skill_gap = tally(client_modules, [{'required': 2, 'available': 2, 'open': 1}])
-    assert skill_gap['tally'] == {'have': 2, 'need': 2, 'filled': 1, 'open': 1, 'short': True, 'over': False, 'pct': 50}
+    assert skill_gap['tally'] == {'have': 2, 'need': 2, 'filled': 1, 'open': 1, 'short': True, 'over': False, 'pct': 50, 'old': 0, 'ended': False}
 
     # Empty day and session without a configured minimum.
-    assert tally(client_modules, [], 0)['tally'] == {'have': 0, 'need': 0, 'filled': 0, 'open': 0, 'short': False, 'over': False, 'pct': 0}
+    assert tally(client_modules, [], 0)['tally'] == {'have': 0, 'need': 0, 'filled': 0, 'open': 0, 'short': False, 'over': False, 'pct': 0, 'old': 0, 'ended': False}
     assert tally(client_modules, [{'required': 0, 'available': 0, 'open': 0}], 1)['tally'] == {
-        'have': 0, 'need': 0, 'filled': 0, 'open': 0, 'short': False, 'over': False, 'pct': 100
+        'have': 0, 'need': 0, 'filled': 0, 'open': 0, 'short': False, 'over': False, 'pct': 100, 'old': 0, 'ended': False
     }
 
 
@@ -112,8 +112,8 @@ def test_live_autoschedule_counts_match_staffing_tally_for_overfill_and_mixed_da
         "return {dataset:{count:'',sessions},textContent:'',classes,attrs,"
         "classList:{toggle:(c,v)=>{v?classes.add(c):classes.delete(c);return v;},contains:c=>classes.has(c)},"
         "setAttribute(k,v){attrs[k]=String(v);},getAttribute(k){return attrs[k]??null;},animate(){return {};}};};"
-        "const single=makeCell('sA','Day 1: 1 of 2 places filled');"
-        "const mixed=makeCell('sA sB','Day 1: 1 of 4 places filled');"
+        "const single=makeCell('sA','Day 1: 1/2, 1 of 2 places filled');"
+        "const mixed=makeCell('sA sB','Day 1: 1/4, 1 of 4 places filled');"
         "const grid={classList:{contains:c=>c==='ct-grid'},"
         "querySelectorAll:s=>s==='[data-count]'?[single,mixed]:[]};"
         "const cov=new Map([['sA',{required:2,available:1}],['sB',{required:2,available:0}]]);"
@@ -130,8 +130,8 @@ def test_live_autoschedule_counts_match_staffing_tally_for_overfill_and_mixed_da
         "run([{t:'fill',s:'sB',p:'q1'},{t:'fill',s:'sB',p:'q2'}]);const filledB={single:snap(single),mixed:snap(mixed)};"
         "console.log(JSON.stringify({at2,at7,filledB}));"
     ))
-    assert out['at2']['single'] == {'text': '2/2', 'short': False, 'over': False, 'label': 'Day 1: 2 of 2 places filled'}
-    assert out['at2']['mixed'] == {'text': '2/4', 'short': True, 'over': False, 'label': 'Day 1: 2 of 4 places filled'}
-    assert out['at7']['single'] == {'text': '7/2', 'short': False, 'over': True, 'label': 'Day 1: 7 of 2 places filled, overfilled'}
-    assert out['at7']['mixed'] == {'text': '7/4', 'short': True, 'over': False, 'label': 'Day 1: 7 of 4 places filled, 2 open places'}
-    assert out['filledB']['mixed'] == {'text': '9/4', 'short': False, 'over': True, 'label': 'Day 1: 9 of 4 places filled, overfilled'}
+    assert out['at2']['single'] == {'text': '2/2', 'short': False, 'over': False, 'label': 'Day 1: 2/2, 2 of 2 places filled'}
+    assert out['at2']['mixed'] == {'text': '2/4', 'short': True, 'over': False, 'label': 'Day 1: 2/4, 2 of 4 places filled'}
+    assert out['at7']['single'] == {'text': '7/2', 'short': False, 'over': True, 'label': 'Day 1: 7/2, 7 of 2 places filled, overfilled'}
+    assert out['at7']['mixed'] == {'text': '7/4', 'short': True, 'over': False, 'label': 'Day 1: 7/4, 7 of 4 places filled, 2 open places'}
+    assert out['filledB']['mixed'] == {'text': '9/4', 'short': False, 'over': True, 'label': 'Day 1: 9/4, 9 of 4 places filled, overfilled'}

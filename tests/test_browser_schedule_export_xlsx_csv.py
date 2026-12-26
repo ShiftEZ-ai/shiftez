@@ -1,4 +1,4 @@
-"""Browser tests for Issue #3003: Schedule Export dialog UI for whole-rota 3-sheet Excel (.xlsx)
+"""Browser tests for Issue #3003: Schedule Export dialog UI for whole-rota Excel (.xlsx)
 and segmented CSV (As in the list, By day, By person, By service) via POST /api/schedule/export."""
 import csv
 import io
@@ -15,7 +15,7 @@ from packages.contracts import schemas as s
 from .test_browser import browser, live_server, sign_in, navigate, planner_tool  # noqa: F401
 from .test_browser_qa_planner import checked_rota, settled
 from .test_browser_schedule_export import open_export
-from .test_schedule_export import workbook_rows
+from .test_schedule_export import as_in_workbook, workbook_rows
 
 pytestmark = pytest.mark.browser
 
@@ -61,12 +61,34 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
         expect(dialog.get_by_role('radiogroup', name='Rows', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('button', name='Save PNG', exact=True)).to_be_visible()
 
-        # 3. Data (CSV): hides preset and paper/appearance/include sections; reveals 4-way Rows control.
+        # 3. Data (CSV): hides preset, paper and appearance; Include holds only what changes the file; reveals 4-way Rows control.
         formats.get_by_role('radio', name='Data (CSV)', exact=True).click()
         expect(dialog.get_by_role('button', name=re.compile('^Preset: '))).to_have_count(0)
         expect(dialog.get_by_role('region', name='Page', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('region', name='Appearance', exact=True)).to_have_count(0)
-        expect(dialog.get_by_role('region', name='Include', exact=True)).to_have_count(0)
+        include = dialog.get_by_role('region', name='Include', exact=True)
+        expect(include.get_by_role('checkbox')).to_have_count(2)
+        # Each names the saved file; the rows are the table's own.
+        names, held = [], set()
+        for title, period in ((True, True), (False, True), (False, False), (True, False), (True, True)):
+            include.get_by_role('checkbox', name='Title', exact=True).set_checked(title)
+            include.get_by_role('checkbox', name='Period', exact=True).set_checked(period)
+            expect(dialog.get_by_role('button', name='Save CSV', exact=True)).to_be_enabled()
+            with page.expect_download() as saved:
+                dialog.get_by_role('button', name='Save CSV', exact=True).click()
+            names.append(saved.value.suggested_filename); held.add(saved.value.path().read_bytes())
+            expect(dialog).to_have_count(0)
+            planner_tool(page, 'Export…')  # it opens on the format last used, whose preview has no pages
+            expect(dialog).to_be_visible()
+            include = dialog.get_by_role('region', name='Include', exact=True)
+            expect(formats.get_by_role('radio', name='Data (CSV)', exact=True)).to_be_checked()
+        assert len(set(names)) == 4 and names[0] == names[4] and len(held) == 1 and names[2] == 'Schedule (draft, not published).csv', names
+        # Status changes the rows of a chosen layout (test_client_export_layout.py), and is offered there alone.
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        layouts.get_by_role('radio', name='List', exact=True).click()
+        expect(include.get_by_role('checkbox', name='Status', exact=True)).to_be_visible()
+        layouts.get_by_role('radio', name='As on screen', exact=True).click()
+        expect(include.get_by_role('checkbox', name='Status', exact=True)).to_have_count(0)
         expect(dialog.get_by_label('Page break', exact=True)).to_have_count(0)
         rows = dialog.get_by_role('radiogroup', name='Rows', exact=True)
         expect(rows).to_be_visible()
@@ -82,7 +104,7 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
         expect(preview).to_contain_text('CSV · By day')
         expect(dialog.get_by_role('radiogroup', name='What', exact=True)).to_be_visible()
 
-        # 4. Excel (.xlsx): hides Rows, Preset, and all print sections; shows 3-sheet workbook hint.
+        # 4. Excel (.xlsx): hides Rows, Preset, and all print sections; shows what the workbook holds.
         formats.get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
         expect(dialog.get_by_role('button', name=re.compile('^Preset: '))).to_have_count(0)
         expect(dialog.get_by_role('region', name='Page', exact=True)).to_have_count(0)
@@ -91,9 +113,8 @@ def test_progressive_disclosure_between_pdf_png_csv_and_xlsx(browser, live_serve
         expect(dialog.get_by_role('radiogroup', name='Rows', exact=True)).to_have_count(0)
         expect(dialog.get_by_role('button', name='Adjust what shows…', exact=True)).to_have_count(0)
         expect(preview).to_contain_text('Excel workbook (.xlsx)')
-        for sheet_name in ('By day', 'By person', 'By service'):
-            expect(preview).to_contain_text(sheet_name)
-        expect(dialog.get_by_role('status')).to_contain_text('3 sheets (By day, By person, By service)')
+        expect(preview).to_contain_text('One row per person and duty, by day.')
+        expect(dialog.get_by_role('status')).to_contain_text('1 sheet · ')
         expect(dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True)).to_be_visible()
 
         # Returning to Print / PDF restores presets and live pages; Escape closes cleanly with no dirty prompt.
@@ -118,7 +139,7 @@ def test_draft_xlsx_segmented_csv_and_list_csv_downloads(browser, live_server, h
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     try:
         navigate(page, 'planner'); settled(page)
-        # 1. Download whole-rota 3-sheet .xlsx workbook.
+        # 1. Download whole-rota .xlsx workbook.
         dialog, _ = open_export(page)
         dialog.get_by_role('radiogroup', name='Format', exact=True).get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
         with page.expect_request(lambda r: r.url.endswith(s.SCHEDULE_EXPORT_PATH) and r.method == 'POST') as req_info:
@@ -134,10 +155,9 @@ def test_draft_xlsx_segmented_csv_and_list_csv_downloads(browser, live_server, h
         xlsx_path = tmp_path / 'draft.xlsx'
         dl_info.value.save_as(str(xlsx_path))
         wb = workbook_rows(xlsx_path.read_bytes())
-        assert list(wb) == ['By day', 'By person', 'By service']
-        assert len(wb['By day']) >= 3
-        assert len(wb['By person']) == len(wb['By day']) == len(wb['By service'])
-        people_in_wb = {row['Person'] for row in wb['By day'] if row['Person']}
+        assert list(wb) == ['Schedule']
+        assert len(wb['Schedule']) >= 3
+        people_in_wb = {row['Person'] for row in wb['Schedule'] if row['Person']}
         assert {'Staff 01(test)', 'Staff 02(test)'} <= people_in_wb
         expect(dialog).to_have_count(0)
 
@@ -158,7 +178,7 @@ def test_draft_xlsx_segmented_csv_and_list_csv_downloads(browser, live_server, h
             assert raw.startswith(b'\xef\xbb\xbf') and raw.endswith(b'\r\n')
             assert b'\n' not in raw.replace(b'\r\n', b'')
             parsed = list(csv.DictReader(io.StringIO(raw.decode('utf-8-sig'), newline='')))
-            assert parsed == wb[label]
+            assert sorted(map(str, as_in_workbook(parsed))) == sorted(map(str, [{k: row[k] for k in parsed[0]} for row in wb['Schedule']]))
             expect(dialog).to_have_count(0)
 
         # 3. As in the list CSV stays client-side (zero POST /api/schedule/export calls).
@@ -204,9 +224,9 @@ def test_published_rota_sequence_and_staff_phone_role_scoped_downloads(browser, 
         path = tmp_path / 'coordinator-published.xlsx'
         dl_info.value.save_as(str(path))
         wb = workbook_rows(path.read_bytes())
-        assert list(wb) == ['By day', 'By person', 'By service']
-        assert {r['Session ID'] for r in wb['By day']} == {both_id, other_id}
-        assert {r['Person'] for r in wb['By person']} == {staff_name, peer_name}
+        assert list(wb) == ['Schedule']
+        assert {r['Session ID'] for r in wb['Schedule']} == {both_id, other_id}
+        assert {r['Person'] for r in wb['Schedule']} == {staff_name, peer_name}
         expect(dialog).to_have_count(0)
     finally:
         context.close()
@@ -234,7 +254,7 @@ def test_published_rota_sequence_and_staff_phone_role_scoped_downloads(browser, 
         staff_xlsx = tmp_path / 'staff-published.xlsx'
         dl_info.value.save_as(str(staff_xlsx))
         wb = workbook_rows(staff_xlsx.read_bytes())
-        assert list(wb) == ['By day', 'By person', 'By service']
+        assert list(wb) == ['Schedule']
         for sheet_rows in wb.values():
             assert [r['Session ID'] for r in sheet_rows] == [both_id]
             assert [r['Person'] for r in sheet_rows] == [staff_name]

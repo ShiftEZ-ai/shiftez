@@ -22,7 +22,7 @@ from .test_browser_published_currency import NEWER, amending, duty, week  # noqa
 from .test_browser_published_refresh import DAYS, FAILURES, my_duties, refusal as answers, settle
 from .test_browser_requests import day as on_day
 from .test_browser_publish_press import EVENTS, PULSE, live_change
-from .test_browser_session_address import FRAMES, desk, rota  # noqa: F401
+from .test_browser_session_address import FRAMES as WATCHED, desk, rota  # noqa: F401
 from .test_browser_typed_session import edit_first, edit_second
 
 pytestmark = pytest.mark.browser
@@ -137,7 +137,7 @@ def test_a_top_bar_press_acts_once_on_its_own_button_only(browser, live_server, 
     also sends a click of its own, to whatever lies there: that is no second press, and none of another rota's button."""
     context, page = sign_in(browser, live_server, 'admin', has_touch=pointer == 'touch')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.evaluate("""async () => {const {keepPresses} = await importBundle('dom.js'); window.ran = []; window.taps = 0;
             addEventListener('click', e => {if (e.isTrusted) window.taps++;}, true);
             window.draw = (key, run) => {const bar = document.createElement('div'), b = document.createElement('button');
@@ -172,11 +172,11 @@ def test_a_second_finger_leaves_the_first_ones_press_alone(browser, live_server,
     finger, and its letting go still counts, once."""
     context, page = sign_in(browser, live_server, 'admin', has_touch=True)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.evaluate("""async () => {const {notify} = await importBundle('dom.js'); window.ran = 0;
             notify('Newest saved.', 'info', {label: 'Undo', run: () => {window.ran++;}});}""")
         undo = page.locator('#toast-tray .toast').get_by_role('button', name='Undo', exact=True)
-        undo.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")
+        undo.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")
         box = undo.bounding_box()
         fire = """(n, [type, id, x, y]) => {n.dispatchEvent(new PointerEvent(type, {pointerId: id, pointerType: 'touch', bubbles: true,
             clientX: x, clientY: y, button: 0, isPrimary: id === 11}));}"""
@@ -753,7 +753,7 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
     it is, and its press counts; the footer says it meanwhile. The connection returns once: the week is read once and, after
     the press, drawn once, though the live stream reopens and says its first message while that read is on its way."""
     with published_days(browser, live_server, h, pointer) as (page, duty, ask):
-        page.evaluate(FRAMES)
+        page.evaluate(WATCHED)
         page.evaluate('() => {frames_.deaf = true}')  # a reopened stream is heard when the test says so: it starts a read too
         banner, old = page.locator('#main > .stale-banner'), page.locator('.app-footer [data-may-be-old]')
         button = duty
@@ -783,16 +783,17 @@ def test_a_refresh_that_fails_during_a_press_moves_nothing_and_the_next_one_draw
         pause_clock(page)
         reads_settled_in_press(page)
         page.unroute(DAYS)
-        asked, streams = [], []
-        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else streams.append(r) if '/api/events' in r.url else None)
+        asked = []
+        page.on('request', lambda r: asked.append(r) if DAYS.search(r.url) else None)
         with holding(page) as held:
             held.hold(DAYS)
             reconnect(page)
-            page.evaluate('() => {frames_.updates.length = 0}')  # what the closed stream had said
+            # The drop closed the stream, one opened just before it too: only one opened from here on counts, and what it says.
+            page.evaluate('() => {frames_.streams = frames_.updates.length = 0}')
             # The last read has only just failed: the next one comes five seconds after it at the earliest (read_again.ts).
             wait_until(page, lambda: held[DAYS] or page.clock.run_for(500), 'the page never read the week again')
             wait_held(page, held[DAYS])
-            wait_until(page, lambda: streams or page.clock.run_for(500), 'the page never opened its stream again')
+            wait_until(page, lambda: page.evaluate('() => frames_.streams') or page.clock.run_for(500), 'the page never opened its stream again')
             wait_until(page, lambda: page.evaluate('() => frames_.updates.length'), 'the stream said nothing')
             press = Press(page, pointer, duty)
             page.evaluate('() => frames_.hear()')
@@ -919,7 +920,7 @@ def test_a_newer_inbox_message_takes_the_place_of_a_pressed_one_only_after_the_p
         page.evaluate(inbox, 'First')
         page.evaluate(FRAMES)
         first = page.locator('#toast-tray .toast').filter(has_text='First').get_by_role('button', name='Open inbox', exact=True)
-        first.evaluate("n => Promise.all(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
+        first.evaluate("n => Promise.allSettled(n.closest('.toast').getAnimations().map(a => a.finished))")  # it slides into its place
         before, press = box(first), Press(page, pointer, first)
         page.evaluate(inbox, 'Second')
         page.evaluate(FRAMES)
@@ -962,7 +963,7 @@ def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live
         context.close()
 
 
-CALENDAR, HOME = '**/api/calendar?*', '**/api/home'
+CALENDAR, HOME, SESSIONS = '**/api/calendar?*', '**/api/home', '**/api/schedule/sessions?*'
 
 
 @contextmanager
@@ -1024,6 +1025,39 @@ def test_a_home_card_that_arrives_late_never_moves_a_held_button(browser, live_s
         assert page.evaluate('window.clicks') == 1
 
 
+@pytest.mark.parametrize('answered', ['read', 'failed'])
+def test_who_you_are_with_never_moves_a_held_button(browser, live_server, h, answered):
+    """The next duty's own line is read after its card is drawn, and takes more or less room than its waiting state."""
+    context, page = on_phone(browser, live_server, h, 390, 568)
+    try:
+        home_drawn(page)
+        with holding(page) as held:
+            held.hold(SESSIONS)
+            page.reload()
+            wait_held(page, held[SESSIONS])
+            waiting = page.locator('#main .home-hero-with .loading')
+            expect(waiting).to_have_count(1)
+            button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+            expect(button).to_be_visible()
+            reads_settled(page, held[SESSIONS])
+            page.clock.run_for(600)
+            page.evaluate(FRAMES)
+            button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+            press, before = Press(page, 'mouse', button), box(button)
+            pause_clock(page)
+            answer(held, SESSIONS, **(refusal(503, 'DATABASE_UNAVAILABLE') if answered == 'failed' else {}))
+            reads_settled_in_press(page)
+            page.clock.run_for(100)
+            assert box(button) == before
+            press.release()
+            page.clock.resume()
+            page.wait_for_function('() => window.clicks')
+            expect(waiting).to_have_count(0)
+            expect(page.locator('#main .home-hero-with .read-failed')).to_have_count(1 if answered == 'failed' else 0)
+    finally:
+        context.close()
+
+
 HOME_ENDS = {**{end: PAGE_ENDS[end] for end in ('the finger slid off', 'the window was left')},
              'the press opened another page': ('mouse', lambda page, press: press.release())}
 
@@ -1083,18 +1117,23 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
     the button; the next one is refused and drawn at once. Letting go brings nothing of the older one back."""
     context, page = on_phone(browser, live_server, h, 390, 568, has_touch=pointer == 'touch')
     try:
-        needs, reads = page.locator('#main .home-needs'), []
+        needs, reads, second = page.locator('#main .home-needs'), [], []
 
         def home(route):
             reads.append(route)
-            if len(reads) == 3:
+            if len(reads) == 2:
+                second.append(route)  # answered once the button is held, however long the page took to draw
+            elif len(reads) == 3:
                 route.fulfill(**refusal(403, 'FORBIDDEN'))
             else:
-                reply = route_fetch(route)
-                route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
+                good(route)
+
+        def good(route):
+            reply = route_fetch(route)
+            route.fulfill(response=reply, json={**reply.json(), 'review_refresh_in_ms': 1000})
         page.route(HOME, home)
         page.reload()
-        home_drawn(page)
+        home_drawn(page, second)
         expect(needs).to_contain_text('A required notice')
         button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
         button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
@@ -1102,6 +1141,8 @@ def test_an_answer_that_waits_for_a_held_button_never_comes_back_over_a_refusal(
         pause_clock(page)
         for count in (2, 3):  # the good one, then the refused one, while the button is held
             wait_until(page, lambda: len(reads) >= count or page.clock.run_for(100), 'the card never read itself again')
+            if count == 2:
+                good(second.pop())
             reads_settled_in_press(page)
         refused = needs.get_by_text('Not available for your role.')
         wait_until(page, lambda: refused.count() or step_clock(page), 'the refusal waits for the press')

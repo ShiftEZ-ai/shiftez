@@ -5,16 +5,40 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
 
 ## Principles
 
-- Every screen, control and sentence earns its place; no taglines, helper text or secondary labels (errors,
-  empty-state next steps and accessible names are not secondary labels). Never show what is already obvious.
+- Every screen, control and sentence earns its place: Quiet screens, below, is the one rule for text.
 - Collections share one toolbar: Saved view → period → Search → Filter → Group → Sort → View settings. One dropdown
   behaviour. One-line footer (screen status left, general status right, +N overflow). No coloured side or edge bars.
   Configuration lives together; auto-schedule options in one panel.
-- Decisions, primary actions, required fields and actionable conflicts stay visible; help never covers a defect.
 - Undo for changes, same-button confirm for destructive actions, unsaved-changes guard, keyboard access, visible
   focus, colour never the only signal, light/dark/system themes, desktop and phone, WCAG 2.2 AA.
 - Page budgets at p75, desktop and phone: LCP < 2.5 s and INP < 200 ms.
 - A major new screen starts from an approved mockup.
+
+### Quiet screens
+
+The question for every screen: **can a planner tell in ten seconds what to do next?** Words are what is left when a mark cannot say it.
+- **At rest** a screen shows names, numbers, bars, icons, and badges of one or two words. Primary actions and required
+  fields are always visible. A sentence stands only for: an error and its way out; what to decide now; what is not saved
+  or may be old; what cannot be undone; an empty page's one next step; a legal or safety consequence. One exception: a
+  setting whose name does not say what changes has one line of about eight words (Configuration, below).
+- **On demand**: why, how it is worked out, any helper copy. Behind the "?" (`helpButton`, `attachHelp` in `dom.ts`) or a
+  tip (`data-tip`) on hover and keyboard focus. Touch has no hover: there, the "?" or a popover opens it with a tap.
+- **Never only in a tip**: a defect, a refusal, a mandatory conflict, a changed or unsaved state, a number's unit. An
+  icon-only button always has its accessible name as well.
+- **Said once**: one fact, one place on a screen. Equal rows are one row with a count. A banner never repeats its row,
+  a line never repeats its heading, and what the context already says is not said (no date in the footer).
+- **A number has its word or its mark**: "22 open", "≥ 11 h", never a bare "22".
+- **One mark, one look**, by shape and word, never by colour alone: **must** a filled block, **prefer** an outlined pill
+  with the word "prefer", **covered** a grey block with ⊘ and what covers it ("Covered by at most 4"), **cannot be met**
+  a red outline and hatch with both numbers ("3 needed, at most 2"), **safety** a dark badge with a lock. A screen not
+  redrawn yet keeps Rule numbers, below.
+- **A guide for sentences** (more than 8 words) at rest, never a check that fails: list 0, form 1, panel 1, dialog 2
+  (what happens, what cannot be undone); an error or an empty page adds its own. The approved Rules drawings hold about
+  190 words in all. `scripts/route_screens.py` counts words, sentences and repeats against a base commit; a change
+  that adds words says why. Exceptions: Rules › Explained, the rules pack, print, help that was opened, and what people wrote.
+- **A Week cell**: before "+1 open · Mandatory headcount gap | Mandatory qualification gap", after "+1 open · Role gap",
+  the full state in its tip and read out. **The Schedule's help**: before nine paragraphs, after a drawn sample beside each
+  short line ("Grey days: not in this draft; read only").
 
 ### Scope for the current phase
 
@@ -73,7 +97,7 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   The CI guard `tests/legend_guard.py` (`assert_legend_matches`) renders each view with every kind of mark, then fails
   on a stamped mark with no entry, an entry with no mark, or a mark of the shared vocabulary (`MARKS`) drawn unstamped.
   `data-lg-self` is the only exception: an element whose own words are its whole meaning (the Rotation board's palette,
-  and a #tag or rank chip that names its own tag or rank on a screen without a key). A band, swatch or mark that stands
+  a #tag or rank chip that names its own tag or rank on a screen without a key, and Home's **Away today**, whose rows each say their kind). A band, swatch or mark that stands
   for a value it does not name is never self-explained: it goes through the key (`tests/test_web_ssot_guards.py` lists the
   allowed places). The session panel has its own key (its pills' duty hue and its team boxes); Year keys its today ring
   and the underline of a named date.
@@ -83,7 +107,6 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   no footer legends (`footerLegend` retired; the Rules and checks pages' keys sit beside their views). A chart of one
   point says nothing: one value is said in words and the chart (and its key entries) starts at two.
 - The status footer is one line (see Status footer).
-- Never show what is obvious from context or already shown on the same screen (e.g. no date in the footer).
 - One primary colour: every primary button is the teal accent (Add session and New rota too; no near-black primary).
   The action that starts a rota is named **New rota** everywhere.
 - One status palette (`statusTone` in `dom.ts`): waiting for someone (submitted, proposed,
@@ -92,6 +115,16 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   (`Tone`: ok, warn, err, info, draft, neutral; `badge()` accepts nothing else, a duty hue aside); a record's state goes
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
+- **A session changed since the last check never looks fine**: until the new check answers, every layout, panel, card and
+  page of paper shows the clock (`waitMark`, "Checking") and none of the old result; beside it only the places still open
+  after the change, which the server counts at the save (`counted_shift_ids`), never "full". A total leaves the rest out
+  and says so ("12 open · 2 being checked"); no action comes from an old result. A check that ended without an answer
+  keeps the clock ("Not checked since the last change") and shows again what was wrong, never what was fine. Read a check
+  only through `findingsNow`, `coverageNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`: `tests/test_client_old_check.py`
+  draws every layout and finds every reader.
+- **A "+N" is never quieter than what it hides**: it carries the worst mark of the people or sessions behind it with the
+  count, the clock of a check under way, and their words in its name; a press on the mark lists them (`carryIssues`;
+  the Schedule's own layouts: `markMore`). `tests/test_client_more_marks.py` draws every one.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the
@@ -120,6 +153,12 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   This goes beyond the minimum on purpose: SC 1.4.3 exempts text in inactive components, but a disabled control shows its
   reason and that reason must be legible, so never "optimise" it back to opacity. Information that fades
   (undone, ended, cancelled, out-of-month, a read-only strength) is `--muted` too, with its words or line-through.
+- **What waits turns grey, never pale** (#4700). An answer still on screen while the next one is read is true and is read:
+  it loses its hue (`filter:grayscale(1)` after 300 ms, with the progress cursor), so every text keeps its contrast (lowest
+  5.6:1; at 55 % opacity it was 2.3:1). `aria-busy` and the waiting line say it in words.
+  A filter moves `position:fixed` parts inside it, so it never goes on an element that holds one (the phone's sheet and key).
+- **A page's heading is never inside a button** (#4700). Where the page's name is also the button that changes it (the
+  draft on the Schedule and the Fix list), the `h1` stands beside the button for screen readers.
 - **A cancelled or ended item drops its hue; the words name it**. `--muted` fails on the darker
   duty hues (3.13:1 on rank11 light, 2.78:1 on rank12 dark), so a closed, removed or leaving chip, bar or agenda item
   turns neutral: `--sub` fill, `--muted` text (5.37:1 light, 6.35:1 dark), line-through, and its words ("· closed",
@@ -133,10 +172,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   `--sub`; 5.89:1 and 6.78:1 on `--surface`), the cancelled-item recipe; only its non-text marks (icons, dots, outside buttons)
   fade to 38 %. It was opacity 28 % (1.52:1 light, 1.88:1 dark at the worst hue) and 38 % (1.82:1, 2.44:1). Nothing in
   it is transparent, so sticky heads stay opaque. Print shows the rota undimmed.
-- **A state is in words, never only a title**. A `title` is not shown on keyboard focus or touch (the browser draws it, so WCAG 2.2 SC 1.4.13 Content on
-  Hover or Focus does not cover it),
-  and it is not reliably read, so a state that changes what someone decides carries visible words. A
-  staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
+- **A state is never only a `title`** (Quiet screens): the browser shows no `title` on keyboard focus or touch, and it is
+  not reliably read. A staff-import chip that will be added shows "+". The key below the rows names both states ("Will be added",
   "Already current"), and each chip carries the same words as visually hidden text. Do not use `aria-description`
   for this: it is still an ARIA 1.3 draft, few screen readers support it and translation skips it (`aria-describedby` or hidden text instead).
 - A selection checkbox that appears on hover (`.wk-check`, 35 % at rest) is at full strength under `hover:none`, as
@@ -195,7 +232,8 @@ Mockup names and numbers are illustrative only; nothing from them is seeded into
   safe-area inset sits below that row, never inside it. A view's key line on a phone is 44 px tall in the same way (still one line), so its "+N" is a full target and is never clipped.
 - **A control is named by the words it shows** (WCAG 2.2 SC 2.5.3 Label in Name): its accessible name holds them in the
   order shown, then adds what they leave out ("Saved views: Default view", "Account menu, CD, …", "2/2, 2 of 2 places
-  filled · Covered", "1 open place on …"). A grid chip's short code is the exception: its key and its full name say it.
+  filled · Covered", "1 open place on …"; `shownName` in dom.ts). Parts drawn apart have a space between them in the DOM, and a number
+  shown is not only in brackets. A grid chip's short code is the exception: its key and its full name say it.
 - **A card is never a button**: it holds controls of its own (⋯, a box, a person's name), so its first child is one
   button, `.dt-card-open`, as large as the card and behind its content, named "Open …". A tap anywhere on the card opens
   it, each inner control is its own Tab stop, and focus comes back to that button.
@@ -221,21 +259,41 @@ name and tooltip, the same number the Inbox says: `unreadCount`). One page
 per subject; a page that merged several old ones uses tabs, each tab with the roles of the page it replaced, and the open
 tab lives in the address (`#system/audit`). Old addresses redirect through one alias map (`apps/web/src/routes.ts`).
 Home is everyone's landing page (the approved coordinator and staff Home mockups; `home.ts`), never a wall of tiles: main column
-and a 340px side column (one column on phones). **Needs you** is one ranked list (server priority order): a tone count pill,
-a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. Planners also get
-**Rota** (last, this and the next two months: the published days teal where they fall and named as ranges, the draft
-amber by sessions filled, today marked, Open / Start for that month; after its months, one line for each submitted rota
-outside them that is not yet decided or published, with its one status badge and Open) and **Today** (the shared table: a row per clinic, a
-column per session time as the rota sets it, a duty still running from yesterday included with its day, each cell the
-people on duty against its places ("90/90"), a dashed red "1 open" pill for an open place; the names
-as `.rp` person pills behind **Show people**, and Open in Schedule for that day). The setup card shows only to someone who
+and a 340px side column (one column on phones; with Today on the page the side cards go below it under 1160px of page width, so the day keeps its room). **Needs you** is one ranked list (server priority order): a tone count pill,
+a title, one muted context line and one action per row; zero rows hidden; "All clear ✓" when empty. **Today** follows it (`home_today.ts`;
+one read of today's published sessions, a duty still running from yesterday included with its day) and answers three questions. The strip shows
+who is on now and what starts next, so only the open places are put in words, in its corner ("No open places" only when the check covers every session still
+ahead; otherwise nothing is claimed); a phone, which has no strip, also says how many people are on duty now, and each of its rows shows the count by the people mark. Then a row per clinic: a **strip of the day** with a block per session time (the people on duty, never a
+ratio; teal while it runs; dashed red for an open place or another gap, dashed grey ("Was not filled") once that duty is over; flat-edged where it runs past the strip) and the now line, beside a
+**Now** column with the people there by name, each gap not over yet as a dashed "1 open · 13:30" button, or else "From 14:00" / "Finished 12:00". A clinic with a gap still to
+come is first, one with any gap today is never hidden, then who is on now, what is next, what is over; ten clinics, then **Show all**. A small department names everyone on duty, a large one
+the first few of each clinic and "+N". A block or a gap opens that published duty, and a block's name and tip list its people (the first eight, then "+N"). The strip
+redraws when a duty starts or ends and its line moves each half minute, with no read; when the department's day ends, also while the tab or the device slept, the card reads the new day and says nothing about now until it has, and all of Home is drawn again once for every role (`newDayOnHome` in `app.ts`), after an open menu or form. One clock serves whichever Today is on screen; a live update keeps what was opened on it (Show all clinics). A phone lists every gap still to come, then up to five sessions on now or next, with "Until" or "From" and names.
+Long clinic and people's names wrap, never cut. Planners also get
+**Rota** at the top of the side column (last, this and the next two months, stacked there and side by side in a wide card: the published days teal where they fall and named as ranges, the draft
+amber by sessions filled, today marked, Open / Start for that month, a state the bar and key already show said only to a screen reader; after its months, one line for each submitted rota
+outside them that is not yet decided or published, with its one status badge and Open). The setup card shows only to someone who
 can act on its next step and never repeats a Needs you row; a credentialer gets **Expiring in 30 days**, an approver who
 is not a coordinator **Decided requests**. Needs you holds only what this person may act
-on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column holds **My next duties**
-(staff: **Coming up**, after a hero card for the next duty with Offer swap and Add to calendar), **My requests** (own,
-not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind, "N people"; the reason only as Department settings allow) and **Notices**. Every card loads, fails and retries alone; a planner's footer
+on (never their own request, rule or rota to decide); their own waiting requests are a **My requests** side card. The side column then holds **My next duties**
+(staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line and says when the role may not read it; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
+not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind beside its word, so no key; "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
-A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
+With nothing else for the side column, Notices joins the main column, so no column stands empty.
+On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
+away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
+By the room it has, not the window's (a side panel takes some): Needs you stands beside both from 1160 px of page, below that the calendar takes the whole width, and a card with less than 100 px a day, where a duty's time would break, shows the same duties and time away as a list (a night with both its ends, time away with its last day; no hatch, as no empty day is drawn). Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
+**Insights**: each tab leads with its answer in one short headline, worked out only from figures the tab already shows; the picture says the rest and a caveat is one help tip away. **Fairness** answers in this order: is it fair, who carries too much or
+too little, by how much, what to do. The first card is the department's own goal most people are outside of (`goalVerdict`, `goalDots`): a headline ("24 of 45 over the limit"), a dot per person over the allowed range with the equal share and **what the goal
+allows** written at their lines (the server's limits, never the share alone: they differ), then who is over or under (top five, **All N** docks the rest), with the
+lightest loads beside them when the goal sets no minimum, and the ways on (the rota, the goal's rule). A column's heading says what its figures are ("Over by", "Below limit by"), so no row repeats it; the dots and lists share one key. A bar means one thing in every list: all the person has, from 0, on one shared scale with their limit
+marked. A light load is never called spare: the days each person is available in this rota (a number, never a reason) are a column when someone listed is away for part of it, else nothing; the dots name an equal share where it falls, any other way of sharing is one badge. **About this goal** ("?") says what that share leaves out (`goalBasis`: leave, days away,
+part-time work), asks the coordinator to check who can take more and names what the page cannot show. Other goals are small cards under it with their own **Allowed** line. People with limits
+of their own are placed by the distance from their share, and no single range is claimed. The rota behind the figures is always named: by the page's Version picker, or on the card when that shows another (a month may have two) or it is a draft. The score is one row, left out when no rota has one. **Look closer** then holds every other count, folded: one row per part with its one-line answer ("19 of 25 outside the goal’s range", "Highest month: 20 duties, Oct 2026"), which it leaves out when the goal above says the same, opened by its heading and remembered for that person on that device until they sign out; a part that failed is never folded, and Find, Sort or Group opens the list of people. The first part compares with the goal the page leads with, in the rota the cards show, so the page never holds two standards; a goal’s name shows everyone against that goal, a chosen **Measure** the goal that counts it. The general guide is a choice in **Compare with**, and stands where no goal counts the chosen measure or a filter or grouping is on. A goal’s own period is named when it is not the toolbar’s, and people the goal does not count are said above the list with the way to everyone ("3 people are not in this goal"). A range that is not a goal is called
+the expected range, its key says "General guide (not a goal’s)", and it never takes a warning colour in its headline. People with no expected share are said to be not compared, and staff read only their own figure against the same limit. Workload says the lowest and highest scheduled hours; its "?" says they are not adjusted for leave or part-time
+work; its bars start on one line. Fairness's heads and rows share one set of columns, so a column is as wide as its longest words and all bars share one start and end (the score's parts too). An answer loads and leaves with its section. Its rows, bars and key follow **A control is named by the words it shows** through `shownName` ("Dr A, 12, 10.8, +1.2: 12 duties, expected 10.8 …"), as Home's do. **Exports** is one list of what this rota can leave as, an icon, what you get (Hours per person, Every duty, Commitments, One person’s duties, Printed rota, Full report)
+and one short format label (Spreadsheet, Calendar, PDF, JSON); paper and PDF stay the Schedule's own print dialog, one press away. The calendar subscription, the one copy that keeps itself up to date, stands beside it, first for staff.
+A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): everything this reader may see, at once, with no More. Groups with hairlines between them and no boxes, the most asked first: who (rank, programme, rotation, cohort, all tags, since when), **Today** (the duty and its team on a soft accent ground; what the team box means is behind a "?" on the duty, the one place a team has no key line), **Next** (what the shown duties share, their type, clinic or place, once above them; a row says only its own), **Leave**, **Contact**, **Hours**, **Can do** (clinics in their colour, then skills) and **Rules** (how many apply; it opens the Rules tab). An empty group is left out; Open in Schedule and Add leave share the last row; a long list shows the first ones, then "+N", which opens the rest in place. Hours are those of the limit in force today, with its own week or month beside them ("52 / 48 h · this week"); over the limit carries the alert mark and "+4", never colour alone; without a limit the number stands alone. A contact is one line: the type's label and the value in full, then icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone. An open card follows changes made elsewhere and the turn of the department's day by itself, on every page: a burst of changes is one read, the old card stands until the new one is there, and focus, scroll place and an opened list stay; when the session changes it is emptied at once and comes back only for the same account. All of it is exactly what `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens
 stack them in the flow. Every side panel goes through `sidePanel` (the docked item and task panels, the Schedule's
@@ -255,6 +313,35 @@ replacing a panel with unsaved changes asks Keep editing / Discard changes first
 (previous/next in its list) and × (Esc). It is always clear what opened a panel: the item it explains is outlined or
 ringed in its list (`panelHighlight`; on the Schedule with an "Open in panel" label, Why › A person rings that person's
 duties) and scrolled into view. A list's item panel — a person, a request, a rule, a tag — is dockPanel (side_panel.ts): the shell's last column beside the page (one at a time; another row, or ↑ ↓, replaces it after the unsaved-changes guard; leaving the page closes it, asking first when it holds unsaved changes), a labelled region (not modal) that takes focus on open and gives it back to its list on close; a phone or narrow screen shows it full width as a sheet. Task panels are the same docked panel: the session editor and session details on the Schedule, Workload targets for this rota, staffing options, the staff import review, bulk clinics/skills and the fairness drill-down (there is no modal side sheet). When a list is drawn again (a save, a live update) its "N of M", ↑ ↓ and outline follow the new list (`markOpen(…, locate)`), and ↑ ↓ reach rows behind other pages or "Show N more" (drawn first). One panel slot per page: a page's own panel (the Schedule's session, Auto-schedule and rules panels) and a docked panel never show side by side. A panel opened from inside another takes its place at its width with "‹ Back to <it>" in the header (Edit session ← session details ← the session panel), and Back returns focus to the control (or list row) that opened it; opened from anywhere else it replaces it; a page panel opened while a docked one is open replaces that. The unsaved-changes guard runs before anything is replaced or gone back from; × and Esc close the whole stack. Modal dialogs stay for small forms opened from a panel and for governed or irreversible confirmations.
+
+### Schedule
+
+The Schedule opens in its new look on a computer (`wb_switch.ts` `WB_DEFAULT`; `?look=today` opens the earlier one and is
+kept for that account in that browser). A phone always has the earlier page, so what this file says of the Schedule's
+toolbar on a phone holds there. Loading, checks, permissions and commands are one code for both looks.
+
+- **Views are tabs** over the grid: the built-in ones, then saved ones. A tab holds every option of its view, on both
+  sides of a reload; a changed one says "not saved" with Save and Undo changes. Saved views stay today's records
+  (`wb_view.ts` alone knows how), so a view saved in either look opens in both.
+- **Search, Filter, Group, Sort and View settings** sit at the end of that row. Each names its value once it is not the
+  default, and opens its page of one settings panel beside the grid, which follows every choice at once.
+- **Rows, columns, groups, colour and filters** use one list of dimensions (`wb_dims.ts`), keyed by record id.
+- **The people panel** under the grid says who can take the chosen place, and who a rule stops and why; the server
+  decides (fill-options). Cover all shows the whole answer before it saves, as one change with one Undo.
+- Speed: its part loads beside the lists (`app.ts`), and a layout's own part only when that layout is opened.
+
+### Details panel
+
+Anything named on a screen opens the same docked panel (`details.ts`; what each kind shows: `details_records.ts`): a day, clinic,
+duty type, location, rank, programme, cohort, rotation type, skill or tag, with what belongs to it in tabs (Overview, Sessions,
+People, Rules; a day: Clinics, On duty, Away). A rule and
+rule line (`details_rules.ts`) say what they ask, whom they cover, their exceptions and history, read only: changing one stays on
+Rules. A person and a session open their own panels through the same call.
+A name is a `detailsChip`: a button where this reader may open it, plain text where not. Inside the panel a name opens on top, with
+"‹ Back to …" to the tab it was left on; from the page it replaces what was open. ↑ ↓ follow the list it came from and keep the tab.
+Tabs always show their names and counts, never icons alone, and wrap; names wrap and are never cut; a wide panel sets things side by
+side. Copy link gives `?details=<kind>:<id>[:<tab>]`, which opens the page with that panel. A record of a draft counts the
+whole rota, everything else the days on screen, with the rota's last check; it decides nothing itself, and shows only what the reader's own reads returned.
 
 ### Phone scope
 
@@ -295,6 +382,8 @@ and a desktop window narrowed below it gets the same rule at once.
   desktop planning badges while keeping the footer status pill intact. **View settings › Layers › Everyone** shows the
   department’s published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty
   is ahead.
+  A name in Where is everyone opens that person’s page on a phone too, on its card, as every other name does; its tabs
+  and actions are those the reader has on a phone from any other name.
   A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
   **Open in Schedule** shows that colleague’s
   published duties, and Back returns to the previous view.
@@ -320,7 +409,7 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Interaction contract
 
-- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker.
+- **Disclosure**: no ▸/▶ triangle or other disclosure arrow glyph is ever shown. The base CSS hides every `<summary>` marker; a summary is a plain text control in the accent colour (24px target, 44px on a phone, visible focus, underline on hover, the native expanded state), worded as what it reveals ("How this was made", "Run details"); a toggle that changes its words is a button with `aria-expanded` (More / Show less). `tests/test_browser_disclosure.py` fails on any marker. The Schedule's new look (`wb_grid.ts`) is the one exception, as its approved design draws it: a Week group head shows a small chevron before its icon, beside `aria-expanded` and the count.
 - **Fix list** (the approved Fix list mockup; `fix_list.ts`): one server object (`rota_summary.py`,
   `GET /api/workspaces/{id}/fix-list`) is every surface's count: Home, the footer, Rota tools, Submit, the approver's
   review and the auto-schedule result. Two levels only, **Must fix** (a mandatory rule is broken: Submit is blocked) and
@@ -340,6 +429,12 @@ and a desktop window narrowed below it gets the same rule at once.
   causes sit beyond the page) with **Show 50 more** and **Show all N**; safety causes always come first and it never
   cuts rows in silence. Keyboard presses on **Show 50 more** or **Show all N** move focus into the first newly revealed
   row while mouse clicks never jump scroll, and live redraws keep focus, scroll position, Filter, Group, Sort and open rows.
+- **A check's issues** (`check_issues.ts`: the preview of a rule change, a check's results, a run's details): every issue of
+  the check, `CHECK_PAGE_SIZE` a page ("201–240 of 912"), must fix first, then by strength and day, in one order however the
+  check is read. Level and Kind narrow a check longer than a page; their numbers stay the whole check's. **Export** is
+  always the whole check, each issue once, and names the filter on screen.
+  A check older than the rota says **Changed since this check.** with **Check again** for who may ask (it leads to the Fix
+  list); one that cannot be compared says that, and never claims a change.
 - **Fix list beside the Planner** (the approved Fix list mockup): on a desktop the Fix list is the Planner's docked side
   panel (`dockPanel` key `fix-list`), opened by the footer's health, Rota tools, Home, the run card and a must-fix marker's
   **Fix** (the same item). Must fix is open, Could improve collapsed (Show), grouped by what to do when the server
@@ -369,6 +464,10 @@ and a desktop window narrowed below it gets the same rule at once.
       whole of it in its tip; a name is shown whole, wrapping, never cut. The first who fits is the one primary
       Assign; who would add a warning folds behind **Would add a warning · N** (open when nobody fits). The people who
       cannot work the session stay in the session panel.
+    - No reason is dropped without a word: up to three warnings stand in words, more open from "+2 more" (`warningLines`).
+      Where a rule can be broken, every reason stands in words before **Break rule and assign**, never in a tip. In Why,
+      **Allow once…** stands beside the one rule it admits, and a line says when that is not enough. The
+      list is not a live region: only its counts are said, once typing pauses.
     - `could_score_gain` is not drawn: score numbers stay out of rows.
 - **Rules and people for one rota**: the Planner's rules panel for the rota has two tabs, **Rules** and
   **Who's available** (Rota tools ⋯ › Check opens either). Rules: Needs attention › Changed for this rota › Checked; a
@@ -402,8 +501,8 @@ and a desktop window narrowed below it gets the same rule at once.
   earlier reads in plain words, says what it blocks and offers no change. Known limit: on a department-sized rota (150
   people, 532 sessions, 60 s of search) the order is not proven in time and the run ends without a proposal, so the
   switch stays off until such a run works.
-- Screens show the work, not the configuration. Secondary settings live behind icon
-  buttons that open popovers (Notion-style); labels collapse to icons when space is tight.
+- Secondary settings live behind icon buttons that open popovers (Notion-style); labels collapse to icons when space is
+  tight.
 - Sidebar auto-hides to an icon rail and expands on hover or focus; users can pin it (kept). Every
   page has its own icon, a shape no other page, the logo or a view's own controls use, because the rail shows icons
   alone (Home: a house; Schedule: a calendar; Requests: a raised hand; Configuration: a gear; System: a monitor;
@@ -414,16 +513,71 @@ and a desktop window narrowed below it gets the same rule at once.
   Sign out is truthful: the page and everything kept for the account go at once ("Signing out…", the start-up
   look), other tabs follow; sign-in shows only once the server has ended the session. No answer in 20 s or a refusal
   says "Couldn’t sign you out. You may still be signed in on this device." with Try again, the data still hidden.
-- Configuration (admin) holds every department setting behind one grouped left list with counts (the Setup guide first while setup is incomplete):
-  Scheduling, Places & services, People, Department (tags, Holidays & dates off, department settings incl. sign-in
-  sessions, Auto-schedule & scoring, Integrations, Sign-in, announcements). Sign-in (`sign_in_config.ts`) is the
+- Configuration (admin) is grouped by what someone is trying to do, never by where a setting is stored: the Setup guide,
+  then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
+  Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
+  their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
+  all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
+  control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
+  Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
+  organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
+  The audit log's Organisation-wide group shows each change, with its values, to every audit reader of the organisation.
+  Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
+  search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
+- **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
+  that match, each with where it is and its line; Enter or a click opens the section at that setting, scrolled to,
+  tinted for a moment and focused, on this page without redrawing it, so unsaved edits stay. The same settings are in the
+  command menu. The index is read from the definitions the pages draw from (`settings_search.ts`), never a second list:
+  `tests/test_browser_settings_search.py` fails when a setting is offered but not there, or there but not offered.
+- **A setting is a row** (`settings_rows.ts`), its words in one place (`settings_defs.ts`): the name on the left, the
+  control and its unit on the right. As little text as possible: a line (`line`, about eight words) shows only where a
+  wrong choice would surprise someone. The whole meaning (`more`) is behind the "?", in the control's description, and on
+  screen while that setting is being changed. A setting that only qualifies another sits in its row (`joins`: No inactivity
+  limit). A safety warning or a consequence is never dropped, only shortened and placed where the choice is made.
+  Rows that belong together share a card under a heading. The control fits the value: a switch, the week as a strip from
+  its first day, a picker, a number with its unit, or lead times on a line that ends at the duty; never a line to format
+  by hand. A value that differs from the contract's default says "Default: 7 days" with **Use default**; one still at its
+  default says nothing. A locked row says who may change it. Rows are at most 920 px wide so a name and its control read
+  as one. A choice that needs reading, or several numbers that only mean something together, takes the row's whole width
+  (`set-wide`, `numbersControl`).
+- **Draw what settings add up to** (`settings_visuals.ts`), above the rows that change it and repainted with them: one bar
+  for a whole and its parts (`shareBar`: fixed order and colours, a gap between parts, each named with its share), steps
+  with who acts at each (`flow`: how a swap is approved), moments on a line (`timeline`: announcement reminders), a time to
+  scale (`runTimeline`), a day to scale (`dayBar`). The picture shows what the server does, not what the names suggest
+  (automatic reminders repeat at the longer of the two settings), and says the same in words to a screen reader.
+- **Record lists** say what is unusual, not what is ordinary: a record in force with no end has no date line, "Not set"
+  and "Any location" are muted, and **Used by** (`record_use.ts`) counts what depends on it ("11 people", linked to them;
+  "Not used" muted), read before it is renamed or switched off. It is left out when its list is not held, never guessed.
+  **Services, Duty types, Locations and Leave types are one short line each** (`record_list.ts`), as the Rules list: colour,
+  name, code, at most two chips for what differs from the usual (Virtual, session hours, the place it is inside), one
+  number under a heading that holds its unit, and Edit as a small mark. In use, in person and any location are silent;
+  Inactive, Archived, Upcoming and an end date are said. A gap is said once above the list, a button with how many
+  records have it, which lists them, and marked on a row, in a word ("Hours"), only while
+  most records do have it; where most miss it the rows are silent and one that has it says so ("In person"). The opening hours
+  most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
+  columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
+- **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
+- While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
+  first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
+  The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.
+- Sign-in (`sign_in_config.ts`) is the
   server-wide method: password only, institutional only or both; the provider fields show once institutional sign-in is
   on; the client secret is write-only ("Set"); the redirect URI is read-only with Copy; Remember me for (days), 1–90; each linked account shows its issuer and is confirmed for a new issuer
   before saving; saving takes a reason, the
   same-button confirm and the read revision (a conflict offers Reload); Undo one step. The break-glass line (a local
   administrator can always sign in with a password) shows only with institutional only. Programme set-up stays on Programmes & rotations
-  (programme leads own it). The auto-schedule options are one component in five visible groups,
-  used for the department defaults and for one run (Schedule › Auto-schedule).
+  (programme leads own it). The auto-schedule defaults and one run (Schedule › Auto-schedule) share their presets, time fields and
+  words (`generation_options.ts`).
+- Console (`#console`, last in the sidebar under Platform; `platform_organisations.ts`) is the platform operator's alone
+  (the operator capability, never an admin role). Organisations lists every organisation on the deployment with its
+  status, departments, people who can sign in and last sign-in; New organisation makes one with its first department and
+  administrator and shows the invitation link once. A row opens the docked panel: its facts, its history with each
+  reason, and Pause, Reactivate or New invitation link, each with a required reason. Pausing refuses every sign-in,
+  session, agent and calendar feed there and holds its background work; nothing is deleted. The server names nobody
+  but the administrator invited here. The operator's own organisation cannot be paused and offers New department where
+  the deployment allows it. Desktop only.
+- The name and logo and the sign-in settings are one set for the whole deployment. With one organisation its
+  installation administrators change them; with more, only the platform operator, and others read who to ask.
 - System › Delivery (`#system/delivery`, right after Operations; `notifications.ts`) is the installation operator's
   alone (the operator capability, never System operations or an admin role): System push delivery and Pause calendar
   feeds, the shared switches with their defaults, in the single-column settings form. Save stays disabled until a switch
@@ -447,17 +601,35 @@ and a desktop window narrowed below it gets the same rule at once.
   only the codes that page or image draws (a group image keys its own); a spreadsheet cell holds the full name, never
   the code; a People × Days or Timeline day column widens for a name only when a drawn chip shows one, and a saved
   column width still wins.
-- Times of day (Configuration › Scheduling, `times_of_day.ts`): the department's named parts of the day, one row each by start
+- Times of day (Configuration › Duties & hours, `times_of_day.ts`): the department's named parts of the day, one row each by start
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
-- Score weights are relative: each part shows its share ("35%"); any total is fine and is not said. The warning line
-  speaks only when the weights cannot be used, and says why.
+- Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
+  setting rows: What matters most, What it may change, How long it may take. Priorities are chosen by name (Recommended,
+  the contract's presets, Your own mix), each card drawn as the bar it makes; the chosen mix is one large bar with each
+  part named beside its share ("35%"), and one locked line says what always comes first (safety, must rules, required
+  places). A run's time is drawn to scale with what ends it sooner. The five weights show only for Your own mix; choosing it changes nothing until a number does.
+  Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
+  A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
+  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes
   through the governed rule proposal; Must lines last, not editable. The score's parts that lost points sit beside it;
-  the plain explanation is its "?". Coordinators see this tab only. History with Restore sits beside Reset.
+  the plain explanation is its "?". Coordinators see this tab only. Reset to recommended and History sit beside the
+  page's title.
+- Settings history (`settings_history.ts`, `GET /api/settings/history`): one history for every setting, behind History
+  beside each settings page's title, in the docked side panel, so the setting stays in view. It opens at that page's changes; "All settings" shows every change this person may
+  see. One row a save, newest first, under its day: the setting, from → to in a chip (two at most, then "+3"; the new
+  value is never the one cut short), the reason, who and when. Opened, a row lists every change and the reason in full,
+  each said once. A value that was never kept says "changed", and a secret only ever says that. Undo and Restore are at
+  the end of a row only where the setting has them, ask for a reason, say what goes back together, and wait while the
+  page holds unsaved edits; the list then reads again. Who reads a change is who may make it (`settings_history.SECTIONS`, `writers`). A setting the
+  organisation's departments share (name and logo, sign-in, organisation) lists the saves of all of them, each naming its
+  department when it is another one. A new
+  setting is added to that list and to `settings_defs.ts`. A record's own history (a duty type, a planning group) stays
+  with the record.
 - Auto-schedule run card (the approved run card mockup): one card, no steps. Setup is one line (dates,
   clinics, people, keep existing) with Change, which opens those fields under it; anything that changes what happens
   (nothing to fill, what the basic scheduler does not weigh, a choice kept on this device) stays above them. Then the
@@ -468,19 +640,33 @@ and a desktop window narrowed below it gets the same rule at once.
   keep best (the primary: it keeps the best schedule for review), Add time (only when minutes can still be added) and
   Cancel (it discards: the same-button armed confirm), each with its "?". Times read as people read them, one format
   (`duration` in `dom.ts`: "2 min 4 s", "55 min"); while searching, time used and "up to … left" of the allowance.
+  A run says the settings it was accepted with (`runStops`, its stored options) while it runs and when it is finished,
+  never the form's or the department's of now. Every time beside the search is on the search's clock; Run details give
+  preparing, searching and final checks, which add up to the run (`runTimes`). A step has one name in the panel, the
+  footer and Recent runs (`runStage`), and nothing says Ready before the run is done.
   Every length of time is typed in the same words too (`durationField`: "15 min", "45 s"; a bare number is minutes),
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
-  places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
-  Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  places, Score; one that is 0 before and after is left out, but Open places stays
+  beside a Must fix), then the one next step (the top must-fix cause, the rest
+  behind their count), then Discard and Apply. **The review reads one run** (`run_findings.ts`): every number, cause,
+  session and person is that run's own, so it adds up before Apply, after it and after a later edit of the draft, and
+  nothing in it is an action. "from 3" beside a number opens the causes the draft had **Before the run**, in place. **Changes** says what
+  the run does ("4 places filled", "1 person taken off, on leave or away"), never the problem it works on. What the run
+  relaxed stands apart from what its last check found, with one line why. The saved draft has one place of its own after
+  them, **In the saved draft** ("Changed since" when it was edited after this run was applied; before Apply the drift
+  note says it), with the only way to its
+  Fix list and, for a run without a score of its own, the draft's score. The clash card
+  keeps its choices, each naming what it acts on; when the draft changed since, a new run comes first. A run without a
+  stored Fix list says in one line that only its result is known. A rota check never takes the card: it is the footer's working item with its Cancel.
   The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
-  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
-  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
-  worker count.
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`) and Best proven only
+  when the engine proved it, else why it stopped in `GENERATION_STOP_REASONS` words and A better one may exist; no
+  worker count. Beside OPTIMAL the proof sentence is behind the status's "?".
   When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
   time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
-  Stop when (`stopFields` in `generation_options.ts`, the same component in Configuration › Timing) sits in
+  Stop when (`stopFields` in `generation_options.ts`; the department's own are in Configuration › Auto-schedule & scoring) sits in
   Setup › Change: one line ("After 5 min, or 10 s without improvement") while every stop condition is the department's,
   the conditions under it (no improvement, within % of the best possible, a target score, Stop by — a time today, per
   run only — and If rules conflict: Stop and show me / Continue with fewest broken rules, which warns that every broken
@@ -506,7 +692,10 @@ and a desktop window narrowed below it gets the same rule at once.
   description; a reason the control's place already says (first or last page, nothing changed, a run
   stopping) is its description for screen readers only, never shown twice); a list filtered to nothing
   offers Show all. An empty state is `empty()` (a page or section) or `emptyLine()` (a card, panel, popover or list):
-  one short sentence and at most one next action, never a hand-written muted "No …" line.
+  one short sentence and at most one next action, never a hand-written muted "No …" line. A Configuration or Programmes
+  list with nothing in it shows its title and that one action; what the kind is for is behind the "?" beside the section's
+  name, as above a full list. A line stays only where the name does not say what it is (`line` in `config_kinds.ts`:
+  Resource pools, Scheduling groups, Contact types, Tags, Attachments) or for what the kind changes (`effect`).
 - A read that failed is never an empty state: "No … yet" is only what an answered read says. A read the server
   refuses (403) says "Not available for your role." as information, with no Retry; any other failure is an error with
   Retry inside the message. One builder: `readFailed()` in `dom.ts` (`tests/test_web_ssot_guards.py` keeps it so).
@@ -519,7 +708,7 @@ and a desktop window narrowed below it gets the same rule at once.
   - The same person, roles, department and address: the page stays. Another week, view, version or record is never shown under the old one.
   - Read again: it stays until the new one is ready, not to be used while the person waits for it (`sameShown`; the Schedule's grid: `keep`).
   - Failed (a server error, no answer, or an unreadable one): it stays with its time, "Couldn’t refresh · showing data from HH:MM"; after a 503 or no answer it is read again by itself, after 5, 10, 20, 40, then every 60 seconds, a little sooner or later in each tab (`read_again.ts`); at once and from the start after Retry, when the server or the connection is back, or when a hidden tab is looked at, which asks nothing meanwhile.
-  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies; what was typed is given back alone. Only what was refused goes: a card, a panel or the shared lists beside a page's own read go alone, and if it is not certain whose read it was, the page goes.
+  - Refused (403, 404), or another person, role or department: everything of it goes at once, with its panels, counts and kept copies; what was typed is given back alone (a settings page's unsaved changes together, each by name: `dom.ts` `unsavedSettings`). Only what was refused goes: a card, a panel or the shared lists beside a page's own read go alone, and if it is not certain whose read it was, the page goes.
 - The failed notice (`showStale`) is one banner above the page's header and toolbar with Retry inside it; it names the day when that is not today, and adds the server's
   message when it is a sentence for people, never a bare status phrase such as "Service unavailable". On the Schedule the footer and an open session's panel say "May be out
   of date" too, "Ready" becomes "Was ready" and "All clear" "Was clear", and Submit, Approve and Publish wait for a read. A page that showed nothing shows `readFailed()`
@@ -534,6 +723,11 @@ and a desktop window narrowed below it gets the same rule at once.
   validation or other errors the person can fix. Writing on the left, the page picture on the right
   (one column below 900px); Mark a spot is red, Hide area is a solid slate block; "Details sent" lists exactly what
   goes. My feedback for everyone (phone too); System › Feedback for admins and auditors (desktop).
+- **System › Audit log** (admins, auditors, developers): one row per change reads who did what, with up to two values
+  before → after; Open shows the entry in full beside the list (`openAuditDetail`). The Kind of change filter is the
+  contract's `AUDIT_GROUPS`; **Organisation-wide** (its settings, branding, sign-in settings, new
+  departments, feature flags) also finds changes made from the organisation's other departments. A feature registers its actions in `packages/contracts/audit.py` and records with `record_event`, or `note_changes`
+  inside a command (`services/audit_log.py`); the log then words, filters, shows and exports them with no page code.
 - Status footer, on every screen: the screen's own status on the left (Schedule with a
   draft: open places, Must fix, overlap / other drafts and the score, each opening a list;
   Schedule published only: the published days in view for planners, your duties in view for
@@ -599,7 +793,7 @@ and a desktop window narrowed below it gets the same rule at once.
   the wait began, however many presses follow each other. Only its newest redraw is drawn. Until it is drawn the part
   counts as out of date (`behind`) and never passes for current: Submit, Approve and Publish are closed at once, beside
   any other reason they have (`addStepHold`, reason `redraw`), and from 0.3 s on the footer says "Updating…" and the checks' counts are
-  dimmed. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
+  grey. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
   the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
   (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
   a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
@@ -634,14 +828,17 @@ and a desktop window narrowed below it gets the same rule at once.
   loading · m:ss"; on failure it reads “Couldn’t load <section>.” + Retry, on timeout “Didn’t load in 1:00.” + Retry;
   Still loading in muted text, its clock said once; a failure ending in error tone, a timeout ending in warning tone; it takes its room
   from the skeleton's rows, so nothing moves, and never takes focus. A read the caller can replace offers Retry on the Still loading line (idempotent reads only; a late answer is dropped). The 15 s is one constant (`loading.ts` `RETRY_AFTER`), never a literal at a
-  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, the deployment's emblem (72 px, the configured branding; `index.html` draws the
-  generated default before any code runs) and the app's name sit in the middle of the screen on both axes, with one
-  thin accent line under them (`skeleton('boot')`, the top bar's indeterminate movement). For the first
-  300 ms only the background shows (a quick start never flashes the screen; a timer, no fade), then it stands there and the emblem breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
+  call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
+  when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
+  bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
+  `startup.ts` asks for the branding before the styles and the app's code, and the code preloads give way to the logo.
+  Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
+  organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
+  words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it
   all, standing still, the line a full bar. Nothing else shows while it waits; past 15 s the Still loading line sits
   under the bar and moves nothing. The same 15 s applies before the app's code has run
   (`startup.ts`), so a module that never answers ends in the timeout with Retry (a reload); a module that fails, or a failed
-  start, keeps the same centred column with "<short name> can’t be reached", the reason and its buttons. The frame
+  start, keeps the same column with "<short name> can’t be reached", the reason and its buttons. The frame
   comes first once signed in and each Home card loads, fails and retries on its own. A live update that changes the
   account's roles waits, like every live update, until no form is open or unsaved before the app starts afresh. A long check or job is one
   footer working item with elapsed time ("Checking the rota · 1:12") and Cancel, never an ETA; a failed one names its
@@ -707,8 +904,12 @@ and a desktop window narrowed below it gets the same rule at once.
   per thing that needs you with one main reason and one fix (details behind "Why"); advisory notes are one line; one
   primary action in the footer (Apply N changes; Discard is a link). No run-on sentences of names, no statistics walls.
 - Settings pages have one save control: while there are unsaved changes a save bar (`saveBar` in `dom.ts`: amber dot
-  "Unsaved changes", Discard with same-button confirm, Save) is pinned above the status footer, so a long form saves
-  from anywhere; Save opens the reason dialog. No second Save in the header. A save patches the session from the
+  "Unsaved changes" and the names of what changed, Discard with same-button confirm, Save) is pinned above the status footer, so a long form saves
+  from anywhere; Save opens the reason dialog, which lists each change as old → new (`settings_changes.ts`). A value put
+  back is no change. A section saves with one command and never holds a second Save or a switch that saves by
+  itself; Names & codes, AI provider and Name and logo save this way too, the last with a new logo sent only at Save.
+  Turning the department's person label on or off, and any change to the name, logos or icon, needs a reason; AI
+  provider's note is optional. Records on a settings page (AI providers) keep their own dialogs. The provider list is one line each: name with its model beside it, who receives the files (the heading says what is sent), whether a key is saved (its date in the tip), then Test, Edit and Delete; Test is held with its reason until it can run. Undo of another section's save keeps the edits on screen. No second Save in the header. A save patches the session from the
   command's reply and draws the page again (nothing else is read). Each Configuration section has its own address
   (`#configuration/department`).
 - A rule just proposed is brought into view (scrolled to, accent-tinted for a moment, focused).
@@ -726,6 +927,10 @@ and a desktop window narrowed below it gets the same rule at once.
   a "!" to decode; a number inherited from a broader line is muted with "↰" and its tooltip names
   that line. The Rules list and database, a rule's lines table, the line panel title, Needs
   attention, Which rule applies?, the rule sheet's cards and range bar and the planner's rule list all use it.
+- A rule that counts can always be found and read to the end. While an older rule keeps the list on the first catalogue, one
+  short row names the others ("3 more rules in force: …") and each opens its ordinary page, with the editor. The sheet of
+  an earlier version (a draft holds one) leads to the same line in the rule in force. Who may not edit reads who can.
+  Everyone with `rules.read` has the page; **Preview impact** is in its ⋯ menu and in the sheet, for the same roles.
 - Rules as the rule catalogue (`rules_tree.ts`, `rule_catalogue.ts`), the default Rules page; the Rules list above shows
   only while a department has the catalogue switched off. A list, not a table: families › rules › lines. A rule row is
   select · switch · the catalogue name · its badges (strength, safety lock, "Off") over one count line,
@@ -918,7 +1123,7 @@ and a desktop window narrowed below it gets the same rule at once.
     inside it (84 px a month) under the sticky names, opening near today. The page never scrolls sideways. A name is
     not a button on a phone.
   - Which areas a column names is a versioned department display setting: at least `area_share`% of its duties, at
-    most `max_areas` (`WhereaboutsSettings`; defaults 25 and 2). It lives in Configuration › Department › Where is
+    most `max_areas` (`WhereaboutsSettings`; defaults 25 and 2). It lives in Configuration › Page display › Where is
     everyone, with Undo and history.
 - Layouts of the shared collection view (View settings › Layout): Table, Cards, Board (by a grouping) and Calendar,
   offered when a list supplies `calendar` (rows → one calendar per group; groups keep heading, count, box and collapse).
@@ -1002,6 +1207,13 @@ and a desktop window narrowed below it gets the same rule at once.
     and words (sr-only), never colour alone.
   - **Stage bar** (`.stage-bar`, sticky at the bottom, warn tones): "N changes in M rows · not saved yet", Discard…
     (armed) and "Preview N changes", which opens the shared Preview (Back to sheet).
+  - **Paste**: a blank cell leaves the saved value as it is, in the grid and in Paste from Excel; there "Blank cells clear
+    the value" (off, shown only when a blank meets a saved value) clears on purpose and the summary counts it. A paste
+    opens Preview (the bar says "Preview N changes") when it did something the grid does not show: a saved value replaced
+    or cleared, a value on a row not drawn yet, or a line or column left out, which the bar and Preview count. Values
+    pasted into empty, drawn cells keep "Save N changes". Ctrl V fills every row of the list as it is filtered and
+    sorted, drawn or not; Ctrl A then Ctrl C copies them all and says how many ("240 rows copied"). Pasted lines that give
+    one record different values are listed as "Same record" with both values, and none of them is staged.
   - **Add rows** (Paste from Excel, types that take new records: leave and availability, academic calendar entries): a
     Mode select (Change rows / Add rows; Add rows only on an empty type) makes each pasted line a new record; people
     are named by the server's name matcher, a required field no column gives takes one "for every row" value, and the
@@ -1050,7 +1262,7 @@ and a desktop window narrowed below it gets the same rule at once.
   2026-10-01) that shows "Thu 1 Oct 2026", with a calendar button (WAI-ARIA APG date picker dialog). A pair of first
   and last days is one range field ("Dates": both days, → between, the day count) whose calendar shows two months,
   presets on the left (Rest of this month, Next week, Next 2 weeks, Next month, Next 3 months, Custom) and "Use 1 – 31
-  Oct". Weeks start on the department's week start, the department's weekend days (Department settings) are shaded, today is outlined, days outside min/max are
+  Oct". Weeks start on the department's week start, the department's weekend days (Department details) are shaded, today is outlined, days outside min/max are
   struck through. Phone: one month in a full-width sheet. Values stay ISO for forms and the API.
   A date and time is the same date field with a 24-hour time beside it (`dateTimeInput`: type 0830 or 8:30, ↑/↓ step 5
   minutes, PageUp/PageDown an hour; a spinbutton); its value is local ISO yyyy-mm-ddTHH:MM. No browser date or time picker anywhere.
@@ -1075,8 +1287,10 @@ and a desktop window narrowed below it gets the same rule at once.
   names the step that happens. The sidebar logo is the link Home.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
-  rotas on the day); colour = health (green no issues, amber open places, red rule broken,
-  grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
+  rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule
+  broken or somebody on duty away, grey not checked or published); no dot = not planned. A published day's numbers
+  are those of the check it was published with, and only who is away is known since: Year and Month say what is
+  wrong with it, and never that nothing is. Colour by never recolours dots. Every dot has an
   accessible name; a month is a group of named day buttons with one tab stop.
 - Week groups sessions into collapsible lanes (Group: service, duty type, location or duty time — a session's own
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
@@ -1094,7 +1308,8 @@ and a desktop window narrowed below it gets the same rule at once.
   lines at most, its time and place under it. The key lists the states first, then the duties the rows already name.
 - **Week says a session's coverage only where nothing else does**: Covered, an out-of-date check (the footer's **Needs a
   check** says it once for the rota) and a headcount gap beside its own "1 open" are for screen readers; a role or
-  advisory gap and a usual team member away stay in words.
+  advisory gap is named as in Coverage (`GAP_WORDS`, the full state in its tip and read out) and a usual team member
+  away stays in words. A session nobody is on has one issue marker, beside its open place.
 - **People × Days**: a person is one line, name then code; a name that fills the column keeps its code and tags under
   it. A group's people and hours sit beside its name. Paper keeps two lines. A phone keeps them too (44 px targets).
 - **List**: a long duty, place or service gives way (at most 26 characters or 15 % of the window, the whole in its tip) before the people on it leave
@@ -1120,7 +1335,8 @@ and a desktop window narrowed below it gets the same rule at once.
     whole words, on as many lines as it needs, with no …, and a pill is never narrower than its longest word. A
     supervisor is weight 600, everyone else 400, with no SUP/TR badge. On screen, one line per person: the name ends in …, and the
     full name is in its tip and accessible name. A Week chip is the pill dressed on the chip's own button (menu, drag,
-    hover card).
+    hover card). Its ⋯ comes with the pointer or the focus and lies over the end of the item, in every layout: what comes
+    on hover takes no room, so nothing moves away from the pointer.
   - **One team** (`teamView` in `team_view.ts`, one renderer). Pairs use one helper (`pairsOf`/`pairWords` in
     `dom.ts`) and one team order (`teamOrder`/`teamText` in `planner_teams.ts`). The supervisor's pill comes first, then the trainees'
     pills one indent in, then a quiet "+N more" pill after the view's "Trainees per team" (`team_rows`). View ›
@@ -1169,6 +1385,8 @@ and a desktop window narrowed below it gets the same rule at once.
       chips model).
     - **Items go to their session**: an item on one session, and each chip, is a button. It shows its session, moving
       the schedule to that week or day when needed (as a `?shift=` link does), focused and highlighted (`markShift`).
+    - **Nothing left out in silence**: a list cut short ends in **Show all N** (`issueList`, `allRows`), which opens the
+      rest in place and puts the keyboard on its first row, or in **Open all** below. Never only "N more".
     - **Open all**: the list ends with **Open all in Fix list (N)** where the reader has a Fix list (a coordinator on a
       desktop draft). It opens the Fix list panel at exactly those causes ("Showing k of M · Show all").
     - **Other actions**: a must fix's old **Fix** button gives way to Open all; **Why** stays for could improve. Issues
@@ -1221,6 +1439,13 @@ and a desktop window narrowed below it gets the same rule at once.
   view's; elsewhere the person's own choice, else the department's) with the full name as its tip and read out after
   it (`nameText`, `personLink`; WCAG 2.5.3). Headings, panels, hover cards, sentences, stored reasons, Audit/History,
   the person card heading and exports keep the full name.
+  **Hover or keyboard focus on a name** shows one small card (`person_summary.ts`, its chips `person_chips.ts`): full name, then chips for rank,
+  programme, rotation and tags (two rows, then "+N"), then today's duty and the nearest leave, each with its icon. An
+  empty fact is left out. The chips come at once from the lists the reader holds; the rest is one read of the person
+  card, asked only when the pointer rests on a name and kept until something changes. Programme, rotation and cohort
+  each have their own icon and say their kind. It draws what the reader's lists and person card
+  already show. A phone has no hover: a tap opens the person card. **One card per cell**: on a duty (a Schedule chip, a bar) the
+  duty's own card wins, because the pointer asks about that duty; a Week name's card starts with the same chips.
   The whole pipeline lives in `person_label.ts`: the label, its parts, each person's unique code and current
   rank (`shortCode`, `labelFacts`), and the Schedule's `displayName`. A person is never named as a record: `labelOf` refuses a person's row
   (types.ts `PersonRow`), so names use `personName`/`nameText`/`fullNameOf`. Initials are drawn by the one `avatar()`
@@ -1238,15 +1463,13 @@ and a desktop window narrowed below it gets the same rule at once.
 - Tags (Configuration › Tags): one chip per tag everywhere (`tagRef` in `tags.ts`): "#Name" in the tag's palette hue
   with its member count; hover lists the members, click opens them with "Open tag". Pickers that choose people,
   clinics, places, duty types or programmes offer the tags labelling that kind under "Tags".
-- Optional explanations use the existing accessible help control beside the thing they explain. Do not put
-  migration, storage or implementation notes in permanent panels below working collections. Additional approved
-  Rules remain discoverable from a counted context control with searchable rule details; migration stays inside
-  that context and follows the normal approval flow. Actual conflicts, failed checks and stale results remain
-  visible where they affect an action. Fix implementation defects rather than presenting them as caveats.
+- No migration, storage or implementation notes on a working screen; fix a defect rather than present it as a caveat.
+  Additional approved Rules remain discoverable from a counted context control with searchable rule details; migration
+  stays inside that context and follows the normal approval flow.
 - If an application module cannot load, the startup screen offers a focused Reload button. Recovery must work
   without importing application modules and must not change successful startup or service-worker registration.
-- Configuration checks show a compact status and contextual help. Unchanged rota comparisons are available on demand;
-  new mandatory conflicts and incomplete or failed checks stay visible beside the affected action.
+- A Configuration check shows a compact status; an unchanged rota comparison is on demand. A new mandatory conflict and an
+  incomplete or failed check stay beside the action they affect.
 - Displayed dates stay whole. Ranges may wrap between dates, never between a date's day, month and year; narrow tables
   scroll within their own viewport, and pinned names must not cover other columns or their controls.
 - A table heading keeps whole words. Free text columns give way first, then the table scrolls inside its box; a column
@@ -1275,9 +1498,94 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Print and export
 
-- One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
-  labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
-  and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
+  middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
+  Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
+  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
+- Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
+- **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
+  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
+  *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
+  screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
+  a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
+  filled. Published paper waits for today's cover; where that read failed it says **Showing the check from publication**, as the screen
+  does, and prints none either. The draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
+  (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
+  sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
+  none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
+  every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
+  again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
+  said, with **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
+  beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
+  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
+  picture of one page of several says so at its top. A switch that changes nothing for the sheet and
+  format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
+  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
+- *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
+  reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
+  month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
+  behind one step, *Customise*, drawn as the table's own shape (columns along the top, rows down the side, dragged or swapped): rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
+  months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
+  (the same order list as Properties), names, places filled, totals, closed sessions, compact cells and the title. A choice
+  that no longer fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered
+  only where this role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset
+  holds its own.
+- **The sheet is designed, not a printed screen.** A masthead says what it is and when, large, with the department, the
+  sessions, people and places filled, and Published or Draft at the right, over one 2px rule; a day's date is larger than
+  its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
+  type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
+  beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
+- **Said once.** Neighbouring days that say the same are one cell across them with "×3" (a weekend starts anew); every place
+  filled is a tick, so only a short day has numbers; a time is in the key or the row's heading, not in each cell; the month is
+  on the page's first day and the first of a month; a weekday sheet of one week dates its headings, not its cards; a colour
+  its own card or heading names is not in the key again; a group of one is not counted. Whatever is grouped
+  is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
+- *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
+  short code; the key gives its name and, where *Time* is on, its time; where one code has several times, or there is no key,
+  the cell says its own. While a large sheet is laid out the last one is dimmed and Save waits.
+- One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
+  the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
+  counted in the dialog ("2 closed sessions not shown"); open places and sessions with no one on them have rows of their own.
+- **Coverage bars**: one row per person, once, days across. Colour says the coverage chosen (duty type, service or location):
+  on this sheet no two share a colour while one is free, each has two letters, and the key names both. Rows may group by rank,
+  programme or tag, or by the coverage itself; not grouping is the default.
+  - *Up to 8 days* the bars go by hour or by day, as chosen. By hour a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
+    is one bar across midnight; the last one ends on a day of its own.
+  - *By day*, and always on a longer sheet, a bar fills its day, whatever its hours, and neighbouring days join ("×3") only where duty, service, location, time and
+    marks are all the same, shown or not. A night is the dark shade of its coverage and runs half a day on
+    into the next when that is free, whenever it ends; *Overnight* off, it is a day like the others. Duties on one day share the row's height. The key says "Bars show days, not hours";
+    the web page's tip and a screen reader have the fields that are on, also those with no room in the bar.
+  - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
+    not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
+  - **One short form** of a service or place everywhere: the stored code, else from its name, finished by the server
+    (`whereabouts.short_label`) and sent with the sessions. A sheet of bars writes it where every bar has room, inside or
+    beside it; else, and always past 8 days, the whole sheet goes by two letters: a stored code of two, else two of the name.
+    The key says only the form drawn and the name. The same code twice on a sheet is numbered.
+  - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a
+    group's heading says the coverage). The duty's code is a field to switch on. Grey alone says published or closed.
+  - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
+    "+1" where there are more people than needed, "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
+    duties are neutral. Greyscale adds a pattern to each colour.
+- A drawing that takes over 2 s says for how long over the preview, with Cancel: the choices stay, nothing can be saved, and
+  *Draw again* draws it.
+- Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
+  letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
+  numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the
+  department's readable size takes several parts of whole columns (days by week), never a smaller size; long ones take pages,
+  so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
+- **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
+  colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
+  On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
+  counts scroll beside their names. As on screen, it is the
+  table that says what the view shows (`layoutOfView`).
+- **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
+  dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
+  `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.
 - Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
   more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
   row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with
@@ -1291,6 +1599,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - Paper is always light (`.export-sheet` redeclares the light tokens): title block (view, department · period,
   status; a draft in error red), hairline under it, footer 9 px muted (printed by/date left, page numbers right),
   optional signature line. Greyscale: each duty hue also gets a pattern so types stay apart without colour.
+- Paper counts places as the screen does (`staffingTally`): "4/3 over", never capped at what is needed. On Week and Month
+  a word breaks only where it cannot fit: a heading's in its column, a person's past 22 letters. No word prints over the next day.
 - Supervisors on paper: People prints "↳ name" on its own line under a paired duty's code (Supervision teams is its
   switch); the name is the person label without its contact parts, never cut, and a long word widens its day. A row
   taller than a page continues as "(continued)" at whole sessions, teams or trainees, each day in its column, the

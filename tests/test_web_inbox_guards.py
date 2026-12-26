@@ -53,14 +53,17 @@ def test_configuration_nav_is_never_inert_while_a_section_loads():
     render = body('drawPage')
     assert 'body.inert=waited' not in render
     assert 'staleShown(body).inert=waited' in render
-    assert re.search(r"const staleShown=\(kept:HTMLElement\)=>kept\.querySelector<HTMLElement>\('\.config-pane'\)\|\|kept;", APP)
+    # What staleShown picks is never the menu: seen on the page, beside a section and beside the first load's grey preview
+    # (test_browser_settings_search.py, test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one).
 
 
 def test_person_label_switch_sits_with_the_names_default():
     names = body('namesPage')
     # The switch is in the top panel for an admin, not in a section after the people list.
-    assert "isAdmin?personLabelsPanel():'')," in names
-    assert "el('h3',{},'Person label'),personLabelsPanel())" not in names
+    assert "namesHead,designSwitch?el('div',{class:'switch-group'},designSwitch.wrap):'',namesPart" in names
+    # Saved from the bar with the rest of the page, never on its own; turning it on or off keeps its required reason.
+    assert "...(designing!==designed?{person_labels_enabled:designing}:{})" in names
+    assert "settingDiff(edits()),designing===designed)" in names
 
 
 def test_inbox_unread_view_uses_server_side_unread_filtering():

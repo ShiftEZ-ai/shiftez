@@ -1,31 +1,31 @@
 /** Sign-in accounts: the public invitation / password-reset page, changing your own password, and the admin's
  *  invitation, one-time link and session-limit dialogs (Access & roles). Passwords only ever go to the API. */
-import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,sectionHead,withIcon,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
+import {signedOutCard,collator,el,field,area,check,multi,button,note,formDialog,showDialog,notify,formatDate,type Choice,CAPABILITY,roleForCapability,armed,badge,bidi,plural,type Tone,download as save,syncProblem,validationSummary} from './dom.js';
 import {documentTitle} from './brand.js';
 import {request,command,ApiError} from './api.js';
 import {dataTable} from './table_view.js';
 import {dockPanel} from './side_panel.js';
 import {personName,nameText} from './person_label.js';
 import {csvText} from './schedule_export.js';
-import {ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
+import {PASSWORD_LIMITS,ACCOUNT_ONBOARDING_LIMITS,type AccountOnboarding,type AccountOnboardingApply} from './generated.js';
 import {accountSetUp} from './account_memory.js';
 import type {Row} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 
-const SHORT_PASSWORD='Too short: use at least 12 characters';
-const PASSWORD_HINT='At least 12 characters. A few unrelated words make a strong password.';
+const SHORT_PASSWORD=`Too short: use at least ${PASSWORD_LIMITS.min} characters`;
+const PASSWORD_HINT=`At least ${PASSWORD_LIMITS.min} characters. A few unrelated words make a strong password.`;
 
 /** A rough, local guide to how guessable a password is (the server enforces the actual rules). */
 export function strength(password:string):{label:string;tone:string}{
   const classes=[/[a-z]/,/[A-Z]/,/[0-9]/,/[^A-Za-z0-9]/].filter(r=>r.test(password)).length;
-  const score=(password.length>=12?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
-  return password.length<12?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
+  const score=(password.length>=PASSWORD_LIMITS.min?1:0)+(password.length>=16?1:0)+(password.length>=20?1:0)+(classes>=3?1:0)+(new Set(password).size>=8?1:0);
+  return password.length<PASSWORD_LIMITS.min?{label:SHORT_PASSWORD,tone:'error'}:score<=2?{label:'Fair: a longer phrase is harder to guess',tone:'warning'}:{label:'Strong',tone:'success'};
 }
 
 /** New password + confirmation: a short or disallowed password uses the shared field-error under the field (and its
  *  aria-describedby / validation summary) while the standing hint gives way; `problems()` is what still blocks saving. */
 function newPassword(username:string,email=''){
-  const first=field('New password','password','',{required:true,minLength:12,maxLength:256,autocomplete:'new-password'});
+  const first=field('New password','password','',{required:true,minLength:PASSWORD_LIMITS.min,maxLength:PASSWORD_LIMITS.max,autocomplete:'new-password'});
   const second=field('Repeat new password','password','',{required:true,autocomplete:'new-password'});
   const err=el('small',{class:'field-error',id:`${first.input.id}-error`,'data-auto':'','aria-live':'polite'});
   err.hidden=true;
@@ -37,11 +37,11 @@ function newPassword(username:string,email=''){
   describeFirst(hint.id);
   const firstProblem=()=>{const p=first.input.value,low=p.toLowerCase();
     if(!p)return '';
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     if([username,email,email.split('@')[0]].filter(Boolean).some(x=>x.toLowerCase()===low))return 'Do not use your sign-in name or email address as the password.';
     return '';};
   const problems=()=>{const p=first.input.value;
-    if(p.length<12)return SHORT_PASSWORD;
+    if(p.length<PASSWORD_LIMITS.min)return SHORT_PASSWORD;
     const own=firstProblem();if(own)return own;
     if(p!==second.input.value)return 'The two passwords differ.';
     return '';};
@@ -101,7 +101,7 @@ export async function accountLinkPage(root:Element,token:string,deployment?:stri
     try{const result=await request<{sign_in:string}>(`/api/account-links/${encodeURIComponent(token)}`,{method:'POST',body:JSON.stringify({password:pw.first.input.value})});
       accountSetUp(info.display_name,info.username);  // sign-in offers this account, not the one used here before (maintenance)
       form.replaceWith(note(invite?'Your password is set. Taking you to sign-in…':'Your password is changed and your other sessions were signed out. Taking you to sign-in…','success'));
-      window.setTimeout(()=>location.replace(result.sign_in||'/'),1200);}
+      window.setTimeout(()=>location.replace((result.sign_in||'/')+((result.sign_in||'').includes('?')?'&':'?')+'password_set=1'),1200);}
     catch(err){error.append(note((err as Error).message,'error',err));submit.disabled=false;submit.textContent=invite?'Set password':'Save new password';}});
   pw.first.input.focus();
 }
@@ -140,16 +140,22 @@ export function accessPeopleEmptyState(opts:{admin:boolean;accountsEnabled:boole
   return {title:'No people can sign in yet',description:'People appear here once an administrator invites them or adds an institutional sign-in.',actionLabel:null};
 }
 
+/** The sign-in name of someone being invited: from their email until it is typed. */
+export function signInNameField(email:HTMLInputElement){
+  const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
+  username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
+  let edited=false;username.input.addEventListener('input',()=>{edited=true;});
+  email.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.value);});
+  return username;
+}
+
 /** `roles`: every role, those this person may not give disabled with why (role_grants.ts, maintenance). The invitation
  *  grants roles, so it takes a reason like every other grant (maintenance): the access history records it. */
 export function inviteDialog(choices:Choice[],refresh:()=>Promise<void>,roles:Choice[]){
   formDialog('Invite a person','They get a sign-in to this app. You give them a one-time link; they choose their own password. You never see or set it.',form=>{
     const name=field('Name shown in the app','text','',{required:true,maxLength:160});
     const email=field('Email','email','',{required:true,maxLength:254,autocomplete:'off'});
-    const username=field('Sign-in name','text','',{required:true,pattern:'[a-z0-9][a-z0-9._\\-]{1,62}',title:'2–63 lowercase letters, digits, dot, dash or underscore',autocomplete:'off'});
-    username.wrap.append(el('small',{class:'hint'},'What they type to sign in. Lowercase letters, digits, “.”, “-” or “_”.'));
-    let edited=false;username.input.addEventListener('input',()=>{edited=true;});
-    email.input.addEventListener('input',()=>{if(!edited)username.input.value=usernameFrom(email.input.value);});
+    const username=signInNameField(email.input);
     const people=peoplePickerScope(undefined,()=>choices);
     const person=people.picker('Their staff profile',{required:false,emptyLabel:'None (not on rotas)'});
     void people.load();
@@ -180,7 +186,8 @@ const RESULT:Record<string,[string,Tone]>={ready:['Gets an account','info'],alre
   created:['Account created','ok'],conflict:['Conflict','err'],stopped:['Not created','warn']};
 const CONFLICT:Record<string,string>={PERSON_NOT_IN_DEPARTMENT:'Not in this department',
   DUPLICATE_SELECTION:'Same sign-in name or email as another selected person',PERSON_IDENTITY_CONFLICT:'Already has a different sign-in',
-  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed'};
+  SIGN_IN_TAKEN:'Sign-in name or email already in use',INVITATION_RECEIPT_STALE:'Invitation not confirmed',
+  INVITATION_DOMAIN:'Email address outside the domains your organisation invites'};
 const COUNTED:Record<keyof Counts,string>={ready:'to create',already_linked:'already set up',created:'created',conflict:'with a conflict',stopped:'not created'};
 type Ledger=Record<string,{status:string;code?:string}>;
 type Counts={ready:number;already_linked:number;created:number;conflict:number;stopped:number};
@@ -237,54 +244,6 @@ export function onboardingPanel(people:Row[],linked:Set<string>,refresh:(quiet?:
         c.conflict?note('Clear the people with a conflict, then preview again.','error'):'',outcome(view.people,view.ledger,signInNames));};
     pick();
   }});
-}
-
-/** Session limits for everyone in the department (Configuration › Department settings). */
-export function sessionsPanel(department:Row,sessions:{idle_minutes:number;max_hours:number;idle_unlimited:boolean;max_unlimited:boolean;agent_idle_days:number;agent_max_days:number;agent_limits:{min:number;max:number};inherited:{idle_minutes:boolean;max_hours:boolean;agent_idle_days:boolean;agent_max_days:boolean};defaults:{idle_minutes:number;max_hours:number;agent_idle_days:number;agent_max_days:number};limits:{idle_minutes:{min:number;max:number};max_hours:{min:number;max:number}}},saved:(result:Row)=>Promise<void>){
-  const hours=(n:number)=>`${n} hour${n===1?'':'s'}`,minutes=(n:number)=>n%60===0?hours(n/60):`${n} minute${n===1?'':'s'}`,days=(n:number)=>plural(n,'day');
-  const agentIdleDefault=sessions.defaults.agent_idle_days,agentMaxDefault=sessions.defaults.agent_max_days;
-  const agentIdleNow=sessions.agent_idle_days,agentMaxNow=sessions.agent_max_days;
-  const agentLimits=sessions.agent_limits;
-  const unlimitedWarning='Unlimited sessions increase the risk of access from an unattended device or a stolen session token. Sign out on shared devices; administrators can still revoke sessions.';
-  const edit=button('Edit session settings',()=>formDialog('Session settings','Applies to everyone in the department from their next action. Shorter limits also shorten sessions that are open now.',form=>{
-    const {idle_minutes:idleLimit,max_hours:maxLimit}=sessions.limits;
-    const legacyIdle=sessions.inherited.idle_minutes&&sessions.idle_minutes<idleLimit.min;
-    const idle=field('Sign out after inactivity (minutes)','number',sessions.idle_minutes,{required:true,min:legacyIdle?sessions.idle_minutes:idleLimit.min,max:idleLimit.max,step:1});
-    const max=field('Longest session (hours)','number',sessions.max_hours,{required:true,min:maxLimit.min,max:maxLimit.max,step:1});
-    idle.wrap.append(el('small',{class:'hint'},legacyIdle?`Inherited deployment setting: ${minutes(sessions.idle_minutes)}. Keep it unchanged or choose at least ${idleLimit.min} minutes.`
-      :`At least ${idleLimit.min} minutes. Default ${sessions.defaults.idle_minutes}.`));
-    const newIdleError=()=>Number(idle.input.value)<idleLimit.min&&!(legacyIdle&&Number(idle.input.value)===sessions.idle_minutes)
-      ?`New inactivity limits must be at least ${idleLimit.min} minutes.`:'';
-    idle.input.addEventListener('input',()=>idle.input.setCustomValidity(newIdleError()));
-    max.wrap.append(el('small',{class:'hint'},`At least ${hours(maxLimit.min)}, counted from sign-in. Default ${sessions.defaults.max_hours}.`));
-    const idleUnlimited=check('No inactivity limit',sessions.idle_unlimited);
-    const maxUnlimited=check('No maximum session length',sessions.max_unlimited);
-    const agentIdle=field('Agent connection ends after unused (days)','number',agentIdleNow,{required:true,min:agentLimits.min,max:agentLimits.max,step:1});
-    const agentMax=field('Longest agent connection (days)','number',agentMaxNow,{required:true,min:agentLimits.min,max:agentLimits.max,step:1});
-    agentIdle.wrap.append(el('small',{class:'hint'},`At least ${days(agentLimits.min)}. Default ${agentIdleDefault}.`));
-    agentMax.wrap.append(el('small',{class:'hint'},`At least ${days(agentLimits.min)}, counted from connection. Default ${agentMaxDefault}.`));
-    const warning=note(unlimitedWarning,'warning');warning.classList.add('span-2');
-    const sync=()=>{idle.input.disabled=idleUnlimited.input.checked;max.input.disabled=maxUnlimited.input.checked;
-      warning.hidden=!idleUnlimited.input.checked&&!maxUnlimited.input.checked;};
-    idleUnlimited.input.addEventListener('change',sync);maxUnlimited.input.addEventListener('change',sync);
-    form.append(idle.wrap,max.wrap,idleUnlimited.wrap,maxUnlimited.wrap,agentIdle.wrap,agentMax.wrap,warning);sync();
-    return async()=>{const iu=idleUnlimited.input.checked,mu=maxUnlimited.input.checked;
-      const i=iu?sessions.idle_minutes:Number(idle.input.value),m=mu?sessions.max_hours:Number(max.input.value);
-      const ai=Number(agentIdle.input.value),am=Number(agentMax.input.value);
-      if(!iu&&newIdleError())throw new Error(newIdleError());
-      if(!iu&&!mu&&i>m*60)throw new Error('The inactivity limit cannot be longer than the longest session.');
-      if(ai>am)throw new Error('The agent unused limit cannot be longer than the longest agent connection.');
-      const result=await command('department.sessions',{idle_minutes:sessions.inherited.idle_minutes&&i===sessions.idle_minutes?null:i,
-        max_hours:sessions.inherited.max_hours&&m===sessions.max_hours?null:m,idle_unlimited:iu,max_unlimited:mu,
-        agent_idle_days:sessions.inherited.agent_idle_days&&ai===agentIdleNow?null:ai,
-        agent_max_days:sessions.inherited.agent_max_days&&am===agentMaxNow?null:am,
-        reason:'Session settings'},department.id,department.revision);notify('Session settings saved.');await saved(result);};
-  }),'secondary');
-  const browserDescription=sessions.idle_unlimited?(sessions.max_unlimited?'No automatic sign-out for inactivity or session length.':`No inactivity limit; signed out ${hours(sessions.max_hours)} after signing in at the latest.`)
-    :`Signed out after ${minutes(sessions.idle_minutes)} without activity${sessions.max_unlimited?'; no maximum session length.':`, and ${hours(sessions.max_hours)} after signing in at the latest.`}`;
-  const agentDescription=`Agents connect again after ${days(agentIdleNow)} unused, and after ${days(agentMaxNow)} at the latest.`;
-  return el('section',{class:'panel'},sectionHead('Sign-in sessions',`${browserDescription} ${agentDescription}`,withIcon(edit,'clock')),
-    sessions.idle_unlimited||sessions.max_unlimited?note(unlimitedWarning,'warning'):null);
 }
 
 export interface SignInIdentity{

@@ -1035,7 +1035,7 @@ export function colourRule(ctx:Context,days:readonly string[],key:Legend){
     chip.prepend(el('span',{class:'tod-code','aria-hidden':'true'},partOf(s).code));};
   return {hue,seen,seenChip,heldTags,codeMark};
 }
-type ViewFacts={hooks:WeekHooks;w:Row;data:WorkspaceData;checks:boolean;bands:boolean};
+type ViewFacts={hooks:WeekHooks;w:Row;data:WorkspaceData;checks:boolean;bands:boolean;days:readonly string[]};
 /** Everything a Week or Month cell is drawn from, beside its own sessions' rows, findings, cover and names (cellInputs).
  *  A redraw keeps a cell on screen when all of it is equal, so **a new fact that a cell shows must be entered here**, or
  *  the old answer stays on screen. tests/test_browser_kept_cells.py watches what a cell reads and names one missing.
@@ -1049,7 +1049,7 @@ export const CELL_FACTS={
     fixedHeld:({hooks}:ViewFacts)=>!!hooks.fixedHeld,menu:({hooks}:ViewFacts)=>!!hooks.menu,kept:({hooks}:ViewFacts)=>!!hooks.kept,
     hidePlanningBadges:({hooks}:ViewFacts)=>!!hooks.hidePlanningBadges,checks:({checks}:ViewFacts)=>checks,
     id:({w}:ViewFacts)=>w.id,status:({w}:ViewFacts)=>w.status,validation:({w}:ViewFacts)=>!!w.validation,context:({data}:ViewFacts)=>data.context,
-    month:({bands}:ViewFacts)=>bands,today:()=>departmentToday(),phone:()=>phoneQuery.matches,advisory:()=>showAdvisory(),look:()=>[!!weekView.look,weekView.look?.facts?.()],
+    month:({bands}:ViewFacts)=>bands,/** Colour by rank reads a person's rank for the days in view. */days:({days}:ViewFacts)=>[days[0],days.at(-1)],today:()=>departmentToday(),phone:()=>phoneQuery.matches,advisory:()=>showAdvisory(),look:()=>[!!weekView.look,weekView.look?.facts?.()],
   },
   whole:['me','catalogues','weekView'],
   apart:{
@@ -1293,7 +1293,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   let restop:(()=>void)|null=null;  // the Tab stop, chosen again among all cells once the kept ones are in
   const keeper=cellKeeper(grid,{keep,link,
     // Written out now: a setting changed in place later is another view.
-    view:[JSON.stringify([Object.values(CELL_FACTS.view).map(fact=>fact({hooks,w,data,checks,bands})),weekView,ctx.me]),Object.entries(lists)],
+    view:[JSON.stringify([Object.values(CELL_FACTS.view).map(fact=>fact({hooks,w,data,checks,bands,days})),weekView,ctx.me]),Object.entries(lists)],
     record:build=>{const drawn:CellMark[]=[],was=sink;watchingMarks(mark=>{drawn.push(mark);was.mark(...mark);},build);return drawn;},
     slot:()=>{const slot:MarkSlot={marks:[],loose:false};marked?.push(slot);return slot;},
     shown:moved=>{const drawn=marked||[];marked=null;if(!moved)return;

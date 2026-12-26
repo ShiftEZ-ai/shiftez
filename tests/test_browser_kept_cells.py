@@ -129,6 +129,37 @@ def test_every_fact_a_cell_is_drawn_from_is_entered(browser, live_server, h, uni
         context.close()
 
 
+RANGE = """async () => {
+  const m = await window.importBundle('planner_week.js'), was = {...m.weekView}, day = n => new Date(Date.UTC(2026, 9, 4 + n)).toISOString().slice(0, 10);
+  const all = Array.from({length: 14}, (_, i) => day(i)), start = day(11) + 'T08:00:00+02:00', end = day(11) + 'T12:00:00+02:00';
+  const ctx = {me: {organisation: {timezone: 'Etc/GMT-2', week_start: 6}, person_id: null, department: {}}, catalogues: {people: [{id: 'p', display_name: 'Person'}], services: [{id: 'v', name: 'Clinic'}],
+    locations: [{id: 'l', name: 'Room'}], assignment_types: [], categories: [{id: 'junior', name: 'Junior', created_at: '1'}, {id: 'senior', name: 'Senior', created_at: '2'}],
+    memberships: [{id: '1', person_id: 'p', category_id: 'junior', starts_on: '2020-01-01', ends_on: day(5)}, {id: '2', person_id: 'p', category_id: 'senior', starts_on: day(5), ends_on: null}]}};
+  const data = {workspace: {id: 'range', revision: 1, status: 'draft', starts_on: day(0), ends_on: day(14), validation: {findings: [], coverage: [], stale_shift_ids: []}}, wishes: [],
+    shifts: [{id: 's', workspace_id: 'range', assignment_type_id: 't', location_id: 'l', service_ids: ['v'], start, end, attributes: {}, type_snapshot: {name: 'Duty', definition: {fields: [], requirements: [{minimum: 1}]}},
+      participants: [{id: 'a', person_id: 'p', start, end, participation: 'staff'}]}]};
+  const draw = (days, live) => m.weekGrid(ctx, data, data.shifts, {days, page: 0, has_previous: false, has_next: false, unit: 'week'}, () => {}, {name: p => p?.display_name || '', code: () => 'X', details() {}, dnd: n => n,
+    proposal: null, editable: true, fresh: true, selected: new Set(), onSelect() {}, refresh: async () => {}, ...(live ? {live: () => data} : {})});
+  const host = document.createElement('div'), colour = root => [...root.querySelector('.pchip[data-assignment=a]').classList].find(c => c.startsWith('duty-'));
+  document.querySelector('#main').append(host); m.weekView.colourBy = 'role';
+  try {const second = draw(all.slice(7), true); host.append(second); const alone = colour(second), both = draw(all, true); second.replaceWith(both);
+    return {alone, both: colour(both), anew: colour(draw(all, false))};} finally {host.remove(); Object.assign(m.weekView, was);}
+}"""
+
+
+def test_a_rank_colour_follows_the_days_in_view(browser, live_server, h):
+    """Colour by rank reads the rank a person has in the days shown. From the second week to both weeks together the same
+    session stays in view while that rank can be another one: its cell is not kept."""
+    context, page = sign_in(browser, live_server, 'coordinator')
+    try:
+        navigate(page, 'people')
+        seen = page.evaluate(RANGE)
+        assert seen['alone'] != seen['anew'], seen  # the two ranges do differ, or this proves nothing
+        assert seen['both'] == seen['anew'], seen
+    finally:
+        context.close()
+
+
 def test_kept_cells_keep_no_earlier_grid_alive(browser, live_server, h):
     """A cell first drawn many redraws ago holds on to the newest draw only: every earlier grid is collected."""
     context, page = sign_in(browser, live_server, 'coordinator')

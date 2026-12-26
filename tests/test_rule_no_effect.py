@@ -154,6 +154,11 @@ def test_nothing_is_said_where_the_line_has_an_effect_or_that_is_not_certain(h):
         'it ends later': ('workload_limit', [{**everyone, 'ends_on': '2027-01-01'}, line('max', 4, settings=WEEK, where=one('service_ids', clinic))]),
         'a day beside a week': ('workload_limit', [everyone, line('max', 4, settings={'max_duties': {'window': 'day'}}, where=one('service_ids', clinic))]),
         'a minimum of another group': ('people_per_session', [line('min', 3), line('min', 1, who=one('person_ids', a))]),
+        # Rest: the longer one holds on some days, hours or places only, so elsewhere the wider line decides.
+        'a longer rest on some weekdays': ('duty_spacing', [line('min', 20, weekdays=[0, 1, 2, 3, 4]), line('min', 8, who=one('person_ids', a))]),
+        'a longer rest at some hours': ('duty_spacing', [line('min', 20, start_time='22:00', end_time='06:00'), line('min', 8, who=one('person_ids', a))]),
+        'a longer rest at one clinic': ('duty_spacing', [line('min', 20, where=one('service_ids', clinic)), line('min', 8, who=one('person_ids', a))]),
+        'a longer rest at one place': ('duty_spacing', [line('min', 20, where=one('location_ids', ROOM)), line('min', 8, who=one('person_ids', a))]),
         'no limit': ('workload_limit', [everyone, line('max', None, settings=WEEK, who=one('person_ids', a), where=one('service_ids', clinic))]),
     }
     assert {name: said(*case, people) for name, case in quiet.items()} == dict.fromkeys(quiet, {})

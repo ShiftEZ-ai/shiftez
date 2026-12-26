@@ -208,7 +208,6 @@ def _run_real_uvicorn_sigterm_drain(h):
         "DATABASE_URL": h.settings.database_url,
         "ROTA_SQLITE_SYNCHRONOUS": h.settings.sqlite_synchronous,
         "PUBLIC_ORIGIN": origin,
-        "DRAIN_TEST_PORT": str(port),
         "DRAIN_TEST_FD": str(sock.fileno()),
         "PYTHONPATH": str(Path(__file__).resolve().parents[1]),
     })

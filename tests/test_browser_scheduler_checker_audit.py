@@ -567,7 +567,8 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
         # The words may end with why the search stopped ("… · search time used up": autoschedule_result.ts searchEnded).
         expect(dialog.get_by_text(re.compile(r'^Proposal ready · a better one may exist( · .+)?$'))).to_have_count(int(wording == 'Proposal ready · a better one may exist'))
         expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(0)
-        expect(dialog.locator('.solver-receipt .badge').first).to_have_count(int(bool(wording)))
+        if wording:  # The proof is the solver's own status, which every run that searched shows.
+            expect(dialog.locator('.solver-receipt .badge').first).to_have_text('OPTIMAL' if proven else 'FEASIBLE')
         expect(dialog).not_to_contain_text('Best schedule')
         if not wording:
             expect(dialog.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)

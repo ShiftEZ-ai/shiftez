@@ -19,7 +19,7 @@ def cut(source, pattern):
 def live_state(source):
     """What onPulse and refreshOnce remember between runs, as compiled: a harness that cuts either starts from it."""
     names = ('const ownActivities', 'const inputSaves', 'const NO_INPUTS', 'const heardRotas', 'let refreshHeard',
-             'let heldUntold', 'let streamBack')
+             'let heldUntold', 'let streamBack', 'let seenAt')
     return AGAIN + '\n'.join([*(cut(source, rf'\n({name} = [^\n]*;)\n') for name in names), read_again(source)]) + '\n'
 
 
@@ -1364,6 +1364,28 @@ console.log(JSON.stringify({ allowAfterRetry, dismissResult, hiddenProposalResul
     }, got
 
 
+def test_a_lower_counter_is_taken_from_a_newer_message_and_never_from_an_older_one(client_modules):
+    """#5124: somebody deletes a draft and the counter goes down. The page takes the lower number from the live stream, so
+    that a later change is seen even when its own message was lost and it leads back to the number held before. A
+    message from before the person's own save arrives late: its lower number is old and is not taken."""
+    got = reconnect_pulse(client_modules, r"""
+dropping=false;
+const message=(activity,second,changes=null)=>onPulse({activity,as_of:`2026-10-05T08:00:${second}+00:00`,input_revision:1,availability_revision:1,roles:['coordinator'],changes});
+const seen=async()=>{await settle();return [seenActivity,refreshes.length];};
+await message(15,'01');const start=await seen();
+await message(9,'02');const deleted=await seen();      // a draft of revision 5 is gone
+await message(15,'03');const back=await seen();        // changes whose messages were lost
+await message(15,'04');const quiet=await seen();       // nothing since: nothing is read
+seenActivity=20;seenAt='';                             // the person's own save: its reply names 20
+await message(15,'05');const late=(await seen())[0];   // worked out before that save
+await message(20,'06');await message(15,'05');const older=(await seen())[0];
+console.log(JSON.stringify({start,deleted,back,quiet,late,older}));""")
+    read = got['start'][1]
+    assert got['start'][0] == 15 and got['deleted'] == [9, read + 1], got
+    assert got['back'] == got['quiet'] == [15, read + 2], got
+    assert got['late'] == got['older'] == 20, got
+
+
 def test_worker_completion_pulse_does_not_advance_seen_activity_before_check_settles(client_modules):
     """Issue 3092: when onPulse skips a worker completion pulse because autoChecking is still waiting on that job, it
     must not prematurely advance seenActivity before settle() succeeds; otherwise a dropped status read or redraw leaves
@@ -1879,7 +1901,7 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};
-let me={identity_id:'i'},seenActivity=null,deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0,connectionInterrupted=false;
+let me={identity_id:'i'},seenActivity=null,seenAt='',deferredPulse=null,stream={},streamResume=0,streamSeen=0,lastPoll=0,connectionInterrupted=false;
 const view='schedule',routeParts=[],opsBusy=false,document={visibilityState:'visible'};
 const nothing=()=>{},stale=()=>false,resuming=()=>false,noticeNewVersion=nothing,setUnreadBaseline=nothing,showUnread=nothing,listen=nothing;
 const reads=[],onPulse=()=>{reads.push(now);};

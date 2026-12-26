@@ -900,6 +900,21 @@ def test_remaining_absence_rebinds_ids_checks_and_followup_cover_after_urgent_pu
         revision=covered['workspace']['revision'])['workspace']['status'] == 'submitted'
 
 
+def test_adding_person_to_overtime_published_session_starts_as_regular_cover(h):
+    first, second = h.seed['people'][:2]
+    workspace = fast_shift(h, fast_workspace(h), '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00',
+                           people=[{'person_id': first, 'start': '2026-10-05T08:00:00+02:00',
+                                    'end': '2026-10-05T12:00:00+02:00', 'overtime': True}])['workspace']
+    pub = fast_publish(h, workspace)['publication_id']
+    shift = h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'][0]
+    pending = h.get('coordinator', f'/api/publications/{pub}/pending-changes')['workspace']
+    result = h.command('coordinator', 'publication.change',
+                       {'kind': 'add', 'shift_id': shift['id'], 'person_id': second,
+                        'reason': 'Arrange regular cover'}, target=pub, revision=pending['revision'])
+    added = next(row for row in result['change']['after'][0]['participants'] if row['person_id'] == second)
+    assert added['overtime'] is False
+
+
 def test_absence_report_reason_is_never_a_public_leave_label(h):
     pub, shifts = issued(h)
     reason = 'Confidential absence explanation'

@@ -1165,8 +1165,13 @@ def requests_etag(db, actor, representation):
     scopes = [(cls, cls.department_id == actor.department_id) for cls in sources]
     # History and displayed names can change independently of their request source.
     scopes.append((m.Person, m.Person.organisation_id == actor.organisation_id))
-    aggregates = [select(literal(position).label("stamp_order"), func.max(cls.revision), func.max(cls.created_at)).where(scope)
-                  for position, (cls, scope) in enumerate(scopes)]
+    # Each source contributes only its latest revision and insertion time. The
+    # validator does not need a full history scan to decide whether a page changed.
+    aggregates = []
+    for position, (cls, scope) in enumerate(scopes):
+        latest = select(cls.revision).where(scope).order_by(cls.revision.desc(), cls.created_at.desc()).limit(1).scalar_subquery()
+        created = select(cls.created_at).where(scope).order_by(cls.revision.desc(), cls.created_at.desc()).limit(1).scalar_subquery()
+        aggregates.append(select(literal(position).label("stamp_order"), latest, created))
     stamp.extend((revision, created_at) for _, revision, created_at in db.execute(
         union_all(*aggregates).order_by("stamp_order")))
     if actor.permits("programme_lead"):

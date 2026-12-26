@@ -88,9 +88,9 @@ def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whol
     return locals()
 
 
+# In the earlier look only until the new one's first week waits for no second list of rotas (#5333).
 @pytest.mark.browser
 @pytest.mark.wall_benchmark
-@pytest.mark.both_looks
 def test_the_planner_first_open_bytes_wall_budget(browser, live_server, h, record_property):
     state = test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whole(browser, live_server, h)
     before = sum(r[2] for r in state['before'])

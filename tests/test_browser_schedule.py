@@ -931,32 +931,6 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
         context.close()
 
 
-def _busiest(page):
-    """Measurement only: the functions that take the most time of their own while Month opens, as file:line name ms."""
-    import json, subprocess
-    from .test_browser_timeline import WEB
-    show(page, 'schedule/week/2026-10-14?edit=none')
-    cdp = page.context.new_cdp_session(page)
-    cdp.send('Profiler.enable')
-    cdp.send('Profiler.setSamplingInterval', {'interval': 200})
-    cdp.send('Profiler.start')
-    show(page, 'schedule/month/2026-10-14?edit=none')
-    profile = cdp.send('Profiler.stop')['profile']
-    frames, spent = {n['id']: n['callFrame'] for n in profile['nodes']}, {}
-    for node, delta in zip(profile['samples'], profile['timeDeltas']):
-        f = frames[node]
-        key = (f['url'], f['lineNumber'], f['columnNumber'], f['functionName'])
-        spent[key] = spent.get(key, 0) + delta / 1000
-    top = sorted(((ms, key) for key, ms in spent.items() if key[3] not in ('(idle)', '(program)')), reverse=True)[:14]
-    script = r"""const {SourceMap} = require('module'), fs = require('fs'), maps = {};
-        const of = name => maps[name] ??= new SourceMap(JSON.parse(fs.readFileSync(`${process.argv[1]}/${name}.map`)));
-        console.log(JSON.stringify(JSON.parse(fs.readFileSync(0)).map(([url, line, column, name]) => { try {
-          const at = of(url.split('/').pop()).findEntry(line, column); return at.originalSource.split('/').pop() + ':' + (at.originalLine + 1) + ' ' + (at.name || name); }
-          catch { return name || url; } })));"""
-    done = subprocess.run(['node', '-e', script, str(WEB / 'maps')], input=json.dumps([key for _, key in top]), capture_output=True, text=True, check=True)
-    return '; '.join(f'{name} {ms:.0f}' for (ms, _), name in zip(top, json.loads(done.stdout)))
-
-
 @pytest.mark.wall_benchmark
 @pytest.mark.both_looks
 def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views, record_property):
@@ -970,8 +944,6 @@ def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_
     show(page, 'schedule/month/2026-10-14?edit=none')
     longest = max(page.evaluate('window.__long') or [0])
     record_property('longest_task_ms', round(longest))
-    if longest >= _budget(0.2) * 1000:
-        raise AssertionError((round(longest), _busiest(page)))  # measurement only
     assert longest < _budget(0.2) * 1000, longest
 
 

@@ -3596,10 +3596,12 @@ const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
 const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
 let busyOpener:Opener|null=null;
 let recentTrigger:{opener:Opener;at:number}|null=null;
-/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. */
+/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. It runs on every press: a panel
+ *  whose own button lies inside it, or inside its submenu, ends the walk at the element met twice. */
 function resolveTrigger(node:HTMLElement|null):HTMLElement|null{
-  let cur=node;
-  while(cur){
+  let cur=node;const seen=new Set<HTMLElement>();
+  while(cur&&!seen.has(cur)){
+    seen.add(cur);
     if(childMenu?.node.contains(cur)){cur=childMenu.anchor;continue;}
     if(openPopover?.node.contains(cur)){cur=openPopover.anchor;continue;}
     break;

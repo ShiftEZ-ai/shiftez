@@ -19,6 +19,8 @@ def h(pg):
 
 def paired_publication(h, move=None):
     trainee, supervisor, replacement = h.seed['people'][:3]
+    if move:  # whoever moves is what their rank says there, so this one is a trainee by rank
+        h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
     typ = h.configure('assignment_types', {'name': 'Named supervision', 'starts_on': '2020-01-01',
         'definition': {'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
             'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 1, 'require_pairing': True}}})['record']
@@ -62,12 +64,11 @@ def test_published_pairing_survives_changes(h, kind):
     first = next(sh for sh in rows if sh['start'] == source['start'])
     if kind.startswith('move'):
         moved = next(sh for sh in rows if sh['start'] == target['start'])
-        assert any(p['supervisor_person_id'] == supervisor['person_id'] for p in moved['participants'])
-        if kind == 'move_trainee':
-            assert not result['validation']['valid']
-            assert 'SUPERVISION_PAIRING' in {f['code'] for f in result['validation']['findings']}
-        else:
-            assert result['validation']['valid']
+        # The supervisor of the duty they come to, the only one there: no link to somebody who stays behind.
+        assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in moved['participants']} == {
+            trainee['person_id']: ('trainee', replacement['person_id']), replacement['person_id']: ('supervisor', None)}
+        assert (replacement['person_id'] == supervisor['person_id']) == (kind == 'move_with_supervisor')
+        assert result['validation']['valid']
     elif kind == 'replace_trainee':
         # Whoever comes is a supervisor by their own skills: nothing of the trainee's goes to them.
         assert {p['person_id']: (p['participation'], p['supervisor_person_id']) for p in first['participants']} == {

@@ -440,8 +440,8 @@ def test_a_staff_seat_moves_into_a_training_place_with_exactly_the_named_supervi
     rows = {row['id']: row for row in h.detail(w)['shifts']}
     assert not rows[source['id']]['participants']
     moved, = [p for p in rows[target['id']]['participants'] if p['person_id'] == trainee]
-    assert (moved['id'], moved.get('participation', 'staff'), moved['supervisor_person_id']) == (
-        seat['id'], 'staff', supervisor)
+    # On the target they are what their rank says there, a trainee, with exactly the supervisor who was named.
+    assert (moved['id'], moved['participation'], moved['supervisor_person_id']) == (seat['id'], 'trainee', supervisor)
     assert access_before_each_decision(calls, 'require_destination_access', 'supervisor_choices'), calls
     after, count = state(h, w), len(calls)
     assert after[1] == tuple(n + 1 for n in stored[1])

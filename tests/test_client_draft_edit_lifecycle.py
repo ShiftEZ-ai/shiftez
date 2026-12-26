@@ -16,6 +16,10 @@ def app_fn(source, name):
     return cut(source, rf'\n((?:async )?function {name}\([^\n]*\{{.*?\n\}})\n') + '\n'
 
 
+def forget_day_numbers(source):
+    return cut(source, r'\n(const forgetDayNumbers = .*?\};)\n') + '\n'
+
+
 def test_busy_preview_shows_warning_without_blocking_save_and_save_aborts_competing_preview(client_modules):
     run(client_modules, r"""
 const {draftImpact}=await mod('draft_impact.js');
@@ -368,7 +372,7 @@ const manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkTaken=new
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,
-  forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
+  forgetWholeRead=()=>{},forgetDayNumbers=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
   checkBusy=()=>false,sayChecked=()=>Promise.resolve(),loadNavBadges=()=>Promise.resolve(),
   checkStoppable=()=>{},say=()=>{},reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',
@@ -410,7 +414,7 @@ const scheduleCache={drafts:new Map(),windows:new Map([[keyNow,Promise.resolve({
 const plannerMemo={id:'w1',page:{workspaces:[{id:'w1',revision:4,starts_on:'2026-10-01',ends_on:'2026-11-01',health:{checked:true}}],has_more:false},window:win,windowKey:keyNow};
 let lastJobs=null,windowCuts=0,workspaceListOffset=0,navBadges={};
 const forgetChanges=()=>{},forgetWholeRead=()=>{},scheduleBadge=()=>0,applyNavBadges=()=>{},outcomeData=()=>null,applyWrote=()=>false;
-const knownRevision=()=>5,serverChecking=v=>v?.scope==='command_changes';
+const knownRevision=()=>5,serverChecking=v=>v?.scope==='command_changes',forgetDayNumbers=()=>{};
 """ + patch_draft + r"""
 const updated={...s1,participants:[{...s1.participants[0],supervisor_person_id:'sup2'}]};
 const ok=patchDraft({
@@ -637,7 +641,7 @@ def save_harness(client_modules, page=''):
                            ('api.js', 'ApiError,serverChecking,transientRead'),
                            ('rule_check_api.js', 'footerCheck,CHECK_RESULTS_FOCUS,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED'))
             + (modules(client_modules, ('dom.js', 'returnFocus,openerOf,el,icon,footerAct')) if page else NO_PAGE)
-            + SAVE_HARNESS + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS)
+            + SAVE_HARNESS + forget_day_numbers(source) + ''.join(app_fn(source, name) for name in SAVE_FUNCTIONS)
             # Compiled onto one line: app_fn would run on into the next function.
             + cut(source, r'\n(function retryResults\([^\n]*\})\n') + '\n')
 
@@ -798,8 +802,8 @@ def test_results_loading_gate_footer_and_submit_never_offer_a_check_and_retry_ke
     (Check again is offered again), and a late reply for a replaced mark changes nothing."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = node(save_harness(client_modules, PAGE)
-        + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'),
-                  ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT'),
+        + modules(client_modules, ('fix_list.js', 'fixGate,fixPills'), ('planner_logic.js', 'hasCheck'),
+                  ('rule_check_api.js', 'summaryGateCheck,checkUnfinished,CHECK_STOPPED_WHY,CHECK_INCOMPLETE,CHECK_RESULTS_WAIT,checkHolds'),
                   ('dom.js', 'button,formButton,compact,popup,notYet'))
         + r"""
 const CAPABILITY={COORDINATOR:'coordinator'},permits=()=>true,editableDraft=()=>true,me={identity_id:'u1'},phoneQuery={matches:false};
@@ -1084,7 +1088,7 @@ const said=[],manualRequests=new Map(),checksEnded=new Set(),checkGone='',checkT
   fixCache=new Map(),saveCheckClock={since:()=>0,clear:()=>{}},
   serverChecking=()=>true,workersKnown=()=>true,probeWorkers=()=>{},reprobeWorkers=()=>Promise.resolve(),
   ownSavingNow=()=>false,keepCheckRow=()=>{},forgetReads=()=>{},applyCheckDelta=()=>null,inputsMoved=()=>false,
-  forgetWholeRead=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
+  forgetWholeRead=()=>{},forgetDayNumbers=()=>{},checkViewDraft=()=>'w1',readAfresh=()=>{},adoptCheckActivity=()=>{},
   checkBusy=()=>false,sayChecked=()=>{said.push('checked');return Promise.resolve();},loadNavBadges=()=>Promise.resolve(),
   checkStoppable=()=>{},say=words=>said.push(words),reportError=()=>{},sessionChanged=()=>false,transientRead=()=>false,
   stoppedWords=()=>({lead:'The rota check stopped.',cause:''}),checkRefused=()=>false,CHECK_AGAIN='Check again',checkMissedStart=()=>false,
@@ -1365,3 +1369,42 @@ const known=save(read(3),3),missed=save(read(3),4),again=save(missed,4);
 console.log(JSON.stringify({known:check(known,3),missed:check(missed,4),again:check(again,4),reread:check({...read(4),current_fingerprint:'B'},4)}));
 """)
     assert got == {'known': 'current', 'missed': 'newer', 'again': 'newer', 'reread': 'current'}
+
+
+def test_a_result_read_in_the_form_is_not_asked_for_again_and_keeps_its_open_part(client_modules):
+    """The form checks by itself a moment after an edit: not once the button was pressed meanwhile and the result of exactly
+    these values is there. Whenever a result comes anew, the part that was opened to read stays open."""
+    run(client_modules, r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);
+form.checkValidity=form.reportValidity=()=>true;
+let asked=0,day=1,slow=null;const sent=[];
+for(const list of ['people','locations','services','assignment_types'])ctx.catalogues[list]??=[];
+globalThis.fetch=async(path,opts)=>{
+  if(!String(path).includes('/api/planner/preview'))throw new Error('Unexpected fetch: '+path);
+  asked++;sent.push(JSON.parse(opts.body).payload.day);if(slow)await slow.promise;return json({source_fingerprint:'f1',validation:{valid:false,coverage:[],findings:[{shift_id:'s9',severity:'error',message:'A place is open.'}]},impact:{changes:[]}});};
+draftImpact(form,ctx,()=>({kind:'shift.update',expected_revision:4,payload:{workspace_id:'w1',shift_id:'s1',day}}),true);
+const calculate=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+const answered=async()=>{await settle();while(calculate.disabled)await settle();};
+await tick(50);form.dispatchEvent(new Event('change'));
+calculate.click();await answered();
+const rest=()=>form.querySelector('.fx-rest');
+assert.equal(asked,1);assert.ok(rest(),form.textContent);
+rest().open=true;
+await tick(900);await answered();
+assert.equal(asked,1);assert.equal(rest().open,true);
+calculate.click();await answered();
+assert.equal(asked,2);assert.equal(rest().open,true);
+// The next edit is checked by itself, as before.
+day=2;form.dispatchEvent(new Event('change'));await tick(900);await answered();
+assert.equal(asked,3);assert.equal(rest().open,true);
+// An edit between the press and its answer is checked too: that answer was for the values before it.
+slow=hold();calculate.click();await settle();assert.equal(asked,4);
+day=3;form.dispatchEvent(new Event('change'));slow.send();slow=null;await answered();
+await tick(900);await answered();
+assert.deepEqual(sent,[1,1,2,2,3]);assert.ok(rest(),form.textContent);
+// So are values that changed without a word, once a pending check comes to them.
+form.dispatchEvent(new Event('change'));calculate.click();await answered();
+day=4;await tick(900);await answered();
+assert.deepEqual(sent,[1,1,2,2,3,3,4]);
+""")

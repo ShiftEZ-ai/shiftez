@@ -13,9 +13,12 @@ Geist and Geist Mono fonts: SIL Open Font License 1.1. The licence travels with 
   apps/web/public/assets/fonts/OFL-Geist.txt.
 
 Icons: some icons in apps/web/src/dom.ts are derived from Lucide (ISC) / Feather (MIT). Their licence texts are in
-  apps/web/src/LICENSE-lucide.
+  apps/web/public/assets/LICENSE-lucide.txt.
 
 Test-only (not distributed with the product): hypothesis, Mozilla Public License 2.0.
+
+Build-only (not distributed with the product): esbuild (0.28.2), MIT; TypeScript (5.9.3), Apache License 2.0.
+  Source: https://github.com/evanw/esbuild and https://github.com/microsoft/TypeScript
 
 RUNTIME DEPENDENCY INVENTORY
 
@@ -111,7 +114,7 @@ Geist and Geist Mono: OFL-1.1; retain the font copyright notice and full OFL tex
 apps/web/public/assets/fonts/OFL-Geist.txt with every distributed font copy. Do not
 sell fonts by themselves; modified fonts must satisfy the reserved-name/OFL conditions.
 Lucide icons: ISC; Feather-derived portions: MIT. Retain both applicable copyright,
-permission and disclaimer texts from apps/web/src/LICENSE-lucide in web distributions.
+permission and disclaimer texts from apps/web/public/assets/LICENSE-lucide.txt in web distributions.
 
 This inventory is not a substitute for upstream licence texts. Build/distribution
 packaging must include the exact installed components' copyright, LICENCE/LICENSE,

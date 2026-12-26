@@ -29,7 +29,7 @@ def test_personal_team_print_preserves_names_ranks_and_times(browser, live_serve
     try:
         page.goto(live_server + f'/api/reports/{pub}?format=print')
         expect(page.locator('tbody tr')).to_have_count(1)
-        expect(page.get_by_text(f'Supervisor: {names[supervisor]} — {rank} {names[trainee]}', exact=True)).to_be_visible()
+        expect(page.get_by_text(f'Supervisor: {names[supervisor]} with {rank} {names[trainee]}', exact=True)).to_be_visible()
         expect(page.locator('tbody')).to_contain_text('04 Oct 08:00–04 Oct 12:00')
         expect(page.locator('body')).not_to_contain_text(names[unrelated])
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1')

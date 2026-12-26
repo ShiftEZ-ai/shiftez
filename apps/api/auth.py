@@ -54,9 +54,10 @@ def hash_within_password_budget(password):
 LOGIN_ACCOUNT_BUCKET_COUNT = 1 << 16
 ORGANISATION_PAUSED = "ORGANISATION_PAUSED"
 ORGANISATION_PAUSED_MESSAGE = "Access for your organisation is paused. Its data is kept. Contact your organisation's administrator"
+NO_DEPARTMENT_ACCESS = "You don’t have access to a department yet. Ask your admin to give you a role."
 _PASSWORD_SESSION_REFUSALS = {
     "DEPARTMENT_REQUIRED": (409, "Select a department for this session"),
-    "UNPROVISIONED_IDENTITY": (403, "Your identity needs an active departmental role binding"),
+    "UNPROVISIONED_IDENTITY": (403, NO_DEPARTMENT_ACCESS),
     "FORBIDDEN": (403, "No access to this department"),
     ORGANISATION_PAUSED: (403, ORGANISATION_PAUSED_MESSAGE),
 }
@@ -485,7 +486,7 @@ def allowed_departments(db, identity: Identity):
             held.setdefault(department_id, set()).add(role)
     allowed = sorted(department_id for department_id, roles in held.items() if _effective(roles))
     require(bool(allowed) or not paused, ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
-    require(bool(allowed), "UNPROVISIONED_IDENTITY", "Your identity needs an active departmental role binding", 403)
+    require(bool(allowed), "UNPROVISIONED_IDENTITY", NO_DEPARTMENT_ACCESS, 403)
     return allowed
 
 

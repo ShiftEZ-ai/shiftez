@@ -32,7 +32,7 @@ PULSES = """(() => {const add = EventSource.prototype.addEventListener, live = w
     return add.call(this, type, e => {live.heard = stream; live.came.push(...(JSON.parse(e.data).changes || [])); if (live.held) live.waiting.push(e.data); else live.app(e.data);}, options);};
   live.release = () => {live.held = false; live.waiting.splice(0).forEach(live.app);};})()"""
 # A command of the page's own, sent by the page's own code.
-SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/, 'api.js'))).command(...args)"""
+SEND = """async args => (await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/, 'api.js'))).command(...args)"""
 CLOSE = SEND.replace('command(...args)', 'reconcileClosures(args[0], new URLSearchParams({expected_revision: args[1]}))')
 RULE, ABSENCE, DRAFT = 'a_rule_retired', 'an_absence', 'a_new_draft'
 

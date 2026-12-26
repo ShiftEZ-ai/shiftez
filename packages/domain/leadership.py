@@ -7,6 +7,8 @@ from .conditions import (absolute_values, active_rules, change_points, reported_
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
+from .generation_scope import pooled_anchor
+from .recurrence import inactive
 
 
 LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
@@ -51,28 +53,32 @@ def concurrent_groups(data, shift, a=None, b=None):
     bounds are swept from all duty and requirement boundaries, so staggered and
     partial overlaps are evaluated independently. The current duty is always in
     its own group; callers deduplicate rows by ``key/start/end``.
+    A cancelled or closed duty does not take place: it has no group and joins none.
+    A line's obligation comes in one part per local day and clock window. Every part is swept, or an overnight duty
+    would not be cut where another begins or ends after midnight.
     """
+    if inactive(shift):
+        return []
     a, b = aware(a or shift['start']), aware(b or shift['end'])
-    base = [r for r in requirements(data, shift, a, b) if _concurrent(r)]
+    base = {}
+    for r in requirements(data, shift, a, b):
+        if _concurrent(r):
+            base.setdefault(requirement_key(r), r)
     if not base:
         return []
-    all_shifts = [s for s in data.get('shifts', ()) if s.get('id')]
+    all_shifts = [s for s in data.get('shifts', ()) if s.get('id') and not inactive(s)]
     from .validation import coverage_boundaries, coverage_boundary_inputs
     boundary_inputs = coverage_boundary_inputs(data)
     rows = []
-    seen = set()
-    for requirement in base:
-        key = requirement_key(requirement)
+    for key, requirement in base.items():
         matches = []
         for other in all_shifts:
             oa, ob = aware(other['start']), aware(other['end'])
             lo, hi = max(a, oa), min(b, ob)
             if lo >= hi:
                 continue
-            other_req = next((r for r in requirements(data, other, lo, hi)
-                              if _concurrent(r) and requirement_key(r) == key), None)
-            if other_req is not None:
-                matches.append((other, other_req, max(lo, other_req['start']), min(hi, other_req['end'])))
+            matches.extend((other, r, r['start'], r['end']) for r in requirements(data, other, lo, hi)
+                           if _concurrent(r) and requirement_key(r) == key)
         if not matches:
             continue
         points = {a, b}
@@ -86,24 +92,15 @@ def concurrent_groups(data, shift, a=None, b=None):
             duties = [(other, req) for other, req, x, y in matches if x <= lo and hi <= y]
             if not duties:
                 continue
-            marker = (key, lo, hi)
-            if marker in seen:
-                continue
-            seen.add(marker)
             rows.append({'start': lo, 'end': hi, 'key': key, 'requirement': requirement, 'duties': duties})
     return rows
 
 
-def is_group_anchor(data, shift, requirement, a, b):
-    """Only the first duty reports a shared finding for a group interval."""
-    key = requirement_key(requirement)
-    peers = []
-    for candidate in data.get('shifts', ()):
-        lo, hi = max(aware(a), aware(candidate['start'])), min(aware(b), aware(candidate['end']))
-        if lo < hi and any(requirement_key(r) == key and _concurrent(r)
-                           for r in requirements(data, candidate, lo, hi)):
-            peers.append(candidate)
-    return not peers or shift['id'] == min(s['id'] for s in peers)
+def group_anchor(group, selected_ids, focus_ids):
+    """The one duty that reports a shared finding: always one being checked, so the finding is never lost.
+
+    The validator, the solver and the rule map share this choice."""
+    return pooled_anchor((duty['id'] for duty, _ in group['duties']), selected_ids, focus_ids)
 
 
 def concurrent_peer_participants(data, shift):
@@ -111,6 +108,8 @@ def concurrent_peer_participants(data, shift):
 
     Mirrors ``concurrent_groups``: every duty overlapping this one with the same concurrent line.
     """
+    if inactive(shift):
+        return ()
     # Legacy duty-type leads always count one duty; only rule lines can count concurrent duties.
     if not any(_concurrent(policy['definition']['rule']) for policy in _policies(data)):
         return ()
@@ -120,7 +119,7 @@ def concurrent_peer_participants(data, shift):
         return ()
     peers = []
     for other in data.get('shifts', ()):
-        if not other.get('id') or other['id'] == shift['id']:
+        if not other.get('id') or other['id'] == shift['id'] or inactive(other):
             continue
         lo, hi = max(start, aware(other['start'])), min(end, aware(other['end']))
         if lo < hi and any(_concurrent(r) and requirement_key(r) in keys for r in requirements(data, other, lo, hi)):
@@ -129,8 +128,14 @@ def concurrent_peer_participants(data, shift):
 
 
 def lead_turn_pairs(data, shifts=None):
-    """Return flagged assignments counted as one lead turn per shared line/person."""
-    shifts = list(data.get('shifts', ()) if shifts is None else shifts)
+    """Return flagged assignments counted as one lead turn per shared line/person.
+
+    `shifts`: the duties whose turns count, by default those that take place. A closed duty the caller still counts
+    (an absence closure kept in workload targets) is credited as planned."""
+    if shifts is None:
+        shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
+    else:
+        shifts = [{**s, 'cancelled': False, 'closed': False} if inactive(s) else s for s in shifts]
     counted = {(shift['id'], p['person_id']) for shift in shifts for p in shift.get('participants', ())
                if p.get('team_lead')}
     if not counted:
@@ -274,18 +279,20 @@ LEAD_COUNT_CONFLICT = 'LEAD_COUNT_CONFLICT'
 
 def _count_group(requirement):
     policy = requirement['policy']
+    # A captured line kept beside the department's current lines limits the same count under its own policy id.
+    rule_id = reported_rule_id(policy)
     if not _concurrent(requirement):
-        return policy['id'], 'duty'
+        return rule_id, 'duty'
     from .validation import session_scope
     # Concurrent bounds can be compared only when they count the same duties.
     where = session_scope(policy['definition']['scope'])
-    return (policy['id'], 'concurrent_duties', json.dumps(where, sort_keys=True),
+    return (rule_id, 'concurrent_duties', json.dumps(where, sort_keys=True),
             policy.get('starts_on'), policy.get('ends_on'), requirement['continuity'])
 
 
 def _count_source(requirement, slot):
     policy = requirement['policy']
-    citation = {**source(requirement), 'slot': slot}
+    citation = {**source(requirement), 'policy_id': reported_rule_id(policy), 'slot': slot}
     projected = policy.get('_lead_count_sources', {}).get(citation['line_id'], {}).get(slot)
     if projected:
         return projected['bound'], projected['target']
@@ -297,7 +304,7 @@ def count_conflicts(data, shifts):
     by_rule, blocked = {}, {}
     floors, ceilings = {}, {}
     for policy in _policies(data):
-        rule_id, rule = policy['id'], policy['definition']['rule']
+        rule_id, rule = reported_rule_id(policy), policy['definition']['rule']
         floors[rule_id] = max(floors.get(rule_id, 0), rule['minimum'])
         if rule['maximum'] is not None:
             ceilings[rule_id] = min(ceilings.get(rule_id, rule['maximum']), rule['maximum'])
@@ -309,7 +316,7 @@ def count_conflicts(data, shifts):
         for a, b, requirements in segments(data, shift, shift['start'], shift['end']):
             groups = {}
             for requirement in requirements:
-                if (requirement.get('policy') or {}).get('id') in possible:
+                if requirement.get('policy') and reported_rule_id(requirement['policy']) in possible:
                     groups.setdefault(_count_group(requirement), []).append(requirement)
             for group, rows in groups.items():
                 if len(rows) < 2:
@@ -342,12 +349,15 @@ def count_conflicts(data, shifts):
         bounds = ' '.join(f"{label(pair['minimum'], refresh)} requires at least {pair['minimum']['value']} team leads. "
                           f"{label(pair['maximum'], refresh)} allows at most {pair['maximum']['value']}."
                           for pair in pairs)
+        # A captured line the department removed has no line to open. Cite the rule alone only when nothing else remains.
+        targets = list(evidence['targets'].values())
+        targets = [target for target in targets if target['line_id'] is not None] or targets
         fix = 'Refresh the draft baseline or change the department rule line.' if refresh else 'Change the rule lines.'
         findings.append({'code': LEAD_COUNT_CONFLICT, 'severity': 'error', 'rule_id': rule_id,
                          'shift_id': None, 'person_id': None, 'start': None, 'end': None, 'outside_rota': False,
                          'message': f'Team lead counts conflict. {bounds} {fix}',
                          'detail': {'bounds': pairs, 'affected_shift_ids': sorted(evidence['shift_ids']),
-                                    'rule_lines': list(evidence['targets'].values()), 'refresh_baseline': refresh}})
+                                    'rule_lines': targets, 'refresh_baseline': refresh}})
     return findings, blocked
 
 

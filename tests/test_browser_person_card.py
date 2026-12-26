@@ -1,5 +1,5 @@
 """The person card (D67/D68, contact-card v2): the person hub's Overview shows today's duty and team, every visible contact as a
-row (tap the number to copy; Call / Message only where the type dials) and More (a text button), exactly as GET /api/people/{id}/card permits each role. Contact types are configured
+row (tap the number to copy; Call / Message only where the type dials) and every other group at once, exactly as GET /api/people/{id}/card permits each role. Contact types are configured
 in Configuration › People › Contact types (who sees each, one-tap dialling) with Undo; a person's contact is edited
 through person.contact.set with Undo. Screenshots: CONTACT_FE_SHOTS (a folder) when set. Fictional names only."""
 from datetime import timedelta
@@ -73,18 +73,9 @@ def open_card(page, name):
     return panel
 
 
-def more(panel):
-    """More is a text button (never a disclosure arrow): More / Show less with aria-expanded."""
-    toggle = panel.get_by_role('button', name=re.compile('^(More|Show less)$'))
-    if toggle.get_attribute('aria-expanded') != 'true':
-        toggle.click()
-    expect(toggle).to_have_text('Show less')
-    expect(toggle).to_have_attribute('aria-expanded', 'true')
-    return panel.locator('.pc-more-body')
-
-
-def fact(panel, label):
-    return panel.locator('.pc-facts dt').filter(has_text=re.compile(f'^{label}$'))
+def group(panel, title):
+    """One group of the card (Today, Contact, Hours…): every group is open, nothing waits behind More."""
+    return panel.locator('.pc-group').filter(has=panel.page.get_by_role('heading', name=title, exact=True))
 
 
 def fits(panel, width):
@@ -94,7 +85,7 @@ def fits(panel, width):
 
 
 def contacts(panel):
-    """The card's contact rows, always shown (never behind More)."""
+    """The card's contact rows."""
     return panel.get_by_role('list', name='Contact')
 
 
@@ -103,24 +94,24 @@ def contact_row(panel, label):
 
 
 def copies(page, panel, label, value):
-    """Both ways copy the value in full (tapping it, and its Copy button) and say so through the announced toast."""
+    """Tapping the value copies it in full and says so through the announced toast; the row has no second way."""
     line = contact_row(panel, label)
-    for target in (line.get_by_role('button', name=f'Copy {label} {value}', exact=True), line.get_by_role('button', name=f'Copy {label}', exact=True)):
-        page.evaluate("navigator.clipboard.writeText('')")
-        page.locator('#toast-tray .toast').evaluate_all('ts => ts.forEach(t => t.remove())')
-        target.click()
-        expect(page.locator('#toast-tray')).to_have_attribute('aria-live', 'polite')
-        expect(page.locator('#toast-tray .toast').filter(has_text='Copied.')).to_have_count(1)
-        assert page.evaluate('navigator.clipboard.readText()') == value
+    expect(line.get_by_role('button', name=re.compile('^Copy '))).to_have_count(1)
+    page.evaluate("navigator.clipboard.writeText('')")
+    page.locator('#toast-tray .toast').evaluate_all('ts => ts.forEach(t => t.remove())')
+    line.get_by_role('button', name=f'Copy {label} {value}', exact=True).click()
+    expect(page.locator('#toast-tray')).to_have_attribute('aria-live', 'polite')
+    expect(page.locator('#toast-tray .toast').filter(has_text='Copied.')).to_have_count(1)
+    assert page.evaluate('navigator.clipboard.readText()') == value
 
 
 def expect_actions(panel, card):
-    """Every row: Copy, and the kind's action from the contract's one mapping (CONTACT_KIND_ACTIONS) exactly where the
+    """Every row: its value (tap to copy), and the kind's action from the contract's one mapping (CONTACT_KIND_ACTIONS) exactly where the
     server's dial target has that action's scheme (a type's setting can switch it off)."""
     for c in card['contacts']:
         line = contact_row(panel, c['name'])
         expect(line).to_contain_text(c['value'])
-        expect(line.get_by_role('button', name='Copy ' + c['name'], exact=True)).to_be_visible()
+        expect(line.get_by_role('button', name=f"Copy {c['name']} {c['value']}", exact=True)).to_be_visible()
         action = s.CONTACT_KIND_ACTIONS.get(c['kind'])
         verb, scheme = VERBS[action] if action else ('', '')
         if action and (c.get('dial_target') or '').startswith(scheme):
@@ -129,8 +120,8 @@ def expect_actions(panel, card):
             expect(line.get_by_role('link')).to_have_count(0)
 
 
-# What More holds per role (the server's permitted sections).
-SECTIONS = {'staff': [], 'coordinator': ['Hours', 'Can work', 'Rules'], 'admin': ['Hours', 'Can work', 'Rules']}
+# The groups a role gets beside today and contact (the server's permitted sections).
+SECTIONS = {'staff': [], 'coordinator': ['Hours', 'Can do', 'Rules'], 'admin': ['Hours', 'Can do', 'Rules']}
 
 
 @pytest.mark.parametrize('role', list(SECTIONS))
@@ -163,10 +154,10 @@ def test_card_shows_exactly_what_each_role_may_see(browser, live_server, h, role
             expect(panel.locator('summary')).to_have_count(0)
             # Editing follows the contract's permission (catalogue.department), on the contact's own row.
             expect(contacts(panel).get_by_role('button', name=re.compile('^Edit '))).to_have_count(len(card['contacts']) if role in s.PERMISSIONS['catalogue.department'] else 0)
-            box = more(panel)
-            for label in ('Hours', 'Can work', 'Rules'):
-                expect(fact(box, label)).to_have_count(1 if label in SECTIONS[role] else 0)
-            expect(box.get_by_role('button', name='Add leave', exact=True)).to_have_count(1 if 'availability.record' in actions else 0)
+            expect(panel.get_by_role('button', name=re.compile('^(More|Show less)$'))).to_have_count(0)
+            for label in ('Hours', 'Can do', 'Rules'):
+                expect(group(panel, label)).to_have_count(1 if label in SECTIONS[role] else 0)
+            expect(panel.get_by_role('button', name='Add leave', exact=True)).to_have_count(1 if 'availability.record' in actions else 0)
             no_page_overflow(page)
             shoot(page, f'card-{role}-1440-{theme}')
             # The open panel follows the window (no reopening): at phone width a full-width sheet with 44px rows.
@@ -395,5 +386,32 @@ def test_contact_autofill_marks_only_own_contact_fields(browser, live_server, h,
             expect(own_form.get_by_label(label, exact=True)).to_have_attribute('autocomplete', token)
         own_form.get_by_role('button', name='Cancel', exact=True).click()
         expect(own_form).to_have_count(0)
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('screen', ['home', 'requests'])
+def test_a_coordinator_on_a_phone_keeps_the_requests_tab(browser, live_server, h, screen):
+    """A name on a phone opens the person's page on the card; the tabs a coordinator has there stay, from Home and Requests."""
+    from .test_browser_requests import leave
+    from .test_browser import whole_list
+    if screen == 'home':  # Away today names who is on leave
+        today = clock_now().astimezone(ZoneInfo(h.get('staff', '/api/me')['organisation']['timezone'])).replace(hour=0, minute=0, second=0, microsecond=0)
+        h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][0], 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave',
+                                                         'start': today.isoformat(), 'end': (today + timedelta(days=1)).isoformat()})
+    else:
+        leave(h)  # the staff account's own request, waiting for a decision
+    name = h.get('staff', f"/api/people/{h.seed['people'][0]}/card")['person']['display_name']
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE, phone_notice=True)
+    try:
+        navigate(page, screen)
+        if screen == 'requests':
+            whole_list(page)
+        page.locator('#main .person-link').filter(has_text=name).first.click()
+        panel = page.get_by_role('region', name=name, exact=True)
+        expect(panel.locator('.pc-group h3').first).to_be_visible()
+        panel.get_by_role('tab', name='Leave & requests', exact=True).click()
+        expect(panel.get_by_role('tabpanel')).to_contain_text(re.compile('leave', re.I))
+        no_page_overflow(page)
     finally:
         context.close()

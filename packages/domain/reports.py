@@ -14,9 +14,9 @@ from html import escape
 from unicodedata import normalize
 from zoneinfo import ZoneInfo
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, union_hours, local_midnight
-from .participation import presence_intervals
+from .participation import ABSENT_MARK, presence_intervals
 from .date_sets import date_set_markers, prepare_date_sets, resolve_date_sets
-from packages.contracts.schemas import PWA_DETAIL_LEVELS, TypeDefinition
+from packages.contracts.schemas import ABSENT_WORD, PWA_DETAIL_LEVELS, TypeDefinition
 
 METRIC_VERSION = "scheduled-v3"
 
@@ -124,7 +124,7 @@ def workload(snapshot: dict, person_id=None, start=None, end=None) -> dict:
         lo = start if start is not None else local_midnight(date.fromisoformat(snapshot['workspace']['starts_on']), snapshot['timezone'])
         hi = local_midnight(date.fromisoformat(snapshot.get('effective_until') or snapshot['workspace']['ends_on']), snapshot['timezone'])
         if end is not None:
-            hi = min(hi, end)
+            hi = max(lo, min(hi, end))  # nothing is offered after the rota, in the hours its last duty still runs
         for pid, intervals in snapshot['overtime_offered_intervals'].items():
             if pid not in snapshot.get('people', {}) or (person_id and pid != person_id):
                 continue
@@ -172,6 +172,10 @@ def workload_breakdown(snapshot, person_id=None, grouping='week'):
         raise ValueError('Choose week or month grouping')
     begin = date.fromisoformat(snapshot['workspace']['starts_on'])
     finish = date.fromisoformat(snapshot['workspace']['ends_on'])
+    # A duty belongs to the rota it starts in, with all its hours: the periods run until the last one ends.
+    last = max((aware(p['end']) for shift in snapshot['shifts'] if not inactive(shift) for p in shift['participants']), default=None)
+    while last and local_midnight(finish, snapshot['timezone']) < last:
+        finish += timedelta(days=1)
     result = workload(snapshot, person_id)
     result['rows'] = []
     result['grouping'] = grouping
@@ -195,13 +199,15 @@ def supervisor_label(snapshot, participant):
     if not supervisor:
         return ''
     return snapshot.get('people', {}).get(supervisor, {}).get('display_name',
-        'Assigned' if not snapshot.get('people') else 'not in this rota')
+        'Assigned' if not snapshot.get('people') else 'not in this rota') + (ABSENT_MARK if participant.get('supervisor_absent') else '')
 
 
 def participation_label(snapshot, participant, *, include_supervisor=True):
     parts = [participant.get('participation', 'staff')]
     if participant.get('team_lead'):
         parts.append('team lead')
+    if participant.get('absent'):
+        parts.append(ABSENT_WORD)
     if include_supervisor:
         supervisor = supervisor_label(snapshot, participant)
         if supervisor:
@@ -221,6 +227,9 @@ def personal_calendar_description(snapshot, participant, prefix, *, date_label=N
 
 def supervision_teams(snapshot, participants, roster=None):
     """Text and attendance rows for each recorded team, in Planner order."""
+    def named(p):
+        return person_label(snapshot, p['person_id']) + (ABSENT_MARK if p.get('absent') else '')
+
     groups = []
     for entry in team_order(participants, roster):
         if entry['depth'] and groups:
@@ -234,12 +243,12 @@ def supervision_teams(snapshot, participants, roster=None):
         names = {}
         for child in children:
             q = child['p']
-            names.setdefault(q['person_id'], ' '.join(filter(None, (q.get('rank'), person_label(snapshot, q['person_id'])))))
+            names.setdefault(q['person_id'], ' '.join(filter(None, (q.get('rank'), named(q)))))
         text = ''
         if names:
-            text = 'Supervisor: ' + person_label(snapshot, p['person_id']) + ' — ' + ', '.join(names.values())
+            text = 'Supervisor: ' + named(p) + ' with ' + ', '.join(names.values())
         elif p.get('supervisor_person_id') and p['supervisor_person_id'] != p['person_id']:
-            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' — ' + ' '.join(filter(None, (p.get('rank'), person_label(snapshot, p['person_id']))))
+            text = 'Supervisor: ' + supervisor_label(snapshot, p) + ' with ' + ' '.join(filter(None, (p.get('rank'), named(p))))
         if head['missing']:
             text += ' (not on this session)'
         result.append((text, [entry['p'] for entry in group]))
@@ -517,7 +526,7 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
     columns = ["publication_id", "publication_sequence", "metric_version", "source_state", "timezone", "shift_id", "assignment_type", "location", "service", "person", "start", "end", "overtime"] + ["field_" + key for key in sorted(fields)]
     if segmented:
         columns += ["participation_id", "presence_segment", "reserved_start", "reserved_end"]
-    columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit', 'session_units']
+    columns += ['participation', 'team_lead', 'supervisor', 'team', 'supervisor_count', 'trainee_count', 'pairing_credit', 'session_units', 'absent']
     writer = CsvWriter()
     writer.row(columns)
     for shift in snapshot["shifts"]:
@@ -544,7 +553,8 @@ def assignments_csv(snapshot, publication_id, sequence, person_id=None):
                     row += [p["id"], index, p["start"], p["end"]]
                 row += [p.get('participation', 'staff'), str(p.get('team_lead', False)).lower(), supervisor_label(snapshot, p),
                         teams[p.get('id', p['person_id'])],
-                        sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units]
+                        sup_summary['supervisor_count'], sup_summary['trainee_count'], sup_summary['pairing_credit'], units,
+                        str(p.get('absent', False)).lower()]
                 writer.row(row)
     return writer.take()
 
@@ -830,7 +840,7 @@ def calendar(snapshot: dict, publication_id: str, sequence: int, person_id: str,
                 place = _shift_place(snapshot, shift)
                 lines += ["BEGIN:VEVENT", f"UID:{publication_id}-{shift['id']}-{person_id}{suffix}@rota.invalid", f"SEQUENCE:{sequence}",
                           "DTSTAMP:" + now_stamp, "DTSTART:" + stamp(start), "DTEND:" + stamp(end),
-                          "SUMMARY:" + ics_escape(shift["type_snapshot"]["name"])]
+                          "SUMMARY:" + ics_escape((f'{ABSENT_WORD.capitalize()} · ' if p.get('absent') else '') + shift["type_snapshot"]["name"])]
                 if place:
                     lines.append("LOCATION:" + ics_escape(place))
                 lines.append("DESCRIPTION:" + ics_escape(description))

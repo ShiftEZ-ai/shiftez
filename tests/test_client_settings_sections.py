@@ -155,7 +155,7 @@ globalThis.fetch = async (url, opts) => {{
   if (path === '/api/access') return reply({{sessions: {json.dumps(sessions or SESSIONS)}}});
   if (path.startsWith('/api/review-routes')) return reply({{routes: [], has_more: false}});
   if (path === '/api/bulk/settings') return reply({{settings: {json.dumps(BULK)}}});
-  if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: []}},
+  if (path === '/api/organisation') return reply({{settings: {{invitation_days: 3, password_reset_hours: 24, invitation_email_domains: [], clear_leaver_absence_notes: true}},
     departments: [{{id: 'dept-1', name: 'Clinical Unit', people: 4, admins: ['Synthetic admin']}}, {{id: 'dept-2', name: 'Front desk', people: 0, admins: []}}]}});
   if (path === '/api/organisation/members') return reply({{members: [{{id: 'i-1', name: 'Synthetic member', disabled: false,
     roles: [{{id: 'b-1', revision: 1, department_id: 'dept-2', role: 'coordinator', starts_on: '2020-01-01', ends_on: null}}]}}]}});
@@ -314,6 +314,7 @@ def test_the_organisation_page_sends_only_what_changed(client_modules):
 out.missing = defs.settingsOf('organisation').map(([k]) => k).filter(k => !rowOf(k));
 out.said = target.textContent;
 put('week_start', '1'); put('invitation_email_domains', 'Example.org, clinic.example.org'); put('invitation_days', 7);
+put('clear_leaver_absence_notes', false);
 await save('A synthetic reason');
 out.sent = commands;
 """)
@@ -323,7 +324,23 @@ out.sent = commands;
     [command] = out['sent']
     assert (command['kind'], command['target_id'], command['expected_revision']) == ('organisation.settings', 'org-1', 4)
     assert command['payload'] == {'week_start': 1, 'reason': 'A synthetic reason', 'settings': {
-        'invitation_days': 7, 'invitation_email_domains': ['Example.org', 'clinic.example.org']}}
+        'invitation_days': 7, 'invitation_email_domains': ['Example.org', 'clinic.example.org'],
+        'clear_leaver_absence_notes': False}}
+
+
+def test_the_removal_dialog_says_what_the_organisation_setting_does(client_modules):
+    out = run_section(client_modules, 'department', f"""
+const {{removeDetailsText}} = await import({json.dumps((client_modules / 'terms.js').as_uri())});
+out.cleared = removeDetailsText(true); out.kept = removeDetailsText(false);
+""")
+    texts = 'the notes and document references on their absence reports'
+    removed, _, rest = out['cleared'].partition('are removed for good')
+    assert texts in removed and texts not in rest.lower()
+    removed, _, rest = out['kept'].partition('are removed for good')
+    assert texts not in removed and f'{texts} are kept' in rest.lower()
+    for said in (out['cleared'], out['kept']):
+        assert 'private leave reasons and notes' in said and 'Rotas, publications and the audit log keep what they recorded' in said
+        assert 'The dates and kinds of their leave and absences stay' in said
 
 
 @pytest.mark.parametrize('on,may,locked', [(False, False, True), (True, False, False), (False, True, False)])

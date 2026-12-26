@@ -7,11 +7,13 @@ from threading import Event
 
 import pytest
 from sqlalchemy import select, text
+from sqlalchemy.orm import aliased
 
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.services import archive_effect, pwa
 from apps.api.services.common import UNDO_GRACE_SECONDS
+from apps.worker import email_delivery, push_delivery
 from apps.worker.main import dispatch_batch
 from packages.contracts import schemas as s
 from packages.domain.time import aware
@@ -576,6 +578,70 @@ def test_a_message_that_waits_to_go_to_a_phone_stays_back_while_its_rota_is_arch
     assert reached() == [('October rota published', False), ('Your duties in October rota changed', True)]
     h.lifecycle(archived, 'restore')
     assert reached()[0] == ('October rota published', True)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('restored', [False, True], ids=['archived', 'archived and restored'])
+@pytest.mark.parametrize('way', ['push', 'email'])
+def test_a_message_that_failed_once_is_asked_again_before_the_next_try(ready, monkeypatch, way, restored):  # noqa: F811
+    """The first message is queued for the phone or as an e-mail and its first try fails; then the rota is archived. While
+    that holds the old message is not sent, however late the next try: only the withdrawal is. Undone in time it still goes."""
+    h, tried, working = ready, [], [False]
+
+    def attempt():
+        """What the worker's own loop does for this way of sending, whatever the time of the next try."""
+        with transaction(h.app.state.engine, write=True) as db:
+            db.execute(m.Outbox.__table__.update().where(m.Outbox.kind == way, m.Outbox.state.in_(('queued', 'retry'))).values(next_attempt_at=m.now()))
+        tried.clear()
+        if way == 'push':
+            push_delivery.dispatch_pending(h.app.state.engine, h.settings)
+        else:
+            for _ in range(12):
+                email_delivery.dispatch_one(h.app.state.engine, h.settings, h.seed['department_id'])
+        return len(tried)
+
+    def post(*_args):
+        tried.append('push')
+        return (201 if working[0] else 503), None
+
+    def send(*_args):
+        tried.append('email')
+        if not working[0]:
+            raise email_delivery.DeliveryError('SMTP_UNAVAILABLE', retry=True)
+    monkeypatch.setattr(push_delivery.transport, 'post', post)
+    monkeypatch.setattr(email_delivery, 'send', send)
+
+    def states():
+        """[(what the message is, its state)] of this way of sending, oldest first."""
+        child, source, D = aliased(m.Outbox), aliased(m.Outbox), m.PushDelivery if way == 'push' else m.EmailDelivery
+        with transaction(h.app.state.engine) as db:
+            return [('withdrawn' if ':withdrawn:' in key else 'first', state, error) for key, state, error in db.execute(
+                select(source.event_key, child.state, child.last_error).join(D, D.outbox_id == child.id).join(source, source.id == D.source_outbox_id)
+                .where(D.identity_id == h.seed['identities']['staff']).order_by(child.seq))]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).email_settings = s.EmailSettings(
+            smtp_enabled=True, sender_address='rota@example.org', smtp_host='relay.example.org').model_dump(mode='json')
+        db.get(m.Person, db.get(m.Identity, h.seed['identities']['staff']).person_id).work_email = 'person@example.org'
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'event_defaults': {kind: {'email': 'on'} for kind in ('publication', 'duty_changed')}, 'reason': 'All channels'}, revision=2)
+    subscribe(h, 'staff')
+    w = h.publish(rota(h, 'October rota', '10-04', '10-10', (5, *MORNING)))['workspace']
+    deliver(h)
+    assert attempt() >= 1 and [(what, state) for what, state, _ in states()] == [('first', 'retry')]
+    archived = archive(h, w)
+    if restored:
+        h.lifecycle(archived, 'restore')
+    else:
+        deliver(h)
+    working[0] = True
+    attempt()
+    first, *more = states()
+    if restored:
+        assert first[1] == 'sent' and more == []
+    else:
+        assert first[1] != 'sent' and first[2] == {'push': 'PUSH_ACCESS_ENDED', 'email': 'EMAIL_ACCESS_ENDED'}[way]
+        assert [(what, state) for what, state, _ in more] == [('withdrawn', 'sent')]
+        assert attempt() == 0
 
 
 def test_back_before_the_worker_sent_anything_nobody_hears_of_it_however_late(rotas):  # noqa: F811

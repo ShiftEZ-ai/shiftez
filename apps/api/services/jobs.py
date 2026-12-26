@@ -342,9 +342,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
     operational = workspace.status == 'published'
     baseline = domain_snapshot(db, workspace, operational=operational, _event_currency=baseline_events)
     from .policies import check_policy
+    from apps.api.workspace_baselines import safety_selector_currencies
     from packages.domain.solver_rules import COMPILER_VERSION
     overrides, fact_overrides, bindings = [], [], []
-    safety_ids = set()
+    definitions = {}
     for change in value.rule_changes:
         policy = scoped(db, m.Policy, change.policy_id, actor)
         expected(policy, change.expected_revision)
@@ -356,8 +357,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         s.PolicyInput.model_validate({key: candidate[key] for key in s.PolicyInput.model_fields},
                                      context={"stored_quota": change.definition is None})
         overrides.append(candidate)
-        if s.safety_rule(definition):
-            safety_ids.add(policy.id)
+        definitions[policy.id] = definition
         bindings.append({'policy_id': policy.id, 'revision': policy.revision,
             'source_hash': snapshot_hash(record(policy)), 'checked_hash': snapshot_hash(candidate),
             'temporary_change': change.definition is not None and definition != policy.definition})
@@ -372,8 +372,7 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         checked = check_policy(db, actor, definition, preview=False, stored_quota=True)
         require(checked['compatible'], 'SOLVER_RULE_INCOMPATIBLE', 'Resolve fact settings before checking', 422, checked['issues'])
         fact_overrides.append(candidate)
-        if s.safety_rule(definition):
-            safety_ids.add(fact.id)
+        definitions[fact.id] = definition
         bindings.append({'policy_id': fact.id, 'fact_id': fact.id, 'revision': fact.revision,
             'source_hash': snapshot_hash(record(fact)), 'checked_hash': snapshot_hash(candidate), 'temporary_change': False})
     if value.proposed_rule:
@@ -383,12 +382,10 @@ def _capture_feasibility(db, actor, workspace, value, settings, baseline_events=
         overrides.append({**candidate, 'id': str(uuid4()), 'department_id': actor.department_id,
                           'revision': 1, 'kind': candidate['definition']['rule']['kind'], 'status': 'active'})
         # No persisted policy binding: this receipt cannot authorise activation.
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        for binding in bindings:
-            if binding['policy_id'] in safety_ids:
-                binding['safety_selector_currency'] = selector_currency
+    tokens = safety_selector_currencies(db, actor, definitions)
+    for binding in bindings:
+        if binding['policy_id'] in tokens:
+            binding['safety_selector_currency'] = tokens[binding['policy_id']]
     proposed = domain_snapshot(db, workspace, operational=operational, policy_overrides=overrides,
                                fact_overrides=fact_overrides, _event_currency=proposed_events)
     from packages.domain.input_manifest import feasibility_token

@@ -68,7 +68,7 @@ from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
 from .services.access import SWAP_AUTOMATION_ISSUER
-from .services.schedule import in_force_snapshot
+from .services.schedule import in_force_snapshot, publication_zone
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
@@ -3525,6 +3525,7 @@ def create_app(settings: Settings | None = None, engine=None):
         # The rota as in force: days a later rota replaced it from are left out (the stored snapshot is unchanged).
         data = copy.deepcopy({key: value for key, value in in_force_snapshot(db, publication).items()
                               if key not in {'fairness_qualification', 'staffing_role_bindings'}})
+        data['timezone'] = publication_zone(db, publication)
         from .services.former_staff import with_current_labels
         data = with_current_labels(db, data, data.get('people'))
         from .auth import can_read_rules
@@ -3802,7 +3803,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 result = workload(projection, person_id)
             if actor.permits("coordinator", "approver", "programme_lead", "auditor") and not person_id:
                 from packages.domain.resources import resource_report
-                result["resources"] = resource_report(projection)
+                result["resources"] = resource_report(projection, projection['timezone'])
             result.update({"publication_id": pub.id, "publication_sequence": pub.sequence, "filters": {"person_id": person_id}, "current": pub.current})
             if not own_only and not person_id and issued_score is not None:
                 result["schedule_score"] = issued_score
@@ -4829,20 +4830,22 @@ def create_app(settings: Settings | None = None, engine=None):
                 workspace = db.get(m.Workspace, job.workspace_id)
                 stale = metadata(job).get('input_fingerprint') != feasibility_fingerprint(db, workspace) or snapshot.get('compiler_version') != COMPILER_VERSION
                 from .services.rule_effects import repair_bindings
+                from packages.domain.rule_lines import fact_policy
                 bindings = repair_bindings(snapshot.get('bindings'), allow_empty=True)
                 if bindings is None or (job.status == 'succeeded' and
                         repair_bindings((result or {}).get('bindings'), allow_empty=True) != bindings):
                     stale, bindings = True, {}
                     value['checked_rules'] = []
-                selector_currencies = {binding['safety_selector_currency'] for binding in bindings.values()
-                                       if 'safety_selector_currency' in binding}
-                if not stale and selector_currencies:
-                    from .workspace_baselines import safety_selector_currency
-                    stale = selector_currencies != {safety_selector_currency(db, actor)}
+                definitions = {}
                 for binding in bindings.values():
                     # A person/calendar fact binding names the fact (its policy_id is the fact id).
                     policy = db.get(m.SchedulingFact if binding.get('fact_id') else m.Policy, binding['policy_id'])
                     stale = stale or policy is None or snapshot_hash(record(policy)) != binding['source_hash']
+                    if not stale and not binding['temporary_change']:
+                        definitions[policy.id] = fact_policy(record(policy))['definition'] if binding.get('fact_id') else policy.definition
+                if not stale:
+                    from .workspace_baselines import trial_lists_current
+                    stale = not trial_lists_current(db, actor, bindings.values(), definitions)
                 value['check_stale'] = stale
             if job.kind == 'catalogue_proof':
                 from .services.jobs import catalogue_proof_stale

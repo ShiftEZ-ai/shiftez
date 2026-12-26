@@ -56,6 +56,8 @@ const iconPaths = {
   monitor:'M3 5h18v11H3zM8 20h8M12 16v4',
   phone:'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2',
   pin:'M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v6',
+  // A place on a duty (Home's next duty).
+  place:'M12 21s7-6.3 7-11.5a7 7 0 0 0-14 0C5 14.7 12 21 12 21ZM14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
   chevronUp:'m7 15 5-5 5 5',
   chevronDown:'m6 9 6 6 6-6',
   logout:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
@@ -667,10 +669,11 @@ export const byLabel = (a: {label: string}, b: {label: string}) => collator.comp
  *  names go through person_label.ts (`personName`, `fullNameOf`, `nameText`); tests/test_name_guard.py covers the paths
  *  the compiler cannot see. */
 export const labelOf = (row: ({name?: string; display_name?: string} & NotPerson) | undefined) => row?.name || row?.display_name || 'Unavailable record';
-/** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
- *  `plural`, and a plain name's plural (a rank). Irregular words pass their own ("person", "people"). */
 /** "a duty", "an offer", and by its sound "a username", "a unit". */
 export const aOrAn=(w:string)=>(/^(?!u(?:se|ni))[aeiou]/i.test(w)?'an ':'a ')+w;
+/** A noun's English plural ("consultant" → "consultants", "match" → "matches", "entry" → "entries"): the default of
+ *  `plural`, and a role's plural; never for a name a department chose (a rank). Irregular words pass their own
+ *  ("person", "people"). */
 export const pluralWord=(w:string)=>/(s|x|z|ch|sh)$/.test(w)?w+'es':/[^aeiou]y$/.test(w)?w.slice(0,-1)+'ies':w+'s';
 /** "1 duty", "2 duties": the one place counts are worded. */
 export const plural=(n:number,one:string,many=pluralWord(one))=>`${n} ${n===1?one:many}`;

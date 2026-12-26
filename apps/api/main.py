@@ -1040,7 +1040,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, training
+        from .services import access, bulk_staged, organisation_settings, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1049,6 +1049,8 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
+                    if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
                     "supervision_writes": s.SUPERVISION_WRITES,
                     "candidate_tier_writes": s.CANDIDATE_TIER_WRITES,

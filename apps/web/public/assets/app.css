@@ -2701,6 +2701,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .hbar-cell{display:flex;align-items:center;gap:var(--space-2-5);justify-content:flex-end}
 .hbar{flex:0 0 120px;height:6px;border-radius:var(--r-full);background:var(--sub);overflow:hidden}
 .hbar>span{display:block;height:100%;border-radius:inherit;background:var(--accent)}
+.hbar-cell>.num{min-width:5ch;text-align:right}  /* one width: every bar starts on the same line, so lengths compare */
 .report-note{margin:var(--space-1) 0 var(--space-4)}
 
 /* Phone-narrow page column (a phone, or beside a docked panel): row 1 = menu, rota, account; row 2 = status, warnings and actions */
@@ -3724,8 +3725,9 @@ details>summary{padding:var(--space-1-5) 0}
 .score-pill .score-delta{font-weight:600}
 .score-pill .score-delta.up{color:var(--ok-text)}
 .score-pill .score-delta.down{color:var(--err-text)}
-.score-bars{gap:var(--space-1-5)}
-.score-bar{display:grid;grid-template-columns:minmax(0,7.5em) 1fr max-content;align-items:center;gap:var(--space-2);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
+/* One set of columns for every part: the points column fits its longest value on one line, and the bars stay equal. */
+.score-bars{display:grid;grid-template-columns:minmax(0,7.5em) minmax(0,1fr) max-content;gap:var(--space-1-5) var(--space-2)}
+.score-bar{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 /* Meters (wish points, score): a track with a 3:1 boundary even when empty (WCAG 1.4.11), filled in the status palette.
    appearance:none hands the bar to these rules; -webkit- and -moz- pseudo-elements stay in separate rules. */
 meter{appearance:none;box-sizing:border-box;border:1px solid var(--control-line);border-radius:var(--r-full);background:var(--sub);overflow:clip}
@@ -3737,7 +3739,7 @@ meter:-moz-meter-optimum::-moz-meter-bar{background:var(--ok)}
 meter:-moz-meter-sub-optimum::-moz-meter-bar{background:var(--warn)}
 meter:-moz-meter-sub-sub-optimum::-moz-meter-bar{background:var(--err)}
 .score-bar meter{width:100%;height:8px}
-.score-bar small{min-width:4.6em;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+.score-bar small{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .score-why{max-height:40vh;overflow:auto;padding:0}.menu-list:has(>.score-line){padding:0}
 .score-line{padding:var(--space-1-5) var(--space-2)}
 .score-line .issue-text,.score-why .issue-text{display:flex;flex-direction:column;min-width:0}
@@ -4122,15 +4124,67 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-page.compact .panel{padding:var(--space-3-5)}
 .fx-scope{display:flex;align-items:center;gap:var(--space-1-5);margin:var(--space-1-5) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fx-scope .icon{width:14px;height:14px;flex:none}
-.fx-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr);gap:var(--fx-gap);align-items:start}
+/* Insights: a sentence that answers, above the figures it comes from. */
+.fx-answer{display:flex;flex-wrap:wrap;align-items:baseline;gap:var(--space-1) var(--space-2);margin:0;font-size:var(--text-sm)}
+.fx-answer strong{font-size:var(--text-lg);font-weight:600;line-height:1.35}
+.fx-section .fx-answer strong{font-size:var(--text-base);font-weight:500}
+.fx-answer>.icon{width:16px;height:16px;flex:none;align-self:center}
+.fx-answer.ok>.icon{color:var(--ok-text)}.fx-answer.out>.icon{color:var(--warn-text)}
+.fx-answer>.muted{overflow-wrap:anywhere}
+.panel:not(.fx-section)>.fx-answer,.panel-head+.fx-answer{margin-bottom:var(--space-3)}
+/* Fairness's lead: the department's own goal, everyone as a dot against what it allows, then who carries most and least. */
+.fx-goal.lead{border:0;border-radius:0;padding:0;gap:var(--space-4)}
+.fx-verdict{display:grid;gap:var(--space-1)}
+.fx-verdict p{margin:0;font-size:var(--text-base);overflow-wrap:anywhere}
+.fx-verdict .fx-verdict-words{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);font-size:var(--text-3xl);line-height:1.3}
+.fx-verdict-words strong{font-weight:600;letter-spacing:-.2px;color:var(--ink)}
+.fx-verdict-words>.icon{width:22px;height:22px;flex:none;color:var(--ok-text)}.fx-verdict.out .fx-verdict-words>.icon{color:var(--warn-text)}
+.fx-dots .fx-dot{fill:var(--accent);cursor:pointer}.fx-dots .fx-dot.above{fill:var(--amber)}.fx-dots .fx-dot.below{fill:var(--indigo)}
+.fx-dots .fx-dot:hover{stroke:var(--ink);stroke-width:2}
+.fx-allowed{fill:var(--ok-soft)}.lg-swatch.fx-allowed{width:14px;height:10px;border-radius:var(--radius-2xs);background:var(--ok-soft);border:1px solid var(--ok)}
+.fx-limit{stroke:var(--ink);stroke-width:2}.fx-share{stroke:var(--ink-2);stroke-width:1.5;stroke-dasharray:3 3}.fx-limit-word{fill:var(--ink-2);font-weight:600}
+.lg-dot.fx-dot.within{background:var(--accent)}.lg-dot.fx-dot.above{background:var(--amber)}.lg-dot.fx-dot.below{background:var(--indigo)}
+.fx-sides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(340px,100%),1fr));gap:var(--space-4) var(--space-8)}
+.fx-side{min-width:0;display:grid;align-content:start;gap:var(--space-1)}
+.fx-side h3{margin:0;font-size:var(--text-base);font-weight:600}
+.fx-side>.button{justify-self:start}
+/* One set of columns for the whole list, each as wide as its longest value. */
+.fx-loads{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:fit-content(45%) minmax(40px,1fr) max-content max-content;column-gap:var(--space-3)}
+.fx-loads.with-days{grid-template-columns:fit-content(45%) max-content minmax(40px,1fr) max-content max-content}
+.fx-loads>li{display:grid;grid-column:1/-1;grid-template-columns:subgrid;border-top:1px solid var(--line-soft)}
+.fx-loads>.fx-load-heads{border-top:0;font-size:var(--text-xs);color:var(--muted);text-align:right}
+.fx-load{display:grid;grid-column:1/-1;grid-template-columns:subgrid;align-items:center;min-height:34px;padding:var(--space-1) 0;border:0;background:none;font:inherit;font-size:var(--text-sm);color:var(--ink);text-align:left;cursor:pointer}
+.fx-load:hover{background:var(--hover)}.fx-load:focus-visible{outline:2px solid var(--accent);outline-offset:-2px;border-radius:var(--r-sm)}
+.fx-load .truncate{white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.fx-load-days{color:var(--ink-2);text-align:right;font-variant-numeric:tabular-nums}
+.fx-load-past{color:var(--muted);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fx-side.above .fx-load-past{color:var(--warn-text);font-weight:600}.fx-side.below .fx-load-past{color:var(--info-text);font-weight:600}
+.fx-next{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2) var(--space-3)}.fx-next:empty{display:none}
+.fx-goal-side{display:inline-flex;align-items:center;gap:var(--space-3);flex:none}.fx-goal-side:empty{display:none}.fx-goal-top .fx-spark{width:72px}.fx-head>.fx-goal-side{margin-left:auto}.fx-goal-mark{display:inline-flex;align-items:baseline;gap:var(--space-1);white-space:nowrap}
+.fx-own{display:grid;grid-template-columns:minmax(0,1fr) max-content;align-items:center;gap:var(--space-3);max-width:720px;min-height:36px;padding:0;border:0;background:none;font:inherit;color:var(--ink);cursor:pointer}
+.fx-own:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:var(--r-sm)}
+/* The rota's score: the number and its parts beside what it was before. */
+.fx-score-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(360px,100%),1fr));gap:var(--space-4) var(--space-8);align-items:start}
+.fx-score-past{min-width:0}
+.fx-more{margin:var(--space-4) 0 0;font-size:var(--text-lg);font-weight:600}
 .fx-section{min-width:0;display:flex;flex-direction:column;gap:var(--space-3)}
 .fx-section[aria-busy=true]{min-height:120px}
+/* Whom a goal does not count, and the way to everyone. */
+.fx-left-out{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);margin:0;font-size:var(--text-sm)}
+/* A part of Look closer: one row with its answer until its heading, a button, opens it (no arrow: DESIGN › Disclosure). */
+.fx-section.folded{position:relative;min-height:0;padding-block:var(--space-3)}.fx-section.folded:hover:has(.fx-fold){background:var(--hover)}
+.fx-section.folded>:not(.fx-head),.fx-section.folded>.fx-head>:is(.field,.fx-head-tools,small){display:none}
+:is(.fx-fold,.fx-goal-open){min-height:24px;padding:0;border:0;background:none;color:var(--accent-text);font:inherit;text-align:start;cursor:pointer}:is(.fx-fold,.fx-goal-open):hover{text-decoration:underline}
+.fx-section.folded .fx-fold::after{content:'';position:absolute;inset:0;border-radius:inherit}.fx-section.folded .fx-title>[data-help]{position:relative;z-index:1}
+.fx-head h2:has(>.fx-fold){display:flex}  /* the title and its answer stand on one baseline, whatever the button's height */
+.fx-section:not(.folded):has(>.empty-state)>.fx-head .fx-answer{display:none}  /* opened, the empty part says it itself */
+@media(max-width:720px){:is(.fx-fold,.fx-goal-open){min-height:44px}.fx-section.folded{padding-block:var(--space-1)}.fx-section.folded .fx-answer{margin-bottom:var(--space-2)}}
 .fx-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:var(--space-1) var(--space-3);min-width:0}
 .fx-head h2{margin:0;font-size:var(--text-md);font-weight:650}
 .fx-title{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0}
 .fx-head>small{flex:1 1 240px;font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fx-head>.field{margin:0 0 0 auto;display:flex;align-items:center;gap:var(--space-2)}
-.fx-head>.field>label{margin:0;font-size:var(--text-xs);color:var(--muted)}
+.fx-head>.field>label{white-space:nowrap;margin:0;font-size:var(--text-xs);color:var(--muted)}
 .fx-head-tools{display:flex;flex-wrap:wrap;gap:var(--space-2);align-items:center;flex:1 1 100%}
 .fx-head-tools .button{max-width:280px}
 .fx-head-tools .field{margin:0;display:flex;align-items:center;gap:var(--space-2)}.fx-head-tools .field>label{margin:0;font-size:var(--text-xs);color:var(--muted);white-space:nowrap}
@@ -4172,7 +4226,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media (prefers-reduced-motion:reduce){.fx-series{transition:none}}
 .fx-table>summary{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .fx-table .table-scroll{margin-top:var(--space-2);max-height:320px}
-.fx-goals{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(260px,100%),1fr));gap:var(--space-2-5)}
+.fx-goals{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:var(--space-2-5)}
 .fx-goal{display:flex;flex-direction:column;gap:var(--space-2);padding:var(--space-3) var(--space-3-5);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);min-width:0}
 .fx-goal-top{display:flex;justify-content:space-between;gap:var(--space-2-5);align-items:flex-start}
 /* Each line of a goal's name ends in its own "…" (the whole line as its tooltip), never the pair cut as one. */
@@ -4193,7 +4247,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-link:hover{background:var(--hover)}.fx-link:focus-visible{outline:2px solid var(--accent)}
 .fx-dist{display:grid;max-height:min(70vh,760px);overflow:auto;scrollbar-gutter:stable}
 .fx-dhead,.fx-drow{display:grid;grid-template-columns:minmax(90px,200px) minmax(80px,1fr) 4.5em 5.75em 6.5em;gap:var(--space-2-5);align-items:center}
-.fx-dhead{font-size:var(--text-sm);padding:0 var(--space-1-5);align-items:end;overflow:hidden;scrollbar-gutter:stable}  /* the list below keeps a scrollbar gutter: so does its header */
+.fx-dhead{font-size:var(--text-sm);padding:0 var(--space-1-5);align-items:end;position:sticky;top:0;z-index:2;background:var(--surface);padding-bottom:var(--space-1)}
 .fx-dhead>span{font-size:var(--text-2xs);font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;line-height:1.25;overflow-wrap:normal;min-width:0}
 .fx-dhead span:nth-child(3),.fx-dhead span:nth-child(4){text-align:right}
 .fx-drow{width:100%;min-height:var(--fx-row);padding:var(--space-0-5) var(--space-1-5);border:0;border-radius:var(--r-sm);background:none;font:inherit;font-size:var(--text-sm);color:var(--ink);text-align:left;cursor:pointer}
@@ -4255,7 +4309,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-delta{display:inline-flex;align-items:center;gap:var(--space-0-5);font-weight:600;font-variant-numeric:tabular-nums}
 .fx-delta .icon{width:12px;height:12px}
 .fx-delta.up{color:var(--ok-text)}.fx-delta.down{color:var(--err-text)}
-@media (max-width:1100px){.fx-grid{grid-template-columns:minmax(0,1fr)}}
 @media (prefers-reduced-motion:no-preference){.fx-fill,.fx-bar-fill{transition:width .25s var(--ease),height .25s var(--ease)}}
 @media print{.fx-toolbar,.fx-page>.dt>.dt-toolbar,.fx-table{display:none}}
 .fx-head .field,.fx-head-tools .field{flex-direction:row}
@@ -4263,16 +4316,26 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .fx-heat tbody th{min-width:120px}
 /* Header and rows share the em (13px): the value and expected tracks fit the longest header word, e.g. OVERTIME. */
 .fx-dhead,.fx-drow{grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em 6.5em}
+/* The heads and every row share the list's columns, so the last one is as wide as its longest words ("Within range") and
+   all bars still start and end together. */
+@media (min-width:721px){
+  .fx-dist{font-size:var(--text-sm);grid-template-columns:minmax(90px,200px) minmax(80px,560px) 5.75em 5.75em max-content minmax(0,1fr);column-gap:var(--space-2-5);scroll-padding-top:var(--space-8)}
+  .fx-dist>*{grid-column:1/-1}
+  .fx-dist>.fx-dhead>span:last-child{min-width:6.5rem}
+  .fx-dist>[role=listitem]{display:grid;grid-template-columns:subgrid}.fx-dist .fx-drow{grid-column:1/-1}
+  .fx-dist .fx-drow,.fx-dist>.fx-dhead{grid-template-columns:subgrid}
+}
 .fx-heat-wrap{width:max-content;max-width:100%}
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-verdict-words>.badge{order:1}.fx-own{min-height:44px}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}
   .fx-drow>.fx-name{grid-area:name;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere;font-weight:500}
   .fx-drow>.fx-track{grid-area:track}.fx-drow>.fx-val{grid-area:val}.fx-drow>.fx-expv{grid-area:exp}
-  .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}.fx-status .fx-sw{display:none}
+  .fx-drow>.fx-status{grid-area:status;white-space:nowrap;justify-self:end}
   .fx-heat td{min-width:36px;height:36px}
   .fx-row-fields{grid-template-columns:1fr}
   .fx-big{font-size:calc(var(--text-lg) + var(--text-xl))}
@@ -4405,10 +4468,13 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @media print{.app-footer{display:none!important}}
 
 /* Home ------------------------------------------------------------------------------------------------------------
-   Needs you, Rota, Today by clinic, my duties, away today and notices (apps/web/src/home.ts; approved mockups
-   HomeCoord / HomeStaff). Two columns (main + 340px) on desktop, one on phones. */
+   Needs you and Today (home_today.ts) in the main column; the rota months, my duties, away today and notices beside
+   them (home.ts). Two columns (main + 340px) on desktop, one on phones. */
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
-@container work (min-width:1001px){.home-grid:has(.home-hero){grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr)}}  /* SW3-C-14: a doctor's Home is a short main column; Coming up gets the room to keep each clinic on one line */
+/* The day strip needs its width: with Today on the page the side cards stand beside it from 1160 px, below it before. */
+@container work (max-width:1160px){.home-grid:has(.home-today){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-today) .home-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start}}
+@container work (min-width:1001px){.home-grid:has(>.home-weeks){grid-template-rows:auto 1fr}.home-grid>.home-weeks{grid-area:2/1}.home-grid:has(>.home-weeks)>.home-side{grid-area:1/2/span 2}
+  .home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}.home-grid:has(>.home-weeks):not(:has(>.home-main>.panel:not([hidden])))>.home-weeks{grid-row:1/span 2}}  /* a doctor's Home: the next duty with the weeks right under it, and what needs them beside both */
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
 .home-main>.panel,.home-side>.panel{margin:0;overflow-x:clip}  /* whatever a card holds, it never widens the page */
 .home-card{padding:var(--space-3-5) var(--space-4)}
@@ -4421,7 +4487,6 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-clear{margin:0;font-size:var(--text-sm);color:var(--ok-text)}
 .home-needs-list,.home-duty-list,.home-away-list,.home-notice-list,.home-request-list{list-style:none;margin:0;padding:0}
 .home-request-list li{display:flex;align-items:center;gap:var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);font-size:var(--text-sm)}
-.home-today th .mono{font-family:var(--mono);font-size:var(--text-xs);text-transform:none}
 .home-needs-list{margin:calc(-1 * var(--space-2-5)) 0 calc(-1 * var(--space-1))}
 .home-needs-list li{display:flex;align-items:center;gap:var(--space-3);padding:var(--space-2-5) var(--space-1);border-top:1px solid var(--line-soft)}
 .home-count{flex:none;width:40px;justify-content:center;font-family:var(--mono);font-variant-numeric:tabular-nums}  /* one width: titles line up (H-06) */
@@ -4446,6 +4511,18 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-month-sep{position:absolute;left:4px;top:0;width:6px;text-align:center;color:var(--muted);user-select:none}
 .home-month>.badge{align-self:flex-start}
 @media (max-width:720px){.home-month-head{min-height:var(--target)}}
+/* Beside the day the months stack: name, bar and action on one line, the state in words under the bar. */
+.home-rota{container:rota/inline-size}
+@container rota (max-width:560px){
+  .home-months{grid-template-columns:minmax(0,1fr);gap:0}
+  .home-month{display:grid;grid-template-columns:var(--space-9) minmax(0,1fr) auto;align-items:center;gap:var(--space-0-5) var(--space-2-5);padding:var(--space-2) 0;border-top:1px solid var(--line-soft)}
+  .home-month:first-child{border-top:0;padding-top:0}
+  .home-month-head{display:contents}
+  .home-month-head>strong{grid-area:1/1}.home-month-head>.link-button{grid-area:1/3;min-height:var(--target-min)}
+  .home-month>.home-bar{grid-area:1/2}.home-month:not(:has(.link-button))>.home-bar{grid-column:2/-1}
+  .home-month>.home-month-state,.home-month>.badge{grid-column:2/-1}
+  .home-month>.badge{justify-self:start}
+}
 .home-bar{position:relative;display:block;height:8px;border-radius:var(--r-full);background:var(--line-soft)}
 .home-bar>.fill{position:absolute;top:0;bottom:0;left:var(--from,0);width:var(--fill,0%);border-radius:inherit;background:var(--teal-c)}
 .home-bar>.fill.draft{background:var(--amber)}
@@ -4458,16 +4535,68 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 #main:has(>.stale-banner) .home-offline{display:none}  /* the page-wide "Couldn’t refresh" line already says it, with its Retry */
 .home-missing{font-size:var(--text-sm)}
 .home-now{position:absolute;top:-4px;bottom:-4px;left:var(--at);width:2px;border-radius:var(--radius-2xs);background:var(--ink)}
-.home-today .table-scroll{border:1px solid var(--line);border-radius:var(--r)}
 .home-today td{vertical-align:middle}
+/* Today: one line that answers, then a strip of the day per clinic beside who is there now (home_today.ts). */
+.home-today-now{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-4);margin:0 0 var(--space-3);font-size:var(--text-sm);color:var(--ink-2)}.home-strip-head>.home-today-now{margin:0}
+.home-today-now strong{font-size:var(--text-md);font-weight:600;color:var(--ink)}
+.home-today-now .short,.home-today-now .fine{display:inline-flex;align-items:center;gap:var(--space-1);font-weight:500}
+.home-today-now .short{color:var(--err-text)}.home-today-now .fine{color:var(--ok-text)}
+.home-today-now .icon{width:14px;height:14px;flex:none}
+.home-strip{--now:0%;container:strip/inline-size;min-width:0}
+.home-strip-rows{list-style:none;margin:0;padding:0}
+.home-strip-row{display:grid;grid-template-columns:minmax(96px,168px) minmax(0,1fr) minmax(132px,232px);gap:var(--space-3);align-items:center}
+.home-strip-rows>.home-strip-row{border-top:1px solid var(--line-soft);min-height:42px}
+.home-strip-head{font-size:var(--text-xs);color:var(--muted);min-height:24px}
+.home-strip-clinic{font-size:var(--text-sm);font-weight:500;line-height:1.35;overflow-wrap:anywhere;padding-block:var(--space-1-5)}
+.home-strip-axis,.home-strip-track{position:relative;min-width:0}
+.home-strip-axis{height:20px}
+.home-strip-track{align-self:stretch;--pitch:28px;min-height:calc(var(--lanes)*var(--pitch) + 14px)}
+.home-strip-hour,.home-strip-clock{position:absolute;top:2px;font-family:var(--mono);font-size:var(--text-2xs);line-height:16px;white-space:nowrap}
+.home-strip-hour{left:var(--x);transform:translateX(-50%)}
+.home-strip-hour.covered{visibility:hidden}
+.home-strip-clock{left:var(--now);transform:translateX(-50%);padding:0 var(--space-1);border-radius:var(--r-xs);background:var(--ink);color:var(--surface);font-weight:600}
+.home-strip :is(.home-strip-hour,.home-strip-clock).first{transform:none}.home-strip :is(.home-strip-hour,.home-strip-clock).last{transform:translateX(-100%)}
+.home-strip-tick{position:absolute;top:0;bottom:0;left:var(--x);width:1px;background:var(--line-soft)}
+.home-strip-line{position:absolute;top:-1px;bottom:0;left:var(--now);width:2px;margin-left:calc(-1 * var(--space-px));background:var(--ink);z-index:1;pointer-events:none}
+.home-block{position:absolute;left:var(--x);width:max(24px,calc(var(--w) - 2px));top:calc(7px + var(--lane)*var(--pitch));height:24px;padding:0 var(--space-1-5);display:flex;align-items:center;gap:var(--space-1);
+  container-type:inline-size;border:1px solid var(--line-2);border-radius:var(--r-sm);background:var(--sub);color:var(--ink-2);font:inherit;font-size:var(--text-xs);text-align:left;cursor:pointer;overflow:hidden}
+.home-block.now{background:var(--accent-soft);border-color:var(--accent);color:var(--accent-text)}
+.home-block.done{background:transparent;color:var(--muted)}
+.home-block.short{border:1px dashed var(--err)}
+.home-block.short:not(.now){background:var(--surface)}.home-block.short.done{border-color:var(--muted)}
+.home-block.before{border-top-left-radius:0;border-bottom-left-radius:0;border-left-style:none}
+.home-block.after{border-top-right-radius:0;border-bottom-right-radius:0;border-right-style:none}
+.home-block:hover{box-shadow:var(--sh-md);z-index:2}.home-block:focus-visible{outline:2px solid var(--accent);outline-offset:1px;z-index:2}
+.home-block.late{padding-left:calc(var(--now) - var(--x) + var(--space-2))}
+.home-block .icon{width:12px;height:12px;flex:none;display:none}
+.home-block .home-filled{font-weight:600}
+.home-block-time{display:none;margin-left:auto;font-family:var(--mono);font-size:var(--text-2xs);white-space:nowrap}
+@container (min-width:36px){.home-block .icon{display:block}}
+@container (min-width:124px){.home-block-time{display:block}}
+.home-block.ending .home-block-time{display:none}
+.home-strip-now{padding-block:var(--space-1-5);font-size:var(--text-sm);min-width:0}
+.home-strip-now .home-person{flex-wrap:wrap}
+.home-strip-now .rp.person{max-width:100%;height:auto;min-height:24px;padding-block:var(--space-px);border-radius:var(--r-lg);white-space:normal;overflow-wrap:anywhere;text-align:left}  /* a long name takes a second line, never cut */
+.home-strip-now .rp.open{max-width:100%}
+.home-strip-now .link-button{min-width:24px;min-height:24px;text-align:center}
+.home-strip-all{margin-top:var(--space-2)}
+.home-now-people{max-width:min(420px,calc(100vw - 48px));max-height:50vh;overflow:auto;padding:var(--space-2)}
+.home-gap-words{color:var(--err-text);font-size:var(--text-xs)}
+.lg-block{width:16px;height:10px;border:1px solid var(--line-2);border-radius:var(--radius-2xs);background:var(--sub)}
+.lg-block.now{background:var(--accent-soft);border-color:var(--accent)}.lg-block.short{border:1px dashed var(--err);background:var(--surface)}.lg-block.short.done{border-color:var(--muted)}
+.lg-now-line{width:2px;height:12px;border-radius:0;background:var(--ink)}
+/* Every other hour label steps aside on a narrow strip. */
+@container strip (max-width:860px){.home-strip-hour:nth-of-type(even){display:none}}
+@container strip (max-width:700px){.home-strip-row{gap:var(--space-2-5);grid-template-columns:minmax(88px,128px) minmax(0,1fr) minmax(120px,176px)}}
+/* A very narrow page (a phone that chose the full page): name, strip and who is there stack. */
+@container strip (max-width:520px){.home-strip-row{grid-template-columns:minmax(0,1fr);gap:0}.home-strip-head>span{display:none}.home-strip-rows>.home-strip-row{padding-block:var(--space-1)}}
 .home-chips{display:flex;flex-wrap:wrap;align-items:center;gap:calc(var(--space-1) - var(--space-px))}
 .home-person{display:inline-flex;align-items:center;gap:calc(var(--space-1) - var(--space-px));min-width:0;max-width:100%}
 .home-today .dt-column-cell.dt-wrap .rp{white-space:nowrap}
+button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:pointer}button.rp.open:hover{background:var(--err-soft)}
 .rp.open{background:transparent;color:var(--err-text);border:1px dashed var(--err)}
 .home-rota .view-legend,.home-today .view-legend,.home-duty-list+.view-legend{margin-top:var(--space-2-5)}
-.home-today-tools{margin-top:var(--space-2)}
 .home-filled{font-variant-numeric:tabular-nums}
-.home-chips .home-bar-mini{width:32px;flex:none}
 .home-duty-list{margin-top:calc(var(--space-px) - var(--space-2));font-size:var(--text-sm)}
 .home-duty-list li{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);padding:calc(var(--space-2) - var(--space-px)) 0;border-top:1px solid var(--line-soft);min-width:0}
 .home-day{width:74px;flex:none;font-weight:500}
@@ -4476,10 +4605,33 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .turnaround-meta{display:inline-flex;align-items:baseline;gap:var(--space-1);font-size:var(--text-xs);line-height:1.35;color:var(--muted);font-variant-numeric:tabular-nums;min-width:0;max-width:100%;overflow-wrap:anywhere}
 .turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
+.home-duty-list .home-duty-more{margin-block:calc(-1 * var(--space-2));margin-left:auto}  /* the press area reaches into the row's own space */
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
-.home-hero .home-hero-turnaround{display:flex;margin:calc(-1 * var(--space-1-5)) 0 var(--space-2-5)}
+.home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
+.home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}
 .nested-card .swap-turnaround{margin-top:var(--space-1)}
 .swap-turnaround-slot:empty{display:none}
+/* Coming up on a desktop (home_weeks.ts): a small calendar of the reader's own duties and time away. */
+.home-grid>.home-weeks{margin:0;min-width:0}.hw-later{margin:var(--space-2-5) 0 0;font-size:var(--text-sm)}
+.hw-key{width:16px;height:12px;border:1px solid var(--line-2);border-radius:var(--radius-2xs)}
+.home-weeks .view-legend{margin-top:var(--space-2-5)}
+.hw{width:100%;table-layout:fixed;border-collapse:collapse}
+.hw th{padding:var(--space-1) var(--space-1-5);font-size:var(--text-xs);font-weight:500;color:var(--muted);text-align:left}
+.hw-day{height:76px;padding:var(--space-1) var(--space-1-5);border:1px solid var(--line);vertical-align:top}
+.hw-date{display:flex;justify-content:space-between;gap:var(--space-1);font-size:var(--text-xs);color:var(--ink-2);font-variant-numeric:tabular-nums}
+.hw-date>span:only-child{margin-left:auto}
+.hw-day.today{box-shadow:inset 0 0 0 2px var(--accent)}.hw-day.today .hw-date strong{color:var(--accent-text);font-weight:600}
+.hw-day.past{background:var(--subtle)}.hw tr:hover>.hw-day:not(.past,.unknown){background:transparent}  /* grey is past and nothing else: a week is no table row to pick */
+.hw-day.past .hw-date{color:var(--muted)}
+.hw-day.unknown:not(.past){background:repeating-linear-gradient(135deg,transparent 0 6px,var(--hatch) 6px 7px)}
+.hw-key{background:repeating-linear-gradient(135deg,transparent 0 3px,var(--hatch) 3px 4.5px)}
+.hw-item{display:block;width:100%;margin-top:var(--space-1);padding:var(--space-0-5) var(--space-1-5);min-height:24px;border:1px solid var(--accent);border-radius:var(--r-sm);background:var(--accent-soft);color:var(--accent-text);font:inherit;font-size:var(--text-xs);line-height:1.35;text-align:left}
+button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hover);box-shadow:var(--sh-sm)}button.hw-item:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.hw-item.away{border-color:var(--line-2);background:var(--slate-bg);color:var(--slate-ink)}
+.hw-time{display:block;font-family:var(--mono);font-size:var(--text-2xs);font-weight:600}
+.hw-label{display:block;overflow-wrap:anywhere}.hw-item .wk-tag{margin-right:var(--space-1)}
+.hw-note{display:flex;align-items:center;gap:var(--space-1);color:var(--warn-text);font-weight:500}.hw-note .icon{width:12px;height:12px;flex:none}
+.hw-item.cont .hw-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .home-away-list{font-size:var(--text-sm)}
 .home-away-list li{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-width:0}
 .home-away-list .truncate{flex:1;font-weight:500}
@@ -4496,9 +4648,20 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .home-notice-list li>a{display:inline-block;margin-top:var(--space-1);font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .home-notice-list .home-notice-ack{display:flex;width:max-content}
 .home-hero{background:var(--accent-soft);border-color:var(--accent-ring);padding:var(--space-4)}
-.home-hero-when{display:block;font-size:var(--text-xs);letter-spacing:.3px;text-transform:uppercase;color:var(--muted)}
-.home-hero h2{margin:var(--space-1-5) 0 var(--space-1);font-size:var(--text-3xl);font-weight:600;letter-spacing:-.3px}
-.home-hero p{margin:0 0 var(--space-3);font-size:calc((var(--text-sm) + var(--text-base)) / 2);color:var(--ink-2)}
+.home-hero-when{display:block;font-size:var(--text-sm);font-weight:600;color:var(--accent-text)}
+.home-hero h2{margin:var(--space-1) 0 var(--space-1-5);font-size:var(--text-3xl);font-weight:600;letter-spacing:-.3px}
+.home-hero p{margin:0 0 var(--space-3);font-size:var(--text-base);color:var(--ink-2)}
+.home-hero .home-hero-place{display:flex;flex-wrap:wrap;align-items:flex-start;gap:var(--space-0-5) var(--space-2);margin-bottom:var(--space-1-5)}
+.home-hero-where{display:inline-flex;flex-wrap:wrap;gap:0 var(--space-2);min-width:0;max-width:calc(100% - var(--space-6))}
+.home-hero-place strong{font-weight:600;color:var(--ink);overflow-wrap:anywhere;min-width:0}
+.home-hero-place>.icon{margin-top:var(--space-0-5)}
+.home-hero-place>.icon,.home-hero-with>.icon{width:16px;height:16px;flex:none;color:var(--muted)}
+.home-hero-duty{color:var(--muted);overflow-wrap:anywhere}
+.home-hero-with{display:flex;flex-wrap:wrap;gap:var(--space-2);margin-bottom:var(--space-3);font-size:var(--text-base);line-height:1.5;color:var(--ink-2);min-height:21px}
+.home-hero-with>.icon{margin-top:calc(var(--space-0-5) + var(--space-px))}
+.home-hero-with>.notice{flex:1 1 100%;margin:0}
+.home-hero-with>span{flex:1;min-width:0;overflow-wrap:anywhere}
+.home-hero-with>.loading{flex:1;max-width:260px}
 .home-hero .actions{display:flex;flex-wrap:wrap;gap:var(--space-2)}
 .home-hero p .wk-tag{margin-left:var(--space-1-5)}
 @container work (max-width:1000px){.home-grid{grid-template-columns:minmax(0,1fr)}}
@@ -4593,6 +4756,12 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @container ph (max-width:480px){.pr-line{grid-template-columns:minmax(0,1fr) auto}.pr-bar{grid-column:1/-1;grid-row:2}}
 .ph .audit-row{grid-template-columns:52px 176px 1fr auto} /* one chip column: every row's text starts at the same place */
 @container ph (max-width:480px){.ph .audit-row{grid-template-columns:auto 1fr auto}.ph .audit-row .audit-text{grid-column:1/-1;grid-row:2}}
+/* Insights › Exports: the files and the calendar subscription side by side, each button near its name. */
+.exports-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--space-4);align-items:start}
+@container work (min-width:1000px){.exports-grid{grid-template-columns:minmax(0,1.7fr) minmax(320px,1fr)}.exports-grid:has(>[data-calendar-subscription]:first-child){grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+.export-kind{flex:none;display:grid;place-items:center;width:36px;height:36px;border-radius:var(--r);background:var(--accent-soft);color:var(--accent-text)}.export-kind .icon{width:18px;height:18px}
+.exports-grid>.panel,.exports-grid>div>.panel{margin:0}
+@media(min-width:721px){.exports-grid .export-what{flex-basis:120px}.exports-grid .export-row .field{flex:0 1 230px;min-width:0}.exports-grid .export-row .field select{width:100%}}
 .export-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
 .export-row{display:flex;align-items:center;gap:var(--space-3);flex-wrap:wrap;padding:var(--space-2-5) 0;border-top:1px solid var(--line)}
 .export-row:first-child{border-top:0}
@@ -4602,6 +4771,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 .export-row .field select{height:34px;min-height:34px;width:auto;max-width:100%}
 /* Phones: title and Download on one line, the choice (breakdown, person) full width below. */
 @media(max-width:720px){
+  .export-kind{display:none}
   .export-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:var(--space-2) var(--space-3)}
   .export-row .field{grid-column:1/-1;order:3}
   .export-row .field select{width:100%}
@@ -7023,17 +7193,22 @@ p.score-line .muted{font-size:calc((var(--text-xs) + var(--text-sm)) / 2)}
 .check-stopped{margin:var(--space-2) 0}
 /* B6: Today on a phone — clinic, start time, then "1 open" or "N on duty" at the end of the row. */
 .home-today-list{margin-top:calc(var(--space-px) - var(--space-2))}
-.home-today-list li{justify-content:space-between}
+.home-today-list li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:0 var(--space-2-5)}
 .home-today-list li:has(>.home-today-row){padding:0}
-.home-today-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);width:100%;min-height:44px;padding:calc(var(--space-2) - var(--space-px)) var(--space-0-5);border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
+.home-today-row{display:flex;align-items:center;justify-content:space-between;gap:var(--space-2);width:100%;min-height:44px;padding:calc(var(--space-2) - var(--space-px)) 0;border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .home-today-row:hover{background:var(--sub)}
 .home-today-row:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 .home-today-main{display:flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-2);flex:1;min-width:0}
 .home-today-row .rp.open{height:auto;min-height:22px;padding:var(--space-0-5) var(--space-2);line-height:1.25;white-space:normal;overflow:visible;text-overflow:clip}
 .home-today-row>.icon{flex:none;color:var(--muted)}
-.home-today-list .home-clinic{flex:1;min-width:0}
-.home-today-list .mono{width:auto}
-.home-today-list .home-today-more{justify-content:flex-start}
+.home-today-main{align-items:baseline;row-gap:0}
+.home-today-list .home-clinic{min-width:0;font-weight:500}
+.home-today-when{white-space:nowrap;font-variant-numeric:tabular-nums}
+.home-today-count{grid-area:1/2;display:inline-flex;align-items:center;gap:var(--space-1);white-space:nowrap}.home-today-count .icon{width:14px;height:14px}
+.home-today-names .link-button{font-weight:500}
+.home-today-names{grid-row:2;grid-column:1/-1;font-size:var(--text-sm);overflow-wrap:anywhere}
+.home-today-short>.home-today-row,.home-today-more{grid-column:1/-1}
+.home-today-short>.home-today-names{padding-bottom:var(--space-2)}
 /* B6: a reported duty says who was told, where the hero's actions were. */
 .home-hero-status{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-2)}
 .home-request-list li>.button{margin-left:auto}
@@ -7630,6 +7805,9 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
 /* ---------- Forced colours (Windows high contrast, WCAG 1.4.11 & 2.4.7) ----------
    System colour keywords only; sits last so forced-colour rules beat variant, hover and disabled overrides. */
 @media (forced-colors:active){
+  /* Home's day strip: the now line keeps its fill in the system's text colour. */
+  .home-block.now{border-width:2px}
+  .home-strip-line,.lg-now-line{forced-color-adjust:none;background:CanvasText}.home-strip-clock{border:1px solid CanvasText}
   /* Switches and menu switch marks: distinct track, border and knob across off, on, disabled off and disabled on. */
   :is(.sd-now,.sd-now-key){forced-color-adjust:none;background:Highlight}  /* a line has no edge or word of its own to keep */
   :is(:is(.form-grid,.switch-group)>.checkbox input,input.switch){forced-color-adjust:none;border:1px solid ButtonText;background:Canvas}
@@ -7690,8 +7868,8 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   .nav-group-label{color:CanvasText;opacity:1}
   .shell[data-nav=rail] .sidebar:not(.peek) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-0-5) var(--space-1-5);margin:0;overflow:hidden;text-overflow:ellipsis;background:none;border-bottom:1px solid CanvasText}
   :is(.shell[data-nav=pinned] .sidebar,.sidebar.peek,.sidebar.navigation-open) .nav-group-label{color:CanvasText;opacity:1;padding:0 var(--space-2-5) var(--space-1-5);border-bottom:0}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle){color:ButtonText;opacity:1}
-  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle)[aria-expanded=false]{border-bottom:1px solid CanvasText}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle,.fx-fold,.fx-goal-open){color:ButtonText;opacity:1}
+  :is(.group-toggle,.dt-group-toggle,.wk-toggle,.rule-group-toggle,.tl-gtoggle,.picker-group-toggle,.fx-fold)[aria-expanded=false]{border-bottom:1px solid CanvasText}
   .gt-count{border:1px solid ButtonText;color:ButtonText}
 
   /* Current page, tab and step markers: dashed outline, separate from the solid offset focus outline. */

@@ -326,7 +326,9 @@ export function scheduleEmptyWords(unit:string,o:EmptyOptions):{kind:'filtered'|
   // A draft read by someone who does not edit it (an auditor) simply has no sessions here.
   return {kind:'none',title:o.published?`Nothing published ${where}`:`No sessions ${where}`,line:''};
 }
+/** On paper it says what is missing and offers nothing to press. */
 export function scheduleEmpty(unit:string,o:EmptyOptions):HTMLElement{
+  if(weekView.forPrint)o={...o,hooks:{mine:o.hooks?.mine,unlinked:o.hooks?.unlinked}};
   const h=o.hooks,w=scheduleEmptyWords(unit,o);
   switch(w.kind){
     case 'filtered':return empty(w.title,w.line,h?.onShowAll?button('Show all',h.onShowAll,'secondary'):null,'filter');

@@ -105,3 +105,68 @@ def test_a_must_fix_duty_opens_what_is_wrong_from_its_mark(browser, live_server,
         expect(page.locator('.popover .iss-pop')).to_be_visible()
     finally:
         context.close()
+
+
+def test_a_person_pressed_while_the_rules_are_open_is_chosen_for_them(browser, live_server, h):
+    """#5007: with the rules panel open a name in People is its next person; without it the name opens the person."""
+    from .test_browser_rules_in_planner import rota
+    w, _ = rota(h)
+    names = {p['id']: p['display_name'] for p in h.get('coordinator', '/api/catalogues')['people']}
+    a, b, _ = h.seed['people']
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={w['id']}")
+        tab(page, 'People by rank')
+        name = lambda pid: page.locator(f'.sg-grid [data-row-person="{pid}"] .pg-name')  # noqa: E731
+        panel = page.locator('.rk-panel')
+        name(a).click()
+        expect(page.get_by_role('heading', name=names[a], level=2)).to_be_visible()
+        expect(panel).to_have_count(0)
+        page.keyboard.press('Escape')
+        name(a).click(modifiers=['Control'])
+        expect(panel.get_by_role('heading', level=2)).to_have_text(names[a])
+        name(b).click()
+        expect(panel.get_by_role('heading', level=2)).to_have_text(names[b])
+        expect(panel.get_by_role('tab', name=re.compile('^Rules'))).to_be_visible()
+    finally:
+        context.close()
+
+
+def test_a_person_has_the_same_label_in_the_week_the_list_and_the_panel(browser, live_server, h):
+    from .test_browser_schedule import october
+    from .test_browser_team_box import PILL_STYLE
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        look = {'week': page.locator('#schedule-view .wk-cell .pchip').first.evaluate(PILL_STYLE)}
+        tab(page, 'List')
+        look['list'] = page.locator('#schedule-view .pill-item .pchip').first.evaluate(PILL_STYLE)
+        assert look['week'] == look['list'], look
+    finally:
+        context.close()
+
+
+def test_a_rank_hidden_in_the_view_comes_back_neither_on_screen_nor_on_paper(browser, live_server, h):
+    from .test_browser_new_schedule_export import CHANGE
+    from .test_browser_schedule import october
+    from .test_browser_schedule_export import open_export
+    _, d = october(h)
+    alex = h.seed['people'][0]
+    trainee = h.configure('people', {'display_name': 'Fictional Hidden Trainee'})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'starts_on': '2020-01-01', 'category_id': h.seed['trainee_category']})
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        tab(page, 'People by rank')
+        row = lambda pid: page.locator(f'#schedule-view .sg-grid [data-row-person="{pid}"]')  # noqa: E731
+        expect(row(alex)).to_be_visible()
+        expect(row(trainee)).to_have_count(1)
+        page.evaluate(CHANGE, {'hiddenGroups': [h.seed['trainee_category']]})
+        expect(row(trainee)).to_have_count(0)
+        expect(row(alex)).to_be_visible()
+        _, preview = open_export(page)
+        expect(preview.locator('.people-grid').first).to_be_visible()
+        expect(preview).not_to_contain_text('Hidden Trainee')
+    finally:
+        context.close()

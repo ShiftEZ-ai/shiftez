@@ -5,7 +5,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, close_popover, live_server, planner_tool, sign_in  # noqa: F401
+from .test_browser import browser, close_popover, live_server, planner_tool, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -162,6 +162,7 @@ def test_export_opens_while_the_page_behind_is_still_being_drawn(browser, live_s
           window.fetch = async (...a) => {const answer = await send(...a); if (String(a[0]?.url || a[0]).includes('/api/calendar?')) await new Promise(go => window.held.push(go)); return answer;};}""")
         page.evaluate(f"async () => {{const s = {STORE}; s.open(s.tabs.find(t => t.name === 'People by rank').id);}}")
         page.wait_for_function('() => window.held.length > 0')
+        reads_settled(page)  # every other answer is in: the draw stands at the one held here
         planner_tool(page, 'Export…')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         expect(dialog).to_be_visible()

@@ -114,8 +114,15 @@ def claim_job(db, organisation_id):
             # A crash may have happened after the provider charged but before the reply was saved.
             _store(db, job, None, 'SCORE_PROVIDER_INTERRUPTED')
         else:
-            job.state, job.claim_token, job.lease_expires_at = 'queued', None, None
-            job.revision += 1
+            # A lease-loss marker is transient while the bounded recovery path requeues the job.
+            lease_marker = job.error_code == 'SCORE_JOB_LEASE'
+            if job.attempts >= job.max_attempts:
+                _store(db, job, None, 'SCORE_JOB_ATTEMPTS_EXCEEDED')
+            else:
+                job.state, job.claim_token, job.lease_expires_at = 'queued', None, None
+                if lease_marker:
+                    job.error_code, job.result = None, {}
+                job.revision += 1
     job = db.scalar(select(m.ScoreCheckExtractionJob).where(m.ScoreCheckExtractionJob.department_id.in_(enabled),
         m.ScoreCheckExtractionJob.state == 'queued')
         .order_by(m.ScoreCheckExtractionJob.created_at, m.ScoreCheckExtractionJob.id)
@@ -130,6 +137,7 @@ def claim_job(db, organisation_id):
         return {'finished': True, 'department_id': job.department_id,
                 'failure_log': {'job_id': job.id, 'error_code': error, **job_exception_fields(failure)}}
     job.state, job.claim_token = 'running', m.uid()
+    job.attempts += 1
     job.started_at, job.lease_expires_at = m.now(), m.now() + timedelta(seconds=JOB_LEASE_SECONDS)
     job.revision += 1
     return {'id': job.id, 'token': job.claim_token, 'department_id': job.department_id,

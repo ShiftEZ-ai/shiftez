@@ -522,6 +522,46 @@ def test_expired_lease_after_reserved_call_never_repeats_paid_request(h, monkeyp
         assert len(calls) == 1 and calls[0].result == 'error'
 
 
+def test_expired_lease_without_provider_call_reaches_persisted_attempt_cap(h):
+    _configured, _batch, source_id, job_id = queued_file(h)
+    organisation_id = h.seed['organisation_id']
+    for expected_attempt in range(1, 4):
+        with transaction(h.app.state.engine, write=True) as db:
+            claim = worker.claim_job(db, organisation_id)
+            assert claim is not None and claim['id'] == job_id
+            job = db.get(m.ScoreCheckExtractionJob, job_id)
+            assert job.state == 'running' and job.attempts == expected_attempt
+            job.lease_expires_at = m.now() - timedelta(seconds=1)
+    with transaction(h.app.state.engine, write=True) as db:
+        assert worker.claim_job(db, organisation_id) is None
+        job = db.get(m.ScoreCheckExtractionJob, job_id)
+        assert job.state == 'failed'
+        assert job.error_code == 'SCORE_JOB_ATTEMPTS_EXCEEDED'
+        assert job.attempts == job.max_attempts == 3
+        assert db.get(m.ImportSource, source_id).status == 'failed'
+        assert db.scalar(select(m.AiCall.id).where(m.AiCall.job_id == job_id)) is None
+
+
+def test_expired_poison_job_releases_queue_to_next_synthetic_job(h):
+    configured, _batch, source_id, job_id = queued_file(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        poison = db.get(m.ScoreCheckExtractionJob, job_id)
+        poison.state, poison.claim_token = 'running', m.uid()
+        poison.attempts = poison.max_attempts
+        poison.lease_expires_at = m.now() - timedelta(seconds=1)
+        next_job = m.ScoreCheckExtractionJob(department_id=h.seed['department_id'], profile_id=configured['id'],
+            profile_revision=configured['revision'], requested_by=h.seed['identities']['operator'], kind='test')
+        db.add(next_job)
+        db.flush()
+        next_id = next_job.id
+    with transaction(h.app.state.engine, write=True) as db:
+        claim = worker.claim_job(db, h.seed['organisation_id'])
+        assert claim is not None and claim['id'] == next_id
+        poison = db.get(m.ScoreCheckExtractionJob, job_id)
+        assert poison.state == 'failed' and poison.error_code == 'SCORE_JOB_ATTEMPTS_EXCEEDED'
+        assert db.get(m.ImportSource, source_id).status == 'failed'
+
+
 def test_coordinator_provider_choices_are_minimal_usable_and_department_scoped(h):
     from .governance_support import identity
 

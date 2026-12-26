@@ -2003,9 +2003,13 @@ class ScoreCheckExtractionJob(Record, DepartmentRecord, Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     claim_token: Mapped[str | None] = mapped_column(String(64))
     lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, default=3, server_default="3")
     error_code: Mapped[str | None] = mapped_column(String(80))
     result: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     __table_args__ = (CheckConstraint("kind IN ('extraction','test')"),
+                     CheckConstraint("attempts >= 0"),
+                     CheckConstraint("max_attempts >= 1"),
                      CheckConstraint("state IN ('queued','running','completed','failed','cancelled')"),
                      Index("ix_score_check_jobs_queue", "state", "created_at"),
                      Index("ix_score_check_jobs_lease", "state", "lease_expires_at"))

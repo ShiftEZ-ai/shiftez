@@ -709,8 +709,8 @@ export interface PagesOptions{
   minScale?:number|null;
   weekStart?:number;
   stop?:()=>boolean;
-  /** Told once page 1 is laid out: the document, which the other pages join a few at a time. Its pages say their numbers,
-   *  and how many they are, only when all are there. */
+  /** Told once page 1 is laid out: the document, which the others join when all are laid out. Only then do pages say
+   *  their number and how many they are. */
   first?:(doc:HTMLElement)=>void;
 }
 export interface PagesResult{
@@ -901,8 +901,8 @@ function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
 function numberPages(sheets:{page:HTMLElement;right:HTMLElement}[],s:Print){const n=sheets.length;
   sheets.forEach(({page,right},i)=>{if(s.include.includes('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${n}`));
     if(s.format==='png'&&n>1)page.append(el('p',{class:'export-alone'},`Page ${i+1} of ${n}${i<n-1?' · more on the next page':''}`));});}
-function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
-  sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[],first?:(doc:HTMLElement)=>void):Generator<void,{clipped:boolean;tall:number;over:number;floorLimited:boolean}>{
+function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,put:(page:HTMLElement)=>void,
+  sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):Generator<void,{clipped:boolean;tall:number;over:number;floorLimited:boolean}>{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
   const warning=src.leavePartial?TERMS.leaveIncomplete:'';
@@ -992,7 +992,7 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
     const {foot:footer,right}=makeFooter(keyEl,sampleMeta);
     const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},(i?run:head)?.cloneNode(true)||'',body,last&&sign?sign.cloneNode(true):'',footer);
-    sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);if(sheets.length===1)first?.(doc);
+    sheets.push({page,foot:footer,right});owners.push(slice.owner);put(page);
   }
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
   return {clipped,tall,over:m.over,floorLimited};
@@ -1025,7 +1025,7 @@ export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):Pages
     sources.forEach((src,owner)=>{
       const slices=drain(prepareSlices(src,owner,s,box,host,floor,ws));
       for(const slice of slices){
-        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners));
+        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,page=>doc.append(page),sheets,owners));
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1049,13 +1049,15 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,over=0,floorLimited=false;
+  // Page 1 may be on screen already; the others join it together, so that the window is not drawn again for each.
+  const rest=document.createDocumentFragment(),put=(page:HTMLElement)=>{if(doc.firstChild)rest.append(page);else{doc.append(page);opts?.first?.(doc);}};
   try{
     for(let owner=0;owner<sources.length;owner++){
       if(!await step())return null;
       const slices=await steps(prepareSlices(sources[owner],owner,s,box,host,floor,ws));if(!slices)return null;
       for(const slice of slices){
         if(!await step())return null;
-        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners,opts?.first));if(!r)return null;
+        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,put,sheets,owners));if(!r)return null;
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1063,7 +1065,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
     }
   }finally{done();}
   if(stop())return null;
-  numberPages(sheets,s);
+  numberPages(sheets,s);doc.append(rest);
   return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
@@ -1977,7 +1979,7 @@ export function exportDialog(host:ExportHost){
           if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
-        // Page 1 is there to read while the others join it; it is said to be at work, and saves nothing, until they have.
+        // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they have.
         const laid=await pagesOfAsync(srcs,s,{...layoutOpts(stale),first:doc=>{if(saving)return;working();show(doc);}});
         if(!laid||stale())return;
         const {doc,count:n,clipped,tall,over,floorLimited}=laid;

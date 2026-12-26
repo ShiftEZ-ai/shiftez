@@ -50,7 +50,7 @@ async function signIn(){
   catch(e){if(e instanceof ApiError&&[401,403].includes(e.status)){
     clearOfflineDuties();setBadge(0);
     signInFor({boot:card=>appInTime().then(m=>m.boot(card),appFailed),
-      bootFailure:(e,retry)=>void app.load().then(m=>m.bootFailure(e,retry),noApp),
+      bootFailure:(e,retry)=>void appInTime().then(m=>m.bootFailure(e,retry),noApp),
       forgetSession:()=>{},resumeAs:async()=>{},stopResuming:()=>{},deployment:()=>null});  // nobody was signed in on this page
     await showLogin(SIGNED_OUT[e.code]||'');warm([app]);return;}
     await open(e,appInTime);return;}

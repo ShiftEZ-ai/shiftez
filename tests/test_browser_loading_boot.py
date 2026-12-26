@@ -100,12 +100,13 @@ def test_the_app_that_never_answers_ends_its_wait_with_a_retry(browser, live_ser
         context.close()
 
 
-def test_a_lost_account_read_and_an_app_that_never_answers_end_in_a_reload(browser, live_server):
-    """Signed out, start.js reads the account itself; what it then needs the app for never waits without an end."""
+@pytest.mark.parametrize('lost', ['**/api/me*', '**/auth/config*'])
+def test_a_lost_first_read_and_an_app_that_never_answers_end_in_a_reload(browser, live_server, lost):
+    """Signed out, start.js reads the account and the ways to sign in itself. What it then needs the app for ends too."""
     context = new_context(browser)
     page = context.new_page()
     held = []
-    page.route('**/api/me*', lambda route: route.abort())
+    page.route(lost, lambda route: route.abort())
     page.route(bundle_file('app.js'), lambda route: held.append(route))
     try:
         page.clock.install()

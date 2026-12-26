@@ -1,5 +1,6 @@
 """Disposable templates preserve real migrations, independent databases and fail-closed cleanup."""
 from contextlib import closing
+import re
 import uuid
 from unittest.mock import MagicMock
 
@@ -8,6 +9,23 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from . import conftest
+
+
+def test_postgres_lifecycle_timing_is_opt_in_and_public_safe(monkeypatch, capsys):
+    real_perf_counter = conftest.time.perf_counter
+    monkeypatch.delenv('ROTA_PG_LIFECYCLE_TIMING', raising=False)
+    monkeypatch.setattr(conftest.time, 'perf_counter', lambda: pytest.fail('Disabled timing must not read the clock'))
+    with conftest._pg_lifecycle_timing('hidden_event'):
+        pass
+    assert capsys.readouterr().err == ''
+
+    monkeypatch.setenv('ROTA_PG_LIFECYCLE_TIMING', 'yes')
+    monkeypatch.setattr(conftest.time, 'perf_counter', real_perf_counter)
+    with conftest._pg_lifecycle_timing('database_create'):
+        pass
+    output = capsys.readouterr().err
+    assert re.fullmatch(
+        r'PG_LIFECYCLE event=database_create seconds=\d+\.\d{3}\n', output)
 
 
 @pytest.mark.parametrize('name,template', [

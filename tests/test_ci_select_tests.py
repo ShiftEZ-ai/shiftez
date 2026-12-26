@@ -1254,6 +1254,15 @@ def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_on
         "ci.yml", "dependency-review.yml", "release.yml", "review-gate.yml"]
 
 
+def test_postgres_service_options_never_contain_server_c_flags():
+    """PostgreSQL server settings belong in the image/config boundary, never service options."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    for job in workflow["jobs"].values():
+        options = ((job.get("services") or {}).get("postgres") or {}).get("options", "")
+        assert not re.search(r"(?:^|\s)-c(?:[\w=]|\s|$)", options), (
+            "Do not put PostgreSQL -c flags in services.postgres.options")
+
+
 REPAIR = "sudo sh -c apt-get update && apt-get install -f -y"
 DOWNLOAD = "python -m playwright install --with-deps chromium"
 REFILL = "sudo apt-get install --reinstall --download-only -y one two"

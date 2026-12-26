@@ -561,8 +561,8 @@ def test_a_person_filter_hiding_every_session_says_hidden_by_filters(browser, li
 
 def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_booking(browser, live_server, h):
     """Review maintenance: "Checking…" only while a check runs. An approver reading a draft with no check (its read carries no
-    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage marks a
-    double booking with the one evaluator (clashesOf): an absence overlapping a session is not one."""
+    validation; nobody re-checks it for them) sees "Not checked yet", not a spinner that never stops. Coverage
+    marks an absence as "1 away", never as a double booking (the one evaluator, clashesOf)."""
     a = h.seed['people'][0]
     d = h.shift(h.workspace('Unchecked draft', '2026-10-18', '2026-10-25'), *at(20), people=[a])['workspace']
     h.command('coordinator', 'availability.record', {'person_id': a, 'start': '2026-10-20T09:00:00+02:00',
@@ -589,6 +589,7 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         cov = view(page, 'Coverage')
         cell = cov.locator('button.cov-cell')  # who is away is known without a check, and named as that
         expect(cell).to_have_accessible_name(re.compile('1 away'))
+        expect(cell).to_have_class(re.compile(r'\bissue\b'))
         expect(cell).not_to_have_accessible_name(re.compile('double.booked', re.IGNORECASE))
     finally:
         context.close()

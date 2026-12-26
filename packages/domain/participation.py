@@ -114,6 +114,12 @@ def depends_on(participants, leaving):
                                                   and p.get('supervisor_person_id') == leaving['person_id'])
 
 
+def without(participants, leaving):
+    """The people of a duty once the person in the seat `leaving` is gone and nobody takes over: their trainees stay, named
+    to nobody, for the check to say."""
+    return hand_over([p for p in participants if p['id'] != leaving['id']], None, dict.fromkeys(depends_on(participants, leaving)[1]))
+
+
 def hand_over(participants, team_lead, supervisors):
     """The same people with the lead given to `team_lead` (None: to nobody) and each of these trainees to their new
     supervisor (None: to nobody). Everybody else's role and pair stays."""

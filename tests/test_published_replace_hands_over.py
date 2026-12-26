@@ -9,7 +9,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from apps.worker.main import deliver_notifications
 from packages.domain import leadership
-from packages.domain.participation import depends_on, hand_over
+from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import identity
@@ -99,6 +99,7 @@ def test_what_a_duty_loses_with_a_person_goes_only_where_it_is_given():
     assert depends_on(rows, rows[0]) == (True, ['t']) and depends_on(rows, rows[2]) == (False, [])
     before = [dict(row) for row in rows]
     assert hand_over(rows, 'x', {'t': 'x'}) == [rows[0], {**rows[1], 'supervisor_person_id': 'x'}, {**rows[2], 'team_lead': True}]
+    assert without(rows, rows[0]) == [{**rows[1], 'supervisor_person_id': None}, rows[2]] and without(rows, rows[2]) == rows[:2]
     assert hand_over(rows, None, {}) == rows == before
 
 

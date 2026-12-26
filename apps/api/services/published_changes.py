@@ -20,7 +20,7 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
 from packages.contracts import schemas as s
 from packages.domain import leadership
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
-from packages.domain.participation import depends_on, hand_over
+from packages.domain.participation import depends_on, hand_over, without
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
@@ -875,7 +875,7 @@ def command(db, actor, command, settings):
         require(value.assignment_id is None, 'SESSION_ACTION_REQUIRED', 'Cancel session is a session-level action')
         source.update(cancelled=True, cancellation_reason=value.reason)
     elif value.kind == 'absence':
-        source['participants'].remove(selected)
+        source['participants'] = without(source['participants'], selected)
     elif value.kind in {'replace', 'add'}:
         require(value.person_id is not None, 'PERSON_REQUIRED', 'Choose a replacement')
         from apps.api.auth import person_access
@@ -904,7 +904,7 @@ def command(db, actor, command, settings):
         moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False, 'supervisor_person_id': None,
                  **joining_fields(data, changed[1], selected['person_id'])}
-        source['participants'].remove(selected)
+        source['participants'] = without(source['participants'], selected)
         changed[1]['participants'].append(moved)
     elif value.kind == 'swap':
         other = db.get(m.Assignment, value.target_assignment_id)
@@ -915,10 +915,6 @@ def command(db, actor, command, settings):
         data = domain_snapshot(db, workspace)
         for sh in changed:
             sh['participants'] = joined_participants(data, sh, replacements)
-    if value.kind in {'absence', 'move'}:
-        for p in source['participants']:  # their trainee stays, and is left without a supervisor for the check to say
-            if p.get('supervisor_person_id') == selected['person_id']:
-                p['supervisor_person_id'] = None
     # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
     stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:

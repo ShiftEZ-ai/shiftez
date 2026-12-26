@@ -160,3 +160,23 @@ def test_an_absence_withdrawn_after_the_publication_gives_the_trainee_to_nobody(
     # What the page calls "Unpaired" for the coordinator (test_client_team_view.py): a trainee who names nobody beside a supervisor.
     assert {p['person_id']: p['participation'] for p in duty['participants']} == {
         supervisor: 'supervisor', here: 'supervisor', trainee: 'trainee'}
+
+
+def test_a_trainee_hears_it_once_from_a_draft_of_the_published_rota_too(rota):  # noqa: F811
+    h = rota
+    supervisor, trainee, here, publication_id, _ = with_a_trainee(h, needed=True)
+    logins = {'trainee_login': trainee, 'comes_login': (comes := colleague(h, 'Fictional newcomer')), 'here_login': here}
+    for login, person in logins.items():
+        identity(h, login, ['staff'], person)
+    draft = h.workspace(base=publication_id)
+    [duty] = h.detail(draft)['shifts']
+    at = {'start': duty['start'], 'end': duty['end']}
+    draft = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')}, 'participants': [
+            {'person_id': comes, 'participation': 'supervisor', **at}, {'person_id': here, 'participation': 'supervisor', **at},
+            {'person_id': trainee, 'participation': 'trainee', 'supervisor_person_id': comes, **at}]}, revision=draft['revision'])['workspace']
+    published = h.publish(draft)['publication_id']
+    heard = {login: told(h, published, login) for login in logins}
+    assert {login: len(rows) for login, rows in heard.items()} == {'trainee_login': 1, 'comes_login': 1, 'here_login': 0}
+    assert 'new supervisor' in heard['trainee_login'][0]['message'] and 'you supervise 1 trainee' in heard['comes_login'][0]['message']
+    assert [duty['supervisor'] for duty in heard['trainee_login'][0]['duty_changes']['added']] == ['Fictional newcomer']

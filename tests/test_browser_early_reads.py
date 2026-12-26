@@ -119,28 +119,29 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         context.close()
 
 
-def test_an_overtaken_first_drawing_does_not_stop_the_one_on_screen(browser, live_server, h):
-    """A rota is published while Fairness opens: the page is built again, and the first build draws last, off the screen.
-    Its drawing counted as the newest, so the page on screen dropped its own answers and said "Loading…" for good."""
-    w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
-    at = {'start': '2026-10-20T13:00:00+02:00', 'end': '2026-10-20T16:00:00+02:00'}
-    h.publish(h.shift(w, **at, people=[{'person_id': h.seed['people'][0], **at}])['workspace'])
+def test_fairness_built_twice_shows_its_figures_whichever_build_is_drawn_last(browser, live_server, h):
+    """A live update builds Fairness again while its first build still waits for the published versions. The first build
+    gets them last and is never shown; the page on screen still fills every part."""
+    published(h)
     context, page = sign_in(browser, live_server, 'coordinator')
-    figures, reports = re.compile(r'/api/(?:fairness/|home/rotas)'), []
+    versions, figures = [], []
     try:
-        _, held, _ = slow_fairness(page)
-        published(h)
-        wait_held(page, held, count=2)  # the first build's list of published rotas, and the next one's
-        page.route(figures, lambda route: reports.append(route))
-        held[1].continue_()
-        wait_held(page, reports)  # the next build is drawn and waits for its figures
-        held[0].continue_()  # the first build draws from the same figures, so it asks for none
-        reads_settled(page, reports)
-        page.unroute(figures)
-        for route in reports:
-            route.continue_()
-        expect_loaded(page, 'insights')
+        page.route(PUBLICATIONS, lambda route: versions.append(route))
+        page.evaluate("() => {location.hash = '#insights/fairness';}")
+        wait_held(page, versions)
+        h.publish(h.shift(h.workspace('Later rota', '2026-11-08', '2026-11-15'), start='2026-11-09T13:00:00+02:00',
+                          end='2026-11-09T16:00:00+02:00')['workspace'])
+        wait_held(page, versions, count=2)
+        page.route(re.compile(r'/api/fairness/'), lambda route: figures.append(route))
+        versions[1].continue_()
+        wait_held(page, figures)
+        expect(page.locator('.fx-page [aria-busy=true]')).not_to_have_count(0)
+        versions[0].continue_()
+        reads_settled(page, figures)
+        page.unroute(PUBLICATIONS)
+        page.unroute(re.compile(r'/api/fairness/'))  # lets the held ones through
         sections_drawn(page)
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true')
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()

@@ -729,7 +729,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   // Answers (fairnessRead, kept across rebuilds): a Measure or Group change asks again only for the sections that depend on it. A draw
   // cancels the reads still on their way that it no longer needs (typing dates), and a late answer from an older draw
   // is ignored.
-  // Counted per page: a build the app has overtaken can still draw, and must not stop the one on screen.
+  // Counted for this page alone: an update can build the page again while an earlier build still waits for its versions, and
+  // that one, drawn last and never shown, must not make the shown page ignore its answers.
   let wanted=new Set<string>(),drawSerial=0;
   const read=(path:string)=>{wanted.add(path);return fairnessRead(path);};
   /** The month whose rota the score and goals show: as chosen, else the rota in focus's, else this month (R-3). */

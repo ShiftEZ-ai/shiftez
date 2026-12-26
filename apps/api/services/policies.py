@@ -440,9 +440,11 @@ def reads_retired_policies(data):
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
-def people_data(db, actor, day, *, last=None):
+def people_data(db, actor, day, *, last=None, whole=None):
     """What the people side of a rule reads (dated ranks, skills, programmes, rotations, cohorts, clinics they can
-    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
+    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds.
+    `whole`: a person whose dated records are all read. A rule may count a longer period than the day, and the rota check
+    asks what somebody holds at any time in it."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
     from .date_sets import data as date_set_data
@@ -452,7 +454,7 @@ def people_data(db, actor, day, *, last=None):
     organisation = db.get(m.Organisation, department.organisation_id)
     zone = organisation.timezone
     # Dated person records come period-bounded (rotations through the ORM for their mentor); catalogues in one read.
-    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last)})
+    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last, whole)})
     keyed = {"categories": m.Category, "capabilities": m.Capability, "programmes": m.Programme,
              "rotation_types": m.RotationType, "cohorts": m.Cohort, "types": m.AssignmentType,
              "services": m.Service, "locations": m.Location}
@@ -490,10 +492,10 @@ def people_period(db, actor, first, last):
 
 def week_for_person(db, actor, person_id, first, days=7):
     """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
-    `lifted`: an approved exception lifts it that day. What the person holds is read once, two days longer for a duty that
+    `lifted`: an approved exception lifts it that day. The people are read once, two days longer for a duty that
     runs into the next."""
     end = first + timedelta(days=days + 2)
-    loaded = people_data(db, actor, first, last=end)[0], end
+    loaded = people_data(db, actor, first, last=end, whole=person_id)[0], end
     answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
         {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
@@ -533,8 +535,9 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     to try. A rule with an approved exception for them on that day still `applies`, with the `exception`, its days, and
     `whole`: it holds the whole period the rule counts that day in, so the check lifts the rule. If not, the number still counts.
     A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
-    names the rules with such a line. A reader who does not know that field never takes a part for the whole.
-    `loaded`: (people_data, the day it ends before), read once for several days (week_for_person)."""
+    names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
+    says whom and where the deciding line is for, as written.
+    `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -544,12 +547,12 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     person = scoped(db, m.Person, person_id, actor)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     nights = sessions_past_midnight(db, actor, day, zone)
-    # What the person holds is read to the end of the longest of those duties.
+    # The people are read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
     if loaded is not None and last <= loaded[1]:
         data, a = DomainSnapshot(loaded[0]), local_midnight(day, zone)
     else:
-        data, a, _ = people_data(db, actor, day, last=last)
+        data, a, _ = people_data(db, actor, day, last=last, whole=person.id)
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):
@@ -557,7 +560,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     policies = [record(p) for p in db.scalars(select(m.Policy).where(m.Policy.department_id == actor.department_id))]
     data["policies"] = [p for p in policies if not p["definition"].get("workspace_id")]
     data.pop('_catalogue_v2_materialized', None)
-    policies = [p for p in with_tags(data)["policies"] if p['status'] == 'active']
+    policies = [p for p in with_tags(data, explain=True)["policies"] if p['status'] == 'active']
     data["policies"] = active_rules(policies, context=data)
     data['_person_rows'] = index_person_rows(data)
     data['_line_index_cache'], data['_person_dates_cache'] = {}, {}
@@ -620,7 +623,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                 safety = s.safety_rule(c['definition'])
                 line, (extra, words) = c["template_line"], night(c)
                 result.append({"policy_id": policy["id"], "name": policy["name"], "kind": c["kind"], "severity": c["definition"]["severity"],
-                               "applies": True, "rule": c["definition"]["rule"], "own_line": line, "overridden_by": [], "overrides": [],
+                               "applies": True, "rule": c["definition"]["rule"], "scope": line_scope(c), "own_line": line, "overridden_by": [], "overrides": [],
                                **extra, **lifted(c), "why": words + f"Line {line['line'] + 1} of this rule: its {line['slot'].replace('+', ' and ')}"
                                       + (" (safety: every line that holds applies)" if safety else " (the most specific line that sets it)")})
             if unknown(mine):
@@ -645,10 +648,25 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
                else "Their own number in this rule’s per-person table" if line
                else "Matches this rule’s conditions" + (" (not listed in its per-person table)" if policy["definition"].get("per_person") else ""))
         result.append({"policy_id": policy["id"], "name": policy["name"], "kind": base["kind"], "severity": base["definition"]["severity"],
-                       "applies": hit is not None, "rule": base["definition"]["rule"], "own_line": line,
+                       "applies": hit is not None, "rule": base["definition"]["rule"], "scope": line_scope(base), "own_line": line,
                        "overridden_by": winners if hit is None else [], "overrides": policy["definition"].get("overrides") or [],
                        **extra, **(lifted(base) if hit is not None else {}), "why": why})
     return {"person_id": person.id, "day": day.isoformat(), "rules": result, **({"incomplete": incomplete} if partial else {})}
+
+
+def line_scope(copy):
+    """Who, where, days and hours as they were written: a tag by its id (read with `with_tags(explain=True)`), and
+    without the conditions precedence adds for the checks."""
+    from packages.domain.conditions import INTERNAL
+    def kept(node):
+        if 'conditions' not in node:
+            return None if node.get('field') in INTERNAL else node
+        lines = [line for child in node['conditions'] if (line := kept(child)) is not None]
+        if len(lines) == 1 < len(node['conditions']) and 'conditions' in lines[0]:
+            return lines[0]  # precedence had wrapped the line's own conditions
+        return {**node, 'conditions': lines} if lines else None
+    scope = copy.get('_authored_scope') or copy['definition'].get('scope') or {}
+    return {**scope, 'conditions': kept(scope['conditions'])} if scope.get('conditions') else scope
 
 
 def policy_reach(db, actor, day, workspace_id=None, starts_on=None, ends_on=None, details=False, policy_id=None, line_id=None, *, people=None):

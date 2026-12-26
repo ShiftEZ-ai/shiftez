@@ -434,10 +434,12 @@ def workspace_validation(db, workspace, current_fingerprint=None):
     check = workspace.validation or {}
     validation = normalized_check(check) or {}
     if validation.get('display_pending'):
-        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, replace_session_coverage
+        from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE, counted_sessions, replace_session_coverage
         if coverage := check.get(PENDING_ASSIGNMENT_COVERAGE):
             # The held findings have already been projected and must not add old deficits to the admitted rows.
             validation['coverage'] = replace_session_coverage(validation.get('coverage', []), coverage)
+        organisation = db.get(m.Organisation, db.get(m.Department, workspace.department_id).organisation_id)
+        validation['counted_shift_ids'] = counted_sessions(check, organisation.input_revision, organisation.availability_revision)
         return validation
     score = validation.get('score')
     if (validation.get('scope') != 'command_changes' or isinstance(score, dict) or not validation.get('evaluated_at')):
@@ -495,6 +497,7 @@ def workspace_worker_summary(db, workspace):
         'revision': workspace.revision,
         'worker_liveness': liveness['worker_liveness'],
         'worker_heartbeat_max_age_seconds': worker_heartbeat_max_age_seconds(db),
+        'checking': checking_workspaces(db, [workspace.id]).get(workspace.id, NO_CHECK_JOB)['checking'],
     }
 
 

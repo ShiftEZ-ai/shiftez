@@ -1,6 +1,6 @@
 /** Pure planner projection functions. Server records remain the only authority. */
 import {labelOf,toLocal,WEEKEND_DAYS} from './dom.js';
-import type {Row,Catalogues,PlannerSession} from './types.js';
+import type {Row,Catalogues,PlannerSession,WorkspaceData} from './types.js';
 import {PLANNER_LAYER_DEFAULTS,type PlannerViewDefinition,type PlannerLayers,type WhyLeave} from './generated.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ABSENCE_CODES,assignedOn} from './terms.js';
@@ -112,10 +112,24 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   const assigned=assignedOn(s),onDuty=(pid:unknown)=>!assigned||assigned.has(String(pid));
   const out=unavailableOnDuty(s);
   if(status!=='published'&&!s.context){
-    for(const f of findings as Row[])if(f.shift_id===s.id&&ABSENCE_CODES.includes(String(f.code))&&onDuty(f.person_id))out.add(String(f.person_id));
+    for(const f of findings as Row[])if(ABSENCE_CODES.includes(String(f.code))&&f.shift_id===s.id&&onDuty(f.person_id))out.add(String(f.person_id));
   }
   for(const r of (s.absence_reports||[]) as Row[])if(onDuty(r.person_id))out.add(String(r.person_id));
   return out;};
+/** Who on a session is away (absentFrom), for a view that draws no struck-through name: how many, who in words, and how
+ *  many of them no finding names. The server sends absences with every read and save, so this never waits for a check. */
+export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{count:number;short:string;words:string;unsaid:number}|null{
+  const ids=isClosed(s)?[]:[...absentFrom(s,status,findings)].filter(id=>id!==except);if(!ids.length)return null;
+  const said=new Set(findings.filter(f=>ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
+  return {count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
+/** A person's error findings that keep them from filling a place (packages/domain/validation.py rule_coverage_people),
+ *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
+ *  beside the count on published paper, which may hang on a wall. */
+export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
+/** Assigned and not there, beside a name on paper. */
+export const ABSENT_WORD='absent';
+export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
+  UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};
 /** Why a usual person is away, as this reader may see it: "On rotation", the leave type the server disclosed
  *  (`leave`, as the department's leave display allows), or "Away". One wording for the rota and Close sessions.
@@ -183,6 +197,62 @@ const QUALIFICATION_CODES=new Set(['CAPABILITY_GAP','DISTINCT_PERSON_GAP','SUPER
 /** Findings that explicitly apply to a session, including an authorised shared-pool scope. */
 export const findingAppliesTo=(f:Row,shiftId:string)=>f.shift_id===shiftId
   ||(Array.isArray(f.detail?.affected_shift_ids)&&f.detail.affected_shift_ids.map(String).includes(String(shiftId)));
+/** Whether a day lies outside the draft shown, where only what is published can be. */
+export const outsideDraft=(d:Pick<WorkspaceData,'context'|'workspace'>,day:string)=>!!d.context&&(day<String(d.workspace.starts_on)||day>=String(d.workspace.ends_on));
+/** Whether a publication covers such a day. Every layout asks this before it calls a day published: the others belong to no rota. */
+export const publishedOn=(d:Pick<WorkspaceData,'context'|'workspace'|'published'>,day:string)=>outsideDraft(d,day)&&(d.published||[]).some(([from,until])=>day>=from&&day<until);
+/** What a day outside the draft is, in words ('' inside it). */
+export const outsideWords=(d:Pick<WorkspaceData,'context'|'workspace'|'published'>,day:string)=>publishedOn(d,day)?'published, read-only':outsideDraft(d,day)?'outside this rota':'';
+type Checked={id?:unknown;status?:unknown;validation?:unknown}|null|undefined;
+let endedCheck:(rota:string)=>boolean=()=>false;
+/** The page says here whether the new check of a rota ended without a result (it failed, was cancelled or never began). */
+export const setCheckEnded=(ended:(rota:string)=>boolean)=>{endedCheck=ended;};
+/** Whether the new check of a rota ended without a result. */
+export const checkOver=(rota:unknown)=>endedCheck(String(rota));
+type Held={ended:boolean;old:ReadonlySet<string>;findings:Row[];coverage:Row[]};
+const heldChecks=new WeakMap<object,Held>(),NO_CHECK:Held={ended:false,old:new Set(),findings:[],coverage:[]};
+const placesOpen=(r:Row)=>r.places_open??Math.max(0,(r.required??Number(r.status==='gap'))-(r.available_eligible??0));
+/** The one rule for a session changed since the rota's last check. While the new check runs, nothing of the old result:
+ *  no finding, and of its places only those still open after the change, where the server counted them anew
+ *  (`counted_shift_ids`). When the check ended without an answer, what was wrong shows again, never what was fine. */
+function heldCheck(w:Checked):Held{
+  const v=w?.validation as Row|null|undefined;if(!v)return NO_CHECK;
+  const ids=(v.stale_shift_ids||[]) as unknown[],ended=!!ids.length&&checkOver(w!.id),kept=heldChecks.get(v);if(kept?.ended===ended)return kept;
+  const old=new Set(ids.map(String)),counted=new Set(((v.counted_shift_ids||[]) as unknown[]).map(String)),waits=(id:unknown)=>old.has(String(id));
+  const without=(f:Row):Row[]=>{const shared=f.detail?.affected_shift_ids;if(f.shift_id&&waits(f.shift_id))return [];
+    if(!Array.isArray(shared)||!shared.some(waits))return [f];
+    const left=shared.filter(id=>!waits(id));return left.length||f.shift_id?[{...f,detail:{...f.detail,affected_shift_ids:left}}]:[];};
+  const all=(v.findings||[]) as Row[],rows=(v.coverage||[]) as Row[];
+  const is:Held={ended,old,findings:old.size&&!ended?all.flatMap(without):all,
+    coverage:old.size?rows.filter(r=>!waits(r.shift_id)||(ended?r.status==='gap'||placesOpen(r)>0:counted.has(String(r.shift_id))&&placesOpen(r)>0)):rows};
+  heldChecks.set(v,is);return is;}
+/** The sessions changed since the rota's last check, whose new check has not answered: they never look checked. Every
+ *  layout, count, panel and file reads a check through this, `findingsNow` and `coverageNow` (or planner_week.ts coverOf),
+ *  and marks these sessions (planner_week.ts waitMark), so none shows an old result as if it still held. */
+export const outOfDate=(w:Checked)=>heldCheck(w).old;
+/** Whether a check has read this whole rota: the one question every count, bar and filter asks before it says that anything
+ *  is fine. An empty check is none, and so is what one edit stores on a rota nobody checked: it knows the sessions that
+ *  edit met, and carries the empty fingerprint of the whole check that never was (planning.py defer_complete_check). */
+export const hasCheck=(w:Checked)=>{const v=w?.validation as Row|null|undefined;return !!v&&Object.keys(v).length>0&&!(v.scope==='command_changes'&&v.fingerprint==='');};
+/** Whether a sheet may count places filled from this check: it leaves the screen, so one session changed since is enough
+ *  to print none. What is open, and who is away, it says all the same. `fresh` is the page's rule_check_api.ts checkHolds. */
+export const paperCounts=(w:Checked,fresh?:boolean)=>hasCheck(w)&&fresh!==false&&!outOfDate(w).size;
+/** A rota no check has read: nothing is known of its sessions. */
+export const neverChecked=(w:Checked)=>!!w&&!hasCheck(w)&&w.status!=='published';
+/** Whether a filter on what a check says keeps this session unread: it waits for its check, so it may be any of them. */
+export const waitsForCheck=(w:Checked,s:Row)=>!isClosed(s)&&(neverChecked(w)&&!s.context||heldCheck(w).old.has(String(s.id)));
+/** What the last check found that may be shown now (heldCheck). */
+export const findingsNow=(w:Checked)=>heldCheck(w).findings;
+/** The coverage rows that may be shown now (heldCheck). */
+export const coverageNow=(w:Checked)=>heldCheck(w).coverage;
+const rowsBySession=new WeakMap<object,Map<string,Row[]>>();
+/** One session's coverage rows that may be shown now, looked up: a layout asks for every cell. */
+export function coverageRowsOf(w:Checked,id:unknown):readonly Row[]{
+  const rows=coverageNow(w);let by=rowsBySession.get(rows);
+  if(!by){rowsBySession.set(rows,by=new Map());for(const r of rows){const k=String(r.shift_id),l=by.get(k);if(l)l.push(r);else by.set(k,[r]);}}
+  return by.get(String(id))||[];}
+export const checkWords=(w:Checked)=>heldCheck(w).ended?'Not checked since the last change':'Checking';
+export const waitSays=(w:Checked,n=1)=>n>1?`${checkWords(w)}: ${n} sessions`:checkWords(w);
 /** One session's coverage projection. Interval deficits use peaks, never sums. `current` is false while the stored check is
  * stale. Explicit findings remain visible in that case, while an otherwise unproven session is Unknown. */
 export function coverageProjection(rows:readonly Row[],findings:readonly Row[],current=true):CoverageProjection{
@@ -253,15 +323,19 @@ export function coverageCell(t:Pick<StaffingTally,'open'|'over'>,labels:readonly
  *  read from the type's definition (TypeDefinition.purpose, "staffed" when unset, as before a type is chosen). */
 export const needsClinic=(type:Row|null|undefined)=>(type?.definition?.purpose||'staffed')==='staffed';
 
-export type StaffingSlot={required:number;available:number;open?:number};
-export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number};
+export type StaffingSlot={required:number;available:number;open?:number;/** Its check is out of date (outOfDate), and its new check ended without an answer. */old?:boolean;ended?:boolean};
+export type StaffingTally={have:number;need:number;filled:number;open:number;short:boolean;over:boolean;pct:number;/** Sessions whose check is out of date, and whether their new check ended without an answer. */old:number;ended:boolean};
+/** What a session with its headcount met still lacks (planner_week.ts roleGap), in the words of every view and sheet. */
+export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or supervisor'} as const;
+export type RoleGap=keyof typeof ROLE_GAP_WORDS;
 /** Totals staffing across sessions: `have` is the uncapped count of assigned/available people (so 7 on a session
  *  needing 2 reads 7/2), while `filled` and `open` keep per-session shortfalls intact so an overfilled session never
  *  hides an underfilled one on the same day. `pct` is clamped to [0, 100] so progress bars never overflow. */
 export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions=items.length):StaffingTally{
-  let have=0,need=0,filled=0,open=0;
+  let have=0,need=0,filled=0,open=0,old=0,ended=false;
   for(const c of items){
     if(!c)continue;
+    if(c.old){old++;ended||=!!c.ended;}
     const req=Math.max(0,Number.isFinite(c.required)?c.required:0);
     const avail=Math.max(0,Number.isFinite(c.available)?c.available:0);
     const itemOpen=c.open!=null?Math.max(0,c.open,req-avail):Math.max(0,req-avail);
@@ -269,9 +343,15 @@ export function staffingTally(items:readonly (StaffingSlot|undefined)[],sessions
     filled+=Math.max(0,Math.min(req,avail,req-itemOpen));
   }
   const short=open>0||filled<need,over=need>0&&have>need;
-  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions?100:0;
-  return {have,need,filled,open,short,over,pct};
+  const pct=need?Math.min(100,Math.max(0,Math.round(filled/need*100))):sessions&&!old?100:0;
+  return {have,need,filled,open,short,over,pct,old,ended};
 }
+/** Every session that needs somebody waits for its check: "0/0" would read as nobody needed. The clock beside it says why. */
+const uncounted=(t:{need:number;old?:number})=>!t.need&&!!t.old;
+/** Places filled of those needed, as a number; '' while none can be counted. */
+export const placesNumber=(t:Pick<StaffingTally,'have'|'need'|'old'>)=>uncounted(t)?'':`${t.have}/${t.need}`;
 /** Plain staffing description shared by day headers, counts cells, Coverage and live updates. */
-export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>,sep=' · ')=>
-  `${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}`;
+export const staffingWords=(t:Pick<StaffingTally,'have'|'need'|'open'|'short'|'over'>&{old?:number;ended?:boolean},sep=' · ')=>
+  uncounted(t)?waitingWords(t.old!,t.ended):`${t.have} of ${t.need} places filled${t.short&&t.over?`${sep}${t.open} ${t.open===1?'open place':'open places'}`:!t.short&&t.over?`${sep}overfilled`:''}${t.old?sep+waitingWords(t.old,t.ended):''}`;
+/** What a total leaves out, said after it: "12 open · 2 being checked". */
+export const waitingWords=(n:number,ended=false)=>`${n} ${ended?'not checked':'being checked'}`;

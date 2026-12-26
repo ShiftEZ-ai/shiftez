@@ -363,6 +363,32 @@
   },
   "PersonCard": {
     "$defs": {
+      "ContactDialPart": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "dial_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dial Target"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ContactDialPart",
+        "type": "object"
+      },
       "PersonAvailability": {
         "additionalProperties": false,
         "properties": {
@@ -1802,6 +1828,22 @@
             ],
             "default": null,
             "title": "Dial Target"
+          },
+          "dial_parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ContactDialPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Several extensions in one value, each with its own target; absent otherwise.",
+            "title": "Dial Parts"
           },
           "can_edit": {
             "title": "Can Edit",
@@ -3742,6 +3784,19 @@
       "can_edit_organisation_settings": {
         "title": "Can Edit Organisation Settings",
         "type": "boolean"
+      },
+      "clear_leaver_absence_notes": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "description": "The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.",
+        "title": "Clear Leaver Absence Notes"
       },
       "catalogue_version": {
         "enum": [
@@ -31433,6 +31488,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -33099,6 +33180,11 @@
         "minimum": 1,
         "title": "Worker Heartbeat Max Age Seconds",
         "type": "integer"
+      },
+      "checking": {
+        "default": false,
+        "title": "Checking",
+        "type": "boolean"
       }
     },
     "required": [
@@ -41302,12 +41388,21 @@
     "$defs": {
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41319,7 +41414,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41339,7 +41434,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"
@@ -41824,12 +41919,21 @@
       },
       "ExplainedConflict": {
         "additionalProperties": false,
-        "description": "Two authored lines that the server found applying together.",
+        "description": "Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every\nline that allows fewer; its sentence names them all.",
         "properties": {
           "conflict_id": {
             "maxLength": 200,
             "minLength": 1,
             "title": "Conflict Id",
+            "type": "string"
+          },
+          "kind": {
+            "default": "overlap",
+            "enum": [
+              "overlap",
+              "cannot_be_met"
+            ],
+            "title": "Kind",
             "type": "string"
           },
           "sentence": {
@@ -41841,7 +41945,7 @@
               "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Ids",
             "type": "array"
@@ -41861,7 +41965,7 @@
               "minimum": 1,
               "type": "integer"
             },
-            "maxItems": 2,
+            "maxItems": 2000,
             "minItems": 2,
             "title": "Line Refs",
             "type": "array"
@@ -71136,6 +71240,202 @@
         "title": "PrintGroups",
         "type": "object"
       },
+      "PrintLayout": {
+        "additionalProperties": false,
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "properties": {
+          "kind": {
+            "default": "grid",
+            "enum": [
+              "grid",
+              "bars",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day",
+                  "day",
+                  "week",
+                  "weekday",
+                  "month"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Rows"
+          },
+          "columns": {
+            "default": "day",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "time_of_day",
+              "day",
+              "week",
+              "weekday",
+              "month"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Group By"
+          },
+          "cells": {
+            "default": "cards",
+            "enum": [
+              "cards",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "sort": {
+            "default": "name",
+            "enum": [
+              "time",
+              "name",
+              "name_desc",
+              "hours_desc",
+              "hours_asc"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "colour_by": {
+            "default": "type",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time_of_day"
+            ],
+            "title": "Colour By",
+            "type": "string"
+          },
+          "properties": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ViewProperty"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Properties"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PersonLabel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "default": true,
+            "title": "Coverage",
+            "type": "boolean"
+          },
+          "closed": {
+            "default": true,
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "totals": {
+            "default": true,
+            "title": "Totals",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintLayout",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -71283,6 +71583,7 @@
             "enum": [
               "print",
               "png",
+              "html",
               "csv",
               "text"
             ],
@@ -71323,6 +71624,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintLayout"
               },
               {
                 "type": "null"
@@ -75101,6 +75413,202 @@
         "title": "PrintGroups",
         "type": "object"
       },
+      "PrintLayout": {
+        "additionalProperties": false,
+        "description": "What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the\ncoverage they give (`colour_by`), or a list. `rows` \"none\" is a line per duty (a grid) or per session (a list).",
+        "properties": {
+          "kind": {
+            "default": "grid",
+            "enum": [
+              "grid",
+              "bars",
+              "list"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Title"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day",
+                  "day",
+                  "week",
+                  "weekday",
+                  "month"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Rows"
+          },
+          "columns": {
+            "default": "day",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time",
+              "person",
+              "rank",
+              "programme",
+              "tag",
+              "time_of_day",
+              "day",
+              "week",
+              "weekday",
+              "month"
+            ],
+            "title": "Columns",
+            "type": "string"
+          },
+          "group_by": {
+            "anyOf": [
+              {
+                "enum": [
+                  "type",
+                  "service",
+                  "location",
+                  "time",
+                  "person",
+                  "rank",
+                  "programme",
+                  "tag",
+                  "time_of_day"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "none",
+                "type": "string"
+              }
+            ],
+            "default": "none",
+            "title": "Group By"
+          },
+          "cells": {
+            "default": "cards",
+            "enum": [
+              "cards",
+              "counts"
+            ],
+            "title": "Cells",
+            "type": "string"
+          },
+          "sort": {
+            "default": "name",
+            "enum": [
+              "time",
+              "name",
+              "name_desc",
+              "hours_desc",
+              "hours_asc"
+            ],
+            "title": "Sort",
+            "type": "string"
+          },
+          "colour_by": {
+            "default": "type",
+            "enum": [
+              "type",
+              "service",
+              "location",
+              "time_of_day"
+            ],
+            "title": "Colour By",
+            "type": "string"
+          },
+          "properties": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ViewProperty"
+                },
+                "maxItems": 16,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Properties"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PersonLabel"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coverage": {
+            "default": true,
+            "title": "Coverage",
+            "type": "boolean"
+          },
+          "closed": {
+            "default": true,
+            "title": "Closed",
+            "type": "boolean"
+          },
+          "totals": {
+            "default": true,
+            "title": "Totals",
+            "type": "boolean"
+          },
+          "compact": {
+            "default": false,
+            "title": "Compact",
+            "type": "boolean"
+          },
+          "bars": {
+            "default": "hour",
+            "enum": [
+              "hour",
+              "day"
+            ],
+            "title": "Bars",
+            "type": "string"
+          },
+          "overnight": {
+            "default": true,
+            "title": "Overnight",
+            "type": "boolean"
+          }
+        },
+        "title": "PrintLayout",
+        "type": "object"
+      },
       "PrintSettings": {
         "additionalProperties": false,
         "properties": {
@@ -75248,6 +75756,7 @@
             "enum": [
               "print",
               "png",
+              "html",
               "csv",
               "text"
             ],
@@ -75288,6 +75797,17 @@
             "anyOf": [
               {
                 "$ref": "#/$defs/PrintGroups"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "layout": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PrintLayout"
               },
               {
                 "type": "null"
@@ -89042,6 +89562,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -90338,6 +90884,32 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
           },
           "status": {
             "anyOf": [
@@ -92127,6 +92699,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -93156,6 +93754,32 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
           },
           "status": {
             "anyOf": [
@@ -103111,6 +103735,11 @@
               }
             ],
             "default": null
+          },
+          "no_restore": {
+            "default": false,
+            "title": "No Restore",
+            "type": "boolean"
           }
         },
         "required": [
@@ -105340,6 +105969,204 @@
       "overrides"
     ],
     "title": "RuleRelation",
+    "type": "object"
+  },
+  "RuleLeavers": {
+    "$defs": {
+      "RuleDays": {
+        "additionalProperties": false,
+        "properties": {
+          "starts_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Starts On"
+          },
+          "ends_on": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exclusive; null: from then on.",
+            "title": "Ends On"
+          }
+        },
+        "required": [
+          "starts_on",
+          "ends_on"
+        ],
+        "title": "RuleDays",
+        "type": "object"
+      },
+      "RuleLeaver": {
+        "additionalProperties": false,
+        "description": "People for whom one mandatory number of a line stops, or begins, to hold with the proposed version.",
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "after": {
+            "description": "What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.",
+            "enum": [
+              "nothing",
+              "wish",
+              "partly",
+              "weaker"
+            ],
+            "title": "After",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 0,
+            "title": "People",
+            "type": "integer"
+          },
+          "person_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+              "type": "string"
+            },
+            "title": "Person Ids",
+            "type": "array"
+          },
+          "now": {
+            "description": "The numbers that hold instead.",
+            "items": {
+              "$ref": "#/$defs/RuleNumberAfter"
+            },
+            "title": "Now",
+            "type": "array"
+          },
+          "days": {
+            "description": "The days it stops, when the person keeps the number on others; empty: on every day it held.",
+            "items": {
+              "$ref": "#/$defs/RuleDays"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "left_out_of": {
+            "description": "The mandatory lines that would hold these people if they were not left out of them (\"is not\").",
+            "items": {
+              "$ref": "#/$defs/RuleLeftOut"
+            },
+            "title": "Left Out Of",
+            "type": "array"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "after",
+          "people",
+          "person_ids",
+          "now",
+          "days",
+          "left_out_of"
+        ],
+        "title": "RuleLeaver",
+        "type": "object"
+      },
+      "RuleLeftOut": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "people": {
+            "minimum": 1,
+            "title": "People",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line_id",
+          "people"
+        ],
+        "title": "RuleLeftOut",
+        "type": "object"
+      },
+      "RuleNumberAfter": {
+        "additionalProperties": false,
+        "properties": {
+          "line_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Line Id",
+            "type": "string"
+          },
+          "number": {
+            "title": "Number",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "mandatory",
+              "critical",
+              "high",
+              "medium",
+              "low",
+              "off"
+            ],
+            "title": "Level",
+            "type": "string"
+          }
+        },
+        "required": [
+          "line_id",
+          "number",
+          "level"
+        ],
+        "title": "RuleNumberAfter",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not\nbe worked out, which never means nobody.",
+    "properties": {
+      "complete": {
+        "title": "Complete",
+        "type": "boolean"
+      },
+      "leave": {
+        "items": {
+          "$ref": "#/$defs/RuleLeaver"
+        },
+        "title": "Leave",
+        "type": "array"
+      },
+      "join": {
+        "items": {
+          "$ref": "#/$defs/RuleLeaver"
+        },
+        "title": "Join",
+        "type": "array"
+      }
+    },
+    "required": [
+      "complete",
+      "leave",
+      "join"
+    ],
+    "title": "RuleLeavers",
     "type": "object"
   },
   "PromoteAdjustmentInput": {
@@ -116226,6 +117053,11 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "code": {
+            "default": "",
+            "title": "Code",
+            "type": "string"
           }
         },
         "required": [
@@ -121958,6 +122790,32 @@
   },
   "DirectoryResponse": {
     "$defs": {
+      "ContactDialPart": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "title": "Value",
+            "type": "string"
+          },
+          "dial_target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Dial Target"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ContactDialPart",
+        "type": "object"
+      },
       "DirectoryContact": {
         "additionalProperties": false,
         "properties": {
@@ -122022,6 +122880,22 @@
             ],
             "default": null,
             "title": "Dial Target"
+          },
+          "dial_parts": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/$defs/ContactDialPart"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Several extensions in one value, each with its own target; absent otherwise.",
+            "title": "Dial Parts"
           },
           "can_edit": {
             "title": "Can Edit",
@@ -122578,6 +123452,11 @@
         "maxItems": 50,
         "title": "Invitation Email Domains",
         "type": "array"
+      },
+      "clear_leaver_absence_notes": {
+        "default": true,
+        "title": "Clear Leaver Absence Notes",
+        "type": "boolean"
       }
     },
     "title": "OrganisationSettings",
@@ -122719,6 +123598,11 @@
             "maxItems": 50,
             "title": "Invitation Email Domains",
             "type": "array"
+          },
+          "clear_leaver_absence_notes": {
+            "default": true,
+            "title": "Clear Leaver Absence Notes",
+            "type": "boolean"
           }
         },
         "title": "OrganisationSettings",

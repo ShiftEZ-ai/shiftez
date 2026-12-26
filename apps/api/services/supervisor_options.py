@@ -345,12 +345,13 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
                            input_token=source.get('fingerprint') if has_prep else None)
 
 
-def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pick=False):
+def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pick=False, ask=True):
     """Name a supervisor for each trainee among `comers` ([(session id, person id)]) in this `proposed` draft content.
 
     The one in `chosen` ({trainee: supervisor}), else the only one who may. Where several may, whoever plans chooses, so
     nothing is saved before; with `pick`, for a swap between two colleagues, the one already named stays while they may, else
-    `pick_order` decides, and nobody is asked. Where nobody may, the trainee has none, for the check to say. Changes the comers' places in `proposed` only."""
+    `pick_order` decides, and nobody is asked. Where nobody may, the trainee has none, for the check to say. Without `ask`
+    nothing is refused where several may: they have none yet, and are returned. Changes the comers' places in `proposed` only."""
     data, chosen, open_choices, trainees = None, dict(chosen or {}), [], set()
     shifts = {row['id']: row for row in proposed['shifts']}
     for shift_id, person_id in comers:
@@ -380,8 +381,9 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
         else:
             seat['supervisor_person_id'] = None
     require(chosen.keys() <= trainees, 'SUPERVISOR_SELECTION_INVALID', 'Only a trainee gets a named supervisor', 422)
-    require(not open_choices, 'SUPERVISOR_CHOICE_REQUIRED',
+    require(not (ask and open_choices), 'SUPERVISOR_CHOICE_REQUIRED',
             'Several people may supervise here. Choose who does; nothing was saved.', 409, {'choices': open_choices})
+    return [choice['person_id'] for choice in open_choices]
 
 
 def pick_order(data, shift, trainee, supervisors):

@@ -1,23 +1,24 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {probeValidity,formatDay,el,icon,plural,pluralWord,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
-import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText} from './conditions.js';
+import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
 import type {Row} from './types.js';
 import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
 import {goalSentence} from './balance_goal.js';
 import {isOrder,catalogueEntryOf} from './forms.js';
+import {ZERO_MAX_LABEL} from './terms.js';
 
 type Name=(kind:string,id:string)=>string;
 export type Limits={min:number|null;max:number|null;target:number|null;unit:string;strength?:string|null};
 const num=(v:unknown)=>v==null||v===''||Number.isNaN(Number(v))?null:Number(v);
 const isZero=(v:unknown)=>num(v)===0;
 /** Plain-language label when a maximum is zero with no positive minimum or target (a prohibition, never "≤ 0"). */
-export const ZERO_MAX_LABEL='Not allowed';
+export {ZERO_MAX_LABEL};
 /** True when a rule or line sets a zero maximum with no positive minimum or target (a prohibition, not a numeric cap). */
 export const isZeroMax=(min:unknown,max:unknown,target?:unknown):boolean=>
   isZero(max)&&(num(min)===null||isZero(min))&&(num(target)===null||isZero(target));
@@ -173,15 +174,19 @@ export function limitPill(ls:Limits[]):string{
   const text=rangeParts(p(min),p(max),p(target)).map(x=>x.text).join('');
   return text&&u?`${text} ${u}`:text;
 }
-/** A count over a window: "per day", "per week", "in any 7 days" (a one-day window: "per day"). */
-const windowWords=(rule:Row)=>rule.window==='rolling'?(Number(rule.window_days)===1?'per day':`in any ${rule.window_days} days`):rule.window==='day'?'per day':'per week';
-/** A quota's period: "each week", "each month", "every 14 days", "in any 7 days", "each day", "over the whole period". */
+/** Any run of days. A limit counts real time, so a night across midnight counts whole. A quota (a line with a minimum or a
+ *  target, its maximum too) counts calendar days, from midnight to midnight (quotas.applicable_policies). */
+export const runWords=(days:number,quota:boolean)=>quota?(days===1?CALENDAR_DAY:`in any ${days} calendar days`):days===1?'in any 24 hours':`in any ${days} days`;
+export const CALENDAR_DAY='per calendar day',NIGHT_ON_BOTH='a night counts on both days';
+/** A count over a window: "per calendar day", "per week", "in any 7 days", "in any 24 hours". */
+const windowWords=(rule:Row)=>rule.window==='rolling'?runWords(Number(rule.window_days),false):rule.window==='day'?CALENDAR_DAY:'per week';
+/** A quota's period: "each week", "each month", "every 14 days", "in any 7 calendar days", "over the whole period". */
 export function quotaPeriod(rule:Row):string{
   const days=Number(rule.window_days);
   if(rule.window_alignment==='calendar_week')return 'each week';
   if(rule.window_alignment==='calendar_month')return 'each month';
   if(!rule.window_days)return 'over the whole period';
-  return days===1?'each day':rule.window_alignment==='fixed'?`every ${days} days`:`in any ${days} days`;
+  return rule.window_alignment==='fixed'?(days===1?'each day':`every ${days} days`):runWords(days,true);
 }
 /** What a number is counted per: "per session", "each week", "per day". */
 export function perWords(rule:Row):string{
@@ -232,36 +237,41 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
-const names=(name:Name,field:string,ids:string[])=>ids.map(v=>kindOf(field)?name(kindOf(field),v):v);
+/** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
+const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
+const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,field,v));
 /** Who a rule is about, short: "Residents, Rotators +2", "Everyone"; complex conditions read in full. `shown`: how many
  *  names before "+N" (Infinity: all of them). */
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>kindOf(f)?name(kindOf(f),v):v)||'Everyone';}
+    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
-/** Up to two names joined ("A & B"), more as "A, B +3". */
-const few=(xs:string[])=>xs.length>2?`${xs.slice(0,2).join(', ')} +${xs.length-2}`:xs.join(' & ');
-/** Who and where a rule's scope names, for its sentence: a single rank as a noun ("consultants", "1 consultant"), else
- *  "people"; and its duty types, clinics or locations ("on Day shift at Physical UCC & Virtual UCC"). */
-function scopeWords(scope:Row|undefined,name:Name):{who:(n:unknown)=>string;where:string}{
-  const parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
-  if(!parts)return {who:person,where:''};
-  const of=(f:string)=>names(name,f,parts.get(f)||[]),who=[...parts].filter(([f])=>PERSON(f));
-  const rank=who.length===1&&who[0][0]==='category_ids'&&who[0][1].length===1?of('category_ids')[0]:'';
-  // shortcut: English plural of a plain rank name ("Consultant" → "consultants"); other names read "people" (the row's
-  // Who column names them).
-  const noun=/^[A-Z][a-z]+( [a-z]+)*$/.test(rank)?rank[0].toLowerCase()+rank.slice(1):'';
+/** Up to two names joined ("A & B"), more as "A, B +3"; `all`: every one ("A, B & C"). */
+const few=(xs:string[],all=false)=>xs.length<3?xs.join(' & '):all?`${xs.slice(0,-1).join(', ')} & ${xs[xs.length-1]}`:`${xs.slice(0,2).join(', ')} +${xs.length-2}`;
+/** Who and where a rule's scope names, for its sentence: "people with rank R1 & R2", any other limit on people in
+ *  brackets ("people (Cardiology)"), never a bare "people" for a rule about some of them; and its duty types, clinics or
+ *  locations ("on Day shift at Physical UCC & Virtual UCC"). `short`: more than two names are counted. */
+function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=>string;where:string}{
+  const tree=scope?scopeAsConditions(scope):null,parts=scope?simpleScope(scope):null,person=(n:unknown)=>Number(n)===1?'person':'people';
+  if(!tree)return {who:person,where:''};
+  const of=(f:string)=>names(name,f,parts?.get(f)||[]);
+  // Conditions too complex for one place phrase are told whole; else only those about people.
+  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
+  // A rank's name is never made into a noun or a plural.
+  const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
+    :` (${(short?conditionsSummary:conditionsText)({match:tree.match,conditions:about},(f,v)=>valueName(name,f,v))})`;
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
-  return {who:n=>noun?(Number(n)===1?noun:pluralWord(noun)):person(n),
-    where:[types.length?`on ${few(types)}`:'',clinics.length?`at ${few(clinics)}`:places.length?`in ${few(places)}`:''].filter(Boolean).join(' ')};
+  return {who:n=>person(n)+who,
+    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{
   const days=scope?.weekdays as number[]|undefined;
-  return [scopeWords(scope,name).where,days?.length&&days.length<7?daysWords(days,true):''].filter(Boolean).join(' · ');
+  return [scopeWords(scope,name,true).where,days?.length&&days.length<7?daysWords(days,true):''].filter(Boolean).join(' · ');
 }
 const QUOTA_UNITS:Record<string,string>={duties:'duties',session_units:'session units',scheduled_hours:'planned hours',reserved_hours:'reserved hours',workload_credit:'workload credits',training_credit:'training credits',lead_turns:'team lead turns',weekends:'weekends worked'};
 /** A quota's number with its unit and period: "4 duties each month", "1 duty each day". */
@@ -277,15 +287,16 @@ export const orderedLines=(definition:Row):Row[]=>[...(definition.per_person||[]
 /** The kinds whose sentence names where they apply (duty types, clinics, locations). */
 const WHERE_IN_SENTENCE=['minimum_cover','maximum_participants','restriction','allocation_overtime'];
 /** One short plain sentence for what a rule asks (the Rules row, the sheet's title, the schedule's rule panel, history):
- *  its numbers, who (a rank by name, else "people") and where (duty types, clinics). Numbers may be ranges ("1–2")
- *  when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines. */
-export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string{
-  const {who,where}=scopeWords(definition?.scope,name),at=where?' '+where:'';
+ *  its numbers, who (ranks by name, or the conditions on people) and where (duty types, clinics). Numbers may be ranges
+ *  ("1–2") when lines differ. How it counts in detail is in ruleDetails. `definition` gives the scope and the lines.
+ *  Every name is told; `short` only where the whole list stands beside it (the Rules row's Who column). */
+export function ruleSentence(rule:Row,definition:Row|undefined,name:Name,short=false):string{
+  const {who,where}=scopeWords(definition?.scope,name,short),at=where?' '+where:'';
   const types=(ids:string[]=[])=>few(ids.map(id=>name('assignment_types',id)));
   const ranks=(ids:string[]=[])=>ids.map(id=>name('categories',id)).join(', ');
   switch(rule.kind){
     case 'min_rest':return `At least ${plural(rule.hours,'hour')} rest between duties.`;
-    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}.`;
+    case 'max_hours':return isZero(rule.hours)?`No hours ${windowWords(rule)}.`:`At most ${plural(rule.hours,'hour')} ${windowWords(rule)}${rule.window==='day'?`; ${NIGHT_ON_BOTH}`:''}.`;
     case 'max_duties':{const scope=rule.group_by==='supervisor'?' with each named supervisor':rule.group_by==='weekday'?' on each weekday':'';
       return isZero(rule.maximum)?`No duties${scope} ${windowWords(rule)}.`:`At most ${plural(rule.maximum,'duty','duties')}${scope} ${windowWords(rule)}.`;}
     case 'max_consecutive_days':return isZero(rule.maximum)?'No working days.':`At most ${plural(rule.maximum,'day')} in a row.`;
@@ -318,22 +329,24 @@ export function ruleSentence(rule:Row,definition:Row|undefined,name:Name):string
     case 'travel_buffer':return `At least ${plural(rule.minutes,'minute')} to travel from ${name('locations',rule.from_location_id)} to ${name('locations',rule.to_location_id)}.`;
     case 'block_quota':{
       const counted=rule.assignment_type_ids?.length?types(rule.assignment_type_ids):'',amount=(a:unknown)=>{const q=quotaAmount(rule,a);
-        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over) /,` of ${counted} $1 `);};
+        return !counted?q:rule.metric==='duties'?q.replace(/^(\S+) /,`$1 ${counted} `):q.replace(/ (each|every|in any|over|per) /,` of ${counted} $1 `);},
+        // A maximum over calendar days says where its days begin.
+        midnight=(rule.window_alignment??'rolling')!=='rolling'||!rule.window_days?'':Number(rule.window_days)>1?', counted from midnight':/hours$/.test(rule.metric)?`; ${NIGHT_ON_BOTH}`:'';
       const aim=rule.target_amount!=null&&rule.comparison!=='target'?` · aim for ${rule.target_amount}`:'';
       const quotaUnit=QUOTA_UNITS[rule.metric]||rule.metric;
       const noQuota=`No ${!counted?quotaUnit:rule.metric==='duties'?`${counted} ${quotaUnit}`:`${quotaUnit} of ${counted}`} ${quotaPeriod(rule)}.`;
       // A range reads as one: "Between 6 and 8 session units each week · aim for 7"; equal bounds collapse to one number.
       if(rule.comparison==='range'){
         if(isZeroMax(rule.amount,rule.maximum_amount,rule.target_amount))return noQuota;
-        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${aim}.`;
-        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${aim}.`;
+        if(rule.amount===rule.maximum_amount)return `${amount(rule.amount)}${midnight}${aim}.`;
+        return `Between ${rule.amount} and ${amount(rule.maximum_amount)}${midnight}${aim}.`;
       }
       if(rule.comparison==='maximum'&&isZeroMax(null,rule.amount,rule.target_amount))return noQuota;
-      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${aim}.`;}
+      return `${({minimum:'At least',maximum:'At most',target:'Aim for'} as Record<string,string>)[rule.comparison]||''} ${amount(rule.amount)}${rule.comparison==='maximum'?midnight:''}${aim}.`;}
     case 'run_length':return isZeroMax(rule.minimum,rule.maximum)?'Prefer no working days.':`Prefer ${[rule.minimum?`at least ${rule.minimum}`:'',rule.maximum?`at most ${rule.maximum}`:''].filter(Boolean).join(' and ')} working days in a row.`;
     case 'days_off_run':return `Prefer days off in blocks of at least ${plural(rule.minimum,'day')}.`;
     case 'weekend_shape':return rule.shape==='complete'?'Prefer whole weekends on or off.':'Prefer the same duty on each weekend day.';
-    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(' → ')}.`
+    case 'shift_succession':return rule.mode==='forward'?`Forward rotation: ${(rule.type_order||[]).map((id:string)=>name('assignment_types',id)).join(', then ')}.`
       :rule.mode==='avoid'?`Avoid ${types(rule.to_type_ids)} within ${plural(rule.within_days,'day')} after ${types(rule.from_type_ids)}.`
       :`After ${rule.series_length}+ days in a row of ${types(rule.from_type_ids)}, prefer ${plural(rule.rest_days,'day')} off.`;
     case 'together_apart':return `Prefer ${(rule.person_ids||[]).map((id:string)=>name('people',id)).join(', ')} ${rule.mode==='apart'?'not ':''}on duty ${rule.level==='session'?'in the same session':'on the same day'}.`;
@@ -377,7 +390,7 @@ export function whoWhen(scope:Row,rule:Row,name:Name,listedOnly=false):HTMLEleme
   const days=daysWords(scope?.weekdays),hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'all day';
   const counts=['minimum_cover','maximum_participants'].includes(rule.kind);
   if(!parts){
-    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>kindOf(f)?name(kindOf(f),v):v)),`, on ${days}, ${hours}.`);
+    p.append('Applies where these conditions hold: ',el('b',{},conditionsText(scopeAsConditions(scope),(f,v)=>valueName(name,f,v))),`, on ${days}, ${hours}.`);
     return p;
   }
   const of=(f:string)=>names(name,f,parts.get(f)||[]);

@@ -344,7 +344,7 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
     # append-only evidence rows and can trip immutable-history triggers.  The
     # handful of known schema cycles have an explicitly mutable break point.
     safe_cycle_columns = {
-        "departments": {"operating_calendar_id"},
+        "departments": {"operating_calendar_id", "swap_review_route_id"},
         "workspaces": {"access_version_id", "base_publication_id", "context_draft_id", "replaces_publication_id"},
     }
     deferred_workspace_status: list[tuple[Table, dict[str, Any], str]] = []

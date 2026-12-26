@@ -37,10 +37,11 @@ def pairing(findings):
     return [(f['person_id'], f['severity']) for f in findings if f['code'] == 'SUPERVISION_PAIRING']
 
 
-def test_an_absence_names_who_is_there_already_and_the_trainee_hears_it_once(rota):  # noqa: F811
+def test_an_absence_names_who_is_there_already_and_both_hear_it_once(rota):  # noqa: F811
     h = rota
     supervisor, trainee, here, publication_id, duty = with_a_trainee(h, needed=True)
     identity(h, 'trainee_login', ['staff'], trainee)
+    identity(h, 'here_login', ['staff'], here)
     changed = absent(h, publication_id, duty, supervisor, {trainee: here})
     assert not changed['change']['must_fix']
     assert roles(h, changed['workspace']) == {here: (False, None), trainee: (False, here)}
@@ -53,6 +54,8 @@ def test_an_absence_names_who_is_there_already_and_the_trainee_hears_it_once(rot
     [after] = h.get('coordinator', '/api/publications/' + after_id)['snapshot']['shifts']
     assert pairs_of(after) == {here: None, trainee: here}
     [notice] = told(h, after_id, 'trainee_login')
+    [theirs] = [n for n in h.get('here_login', '/api/notifications')['notifications'] if n['outbox_id'] == notice['outbox_id']]
+    assert 'you supervise 1 trainee' in theirs['message']
     with transaction(h.app.state.engine) as db:
         name = db.get(m.Person, here).display_name
         absences = list(db.execute(select(m.Availability.person_id, m.Availability.kind)))

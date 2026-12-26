@@ -7,6 +7,7 @@ import pytest
 
 from tests.test_client_app_fragments import cut
 from tests.test_client_set_password import SET_PASSWORD_DOM
+from tests.test_client_toast_save import FAKE_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,6 +95,46 @@ def test_the_app_hears_the_cover_before_anything_else(client_modules):
     first = next(line for line in (client_modules / 'app.js').read_text(encoding='utf-8').splitlines() if line.startswith('import'))
     assert './signin_cover.js' in first
     assert not [line for line in (client_modules / 'signin_cover.js').read_text(encoding='utf-8').splitlines() if line.startswith('import')]
+
+
+def test_shortcuts_wait_for_the_sign_in_cover_and_resume_afterwards(client_modules):
+    """The page waits while sign-in is open, then its normal keyboard actions work again."""
+    script = FAKE_DOM + f"""
+globalThis.window = globalThis;
+const events = new EventTarget();
+window.addEventListener = events.addEventListener.bind(events);
+window.removeEventListener = events.removeEventListener.bind(events);
+window.dispatchEvent = events.dispatchEvent.bind(events);
+document.addEventListener = events.addEventListener.bind(events);
+document.removeEventListener = events.removeEventListener.bind(events);
+document.dispatchEvent = events.dispatchEvent.bind(events);
+const cover = new N('dialog'); cover.className = 'login-resume'; cover.open = true;
+const feedback = new N('div'); feedback.className = 'fb-dialog';
+body.append(cover, feedback);
+const query = document.querySelector.bind(document);
+document.querySelector = selector => selector === 'dialog.login-resume' ? cover : selector === '.fb-dialog' ? feedback : query(selector);
+const {{installFeedback}} = await import({json.dumps((client_modules / 'feedback.js').as_uri())});
+installFeedback({{me: () => ({{identity_id: 'synthetic-id', roles: []}}), navigate() {{}}, zone: () => 'UTC', pageLabel: () => 'Home'}});
+const page = [];
+document.addEventListener('keydown', event => page.push(event.key));
+const press = (key, modifiers) => {{
+  const event = Object.assign(new Event('keydown', {{bubbles: true, cancelable: true}}), {{key, ...modifiers}});
+  document.dispatchEvent(event);
+  return {{prevented: event.defaultPrevented, page: [...page]}};
+}};
+const coveredK = press('k', {{ctrlKey: true}}), coveredF = press('f', {{ctrlKey: true, shiftKey: true}});
+cover.open = false;
+const openK = press('k', {{ctrlKey: true}}), openF = press('f', {{ctrlKey: true, shiftKey: true}});
+console.log(JSON.stringify({{coveredK, coveredF, openK, openF}}));
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {
+        'coveredK': {'prevented': True, 'page': []},
+        'coveredF': {'prevented': True, 'page': []},
+        'openK': {'prevented': False, 'page': ['k']},
+        'openF': {'prevented': True, 'page': ['k', 'f']},
+    }
 
 
 def sign_in_page(client_modules, body):

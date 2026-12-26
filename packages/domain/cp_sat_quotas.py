@@ -166,8 +166,6 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                 intervals.extend((lo, hi, x, (shift['id'], pid)) for lo, hi in contribution['intervals'])
                 if can_add_credit and contribution['intervals']:
                     staffing_demand.add(shift['id'])
-                if shift['id'] not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1:
-                    context_hours.extend((lo, hi) for lo, hi in contribution['intervals'])
                 continue
             if metric in {'duties', 'lead_turns'}:
                 weight = Fraction(int(contribution['duty']))

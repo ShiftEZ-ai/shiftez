@@ -5,9 +5,10 @@ import logging
 import re
 import time
 from copy import deepcopy
-from sqlalchemy import select, text
+from sqlalchemy import event, inspect, select, text
 from types import SimpleNamespace
 from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.orm import Session as DatabaseSession
 from packages.contracts import schemas as s
 from . import models as m
 from .auth import authenticate, person_access, require_permission, require_role
@@ -802,6 +803,31 @@ def _authorize_request_results(db, actor, results):
 ROLE_CHANGES = {'role.grant', 'role.restore', 'role.revoke'}
 
 
+@event.listens_for(DatabaseSession, 'before_flush')
+def _note_rights(db, _context, _instances):
+    """Whose roles, sign-in or linked person this command changes."""
+    if not db.info.get('_track_input_changes'):
+        return
+    for row in (*db.new, *db.dirty):
+        if isinstance(row, m.RoleBinding):
+            db.info.setdefault('_rights_changed', set()).add(row.identity_id)
+        elif isinstance(row, m.Identity) and row in db.dirty and any(
+                inspect(row).attrs[key].history.has_changes() for key in ('disabled', 'person_id')):
+            db.info.setdefault('_rights_changed', set()).add(row.id)
+
+
+def announce_rights(db, actor, changes):
+    """Somebody whose rights changed may sit in any department they have a place in: each hears it, as this one does."""
+    db.flush()
+    if not (identities := db.info.pop('_rights_changed', None)):
+        return
+    places = set(db.scalars(select(m.RoleBinding.department_id).where(m.RoleBinding.identity_id.in_(identities)).distinct()))
+    if any(change['scope'] == 'access' for change in changes or ()):
+        places.discard(actor.department_id)
+    for department_id in sorted(places):
+        live.signal(db, department_id, scope='access')
+
+
 def _authorize_result(db, actor, kind, result, *, catalogue_kind=None):
     """Single and nested receipts keep the command's current sensitive-object authority checks."""
     if kind in {'branding.update', 'branding.undo'}:
@@ -1329,6 +1355,7 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
             if command.kind in ROLE_CHANGES and result['record']['department_id'] != actor.department_id:
                 live.signal(db, result['record']['department_id'], **change, writer_id=actor.identity_id)
+        announce_rights(db, actor, changes)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id
         if generation_step is not None:

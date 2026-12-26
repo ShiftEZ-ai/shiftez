@@ -171,7 +171,7 @@ def test_eviction_reconnect_and_scope_wide_changes(history):
     history.invalidate()
     assert history.changes_since('department', seen) is None
     for index in range(6):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert len(history._changes) == len(history._versions) == history._history_topics
     history._bump('department', {'scope': 'inbox', 'id': None})
     assert history.changes_since('department', seen) is None
@@ -181,9 +181,39 @@ def test_first_event_evicted_before_stream_read_is_not_silently_lost(history):
     seen = history.version('department')
     history._bump('department', {'scope': 'jobs', 'id': None})
     for index in range(history._history_topics):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert history.version('department') != seen
     assert history.changes_since('department', seen) is None
+
+
+def test_one_organisation_drops_nothing_of_another(history):
+    """Each has its own limit. An open page of a quiet department does not even see its counter move."""
+    rota, job = {'scope': 'workspace', 'id': 'rota'}, {'scope': 'jobs', 'id': 'job'}
+    history._bump('quiet', rota, None, 'one')
+    topics = ('quiet', 'job:quiet:1')
+    seen = history.version(topics)
+    history._bump('busy', rota)  # a server of an earlier version names no organisation
+    for index in range(3 * history._history_topics):
+        history._bump(f'job:busy:{index}', job, None, 'other')
+        assert history.version(topics) == seen
+    assert history.changes_since('quiet', 0) == [rota]
+    assert len(history._changes) == len(history._versions) == 1 + history._history_topics
+    # What was dropped is still noticed, by the busy department only.
+    assert history.version('job:busy:0') > 0 and history.changes_since('job:busy:0', 0) is None
+    assert history.changes_since('busy', 0) is None
+
+
+def test_where_all_together_are_too_much_the_largest_organisation_starts_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    history._bump('quiet', change, None, 'quiet')
+    for number in range(history.FULL_ORGANISATIONS):
+        for index in range(history._history_topics):
+            history._bump(f'department-{number}-{index}', change, None, f'organisation-{number}')
+    assert history.changes_since('quiet', 0) == [change]
+    kept = [[history.changes_since(f'department-{number}-{index}', 0) == [change] for index in range(history._history_topics)]
+            for number in range(history.FULL_ORGANISATIONS)]
+    assert sorted(map(set, kept), key=list) == [{False}] + [{True}] * (history.FULL_ORGANISATIONS - 1)
+    assert len(history._changes) <= history.FULL_ORGANISATIONS * history._history_topics
 
 
 async def drain_callbacks():

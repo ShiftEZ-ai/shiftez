@@ -1182,7 +1182,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/events")
     async def events(request: Request, once: bool = False, workspace_id: s.ID | None = None,
-                     job_id: list[s.ID] = Query(default=[]), since: str | None = Query(None, max_length=200)):
+                     job_id: list[s.ID] = Query(default=[]), since: str | None = None):
         """Live updates: the pulse is pushed the moment something in the department changes (see apps/api/live.py),
         with a ping every 20 s so the page knows the stream is alive; the same 20 s also re-checks the session and picks
         up anything a NOTIFY could not announce. The stream ends after 30 minutes; the browser reconnects by itself.

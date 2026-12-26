@@ -25,13 +25,17 @@ _loop: asyncio.AbstractEventLoop | None = None
 _events: dict[str, asyncio.Event] = {}
 _waiters: dict[asyncio.Event, int] = {}
 _versions: dict[str, int] = {}
-_changes: OrderedDict[str, deque] = OrderedDict()
+_changes: dict[str, deque] = {}
 _sequence = 0
-_evicted_version = 0
+_evicted_version = 0  # what was heard before the listener's connection: every topic without a history starts from here
+_evicted: dict[str, int] = {}  # and those of one department from here, once a history of its own was dropped
+_organisations: dict[str, str] = {}  # department -> organisation, as its notifications say
+_held: dict[str, OrderedDict[str, None]] = {}  # organisation -> its topics with a history, the longest unheard first
 _process = ''  # this history's own name: a position of another one is only found by its last commit (`position`)
 _deaf = False  # the listener's connection is lost: what is committed now is not heard here
 _history_size = Settings.live_history_size
-_history_topics = Settings.live_history_topics
+_history_topics = Settings.live_history_topics  # for each organisation
+FULL_ORGANISATIONS = 16  # so many with all their topics fit into this process
 _stop = threading.Event()
 _draining: asyncio.Event | None = None
 
@@ -54,6 +58,9 @@ def _clear_history():
     _waiters.clear()
     _versions.clear()
     _changes.clear()
+    _evicted.clear()
+    _organisations.clear()
+    _held.clear()
     _sequence = _evicted_version = 0
     _process, _deaf = secrets.token_hex(8), False
 
@@ -98,9 +105,11 @@ def continued(topics, position):
     if process == _process and int(number) <= _sequence:
         start = int(number)
     else:
-        # Before the first change heard of that commit: one is named twice, never missed.
-        start = next((at - 1 for _, at, _, heard in _changes.get(topics[0], ()) if heard and heard == commit.strip()), None)
-        if start is None:
+        # Before the first change heard of that commit: one is named twice, never missed. Not from the oldest change kept
+        # where one before it was dropped: that may have been of the same commit.
+        kept = _changes.get(topics[0], ())
+        start = next((at - 1 for _, at, _, heard in kept if heard and heard == commit.strip()), None)
+        if start is None or start < kept[0][1] and kept[0][0] > _evicted_version:
             return None
     return changes_since(topics, tuple(min(start, value) for value in version(topics)))
 
@@ -108,7 +117,7 @@ def continued(topics, position):
 def version(department_id):
     if isinstance(department_id, tuple):
         return tuple(version(topic) for topic in department_id)
-    return _versions.get(department_id, _evicted_version)
+    return _versions.get(department_id) or max(_evicted_version, _evicted.get(_department(department_id), 0))
 
 
 def generation_topic(department_id, workspace_id=None):
@@ -260,6 +269,11 @@ def job_topic(department_id, job_id):
     return f'job:{department_id}:{job_id}'
 
 
+def _department(topic):
+    kind, _, rest = topic.partition(':')
+    return rest.partition(':')[0] if kind in ('job', 'generation') and rest else topic
+
+
 def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
     """`ended`: the requested jobs that can run no more. Their topics leave a kept stream; the others stay as they are."""
     department = state['department_id']
@@ -271,18 +285,38 @@ def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
         *(job_topic(department, job_id) for job_id in job_ids if job_id not in ended))
 
 
-def _bump(topic, change=None, commit=None):
-    global _sequence, _evicted_version
-    previous = _versions.get(topic, _evicted_version)
+def _evict(topic):
+    # Even a subscriber that started at zero must notice a first event evicted before its next read.
+    department = _department(topic)
+    _evicted[department] = max(_evicted.get(department, 0), _versions.pop(topic))
+    del _changes[topic]
+
+
+def _hold(topic, organisation):
+    """Each organisation has its own limit, so what others write drops nothing of it. Where the whole is too much, the
+    one that holds most starts again. A notification of an earlier version names no organisation: its department counts."""
+    department = _department(topic)
+    if organisation and _organisations.get(department) != organisation:
+        _organisations[department] = organisation
+        _held.setdefault(organisation, OrderedDict()).update(_held.pop(department, {}))
+    owner = _organisations.get(department, department)
+    held = _held.setdefault(owner, OrderedDict())
+    held[topic] = None
+    held.move_to_end(topic)
+    while len(held) > _history_topics:
+        _evict(held.popitem(last=False)[0])
+    if len(_changes) > FULL_ORGANISATIONS * _history_topics:
+        for expired in _held.pop(max(_held, key=lambda one: len(_held[one]))):
+            _evict(expired)
+
+
+def _bump(topic, change=None, commit=None, organisation=None):
+    global _sequence
+    previous = version(topic)
     _sequence += 1
     _versions[topic] = _sequence
-    ring = _changes.setdefault(topic, deque(maxlen=_history_size))
-    ring.append((previous, _sequence, change, commit))
-    _changes.move_to_end(topic)
-    while len(_changes) > _history_topics:
-        expired, _ = _changes.popitem(last=False)
-        # Even a subscriber that started at zero must notice a first event evicted before its next read.
-        _evicted_version = max(_evicted_version, _versions.pop(expired, 0))
+    _changes.setdefault(topic, deque(maxlen=_history_size)).append((previous, _sequence, change, commit))
+    _hold(topic, organisation)
     event = _events.pop(topic, None)
     if event:
         event.set()
@@ -321,7 +355,8 @@ def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=No
 
 
 def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, workspace=None, validation=None,
-            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None):
+            health=None, fix_list_delta=None, command=None, writer_id=None, shared=False, commit=None,
+            organisation=None):
     """Wake this process after commit; unknown scope requests the existing full refresh."""
     if not department_id:
         return
@@ -329,11 +364,12 @@ def changed(department_id, *, scope=None, id=None, job_id=None, delta=None, work
     change = _change(scope, id, job_id, delta=delta, workspace=workspace, validation=validation,
                      health=health, fix_list_delta=fix_list_delta, command=command, writer_id=writer_id, shared=shared)
     commit = commit if isinstance(commit, str) and commit.isdecimal() else None
-    _schedule(loop, lifetime, _bump, department_id, change, commit)
+    organisation = organisation if isinstance(organisation, str) else None
+    _schedule(loop, lifetime, _bump, department_id, change, commit, organisation)
     # A generation workspace topic also wakes the coordinator's generation view,
     # while retaining the workspace-specific history and never touching staff's department topic.
     if department_id.startswith('generation:') and department_id.count(':') == 2:
-        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change, commit)
+        _schedule(loop, lifetime, _bump, department_id.rsplit(':', 1)[0], change, commit, organisation)
 
 
 def receive(payload):
@@ -347,7 +383,8 @@ def receive(payload):
         changed(value['department_id'], scope=value.get('scope'), id=value.get('id'), job_id=value.get('job_id'),
                 delta=value.get('delta'), workspace=value.get('workspace'), validation=value.get('validation'),
                 health=value.get('health'), fix_list_delta=value.get('fix_list_delta'), command=value.get('command'),
-                writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'))
+                writer_id=value.get('writer_id'), shared=value.get('shared') is True, commit=value.get('commit'),
+                organisation=value.get('organisation_id'))
     elif isinstance(value, str):
         changed(value)
     else:
@@ -360,6 +397,7 @@ def invalidate():
     # A stream between two waits may hold a topic nothing was heard on yet: its next named event must not look continuous.
     _sequence += 1
     _evicted_version = _sequence
+    _evicted.clear()
     for topic in set(_changes) | set(_events):
         _bump(topic)
 
@@ -427,7 +465,9 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     if db.bind.dialect.name != 'postgresql':
         db.info.setdefault('_live_changes', []).append((topic, change))
         return
-    payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
+    organisation = db.info.get('rota_organisation_id')
+    place = {'department_id': topic, **({'organisation_id': organisation} if organisation else {})}
+    payload = json.dumps({**place, **change}, separators=(',', ':'))
     # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and the commit added below.
     if len(payload.encode()) >= 7950:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
@@ -435,7 +475,7 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
         change = _change(scope, id, job_id, command=command, writer_id=writer_id)
         if change is None:
             return
-        payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
+        payload = json.dumps({**place, **change}, separators=(',', ':'))
         if len(payload.encode()) >= 7950:
             return
     db.execute(NOTIFY, {'channel': CHANNEL, 'payload': payload})

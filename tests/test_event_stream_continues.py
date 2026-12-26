@@ -14,8 +14,9 @@ from starlette.requests import Request
 from apps.api import live, models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from apps.api.settings import Settings
 from scripts.system_command import LEGACY_PREFIX
-from tests.governance_support import identity
+from tests.governance_support import identity, second_department
 from tests.test_event_stream_keep_cursor import BOTH, LEAVE, _access_goes, _also_staff, _ends, _job, _parse_sse, _tell_department, _tell_job
 
 DATA_KEY_ATTR = f'{LEGACY_PREFIX}_data_key'  # the settings field still has its old name
@@ -329,6 +330,110 @@ def test_a_position_rests_on_the_departments_own_commits(h, monkeypatch):
     on_streams(h, monkeypatch, scenario)
 
 
+def test_what_other_organisations_write_keeps_nobody_from_going_on(h, monkeypatch):
+    job, here = _job(h, h.workspace()), h.seed['department_id']
+    others = [_commit(100 + n, 'x', f'job:elsewhere:{n}', 'another organisation') for n in range(12)]
+
+    async def scenario(streams):
+        live.configure(replace(h.settings, live_history_topics=4))
+        ids = lambda pulse: pulse['changes'] and [change['id'] for change in pulse['changes']]
+        own = [_commit(n, f'own {n}', here, h.seed['organisation_id']) for n in (7, 8, 9)]
+        await _process(own[:1])
+        first, _ = await streams.first()
+        for payload in (*others, own[1], *others):
+            live.receive(payload)
+        await told()
+        assert ids((await streams.first(first['cursor'], [job]))[0]) == ['own 8']
+        place = (await streams.first())[0]['cursor']
+        await _process([own[0], *others, own[1], *others, own[2], *others])  # another API process
+        assert ids((await streams.first(place, [job]))[0]) == ['own 8', 'own 9']
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_a_position_holds_in_its_own_department_only(h, monkeypatch):
+    """The same person with the same role in both. A staff page follows no rota: nothing but the department differs."""
+    elsewhere, who = second_department(h), h.seed['identities']['staff']
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.RoleBinding(identity_id=who, department_id=elsewhere, role='staff', starts_on=date(2020, 1, 1)))
+
+    async def scenario(streams):
+        since = (await streams.first(who='staff'))[0]['cursor']
+        assert (await streams.first(since, who='staff'))[0]['changes'] == []
+        with transaction(h.app.state.engine, write=True) as db:
+            for session in db.scalars(select(m.Session).filter_by(identity_id=who)):
+                session.department_id = elsewhere
+        there, _ = await streams.first(since, who='staff')
+        assert (there['department_id'], there['roles'], there['changes']) == (elsewhere, ['staff'], None)
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_a_change_heard_while_an_open_stream_reads_is_left_for_the_next(h, monkeypatch):
+    job, reader = _job(h, h.workspace()), live.changes_for_reader
+
+    async def scenario(streams):
+        _, following = await streams.first()
+
+        def and_another(changes, identity_id):
+            monkeypatch.setattr(live, 'changes_for_reader', reader)
+            _tell_department(h, 'meanwhile')
+            return reader(changes, identity_id)
+        monkeypatch.setattr(live, 'changes_for_reader', and_another)
+        _tell_department(h, 'heard')
+        _, pulse = await following()
+        await told()
+        again, _ = await streams.first(pulse['cursor'], [job])
+        assert [[c['id'] for c in p['changes']] for p in (pulse, again)] == [['heard'], ['meanwhile']]
+
+    on_streams(h, monkeypatch, scenario)
+
+
+@BOTH
+@pytest.mark.parametrize('what', ['the sign-in', 'an installation right'])
+def test_rights_changed_from_another_department_are_told_where_the_person_sits(h, monkeypatch, what):
+    here, elsewhere = h.seed['department_id'], second_department(h)
+    reader = identity(h, 'reader', ['staff'])
+    with transaction(h.app.state.engine, write=True) as db:
+        bind = lambda who, role: m.RoleBinding(identity_id=who, department_id=elsewhere, role=role, starts_on=date(2020, 1, 1))
+        right = bind(reader, 'installation_admin')
+        db.add_all([right, bind(h.seed['identities']['separate-admin'], 'installation_admin')])
+        db.flush()
+        target, kinds = (reader, ('identity.disable', 'identity.enable')) if what == 'the sign-in' else (right.id, ('role.revoke', 'role.restore'))
+        revision = db.get(m.Identity if what == 'the sign-in' else m.RoleBinding, target).revision
+
+    async def tell(ident):
+        with transaction(h.app.state.engine, write=True) as db:
+            live.signal(db, here, scope='availability', id=ident)
+        for _ in range(20):
+            if any(change and change['id'] == ident for _, _, change, _ in live._changes.get(here, ())):
+                return
+            await live.wait(here, live.version(here), 30)
+        raise AssertionError('not heard')
+
+    async def scenario(streams):
+        nonlocal revision
+        live.listen(h.settings.database_url)
+        if h.app.state.engine.dialect.name == 'postgresql':
+            await live.wait(here, live.version(here), 30)
+        first, _ = await streams.first(who='reader')
+        await tell('before')
+        since, _ = await streams.first(first['cursor'], who='reader')
+        assert [change['id'] for change in since['changes']] == ['before']
+        for kind in kinds:
+            revision = h.command('separate-admin', kind, {'reason': 'Synthetic'}, target, revision)['record']['revision']
+        await tell('after')
+        again, _ = await streams.first(since['cursor'], who='reader')
+        assert again['roles'] == since['roles'] and again['changes'] is None
+
+    on_streams(h, monkeypatch, scenario)
+
+
+def test_a_longer_text_than_any_position_reads_everything(h):
+    reply = h.client('staff').get('/api/events', params={'once': 'true', 'since': 'x' * 5000})
+    assert reply.status_code == 200 and '"changes": null' in reply.text
+
+
 def test_losing_or_getting_a_role_is_announced_as_access():
     for kind in ('role.grant', 'role.revoke', 'role.restore'):
         assert 'access' in [change['scope'] for change in live.command_changes(kind, {}, {}, target_id='binding')]
@@ -349,8 +454,9 @@ def test_a_cursor_opens_no_job_the_reader_may_not_follow(h, monkeypatch):
     on_streams(h, monkeypatch, scenario)
 
 
-def _commit(number, record_id, topic='department'):
-    return json.dumps({'department_id': topic, 'scope': 'availability', 'id': record_id, 'commit': str(number)})
+def _commit(number, record_id, topic='department', organisation=None):
+    return json.dumps({'department_id': topic, **({'organisation_id': organisation} if organisation else {}),
+                       'scope': 'availability', 'id': record_id, 'commit': str(number)})
 
 
 async def _process(payloads):
@@ -385,6 +491,45 @@ def test_another_api_process_goes_on_from_the_last_commit_both_heard():
     assert asyncio.run(continued(heard[:2], [*heard[:2], None, *heard[2:]])) is None
     # A writer of the release before names no commit: what it wrote after the last known one is named again.
     assert asyncio.run(continued([heard[0], heard[1].replace(', "commit": "8"', '')], heard)) == ['a', 'b', 'c', 'd']
+
+
+def test_another_api_process_never_goes_on_from_a_commit_it_holds_in_part():
+    """The page got the first of three changes. Where that is the oldest the other process still holds, or is held no
+    more, the second may be missing there."""
+    commit = [_commit(8, ident) for ident in 'bcd']
+
+    async def continued(earlier, later):
+        try:
+            live.configure(replace(Settings(), live_history_size=4))
+            await _process([*earlier, commit[0]])
+            place = live.position('department')
+            await _process([*earlier, *commit, *(_commit(9 + n, f'later {n}') for n in range(later))])
+            changes = live.continued(('department',), place)
+            return changes if changes is None else [c['id'] for c in changes]
+        finally:
+            live.detach(asyncio.get_running_loop())
+
+    before = [_commit(7, 'a')]
+    assert asyncio.run(continued([], 1)) == ['b', 'c', 'd', 'later 0']  # full, and nothing dropped yet
+    assert asyncio.run(continued(before, 0)) == ['b', 'c', 'd']
+    for later in (1, 2, 3, 4):
+        assert asyncio.run(continued(before, later)) is None, later
+        assert asyncio.run(continued([], later + 1)) is None, later
+
+
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_a_notification_leaves_room_for_its_commit(h):
+    """PostgreSQL refuses a longer one, and with it the whole save."""
+    import psycopg
+    from sqlalchemy.engine import make_url
+    url = make_url(h.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f'LISTEN {live.CHANNEL}')
+        for length in range(7750, 8000, 10):
+            with transaction(h.app.state.engine, write=True) as db:
+                live.signal(db, h.seed['department_id'], scope='availability', id='x' * length)
+        sizes = [len(note.payload) for note in conn.notifies(timeout=5, stop_after=5)]
+    assert sizes and max(sizes) < 8000
 
 
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)

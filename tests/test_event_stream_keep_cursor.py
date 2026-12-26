@@ -83,8 +83,8 @@ def test_kept_job_stream_preserves_cursor_across_unwatch_and_eviction(h, monkeyp
                 assert next_pulse["changes"] == [{"scope": "availability", "id": h.seed["people"][0]}]
 
                 # 3. Evict both subscribed topics, then wake the department. The lost cursor must reload fully.
-                live._bump("eviction-a", {"scope": "inbox", "id": "a"})
-                live._bump("eviction-b", {"scope": "inbox", "id": "b"})
+                live._bump(live.job_topic(dept_id, "eviction-a"), {"scope": "inbox", "id": "a"})
+                live._bump(live.job_topic(dept_id, "eviction-b"), {"scope": "inbox", "id": "b"})
                 live.changed(dept_id, scope="availability", id=h.seed["people"][0])
                 await real_sleep(0)
                 ev3, lost_pulse = _parse_sse(await anext(body))

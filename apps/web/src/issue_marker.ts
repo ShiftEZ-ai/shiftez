@@ -216,6 +216,18 @@ export function openIssues(marker:HTMLElement,anchor:HTMLElement=marker){
 }
 /** A control that holds a drawn marker (a pill): a click or tap on the mark opens its popover instead of the control. */
 export function openMarkerFrom(control:HTMLElement){openers.add(control);}
+/** What the marks drawn in these nodes say, for a "+N" that hides them (carryIssues). */
+export const issuesIn=(nodes:readonly Element[]):Issue[]=>nodes.flatMap(n=>[...(n.matches('.iss-mark')?[n]:[]),...n.querySelectorAll('.iss-mark')]
+  .flatMap(m=>{const d=data.get(m as HTMLElement);return d?d.xs.map(x=>x.where?x:{...x,where:d.o.title}):[];}));
+/** A "+N" is never quieter than what it hides: it carries the worst mark of it with the count, names every one, and a
+ *  press on the mark lists them. `wait`: the clock of a hidden session changed since its check, and its words. */
+export function carryIssues<T extends HTMLElement>(more:T,hidden:readonly Issue[],o:{title:string;key?:Legend;wait?:{mark:HTMLElement|null;words:string}|null}):T{
+  const own=more.getAttribute('aria-label')||more.textContent||'',mark=issueMarker(hidden,{title:o.title,inside:true,key:o.key}),clock=o.wait?.mark;
+  if(clock)more.append(clock);
+  if(mark){more.append(mark);openMarkerFrom(more);}
+  if(clock||mark)more.setAttribute('aria-label',[own,clock?o.wait!.words:'',mark?issueLabel(hidden):''].filter(Boolean).join(' · '));
+  return more;
+}
 /** The marker followed by its words: only where there is room (the session panel, the person card, the Fix list). */
 export function issueLine(xs:readonly Issue[],o:MarkerOptions):HTMLElement|null{
   const m=issueMarker(xs,o);if(!m)return null;

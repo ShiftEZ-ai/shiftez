@@ -11,32 +11,35 @@ LAYOUTS = ['grid', 'people', 'hours', 'month', 'year', 'coverage', 'board', 'lis
 
 def accepted(definitions):
     """Each definition as the server stores and returns it."""
-    return [s.TableViewDefinition.model_validate(d).model_dump(mode='json', exclude_unset=True) for d in definitions]
+    return [s.TableViewInput.model_validate({'table_key': 'rule-tree' if d.get('rules') else 'planner', 'name': 'Synthetic', 'definition': d})
+            .definition.model_dump(mode='json') for d in definitions]
 
 
 def test_every_view_that_can_be_made_is_saved_and_opens_the_same(client_modules, tmp_path):
     made = node(client_modules, 'wb_view.js', f"const layouts={json.dumps(LAYOUTS)};" + """
       const views=[...m.scheduleBuiltIns(true),...m.scheduleBuiltIns(false)].map(b=>['schedule',b.view]);
       for(const b of m.rulesBuiltIns())views.push(['rules',b.view]);
-      const dims=['none','type','service','location','person','rank','programme','tag','team','part','status','date','duty'],times=['day','hour','half','week','month'];
+      const dims=['none','type','service','location','person','rank','programme','tag','team','part','status','date','duty'],times=['day','week','weekday','month'];
       for(const l of layouts)for(const r of dims)for(const c of [...times,...dims.slice(1)]){const v=m.scheduleDefaults();m.setLayout(v,l);m.setAxis(v,'rows',r);m.setAxis(v,'columns',c);m.setAxis(v,'group','service');m.setAxis(v,'then','type');views.push(['schedule',v]);}
       for(const r of ['day','3days','week','2weeks','month','custom'])for(const l of layouts){const v=m.scheduleDefaults();m.setLayout(v,l);m.setRange(v,r);views.push(['schedule',v]);}
-      const seen=new Set(),out=[];for(const [page,v] of views){const k=page+m.canonical(v);if(seen.has(k))continue;seen.add(k);out.push({page,view:v,...m.toSaved(page,v)});}
+      const full=m.scheduleDefaults();Object.assign(full,{status:['open','away'],teamRows:0,hiddenGroups:['a'],monthShow:'rows',colourRules:[{hue:'violet',when:{match:'all',conditions:[{field:'service_ids',op:'any',values:['00000000-0000-4000-8000-000000000001']}]}}],
+        palette:{type:{'00000000-0000-4000-8000-000000000001':{hue:'pink',icon:'star'}}}});full.size.text=13;full.bench.width=300;full.layers.onlyDiff=false;views.push(['schedule',full]);
+      const seen=new Set(),out=[];for(const [page,v] of views){const k=page+m.canonical(v);if(seen.has(k))continue;seen.add(k);const saved=m.toSaved(page,v);out.push({page,view:v,definition:m.withExtra(page,saved.definition,{...saved.extra,icon:'star',locked:true})});}
       console.log(JSON.stringify(out));""")
     assert len(made) > 300
     stored = accepted([x['definition'] for x in made])
     back = tmp_path / 'views.json'  # too long for a command line
     back.write_text(json.dumps([{**x, 'definition': d} for x, d in zip(made, stored)]), encoding='utf-8')
     different = node(client_modules, 'wb_view.js', f"const all=JSON.parse((await import('node:fs')).readFileSync({json.dumps(str(back))},'utf8'));" + """
-      console.log(JSON.stringify(all.map(x=>[m.fromSaved(x.page,x.definition,x.extra),x.view]).filter(([a,b])=>m.canonical(a)!==m.canonical(b))));""")
-    assert different == []
+      console.log(JSON.stringify(all.map(x=>[m.fromSaved(x.page,x.definition,m.extraOf(x.page,x.definition)),x.view]).filter(([a,b])=>m.canonical(a)!==m.canonical(b))));""")
+    assert [{k: (a[k], b[k]) for k in b if a[k] != b[k]} for a, b in different] == []
 
 
 OLD = [
     {'layout': 'table', 'planner': {'mode': 'week', 'search': 'clinic', 'range': '2weeks', 'density': 'compact', 'colour_by': 'service'}},
     {'layout': 'table', 'planner': {'mode': 'person', 'range': 'month', 'group_by': 'rank'}},
     {'layout': 'table', 'planner': {'mode': 'week', 'only_open': True, 'only_issues': True}},
-    {'layout': 'table', 'planner': {'mode': 'list', 'range': 'custom', 'days': 40}, 'hidden': ['x'], 'order': ['a', 'b'], 'widths': {'a': 120}},
+    {'layout': 'table', 'planner': {'mode': 'list', 'range': 'custom', 'days': 40}, 'hidden': ['x'], 'order': ['a', 'b'], 'widths': {'date': 120}},
     {'layout': 'table', 'planner': {'mode': 'week', 'range': 'day', 'time_window': {'start': '07:00', 'end': '19:00'}, 'weekdays': [0, 2, 4]}},
     {'layout': 'table', 'planner': {'mode': 'month', 'colour_by': 'tag', 'colour_tags': ['00000000-0000-4000-8000-000000000001']}, 'conditions': {'match': 'any', 'conditions': [{'field': 'service_ids', 'values': ['a']}, {'field': 'tags', 'values': ['b'], 'op': 'none'}]}},
 ]
@@ -52,11 +55,11 @@ def test_a_view_saved_by_todays_schedule_keeps_what_it_says(client_modules):
         if was['planner']['mode'] == 'month':  # today's page saves Month as a week view over a month
             was = {**was, 'planner': {**was['planner'], 'mode': 'week', 'range': 'month'}}
         for key, value in was['planner'].items():
-            if key not in ('only_open', 'only_issues'):
+            if value is not None and key not in ('only_open', 'only_issues'):
                 assert planner.get(key) == value, (key, value, planner.get(key))
         assert saved.get('conditions') == was.get('conditions')
     assert set(now[2]['view']['status']) == {'open', 'breaks'} and again[2]['planner']['only_open'] is True
-    assert now[3]['view']['columnsShown']['hidden'] == ['x'] and again[3]['widths'] == {'a': 120}
+    assert now[3]['view']['columnsShown']['hidden'] == ['x'] and again[3]['widths'] == {'date': 120}
 
 
 def test_an_axis_is_never_on_two_sides(client_modules):

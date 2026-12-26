@@ -5,7 +5,7 @@ import {collator,colourOf,departmentTimeZone,formatTime,formatDay,labelOf,rankCo
 import {activeOn} from './forms.js';
 import {fullNameOf} from './person_label.js';
 import {coverOf,dutyColour,openPlaces,roleGap} from './planner_week.js';
-import {absentFrom,findingAppliesTo,isClosed} from './planner_logic.js';
+import {absentFrom,findingAppliesTo,findingsNow,isClosed,outOfDate,waitsForCheck,hasCheck} from './planner_logic.js';
 import {teamOf} from './planner_teams.js';
 import {timeOfDayAt} from './times_of_day.js';
 import {DIMENSIONS,isDim,personTags,priorityTag} from './schedule_dimensions.js';
@@ -40,7 +40,7 @@ export interface DimSource{catalogues:Record<string,Row[]>;/** Null on a page wi
 export type DimGroup={key:string;name:string;icon:WbIcon|null;hue:string;sessions:Row[]};
 const NONE='';
 /** Whether a person dimension has no value because nobody is on the place, not because the person has none. */
-const OPEN_NAMED=new Set<WbDim>(['person','rank']);
+export const OPEN_NAMED=new Set<WbDim>(['person','rank']);
 
 export function dimensions(src:DimSource,view:ScheduleView){
   const {catalogues,data}=src,zone=src.zone||departmentTimeZone(),shifts=(data?.shifts||[]) as unknown as Row[];
@@ -57,16 +57,20 @@ export function dimensions(src:DimSource,view:ScheduleView){
   // ---- what the rota's last check says of each session, read once
   const checked=lazy(()=>{
     const cover=data?coverOf(data):new Map(),error=new Set<string>(),warning=new Set<string>(),wide:Row[]=[];
-    for(const f of (data?.workspace.validation?.findings||[]) as unknown as Row[]){
+    for(const f of findingsNow(data?.workspace)){
       if(f.shift_id)(f.severity==='error'?error:warning).add(f.shift_id);
       if(Array.isArray(f.detail?.affected_shift_ids))wide.push(f);}
     for(const f of wide)for(const s of shifts)if(findingAppliesTo(f,s.id))(f.severity==='error'?error:warning).add(s.id);
-    return {cover,error,warning,known:!!data?.workspace.validation};});
+    return {cover,error,warning,old:outOfDate(data?.workspace),known:hasCheck(data?.workspace)};});
   const isStatus=(s:Row,k:WbStatus):boolean=>{const c=checked();
     return k==='breaks'?c.error.has(s.id):k==='open'?!isClosed(s)&&!!c.cover.get(s.id)?.gap:k==='improve'?c.warning.has(s.id)
-      :k==='away'?absentFrom(s,data?.workspace.status||'',(data?.workspace.validation?.findings||[])).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
-      :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
-  const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
+      :k==='away'?absentFrom(s,data?.workspace.status||'',findingsNow(data?.workspace)).size>0:k==='overtime'?(s.participants||[]).some((p:Row)=>p.overtime)
+      :k==='locked'?!!s.locked:!isClosed(s)&&c.known&&!c.old.has(String(s.id))&&!c.cover.get(s.id)?.gap&&!c.error.has(s.id);};
+  /** Whether a quick filter keeps a session. One that waits for its check may be any of what a check says, so it stays,
+   *  with its clock: dropped, it would look as if nothing were wrong. */
+  const fromCheck=(k:WbStatus)=>k!=='locked'&&k!=='overtime';
+  const keepsStatus=(s:Row,k:WbStatus)=>isStatus(s,k)||fromCheck(k)&&waitsForCheck(data?.workspace,s);
+  const statusKey=(s:Row)=>isClosed(s)?'closed':isStatus(s,'breaks')?'breaks':isStatus(s,'open')?'open':checked().old.has(String(s.id))?NONE:isStatus(s,'improve')?'improve':checked().known?'staffed':NONE;
   const openOf=(s:Row)=>openPlaces(checked().cover.get(s.id));
   const gapOf=(s:Row)=>data?roleGap(data,s.id,checked().cover.get(s.id)):'';
   /** Bigger is worse: what must be fixed, then open places, then what could improve. */
@@ -167,12 +171,14 @@ export function dimensions(src:DimSource,view:ScheduleView){
     return ordered(dim,held.keys(),k=>held.get(k)||[]).filter(k=>!main||!view.hiddenGroups.includes(k)).map(k=>({key:k,name:name(dim,k),icon:icon(dim,k),hue:hue(dim,k),sessions:held.get(k)!}));
   }
   /** Whether a group is open: the view's rule, turned round for those opened or closed by hand. An older view names
-   *  them by their words. */
+   *  them by their words. Where trouble opens a group, one with a session that waits for its check stays open: it may
+   *  have any, and a group opened by hand must not close over it. */
   function isOpen(g:Pick<DimGroup,'key'|'name'|'sessions'>):boolean{
+    if(view.open==='trouble'&&g.sessions.some(s=>waitsForCheck(data?.workspace,s)))return true;
     const flipped=view.flipped.includes(g.key)||view.flipped.includes(g.name);
-    return (view.open==='all'||view.open==='trouble'&&g.sessions.some(s=>trouble(s)>=100))!==flipped;}
+    return (view.open==='all'||view.open==='trouble'&&g.sessions.some(s=>trouble(s)>=100||keepsStatus(s,'breaks')))!==flipped;}
   // ---- filter and sort
-  const quick=(s:Row)=>!view.status.length||(view.statusMatch==='all'?view.status.every(k=>isStatus(s,k)):view.status.some(k=>isStatus(s,k)));
+  const quick=(s:Row)=>!view.status.length||(view.statusMatch==='all'?view.status.every(k=>keepsStatus(s,k)):view.status.some(k=>keepsStatus(s,k)));
   /** The view's filter. The search is the page's own (it has words this does not read). */
   const matches=(s:Row)=>quick(s)&&(!view.filter?.conditions.length||testOf(view.filter).keeps(s));
   const filled=(s:Row)=>{const c=checked().cover.get(s.id);return c?.required?Math.min(1,c.available/c.required):1;};
@@ -180,7 +186,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
   const SESSION:Partial<Record<SortField,(a:Row,b:Row)=>number>>={time:(a,b)=>a.start<b.start?-1:a.start>b.start?1:0,service:(a,b)=>natural('service')(keys('service',a)[0],keys('service',b)[0]),
     type:(a,b)=>natural('type')(keys('type',a)[0],keys('type',b)[0]),location:(a,b)=>natural('location')(keys('location',a)[0],keys('location',b)[0]),
     code:(a,b)=>collator.compare(String(a.type_snapshot?.definition?.code||''),String(b.type_snapshot?.definition?.code||'')),
-    trouble:(a,b)=>trouble(b)-trouble(a),filled:(a,b)=>filled(a)-filled(b),hours:(a,b)=>hoursOf(a)-hoursOf(b)};
+    trouble:(a,b)=>trouble(b)-trouble(a),filled:(a,b)=>filled(a)-filled(b),hours:(a,b)=>hoursOf(a)-hoursOf(b),people:(a,b)=>(a.participants||[]).length-(b.participants||[]).length};
   /** The view's sort on sessions; ties by start, then duty type. */
   function compare(a:Row,b:Row):number{
     for(const {key,dir} of view.sort){const n=(SESSION[key]?.(a,b)||0)*(dir==='desc'?-1:1);if(n)return n;}
@@ -192,7 +198,7 @@ export function dimensions(src:DimSource,view:ScheduleView){
     const code=(id:string)=>String(kinds.person().get(id)?.row.short_code||'');
     const by:Partial<Record<SortField,(a:string,b:string)=>number>>={name:byName,code:(a,b)=>collator.compare(code(a),code(b)),rank:(a,b)=>rankAt(a)-rankAt(b),duties:(a,b)=>load(a).duties-load(b).duties,hours:(a,b)=>load(a).hours-load(b).hours};
     return (a:string,b:string)=>{for(const {key,dir} of view.sort){const n=(by[key]?.(a,b)||0)*(dir==='desc'?-1:1);if(n)return n;}return byName(a,b);};};
-  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,openOf,gapOf,dayOf,/** The local time a session starts. */clock:(s:Row)=>local(s).slice(11,16),cover:(s:Row)=>checked().cover.get(s.id)};
+  return {keys,sessionKeys,name,icon,hue,tint,all,ordered,groups,isOpen,matches,compare,comparePeople,trouble,isStatus,keepsStatus,/** A quick filter asks what only a check says. */asksCheck:view.status.some(fromCheck),openOf,gapOf,dayOf,/** The local time a session starts. */clock:(s:Row)=>local(s).slice(11,16),cover:(s:Row)=>checked().cover.get(s.id)};
 }
 export type Dims=ReturnType<typeof dimensions>;
 /** The dimensions a view may still choose for `slot`: rows, columns, the group and Then by are never the same one. */

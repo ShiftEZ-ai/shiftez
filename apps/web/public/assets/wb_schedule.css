@@ -1,0 +1,236 @@
+/* The new Schedule's look (wb_schedule.ts, wb_grid.ts): loaded with the page while it is on, and scoped to
+   .wb-schedule, so today's page never changes. */
+@layer reset, base, components, screens, states, utilities;
+
+@layer screens {
+/* Lucide's own weight, for icons drawn before the shared sheet of the new pages is in. */
+.wb-schedule .wb-icon{stroke-width:2}
+.shell:not(:has(>.dock-panel)) .wb-schedule .wk-layout:not(:has(>.wk-panel)) .wk-grid:not(.mo){--wk-head:var(--sched-head,248px)}
+.wb-schedule .wk-grid:not(.mo){grid-template-columns:var(--wk-head) var(--wg-days,repeat(var(--days),minmax(var(--wk-col),1fr)))}
+/* Headings: one line each, on the page's own surface. Colour is on the duties, not on whole rows. */
+.wb-schedule .wk-group>*{background:var(--surface)}
+.wb-schedule .wk-group.wk-group-open>*{background:var(--subtle)}
+.wb-schedule .wk-subgroup>*{background:var(--surface)}
+.wb-schedule .wk-group-head{padding-block:var(--space-0-5)}
+.wb-schedule .wk-group-head .wk-toggle strong{color:var(--ink);font-weight:600}
+.wb-schedule .wk-toggle .wk-swatch{display:none}
+.wb-schedule .wk-toggle>.wb-icon{flex:none;color:var(--muted)}
+.wg-tile{flex:none;display:inline-grid;place-items:center;width:20px;height:20px;border-radius:var(--radius-sm);background:var(--duty-bg,var(--sub));color:var(--duty-ink,var(--muted))}
+.wb-schedule .wk-sum{flex-flow:row wrap;align-items:center;align-content:center;gap:var(--pill-gap);padding-block:var(--space-1);font-variant-numeric:tabular-nums}
+.wb-schedule .wk-sum b{font-family:inherit;font-weight:500}
+.wb-schedule .wg-sum{color:var(--muted)}
+.wb-schedule .wg-sum.short{color:var(--warn-text);font-weight:600}
+.wb-schedule .wg-sum.over{color:var(--info-text)}
+.wb-schedule .wk-group .gt-count{border:0;padding:0;background:none;font-weight:500;color:var(--muted)}
+/* A session to fix, named on its closed group. */
+.wg-bad{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%;min-height:var(--pill-h);padding:0 var(--space-1-5);border:1px solid var(--err);border-radius:var(--pill-r);background:var(--err-soft);color:var(--err-text);font:inherit;font-size:var(--pill-fs);font-weight:600;cursor:pointer}
+.wg-bad>.wb-icon{flex:none}
+.wg-bad-more{min-height:var(--pill-h);padding:0 var(--space-1);border:0;border-radius:var(--pill-r);background:none;color:var(--err-text);font:inherit;font-size:var(--pill-fs);font-weight:600;cursor:pointer}
+.wg-bad:hover,.wg-bad-more:hover{background:var(--err-line)}
+.wg-bad:focus-visible,.wg-bad-more:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+
+/* A row: its icon, duty and time; what is in it is names. */
+.wb-schedule .wk-rowhead{padding:var(--space-1-5) var(--space-7) var(--space-1) var(--space-8)}
+/* The time stands beside the name, and under it when there is no room. */
+.wb-schedule .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:center;gap:0 var(--space-2);width:100%;padding-inline-start:var(--space-7)}
+.wb-schedule .wk-rowhead-in>.wg-tile{position:absolute;inset-inline-start:0;top:0}
+.wb-schedule .wk-rowhead-in>.clamp-2{flex:0 1 auto;color:var(--ink);font-weight:500}
+.wb-schedule .wk-rowhead-in>small{flex:0 1 auto;min-width:0}
+.wb-schedule .wk-rowhead-in>.iss-mark{margin-inline-start:auto}
+.wb-schedule .wk-rowhead small .wk-fact-time{font-family:inherit;font-variant-numeric:tabular-nums}
+
+/* A day: its name and what is wrong, then places filled and wishes. */
+.wb-schedule .wk-head>.wk-day{flex-flow:row wrap;align-items:center;align-content:flex-start;gap:var(--space-0-5) var(--space-1-5);padding:var(--space-1-5) var(--space-2)}
+.wb-schedule .wk-head>.wk-day::before{content:'';order:2;flex:1 1 100%}
+.wb-schedule .wk-head .wk-day-top{display:contents}
+.wb-schedule .wk-head .wk-day-top>*{order:1}
+.wb-schedule .wk-head .wk-day-top>strong{line-height:24px}
+.wb-schedule .wk-head .wk-day-top>strong,.wb-schedule .wk-head .wk-day-top>span:not([class]){font-size:var(--text-sm)}
+.wb-schedule .wk-head .wk-bar{order:3;flex:0 0 28px;height:4px}
+.wb-schedule .wk-head .wk-bar>span{height:4px}
+.wb-schedule .wk-head .wk-day-top>.wk-cov{order:4;margin:0;font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
+.wb-schedule .wk-head .wk-day-top>.wk-wish{order:5;margin-inline-start:auto}
+.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--muted)}
+.wb-schedule .wk-head .wk-day-top>.wg-away{order:5}
+.wb-schedule .wk-head .wk-day-top:not(:has(.wk-wish))>.wg-away{margin-inline-start:auto}
+.wb-schedule .wk-head .wg-slim{column-gap:var(--space-1)}
+.wb-schedule .wk-head .wg-slim .wk-bar{flex-basis:16px}
+.wb-schedule .wk-head .wg-slim:has(.wk-wish):has(.wg-away) .wk-bar{display:none}
+.wb-schedule .wk-head>.wk-day>:not(.wk-day-top,.wk-bar){order:6}
+.wb-schedule .wk-corner{align-items:center}
+
+/* Names sit side by side and wrap; a team stays together. The cell keeps room for its selection box. */
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell[data-session]{flex-flow:row wrap;align-items:center;align-content:flex-start}
+/* Its selection box shows when it can be used: under the pointer, on the keyboard's cell, or while any is ticked. */
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-check-hit){padding-inline-end:var(--space-4)}
+@media (hover:hover){
+.wb-schedule .wk-grid:not(.mo):not(:has(.wk-check:checked)) .wk-cell:not(:hover,:focus-within)>.wk-check-hit{opacity:0}
+}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-cell-mark)>.wk-check-hit{top:var(--pill-h)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>:is(.wk-coverage-state,small){flex:1 1 100%}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-cell-mark{top:0}
+.wb-schedule .wk-grid:not(.mo)>.wk-row>.wk-cell:has(>.wk-cell-mark){padding-inline-end:var(--space-7)}
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(>.wk-check-hit)>.wk-cell-mark{right:0}
+.wb-schedule .wk-grid:not(.mo) .wk-cell>.wk-first:not(.team-box),.wb-schedule .wk-grid:not(.mo) .wk-cell>.team-box.wk-first>.tm-row:first-child{margin-inline-end:0}
+.wb-schedule .wk-cell .pchip{padding-inline:var(--space-1-5)}
+.wb-schedule .wk-cell>.team-box.box{flex:0 1 auto;flex-flow:row wrap;gap:var(--space-px);border:0;padding:0}
+.wb-schedule .wk-cell>.team-box.box>.tm-kids{flex-flow:row wrap;gap:var(--space-px);margin:0;padding:0;border:0}
+.wb-schedule .wk-cell>.team-box .tm-kids .pchip{background:color-mix(in srgb,var(--duty-bg) 45%,var(--surface))}
+
+.wg-rank{flex:none;display:inline-grid;place-items:center;min-width:14px;font-size:var(--text-3xs);font-weight:700;opacity:.75;color:var(--duty-ink)}
+.wb-schedule .wk-rowhead-in>.clamp-2{line-height:20px}
+
+/* The grid of codes (schedule_grid.ts): the Week grid's day headings, and each duty by its icon, code and start. */
+.wb-schedule .sg-grid{--pg-col:var(--sched-date,72px)}
+.wb-schedule .sg-grid .pg-day.wk-day{padding-inline:var(--space-1-5);justify-content:flex-start;text-align:start}
+.wb-schedule .sg-grid .pg-day.wk-day .wk-day-top>span{font-size:var(--text-xs)}
+.wg-fix{display:inline-flex;align-items:center;gap:var(--space-0-5);font-size:var(--text-2xs);font-weight:600;color:var(--err-text)}
+.wb-schedule .sg-grid .pg-cell{align-items:center}
+.wb-schedule .sg-grid .pg-cell .pg-chip{flex-flow:row nowrap;width:auto;max-width:100%;gap:var(--space-1);padding:var(--space-0-5) var(--space-1-5);font-size:var(--text-2xs)}
+.wb-schedule .sg-grid .pg-chip>svg{flex:none}
+.wb-schedule .wk-head .wk-day-top>.wg-fix{color:var(--err-text)}
+@container (width < 96px){.wb-schedule .sg-grid .wk-day .wk-day-top>span,.wb-schedule .sg-grid .wk-day .wk-day-top>strong{font-size:var(--text-xs)}.wb-schedule .sg-grid .wk-day .wk-bar{flex-basis:16px}.wb-schedule .sg-grid .wk-day .wk-day-top>*{margin-inline-end:calc(-1 * var(--space-0-5))}
+  .wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-1)}.wb-schedule .sg-grid .pg-cell .pg-chip{gap:var(--space-0-5);padding-inline:var(--space-0-5);letter-spacing:0}.wb-schedule .sg-grid .pg-cell .pg-chip.wg-long{gap:0;padding-inline:var(--space-px)}.wb-schedule .sg-grid .pg-chip.wg-long>*{letter-spacing:-.03em}.wb-schedule .sg-grid .pg-chip>svg{width:10px;height:10px}}
+/* Who leads the team is a dot here, as in the key: its letters have no room beside a code and a time. */
+.wb-schedule .sg-grid .pg-chip>.wk-tag.lead{width:6px;height:6px;min-width:0;padding:0;border:0;border-radius:var(--r-full);background:currentColor;font-size:0;flex:none}
+.wb-schedule .sg-grid .pg-row>.pg-hours{flex-flow:row wrap;align-content:center;justify-content:flex-end;gap:var(--space-0-5);white-space:pre}
+.wb-schedule .sg-grid .pg-hours>.pg-bar{flex:0 0 100%}
+.wg-tot.over{color:var(--warn-text);font-weight:600}
+.wb-schedule .sg-grid .pg-day.wk-day.wg-narrow{padding-inline:var(--space-1);column-gap:var(--space-0-5)}
+.wb-schedule .sg-grid .wk-day.wg-narrow .wk-day-top>strong{margin-inline-end:0}
+.wb-schedule .sg-grid .wk-toggle .gt-count{margin-inline-start:var(--space-1);border:0;padding:0;background:none;font-weight:500}
+/* A double booking keeps its duty: the mark alone, its words are in the chip's card and its name. */
+.wb-schedule .sg-grid .pg-chip>.clash-tag{font-size:0;gap:0;order:-1}
+.wb-schedule .sg-grid .pg-chip:has(>.clash-tag){box-shadow:inset 0 0 0 1px var(--err)}.wb-schedule .sg-grid .pg-chip:has(>.clash-tag)>.wb-icon{display:none}
+/* A must-fix mark stands where the duty's icon does; a trainee's supervisor is a second line. */
+.wb-schedule .sg-grid .pg-chip:has(>.iss-mark)>.wb-icon{display:none}
+.wb-schedule .sg-grid .pg-chip>.iss-mark{order:-1;margin:0}
+.wb-schedule .sg-grid .pg-chip:has(>.pr){flex-wrap:wrap;justify-content:center;height:auto}
+.wb-schedule .sg-grid .pg-chip>.pr{order:1;flex:1 1 100%;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A rotation runs across its days and protected time fills its own, though chips here are centred. */
+.wb-schedule .sg-grid .pg-cell>:is(.pg-rot,.pg-pt){align-self:stretch}
+/* One line a row: the duty, then "+N". Its supervisor is in its card and its name, protected time its corner. */
+.wb-schedule .sg-grid.uniform .person-group>.pg-name{flex-wrap:nowrap;align-items:center}
+.wb-schedule .sg-grid.uniform .person-group>.pg-name>strong{flex:0 1 auto;min-width:0}
+.wb-schedule .sg-grid.uniform .person-group>.pg-name>small{flex:none;max-width:50%;overflow:hidden}
+.wb-schedule .sg-grid.uniform .pg-cell>.pg-rot.on{flex:1}
+.wb-schedule .sg-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt{display:none}
+.wb-schedule .sg-grid.uniform .pg-cell>.pg-chip>.pg-pt-in{display:block}
+.wb-schedule .sg-grid.uniform .pg-cell>.pg-chip{flex:0 1 auto}
+.wb-schedule .sg-grid.uniform .pg-cell>:is(.pg-pt,.pg-rot){align-self:center}
+.wb-schedule .sg-grid.uniform .pg-cell>.tl-more{flex:none;min-width:var(--target-min)}
+.wb-schedule .sg-grid.uniform .pg-chip>.pr{display:none}
+.wb-schedule .wk-head .wg-narrow .wg-fix{gap:0}
+.wg-at{font-weight:500;font-variant-numeric:tabular-nums}
+.wb-schedule .sg-grid :is(.pg-hours,.pg-name>strong){font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
+
+/* Something wrong is red, dashed only for an open place. */
+.wb-schedule .wk-cell .pchip.gap{container-type:normal}
+.wb-schedule .wk-cell>.wk-open-row{flex:0 1 auto}
+/* The mark beside the names says it, and reads it out. */
+.wb-schedule .wk-grid:not(.mo) .wk-cell:has(.iss-mark,.pchip.gap)>.wk-coverage-state>[aria-hidden]{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.wb-schedule .pchip.gap{background:transparent;border-color:var(--err);color:var(--err-text)}
+.wb-schedule .pchip.gap:hover{background:var(--err-soft)}
+.wb-schedule .pchip:has(>.iss-mark:not(.warning)){background:var(--err-soft);color:var(--err-text)}
+
+/* The people panel under the grid (wb_bench.ts), on the grid's own columns. */
+.wg-split{flex:1;align-self:stretch;min-width:0;min-height:0;display:flex;flex-direction:column}
+.wg-split>.wk-scroller{flex:0 1 auto;max-height:none}
+.wg-bench{position:relative;flex:1 0 auto;display:flex;flex-direction:column;height:calc(var(--wg-share,.4) * 100%);min-height:0}
+.wg-bench.folded{flex-grow:0;height:auto}
+.wg-grip{position:absolute;inset-inline:0;top:0;height:var(--space-2);cursor:row-resize;touch-action:none;display:grid;place-items:center}
+.wg-grip::before{content:'';width:var(--space-9);height:3px;border-radius:var(--r-full);background:var(--line-2)}
+.wg-grip:hover::before,.wg-grip:focus-visible::before{background:var(--accent)}
+.wg-grip:focus-visible{outline:none}
+@media (forced-colors:active){.wg-grip::before{background:CanvasText}.wg-grip:hover::before,.wg-grip:focus-visible::before{background:Highlight}}
+.wg-bench.folded>.wg-grip{display:none}
+.wg-mid{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:44px;padding:var(--space-2) var(--space-1) var(--space-1)}
+.wg-title{display:flex;align-items:center;gap:var(--space-2-5);min-width:0;font-size:var(--text-sm)}
+.wg-name{display:inline-flex;align-items:center;gap:var(--space-2);min-width:0;min-height:28px;padding:0 var(--space-1);border:0;border-radius:var(--r-sm);background:none;color:var(--ink);font:inherit}
+button.wg-name{cursor:pointer;color:var(--accent-text)}
+button.wg-name:hover{background:var(--hover)}
+.wg-say{color:var(--muted);white-space:nowrap}
+.wg-gap{flex:1}
+.wg-find{width:180px;min-width:0;flex:0 1 auto}
+/* The panel's subject says so on one line, clear of the cell's marks. */
+.wb-schedule .wk-cell.is-explained::before{content:'In panel';white-space:nowrap}
+.wg-pscroll{flex:1;min-height:0;overflow:auto;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);isolation:isolate}
+.wg-pbody{min-width:var(--wg-width,100%);padding-block-end:var(--wg-left,0)}
+.wg-pr{display:grid;grid-template-columns:var(--wg-cols);content-visibility:auto;contain-intrinsic-size:auto 41px}
+.wg-pr>*{border-bottom:1px solid var(--line-soft);min-width:0}
+.wg-pr>*+*{border-inline-start:1px solid var(--line-soft)}
+.wg-ph{position:sticky;inset-inline-start:0;z-index:1;display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-2) var(--space-1) var(--space-3);background:var(--surface)}
+.wg-pn{flex:1;min-width:0;display:grid;font-size:var(--text-sm)}
+.wg-pn strong{font-weight:600}
+.wg-pn small{font-size:var(--text-2xs);color:var(--muted)}
+.wg-pn .wg-short{color:var(--warn-text);font-weight:600}
+/* A second line with "+N more" beside it keeps the button whole and cuts the words. */
+.wg-sub{display:flex;align-items:center;gap:var(--space-1);min-width:0}
+.wg-sub>small{min-width:0}
+.wg-sub>.pill-more{margin-block:calc(-1 * var(--space-1));padding:0 var(--space-1);border-color:transparent;color:var(--warn-text)}
+/* What the last save here did, until the next one. */
+.wg-done{flex:none;display:flex;align-items:center;gap:var(--space-2);min-height:32px;padding:0 var(--space-1) var(--space-1);font-size:var(--text-sm);color:var(--ink-2)}
+.wg-done>.wb-icon{flex:none;color:var(--ok-text)}
+.wg-done>span{min-width:0}
+.wg-ph.stopped strong{color:var(--ink-2);font-weight:500}
+.wg-ph.stopped small{color:var(--err-text)}
+.wg-load>.pg-bar{width:100%;min-width:var(--space-8);margin-block-start:var(--space-0-5)}.wg-load.over{color:var(--warn-text)}
+.wg-load{flex:none;font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--ink-2)}
+.wg-pc{position:relative;display:flex;flex-flow:row wrap;align-content:center;align-items:center;gap:var(--pill-gap);min-height:40px;padding:var(--space-1) var(--space-1-5)}
+.wg-pc.here{background:color-mix(in srgb,var(--accent) 7%,transparent)}
+.wg-duty,.wg-put,.wg-stop{display:inline-flex;align-items:center;gap:var(--space-1);min-width:0;max-width:100%;min-height:var(--pill-h);padding:0 var(--space-1-5);border:1px solid transparent;border-radius:var(--pill-r);font:inherit;font-size:var(--pill-fs);cursor:pointer}
+.wg-duty{background:var(--duty-bg);color:var(--duty-ink)}
+.wg-duty:hover{border-color:var(--duty)}
+.wg-duty.clash{border-color:var(--err);background:var(--err-soft);color:var(--err-text)}
+.wg-put{border:1px dashed var(--accent);background:var(--surface);color:var(--accent-text);font-weight:600}
+.wg-pr strong:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+@media (pointer:coarse){.wg-put,.wg-stop{min-height:40px}}
+.wg-put:hover{background:var(--accent-soft)}
+.wg-put.warn{border-color:var(--warn);color:var(--warn-text)}
+.wg-stop{background:none;color:var(--muted)}
+.wg-stop:hover{background:var(--hover);color:var(--ink)}
+.wg-pc>button:focus-visible,button.wg-name:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.wg-pbody[aria-busy=true] .wg-put{filter:grayscale(1);cursor:progress}
+.wg-pc:is(.leave,.leave-soft){background-image:repeating-linear-gradient(135deg,var(--line-soft) 0 1px,transparent 1px 6px)}
+.wg-pc.leave-soft{background-size:auto;opacity:.8}
+.wg-pr.followed>.wg-ph{box-shadow:inset 3px 0 0 var(--accent);background:var(--subtle)}
+.wg-pg{position:sticky;top:0;z-index:2;padding:var(--space-1) var(--space-3);background:var(--subtle);border-bottom:1px solid var(--line-soft);font-size:var(--text-xs)}
+.wg-pg strong{position:sticky;inset-inline-start:var(--space-3);font-weight:600}
+.wg-pg small{color:var(--muted);font-weight:500}
+.wg-pg .icon-button{margin-block:calc(-1 * var(--space-1));vertical-align:middle}
+.wg-wait{display:flex;align-items:center;gap:var(--space-2);padding:var(--space-3);color:var(--muted);font-size:var(--text-sm)}
+/* People by supervision team: trainees sit under their supervisor; a rotation is named where it starts and each week. */
+.wb-schedule .pg-under>.pg-name{padding-inline-start:calc(var(--space-3) + var(--space-4))}
+.wb-schedule .pg-rot.named{--run:3;position:relative;z-index:1;text-align:start;box-sizing:border-box;width:max-content;max-width:calc(100% * var(--run));padding-inline:var(--space-1);background:var(--surface)}
+.wb-schedule .pg-cell:where(:not(:has(+.pg-cell+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:2}
+.wb-schedule .pg-cell:where(:not(:has(+.pg-cell>.pg-rot.on)))>.pg-rot.named{--run:1}
+.wb-schedule .pg-rot.on{font-size:0;height:2px;margin-inline:calc(-1 * var(--space-1));background:var(--line)}
+
+/* The view's own options (wb_schedule.ts dressSchedule). */
+.wb-bar{display:flex;align-items:center;gap:var(--space-2)}
+.wb-area{position:relative}
+.wb-schedule.wg-roomy .wk-grid{--pill-h:28px;--pill-gap:var(--space-1-5)}
+.wb-schedule .wk-grid{font-size:var(--wg-text,inherit)}
+.wb-schedule .wk-grid .pchip{font-size:var(--wg-text,var(--pill-fs))}
+.wb-schedule.wg-no-time .wk-rowhead .wk-fact-time{display:none}
+/* A place stays where two rows of one duty at one time would otherwise read the same. */
+.wb-schedule.wg-no-place .wk-rowhead:not(.wk-twin) .wk-fact-location{display:none}
+.wb-schedule.wg-no-count .wk-head :is(.wk-cov,.wk-bar),.wb-schedule.wg-no-trouble .wk-head .iss-mark{display:none}
+.wb-schedule.wg-plain-days .weekend{background:none}
+/* The people panel at the side: a list, with the chosen place's day beside each name. */
+.wg-split:has(>.wg-bench.right){flex-direction:row;gap:var(--space-3)}
+.wg-split:has(>.wg-bench.right)>.wk-scroller{flex:1;min-width:0}
+.wg-bench.right{width:var(--wg-side);height:auto}
+.wg-bench.right .wg-grip{display:none}
+.wg-bench.right .wg-mid{flex-wrap:wrap}
+.wg-bench.right .wg-pbody{min-width:0}
+.wg-bench.right .wg-pr{grid-template-columns:minmax(0,1fr) auto}
+.wg-bench.right .wg-pc:not(.here){display:none}
+}
+
+/* The first day has a width grip too (app.css): its menu stands beside the grip instead of making every heading taller. */
+@layer utilities {
+.wb-schedule .wk-day:has(>.dt-resize)>.wk-more{position:absolute;top:var(--space-1);inset-inline-end:var(--target-min)}
+}
+/* The box says whole what it searches when that is people. */
+.wb-search:not(:focus-within,.on):has(>[placeholder="Search people"]){width:142px}

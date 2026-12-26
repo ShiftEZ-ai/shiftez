@@ -33,6 +33,12 @@ export const runSilent=(job:Row):boolean=>job.status==='running'&&watch?.run===r
 export const runSilentWords=(job:Row):string=>job.status==='queued'?'The run was interrupted and waits for the scheduler to take it up again.'
   :`No sign of life from the scheduler for over a minute. If it has stopped, ${job.last_attempt?'this was the run’s last attempt, so it is not started again.':'the run is taken up again, or you see here how it ended.'}`;
 
+/** The worker of this run was stopped in an orderly way, as an update does it, and gave the run back (handed_over names that
+ *  attempt). Until another one has taken it, the run still has the attempt that was given back. */
+export const runHandedOver=(job:Row):boolean=>['running','queued'].includes(String(job.status))&&job.handed_over!=null;
+export const runHandedOverWords=(job:Row):string=>job.status==='running'&&job.handed_over===job.attempts
+  ?'The scheduler is being restarted. Your run then goes on.':'The scheduler was restarted, your run goes on.';
+
 /** A lost run that could not be taken up again yet. The server says so itself (recovery_wait), so no silence is counted. */
 export const runWaits=(job:Row):boolean=>job.status==='running'&&!!job.recovery_wait;
 /** Whether its next try is due: from then on no time is named, only that it comes soon. */

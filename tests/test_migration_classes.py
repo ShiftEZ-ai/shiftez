@@ -1,5 +1,6 @@
 """Owner-approved additive / bounded fill-only / destructive admission contract."""
 from contextlib import closing
+import runpy
 import sqlite3
 from textwrap import dedent, indent
 from types import SimpleNamespace
@@ -20,6 +21,14 @@ def migration(tmp_path, body, declared='additive', *, reviewed=True, prefix='', 
                     f'down_revision = {down_revision!r}\n' + declaration + review + prefix + '\ndef upgrade():\n' +
                     indent(dedent(body).strip(), '    ') + '\n', encoding='utf-8')
     return path
+
+
+def script_directory(*paths):
+    """The parts of Alembic's ScriptDirectory that check_migrations reads, for these pending files, oldest first."""
+    steps = {safety.revision(path): SimpleNamespace(revision=safety.revision(path), path=path,
+                                                    module=SimpleNamespace(**runpy.run_path(str(path)))) for path in paths}
+    return SimpleNamespace(iterate_revisions=lambda *args: list(reversed(steps.values())),
+                           get_current_head=lambda: list(steps)[-1], get_revision=steps.__getitem__)
 
 
 @pytest.mark.parametrize('body', [
@@ -245,8 +254,7 @@ def test_production_lists_only_class_three_and_never_bypasses_a_mismatch(tmp_pat
         revision = f'999{number}_case'
         path.write_text(path.read_text().replace('9999_classes', revision), encoding='utf-8')
         migrations.append(SimpleNamespace(revision=revision, path=path))
-    graph = SimpleNamespace(iterate_revisions=lambda *args: list(reversed(migrations)),
-                            get_current_head=lambda: migrations[-1].revision)
+    graph = script_directory(*(item.path for item in migrations))
     monkeypatch.setattr(manage.ScriptDirectory, 'from_config', lambda config: graph)
     monkeypatch.setenv('ROTA_ENV', 'production')
     database = tmp_path / 'unversioned.db'
@@ -380,10 +388,7 @@ def test_manage_checks_migration_duplicates_read_only(tmp_path, monkeypatch, mod
         'query-error': (check, 'SELECT 1 FROM missing_table'),
     }.get(mode, (check,))
     path = migration(tmp_path, f'op.execute({sql!r})', prefix=f'DUPLICATE_PRECHECKS = {declared!r}\n')
-    pending = SimpleNamespace(revision='9999_classes', path=path)
-    script = SimpleNamespace(iterate_revisions=lambda *args: [pending],
-                             get_current_head=lambda: pending.revision)
-    monkeypatch.setattr(manage.ScriptDirectory, 'from_config', lambda config: script)
+    revision = pending_for_preflight(monkeypatch, path)
     db_path = tmp_path / 'precheck.db'
     if mode != 'fresh':
         with closing(sqlite3.connect(db_path)) as db, db:
@@ -404,7 +409,7 @@ def test_manage_checks_migration_duplicates_read_only(tmp_path, monkeypatch, mod
         with pytest.raises(SystemExit, match=failures[mode]):
             manage.check_migrations(url)
     else:
-        assert manage.check_migrations(url) == [pending.revision]
+        assert manage.check_migrations(url) == [revision]
     if mode != 'fresh':
         with closing(sqlite3.connect(db_path)) as db:
             assert db.execute('SELECT scope, label, active FROM items').fetchall() == rows
@@ -412,11 +417,9 @@ def test_manage_checks_migration_duplicates_read_only(tmp_path, monkeypatch, mod
 
 
 def pending_for_preflight(monkeypatch, *paths):
-    pending = [SimpleNamespace(revision=safety.revision(path), path=path) for path in reversed(paths)]
-    script = SimpleNamespace(iterate_revisions=lambda *args: pending,
-                             get_current_head=lambda: pending[0].revision)
+    script = script_directory(*paths)
     monkeypatch.setattr(manage.ScriptDirectory, 'from_config', lambda config: script)
-    return pending[0].revision
+    return script.get_current_head()
 
 
 def test_manage_requires_duplicate_precheck_after_ancestor_dependent_fill(tmp_path, monkeypatch):

@@ -253,7 +253,7 @@ def test_toggle_preserves_ordinary_fingerprints_scores_and_optimizer_inputs(depa
                 m.DefinitionHistory.kind == 'department_settings', m.DefinitionHistory.object_id == ident,
                 m.DefinitionHistory.object_revision == revision)).one()
             assert history.department_id == ident and history.actor_id == h.seed['identities'][role]
-            assert history.snapshot == saved['department']
+            assert history.snapshot == {**saved['department'], 'email_settings': {}}  # history keeps what the reply leaves out
             assert history.snapshot['score_check_enabled'] is enabled
             assert (history.snapshot['revision'], history.snapshot['catalogue_revision']) == (revision, catalogue)
     with transaction(h.app.state.engine, write=True) as db:

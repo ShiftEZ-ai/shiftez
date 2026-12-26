@@ -7,7 +7,10 @@ one toast on a month of 830 sessions. Name the subject's class, or put the `:has
 (tests/test_browser_perf.py counts the elements)."""
 import re
 
-from .test_web_css_tokens import SHEETS
+from .test_web_css_tokens import PUBLIC
+
+# Every style file: some are linked by index.html, the others load with the page that needs them.
+SHEETS = {path.name: path.read_text(encoding='utf-8') for path in sorted((PUBLIC / 'assets').glob('*.css'))}
 
 PLENTIFUL = {'', '*', 'div', 'span', '.pchip', '.pchip-name', '.wk-cell'}
 

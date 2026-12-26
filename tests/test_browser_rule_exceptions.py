@@ -8,7 +8,7 @@ from .test_browser import browser, choose, live_server, navigate, route_fetch, s
 from .test_browser_rule_catalogue import flag
 from .test_browser_rule_catalogue_v2 import line, v2_rule
 
-pytestmark = pytest.mark.browser
+pytestmark = [pytest.mark.browser, pytest.mark.todays_rules]
 
 
 def _who(field, value):

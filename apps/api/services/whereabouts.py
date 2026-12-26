@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import load_only
-from sqlalchemy import and_, case, cast, Date, func, literal, or_, select, union_all
+from sqlalchemy import and_, cast, Date, func, literal, or_, select, union_all
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -52,9 +52,7 @@ def catalogue(db, department_id):
 
 def rosters(db, actor, start, end, zone, sources, workspace_id):
     """Publication effective ranges share the Schedule owner; drafts use one latest shared rota per day."""
-    # Include a superseded publication when one of its duties runs across the visible boundary.
-    # `running_publications` keeps that source without making an ended rota the day's roster.
-    pubs = schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True)
+    pubs = schedule.current_publications(db, [actor.department_id], start, end, light=True)
     W = m.Workspace
     drafts = list(db.scalars(select(W).where(W.department_id == actor.department_id,
         W.status.in_(schedule.LIVE), W.archived_at.is_(None), shared_clause(W),
@@ -89,7 +87,7 @@ def rosters(db, actor, start, end, zone, sources, workspace_id):
     return pubs, drafts, roster, selected, blocked_months
 
 
-def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap_workspaces=(), *, show_running=False):
+def assignments(db, ids, start, end, zone, selected, tag_ids, closed=()):
     """One SQL statement returns daily clinic and area COUNT(DISTINCT assignment), not assignment payloads.
 
     A multi-clinic session contributes once per area, even if two of its clinics share that tag.
@@ -98,42 +96,29 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
     if not ids or not selected:
         return {}
     A, S, C, T = m.Assignment, m.Shift, m.ShiftService, m.TagMember
-    boundary = local_midnight(start, zone)
-    local_start = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
-                   func.date(S.start, f'{int(boundary.utcoffset().total_seconds()):+d} seconds'))
-    # Day views carry a running duty onto their first visible day. Period views retain the true local
-    # start date so a duty is counted in the same week or month as the ordinary timeline.
-    local = case((S.start < boundary, literal(start)), else_=local_start) if show_running else local_start
+    local = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
+             func.date(S.start, f'{int(local_midnight(start, zone).utcoffset().total_seconds()):+d} seconds'))
     base = select(A.id.label('assignment'), A.person_id.label('person'), local.label('day'),
-                  S.start.label('shift_start'), S.end.label('shift_end'),
                   S.workspace_id.label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
-                  C, C.shift_id == S.id).where(A.person_id.in_(ids),
-                  S.cancelled.is_(False), ~S.id.in_(closed), S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)),
-                  S.end > boundary, S.start < local_midnight(end, zone)).cte('work')
+                  C, C.shift_id == S.id).where(A.person_id.in_(ids), S.workspace_id.in_(set(selected.values())),
+                  S.cancelled.is_(False), ~S.id.in_(closed), S.start >= local_midnight(start, zone), S.start < local_midnight(end, zone)).cte('work')
     clinic = select(base.c.person, base.c.day, base.c.workspace, literal('clinic').label('kind'),
-                    base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
-                    literal(None, type_=base.c.shift_end.type).label('active_until')).group_by(
+                    base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
                     base.c.person, base.c.day, base.c.workspace, base.c.clinic)
     area_id = func.coalesce(T.tag_id, base.c.clinic)
     area = select(base.c.person, base.c.day, base.c.workspace, literal('area').label('kind'), area_id.label('identifier'),
-                  func.count(func.distinct(base.c.assignment)).label('count'),
-                  literal(None, type_=base.c.shift_end.type).label('active_until')).select_from(base.outerjoin(T,
+                  func.count(func.distinct(base.c.assignment)).label('count')).select_from(base.outerjoin(T,
                   and_(T.member_id == base.c.clinic, T.kind == 'services', T.tag_id.in_(tag_ids)))).group_by(
                   base.c.person, base.c.day, base.c.workspace, area_id)
     duties = select(base.c.person, base.c.day, base.c.workspace, literal('duty').label('kind'),
-                    literal('').label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
-                    func.max(case((base.c.shift_start < boundary, base.c.shift_end))).label('active_until')).group_by(
+                    literal('').label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
                     base.c.person, base.c.day, base.c.workspace)
-    work = defaultdict(lambda: defaultdict(lambda: {'areas': Counter(), 'clinics': Counter(), 'duties': 0,
-                                                    'active_until': set()}))
+    work = defaultdict(lambda: defaultdict(lambda: {'areas': Counter(), 'clinics': Counter(), 'duties': 0}))
     for row in db.execute(union_all(clinic, area, duties)):
         day = row.day if isinstance(row.day, date) else date.fromisoformat(row.day)
-        visible_workspace = selected.get(day) if row.workspace in overlap_workspaces else row.workspace
-        if selected.get(day) == visible_workspace:
+        if selected.get(day) == row.workspace:
             if row.kind == 'duty':
                 work[row.person][day]['duties'] += row.count
-                if row.active_until is not None:
-                    work[row.person][day]['active_until'].add(row.active_until)
             else:
                 work[row.person][day]['clinics' if row.kind == 'clinic' else 'areas'][row.identifier] += row.count
     return work
@@ -299,44 +284,21 @@ def spans(db, actor, ids, data, start, end, hidden, hidden_leave):
     return result
 
 
-def read_work(db, actor, ids, start, end, zone, sources, workspace_id=None, *, bucket=None):
+def read_work(db, actor, ids, start, end, zone, sources, workspace_id=None):
     clinics, areas, members, tag_ids = catalogue(db, actor.department_id)
     pubs, drafts, roster, selected, blocked = rosters(db, actor, start, end, zone, sources, workspace_id)
     coverage = db.scalars(select(m.Publication.validation['coverage']).where(m.Publication.id.in_([p.id for p in pubs]))) if pubs else []
     closed = {row['shift_id'] for rows in coverage for row in rows or [] if row.get('status') == 'closed'}
-    # Only publications that ended before the visible window are boundary sources. Current publications remain
-    # in their own selected day, so folding every publication into the selected workspace would double-count them.
-    overlap_workspaces = {pub.workspace_id for pub in pubs if schedule.until(pub) <= start}
-    work = assignments(db, ids, start, end, zone, selected, tag_ids, closed, overlap_workspaces,
-                       show_running=bucket == 'day')
+    work = assignments(db, ids, start, end, zone, selected, tag_ids, closed)
     if 'usual' in sources:
         usual(db, actor, ids, start, end, zone, blocked, members, work, roster)
     return work, areas, clinics, roster
 
 
 def projection(db, actor, ids, data, start, end, bucket, sources, hidden, hidden_leave, workspace_id=None, preloaded=None):
-    work, areas, clinics, roster = preloaded or read_work(db, actor, ids, start, end, data['organisation']['timezone'], sources, workspace_id, bucket=bucket)
+    work, areas, clinics, roster = preloaded or read_work(db, actor, ids, start, end, data['organisation']['timezone'], sources, workspace_id)
     facts = spans(db, actor, ids, data, start, end, hidden, hidden_leave)
     rules = s.WhereaboutsSettings.model_validate((db.get(m.Department, actor.department_id).display_settings or {}).get('whereabouts') or {})
-    projected = {pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster, show_work='work' not in hidden,
+    return {pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster, show_work='work' not in hidden,
                          area_share=rules.area_share, max_areas=rules.max_areas)
-                 for pid in ids}
-    # A day view can carry a running duty onto its first visible day. State is shown only while
-    # that duty's end is still ahead, and period views never receive the display-only remap.
-    if bucket == 'day':
-        zone_info = ZoneInfo(data['organisation']['timezone'])
-        current = now()
-        today = current.astimezone(zone_info).date()
-        for pid, result in projected.items():
-            active = work.get(pid, {}).get(start, {}).get('active_until') or set()
-            if not active:
-                continue
-            end_at = aware(max(active))
-            if start != today or end_at <= current:
-                continue
-            local_end = end_at.astimezone(zone_info).strftime('%H:%M')
-            for segment in result.get('segments', []):
-                if segment.get('kind') == 'work' and segment.get('starts_on') == start:
-                    segment['status'] = f'On duty until {local_end}'
-                    break
-    return projected
+            for pid in ids}

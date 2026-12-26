@@ -417,7 +417,7 @@ def list_data(db, actor, start, end, person_ids=None, q=None, group_by="none", s
     def area_filter(ids):
         nonlocal preloaded
         require(bucket is not None, 'TIMELINE_BUCKET', 'Choose a bucket to filter by work area', 422)
-        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id, bucket=bucket)
+        preloaded = whereabouts.read_work(db, actor, ids, start, end, str(zone), selected_sources, workspace_id)
         return preloaded[0]
     # A conflict read is a projection of the last stored publication check.  It does not need the full domain
     # snapshot; the explicit write/preview paths remain the only callers of the evaluator.

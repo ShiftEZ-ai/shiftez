@@ -7535,7 +7535,7 @@ button[aria-busy=true]:disabled{cursor:progress}
 .wk-day:has(>.dt-resize):has(>.wk-more){padding-right:var(--target-min)}
 .wk-day:has(>.dt-resize)>.wk-more{position:static;align-self:flex-end;flex:none}
 .cond-choice .segmented button{position:relative}  /* .fb-area-remove and .fb-area-handle are absolute already */
-.rc-reach-link,.rc-line-link{position:relative}  /* "line 3", "1 person": a link inside a sentence keeps its text size */
+.rc-reach-link,.rc-line-link{position:relative;text-align:start}  /* a long name wraps like the sentence around it, not centred; "line 3", "1 person": a link inside a sentence keeps its text size */
 :is(.cond-choice .segmented button,.fb-area-remove,.fb-area-handle,.rc-reach-link,.rc-line-link)::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}
 /* A switch (34 × 20) reaches 24 px tall through ::before; ::after is its knob. */
 input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(--target-min)/2))}

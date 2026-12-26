@@ -3694,9 +3694,6 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-today{font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);font-weight:600;padding:var(--space-px) var(--space-1-5);border-radius:var(--r-sm);background:var(--accent-soft);color:var(--accent-text)}
 .ag-head>.ag-today{flex:none}
 .ag-list{list-style:none;margin:0;padding:var(--space-1)}
-/* A week or a month of everyone's sessions is several screens of a phone: only the sessions near the screen are styled and
- * laid out. The height is one session's, so the days below keep their place; the focus ring and the marks stay whole. */
-@media screen and (max-width:720px){.ag-list>li{content-visibility:auto;contain-intrinsic-block-size:auto 58px;overflow-clip-margin:var(--space-1)}}
 .ag-item{display:flex;align-items:flex-start;gap:var(--space-2-5);width:100%;padding:var(--space-2);border:0;border-radius:var(--r-sm);background:none;color:inherit;font:inherit;text-align:left;cursor:pointer}
 .ag-item:hover{background:var(--sub)}
 .ag-item.mine{background:var(--duty-bg,var(--accent-soft));box-shadow:inset 0 0 0 1px var(--duty,var(--accent))}

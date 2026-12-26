@@ -402,9 +402,10 @@ def occurrence_update(db, actor, command):
     require(value.start >= m.now(), 'EVENT_HISTORY', 'An occurrence edit cannot move into recorded history', 409)
     require(not row.cancelled or value.cancelled, 'EVENT_SERIES_CANCELLED', 'Restore the event before reopening an occurrence', 409)
     previous = {k: v for k, v in occurrence.data.items() if k in s.EventInput.model_fields}
-    before_blocks = occurrence.data['type']['blocks_duties']
-    occurrence.start, occurrence.end, occurrence.data = value.start, value.end, data
-    occurrence.overridden, occurrence.cancelled = True, value.cancelled
+    was_overridden, before_blocks = occurrence.overridden, occurrence.data['type']['blocks_duties']
+    occurrence.start, occurrence.end = value.start, value.end
+    occurrence.data = {**data, 'start': value.start.isoformat(), 'end': value.end.isoformat()}  # as materialise writes them
+    occurrence.overridden, occurrence.cancelled = payload.overridden, value.cancelled
     occurrence.revision += 1
     row.revision += 1
     history(db, actor, 'event_occurrence', occurrence, payload.reason)
@@ -413,7 +414,7 @@ def occurrence_update(db, actor, command):
     db.get(m.Department, actor.department_id).events_checked_on = None
     if before_blocks or data['type']['blocks_duties']:
         bump_inputs(db, actor, availability=True)
-    return {'occurrence': record(occurrence), 'previous_value': previous}
+    return {'occurrence': record(occurrence), 'previous_value': previous, 'previous_overridden': was_overridden}
 
 
 def rsvp(db, actor, command):
@@ -440,18 +441,25 @@ def rsvp(db, actor, command):
     return {'receipt': record(receipt)}
 
 
-def reconcile(db, *, pending_only=False):
-    """Extend event windows and reconcile near-term audiences once per department-local day."""
-    departments = list(db.scalars(select(m.Department).where(not_paused(m.Department.id), select(m.Event.id).where(
-        m.Event.department_id == m.Department.id).exists())))
+def _with_events(*where):
+    return select(m.Department).where(not_paused(m.Department.id), select(m.Event.id).where(
+        m.Event.department_id == m.Department.id).exists(), *where)
+
+
+def _unchecked(db, department):
+    day = m.now().astimezone(ZoneInfo(db.get(m.Organisation, department.organisation_id).timezone)).date()
+    return department.events_checked_on is None or department.events_checked_on < day
+
+
+def unreconciled(db):
+    """The organisations whose events have not been checked today."""
+    return {department.organisation_id for department in db.scalars(_with_events()).all() if _unchecked(db, department)}
+
+
+def reconcile(db, organisation_id):
+    """Extend an organisation's event windows and reconcile near-term audiences once per department-local day."""
     changed = set()
-    for department in departments:
-        if pending_only:
-            zone = db.get(m.Organisation, department.organisation_id).timezone
-            day = m.now().astimezone(ZoneInfo(zone)).date()
-            if department.events_checked_on is None or department.events_checked_on < day:
-                return True
-            continue
+    for department in list(db.scalars(_with_events(m.Department.organisation_id == organisation_id))):
         department_id = department.id
         try:
             with db.begin_nested():
@@ -601,10 +609,11 @@ def has_blocking_audience_inputs(db, department_ids):
     return bool(db.scalar(select(occurrence | event)))
 
 
-def occurrences(db, actor, starts_on, ends_on):
+def occurrences(db, actor, starts_on, ends_on, *, mine=False):
+    """`mine`: only events this person is in the audience of, without the editor's counts (Home)."""
     require(0 < (ends_on - starts_on).days <= s.EVENT_OCCURRENCE_RANGE_MAX_DAYS, 'EVENT_RANGE',
             f'Use a date range of 1 to {s.EVENT_OCCURRENCE_RANGE_MAX_DAYS} days')
-    planner = actor.permits(*s.TEAM_READER_ROLES)
+    planner = not mine and actor.permits(*s.TEAM_READER_ROLES)
     rows = [row for row, in_audience in viewer_occurrence_audiences(db, actor, starts_on, ends_on)
             if planner or in_audience]
     editor = actor.permits('admin', 'coordinator')
@@ -615,7 +624,9 @@ def occurrences(db, actor, starts_on, ends_on):
             m.TagMember.department_id == actor.department_id, m.TagMember.kind == 'events',
             m.TagMember.member_id.in_({r.event_id for r in rows}))):
         labels.setdefault(event_id, []).append(tag_id)
-    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor else {}
+    places = dict(db.execute(select(m.Location.id, m.Location.name).where(m.Location.department_id == actor.department_id,
+        m.Location.id.in_({lid for r in rows if (lid := r.data.get('location_id'))}))).all())
+    totals = counts(db, rows, occurrence_targets(db, actor, rows)) if editor and not mine else {}
     result = []
     for row in rows:
         data, typ = {**row.data, 'tag_ids': labels.get(row.event_id, [])}, row.data['type']
@@ -626,6 +637,7 @@ def occurrences(db, actor, starts_on, ends_on):
             typ = {key: typ[key] for key in ('id', 'name', 'colour', 'attendance', 'blocks_duties',
                 'calendar', 'rsvp') if key in typ}
         result.append({**record(row), 'data': {**data, 'type': typ}, 'event_type': typ,
+            'location_name': places.get(row.data.get('location_id')),
             'audience_summary': 'Everyone' if row.data['audience'].get('everyone') else 'Configured audience',
             'receipt': receipts.get(row.id), **({'counts': totals[row.id]} if row.id in totals else {})})
     return {'occurrences': result}

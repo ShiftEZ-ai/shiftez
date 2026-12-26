@@ -42,7 +42,6 @@ from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
-from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
@@ -1049,7 +1048,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     @app.get("/api/me")
     def me(request: Request, response: Response):
-        from .services import access, bulk_staged, organisation_settings, training
+        from .services import access, bulk_staged, feature_flags, organisation_settings, training
         with transaction(engine) as db:
             actor = actor_for(request, db)
             response.headers[session_header] = actor.session_id
@@ -1058,6 +1057,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return {"identity_id": actor.identity_id, "display_name": actor.display_name,
                     "department": record(department, exclude=("email_settings",)), "organisation": record(org),
                     "can_edit_organisation_settings": access.can_edit_organisation_settings(db, actor),
+                    "features": feature_flags.enabled_features(db, actor.organisation_id),
                     "clear_leaver_absence_notes": organisation_settings.effective(db, actor.organisation_id).clear_leaver_absence_notes
                     if actor.permits("admin") else None,
                     "catalogue_version": department_version(db, actor.department_id),
@@ -1371,14 +1371,19 @@ def create_app(settings: Settings | None = None, engine=None):
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
     }}})
     def schedule_download(request: Request, value: s.ScheduleExportInput):
-        from .services.schedule_export import download
+        from .services.schedule_export import coverage_check, download
         limit_exports(request)
         admit_before_writer(request, csrf=True)
         reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+        # The List's own check, made or read before the audited write begins.
+        live = None
+        if isinstance(value.source, s.ScheduleExportPublished):
+            with duty_reader() as db:
+                live = coverage_check(db, actor_for(request, db), value)
         with transaction(reader, write=True, serialize=False) as db:
             actor = actor_for(request, db, write=True)
-            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
-            return download(db, actor, value, request.state.correlation_id)
+            return download(db, actor, value, request.state.correlation_id, live=live)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -1415,7 +1420,13 @@ def create_app(settings: Settings | None = None, engine=None):
                     "page": page, "page_size": page_size, "total": total}
         return JSONResponse(jsonable_encoder(body))
 
-    @app.get('/api/email/settings')
+    @app.get('/api/email/options', response_model=s.EmailOptions)
+    def email_options(request: Request):
+        from .services import email_settings
+        with transaction(engine) as db:
+            return email_settings.options(db, actor_for(request, db))
+
+    @app.get('/api/email/settings', response_model=s.EmailSettingsStatus)
     def email_configuration(request: Request):
         from .services import email_settings
         with transaction(engine) as db:
@@ -1448,9 +1459,14 @@ def create_app(settings: Settings | None = None, engine=None):
             except Problem as exc:
                 result = JSONResponse(status_code=exc.status, content={'error': {'code': exc.code,
                     'message': exc.message}, 'draft_available': True}, headers={'Cache-Control': 'no-store'})
+        if 'text/html' in request.headers.get('accept', ''):
+            # The person's browser comes back from Microsoft: return it to the page it left, with the outcome only.
+            outcome = 'failed' if isinstance(result, Response) else 'connected'
+            return RedirectResponse(f'/#configuration/email?mailbox={outcome}', status_code=303,
+                                    headers={'Cache-Control': 'no-store'})
         return result if isinstance(result, Response) else JSONResponse(result, headers={'Cache-Control': 'no-store'})
 
-    @app.get('/api/content/{content_id}/email-preview')
+    @app.get('/api/content/{content_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def content_email_preview(content_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                               page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1465,7 +1481,7 @@ def create_app(settings: Settings | None = None, engine=None):
             return Response(message.as_bytes(), media_type='message/rfc822', headers={
                 'Content-Disposition': 'attachment; filename="announcement.eml"', 'Cache-Control': 'no-store'})
 
-    @app.get('/api/events/{event_id}/email-preview')
+    @app.get('/api/events/{event_id}/email-preview', response_model=s.EmailPreview, response_model_exclude_unset=True)
     def event_email_preview(event_id: s.ID, request: Request, page: int = Query(default=1, ge=1, le=100000),
                             page_size: int = Query(default=50, ge=1, le=s.CONTENT_PAGE_SIZE)):
         from .services import email_messages
@@ -1517,10 +1533,10 @@ def create_app(settings: Settings | None = None, engine=None):
                                     {k: v for k, v in record(r).items() if k in visible} for r in rows]}
 
     @app.get('/api/events/occurrences', response_model=s.EventOccurrenceList, response_model_exclude_unset=True)
-    def events_list(request: Request, starts_on: s.date, ends_on: s.date):
+    def events_list(request: Request, starts_on: s.date, ends_on: s.date, mine: bool = False):
         from .services import events
         with transaction(engine) as db:
-            return events.occurrences(db, actor_for(request, db), starts_on, ends_on)
+            return events.occurrences(db, actor_for(request, db), starts_on, ends_on, mine=mine)
 
     @app.get('/api/events/definitions/{event_id}')
     def event_definition(event_id: s.ID, request: Request):
@@ -3653,23 +3669,8 @@ def create_app(settings: Settings | None = None, engine=None):
                        if any(p["person_id"] == actor.person_id for p in sh["participants"])]
                 require(bool(own), "NOT_FOUND", "Publication not found", 404)
                 return published_staffing(pub, own, org)
-            from .services.read_projections import cached, input_stamp
-            from .services.published_inputs import publication_input_changes
-            from .snapshots import current_toolchain_digest
-            from packages.domain.input_manifest import check_key, digest
-            stamp = digest([input_stamp(db, workspace), tag])
-            def build(_, stale):
-                data = domain_snapshot(db, workspace, operational=True)
-                key = check_key(data, current_toolchain_digest())
-                # An edit elsewhere that no check reads (a clinic's description) keeps the stored check: same result.
-                if isinstance(stale, dict) and stale.get("check_key") == key and "evaluation" in stale:
-                    evaluation = stale["evaluation"]
-                else:
-                    evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
-                return {"evaluation": evaluation, "check_key": key,
-                        "input_changes": publication_input_changes(db, pub, actor.organisation_id)}
-            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
-                           reuse=True)[workspace.id]
+            from .services.published_coverage import live_check
+            entry = live_check(db, actor, pub, workspace, tag)
             result = without_round_evidence(dict(entry["evaluation"]))
             note = result.pop("rules_note", None)
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
@@ -3740,7 +3741,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from packages.domain.participation import mark_absent
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
-                    db, actor, pub, projection['shifts'], projection['timezone']))
+                    db, actor, pub, projection['shifts'], projection['timezone']), person_id)
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')
@@ -5108,7 +5109,8 @@ def create_app(settings: Settings | None = None, engine=None):
             query = select(m.RoleBinding).join(m.Identity).where(
                 m.RoleBinding.department_id == actor.department_id, m.Identity.issuer != SWAP_AUTOMATION_ISSUER)
             if not full_access:
-                query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
+                query = query.where(m.RoleBinding.role.in_([
+                    role for role, permission in s.ROLE_GRANT_PERMISSIONS.items() if permission == "access.installation_admin"]))
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
@@ -5134,6 +5136,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/billing", response_model=s.BillingOverview)
+    def billing_overview(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/plans", response_model=s.BillingPlanList)
+    def billing_plans(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.catalogue(db, actor_for(request, db))
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
@@ -5162,6 +5176,43 @@ def create_app(settings: Settings | None = None, engine=None):
         admit_before_writer(request, csrf=True)
         return retry_write(engine, lambda db: feature_flags.change(
             db, actor_for(request, db, write=True), flag_key, data, request.state.correlation_id))
+
+    @app.get("/api/releases", response_model=s.ReleaseList)
+    def release_list(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.listing(db, actor_for(request, db))
+
+    def save_release(request, operation):
+        request.state.database.write_intent = True
+        enforce(engine, "commands", [session_identity(engine, request.cookies.get(cookie_name))],
+                settings.rate_commands_per_minute, 60, "Too many changes; wait a minute and try again")
+        admit_before_writer(request, csrf=True)
+        return retry_write(engine, lambda db: operation(db, actor_for(request, db, write=True)))
+
+    @app.put("/api/releases/{version}", response_model=s.ReleaseNoteEntry)
+    def save_release_note(version: s.ReleaseVersion, data: s.ReleaseNoteInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_note(
+            db, actor, version, data, request.state.correlation_id))
+
+    @app.get("/api/feature-rollouts", response_model=s.FeatureRolloutList)
+    def feature_rollouts(request: Request):
+        from .services import releases
+        with transaction(engine) as db:
+            return releases.rollouts(db, actor_for(request, db))
+
+    @app.put("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def save_feature_rollout(flag_key: s.FeatureFlagKey, data: s.FeatureRolloutInput, request: Request):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.save_rollout(
+            db, actor, flag_key, data, request.state.correlation_id))
+
+    @app.delete("/api/feature-rollouts/{flag_key}", response_model=s.FeatureRolloutEntry)
+    def remove_feature_rollout(flag_key: s.FeatureFlagKey, request: Request, rollout_id: s.ID, expected_revision: int = Query(ge=1)):
+        from .services import releases
+        return save_release(request, lambda db, actor: releases.remove_rollout(
+            db, actor, flag_key, rollout_id, expected_revision, request.state.correlation_id))
 
     @app.get("/api/platform/organisations", response_model=s.PlatformOrganisationList)
     def platform_organisation_list(request: Request):

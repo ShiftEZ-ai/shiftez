@@ -434,6 +434,11 @@ def _organisation(db, actor, sections, start):
         yield spot, _entry(row, changes, department=_elsewhere(actor, row))
 
 
+def _between(section, before, after):
+    """What a save changed between two versions as read today; one that is not valid today (None) shows no values."""
+    return _changed(section, section) if before is None or after is None else _changes(section, before, after)
+
+
 def _versions(db, actor, model, start, build):
     for spot, row, older in _by_revision(db, model, actor, start):
         yield spot, build(row, older)
@@ -453,12 +458,13 @@ def _notifications(db, actor, sections, start):
                                    for key, event in (value.get('event_defaults') or {}).items() if key in value['events']}
         return {name: leaf for key in fields if key in value for name, leaf in _leaves(key, value[key]).items()}
 
+    shown = _readable(side)
     # Its Undo keeps the reminder settings in force, so it brings back all but those.
     part, latest = _readable(lambda definition: side(pwa.without_reminder(model, definition))), _current(db, model, actor.department_id)
     kept = _Versions(db, model, actor.department_id, part, part(latest.definition) if latest else None)
 
     def build(row, older):
-        return _entry(row, _changes('notifications', side(older.definition), side(row.definition)), undo=_way_back(
+        return _entry(row, _between('notifications', shown(older.definition), shown(row.definition)), undo=_way_back(
             kept, row, older, start is None, 'notification.policy.undo', department_id=actor.department_id)) if older else None
     yield from _versions(db, actor, model, start, build)
 
@@ -474,7 +480,7 @@ def _planning(db, actor, sections, start):
     kept = _Versions(db, model, actor.department_id, part, part(latest.definition) if latest else None)
 
     def build(row, older):
-        return _entry(row, _changes('scheduling_groups', whole(older.definition if older else {}), whole(row.definition)),
+        return _entry(row, _between('scheduling_groups', part(older.definition if older else {}), part(row.definition)),
                       undo=_way_back(kept, row, older, start is None, 'planning.settings.rollback'))
     yield from _versions(db, actor, model, start, build)
 

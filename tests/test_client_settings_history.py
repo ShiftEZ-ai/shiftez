@@ -71,6 +71,9 @@ def test_every_setting_the_server_names_has_its_pages_words(client_modules):
     part = {'scoring': 'scoring.weights.coverage', 'wishes': 'wishes.prefer_off.allowed', 'animation': 'animation.style'}
     fields = [(section, part.get(field, field)) for section, names in server.DEPARTMENT_FIELDS.items() for field in names] + [
         ('organisation', field) for field in server.ORGANISATION_FIELDS]
+    # A version that is not valid today is named as a whole.
+    whole = words(client_modules, [{'section': section, 'field': section, 'known': False} for section in ('notifications', 'scheduling_groups')])
+    assert whole == [{'setting': 'Notification settings', 'said': 'changed'}, {'setting': 'Scheduling settings', 'said': 'changed'}]
     out = words(client_modules, [{'section': section, 'field': field, 'known': False} for section, field in fields])
     # Names that are the field's own words on the page too; the contract never sends the retired objective_order.
     same = {'department_name', 'organisation_name', 'weekend_days', 'swap_kinds_allowed', 'person_label', 'times_of_day', 'stop_by', 'objective_order'}

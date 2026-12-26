@@ -7,6 +7,7 @@ from apps.api.db import transaction
 from packages.contracts import schemas as s
 from scripts.system_command import apply, maintenance_identity
 from .test_accounts import PASSWORD, anonymous, token_of, with_users_file
+from .test_developer_permissions import DEVELOPER_GRANTED
 
 
 @pytest.mark.parametrize("kind", ["account.resend", "account.revoke_invite", "account.end_sessions"])
@@ -30,7 +31,7 @@ def test_maintenance_does_not_add_system_role_to_other_account_commands(h, monke
         assert db.get(m.CommandReceipt, result["receipt_id"]).required_roles == ["admin"]
 
 
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 @pytest.mark.parametrize("permission_roles", [s.PERMISSIONS["access.system_roles"], ("auditor",)])
 def test_maintenance_invites_and_resets_explicit_roles_from_permission_map(h, tmp_path, monkeypatch, role, permission_roles):
     with_users_file(h, tmp_path)

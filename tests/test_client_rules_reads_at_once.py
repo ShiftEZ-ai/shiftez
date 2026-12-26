@@ -100,6 +100,6 @@ def test_boot_starts_the_rules_reads_before_it_waits_for_the_lists(client_module
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     boot = re.findall(r'\nasync function boot\(card, shown\) \{(.*?)\n\}', source, re.S)
     assert len(boot) == 1
-    start, lists = boot[0].find('readRulesAhead(ctx())'), boot[0].find('await Promise.all([loadCatalogues(')
+    start, lists = boot[0].find('readRulesAhead(ctx())'), boot[0].find('await Promise.all([lists')
     assert 0 <= start < lists, (start, lists)
     assert len(re.findall(r'ahead: rulesRead\b', source)) == 1

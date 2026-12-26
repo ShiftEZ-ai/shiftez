@@ -19,9 +19,14 @@ export const isoDay=(date:Date)=>date.toISOString().slice(0,10);
 // Configured weekend: Friday and Saturday (JS getUTCDay 5 and 6).
 /** A department weekend day (Configuration › Department details). */
 export const isWeekend=(day:string)=>WEEKEND_DAYS.includes((new Date(day+'T12:00:00Z').getUTCDay()+6)%7);
-/** The days a copy of sessions may start on: every copy, its overnight end too, lies inside the rota (the server's
- *  OUTSIDE_WORKSPACE). `first` and `last` are the first and last day the sessions take. `day`: a week later when that
- *  fits, else the day after, else the nearest day that does; '' when the sessions fill the rota. */
+/** The first and last day on which these sessions start. A night belongs to the day it starts on. */
+export function startDays(sessions:{start:string}[],zone:string):[string,string]|[]{
+  const days=sessions.map(s=>toLocal(s.start,zone).slice(0,10)).sort();
+  return days.length?[days[0],days[days.length-1]]:[];
+}
+/** The days a copy of sessions may start on: every copy starts on a day of the rota, its last night may end after it (the
+ *  server's OUTSIDE_WORKSPACE). `first` and `last`: see `startDays`. `day`: a week later when that fits, else the day
+ *  after, else the nearest day that does; '' when the sessions fill the rota. */
 export function copyDays(rota:{starts_on:string;ends_on:string},first:string,last:string,nextMonth:string):{min:string;max:string;day:string;presets:[string,string][]}{
   const span=Math.round((Date.parse(last)-Date.parse(first))/864e5),min=rota.starts_on,max=addDays(rota.ends_on,-1-span);
   const fits=(d:string)=>d>=min&&d<=max&&d!==first;
@@ -87,7 +92,9 @@ export function pageOf(workspace:Row,range:PlanRange,day:string,weekStart=6){
 }
 
 export function filterShifts(shifts:PlannerSession[],catalogues:Catalogues,filters:PlannerViewDefinition){
-  const label=(kind:string,id:string)=>labelOf((catalogues[kind]||[]).find(row=>row.id===id));
+  // Each record's name once per search, not a walk of its list per session and person.
+  const names=new Map<string,Map<string,Row>>();
+  const label=(kind:string,id:string)=>{let by=names.get(kind);if(!by){names.set(kind,by=new Map());for(const row of catalogues[kind]||[])if(!by.has(row.id))by.set(row.id,row);}return labelOf(by.get(id));};
   const search=(filters.search||'').toLocaleLowerCase();
   return shifts.filter(shift=>(!filters.location_id||shift.location_id===filters.location_id)
     &&(!filters.assignment_type_id||shift.assignment_type_id===filters.assignment_type_id)

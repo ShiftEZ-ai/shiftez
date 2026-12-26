@@ -12,7 +12,7 @@ SAYS = 'The mandatory number always counts.'
 
 CARD = r"""
 const at = name => new URL(name, BASE).href;
-const L = await import(at('wb_rules_lines.js')), M = await import(at('wb_rules_model.js')), G = await import(at('generated.js'));
+const L = await import(at('wb_rules_lines.js')), M = await import(at('wb_rules_model.js')), G = {...await import(at('generated.js')), ...await import(at('generated_tables.js'))};
 globalThis.CSS ??= {escape: s => s}; globalThis.getSelection ??= () => null;
 /** An entry of each sort, and the number that is a safety number in it (or, without one, its first). */
 const safe = (e, k) => (e.numbers[k] || []).some(slot => G.NEVER_OVERRIDDEN.includes(slot.kind));

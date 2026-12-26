@@ -17,7 +17,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
+from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
     COMPETING_WISH_REASON,
@@ -75,7 +75,7 @@ class GetSpec:
     object_scoped: bool = False
     # True for installation-wide routes not scoped to one department object.
     installation_scoped: bool = False
-    # The platform pages alone name organisations by id. Every other marker of another organisation still fails the sweep.
+    # The platform pages and the rollouts alone name organisations by id. Every other marker of another organisation still fails the sweep.
     cross_organisation_ids: bool = False
     # The refusal a neighbour gets for this department's record.
     foreign: tuple[int, str] = (404, "NOT_FOUND")
@@ -140,6 +140,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
+    "/api/billing": GetSpec(BILLING),
+    "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
     "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
@@ -163,6 +165,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/directory": GetSpec(ALL),
     "/api/email/microsoft": GetSpec(COORD),
     "/api/email/microsoft/callback": GetSpec(COORD, params={"state": "invalid-state"}, allowed_status=422, denied_status=403),
+    "/api/email/options": GetSpec(COORD),
     "/api/email/settings": GetSpec(ADMIN),
     "/api/event-types": GetSpec(ALL),
     "/api/events": GetSpec(ALL, params={"once": "true"}),
@@ -206,6 +209,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/operations": GetSpec(OPERATOR | AUDITOR),
     "/api/operator/pwa": GetSpec(OPERATOR, installation_scoped=True),
     "/api/operator/pwa/history": GetSpec(OPERATOR, installation_scoped=True),
+    "/api/feature-rollouts": GetSpec(OPERATOR, installation_scoped=True, cross_organisation_ids=True),
+    "/api/releases": GetSpec(ALL, installation_scoped=True),
     # Needs both the Admin and the Installation admin role; tests/test_organisation_settings.py opens it with both.
     "/api/organisation": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),
     "/api/organisation/members": GetSpec(frozenset(), denied_codes=dict.fromkeys(ALL, "ORGANISATION_ADMIN_REQUIRED")),

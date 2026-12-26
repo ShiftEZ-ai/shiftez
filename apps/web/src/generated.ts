@@ -3743,6 +3743,7 @@ export type Me = {
   "department": Record<string, unknown>;
   "organisation": Record<string, unknown>;
   "can_edit_organisation_settings": boolean;
+  "clear_leaver_absence_notes"?: boolean | null;
   "catalogue_version": 1 | 2;
   "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "permissions": Array<string>;
@@ -4058,6 +4059,7 @@ export type OrganisationSettings = {
   "invitation_days"?: number;
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
+  "clear_leaver_absence_notes"?: boolean;
 };
 
 export type OrganisationSettingsHolder = {
@@ -8987,7 +8989,7 @@ export const BULK_COLLECTIONS = {"contact_types": {"label": "Contact types", "sc
 export type BulkCollection = keyof typeof BULK_COLLECTIONS;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": []} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;

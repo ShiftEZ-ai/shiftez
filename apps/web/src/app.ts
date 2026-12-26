@@ -102,7 +102,7 @@ import {drawnBase} from './settings_base.js';
 import {DEPARTMENT_SECTIONS,NAME_MODES,SETTINGS} from './settings_defs.js';
 import {auditReference,auditValueLines,copyAuditReference,historyButton,openAuditDetail} from './settings_history.js';
 import {departmentSection,displaySection,organisationSection,sessionsSection,type SettingsHost} from './settings_pages.js';
-import {areaList,forgetAreas,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
+import {areaList,forgetAreas,markSection,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
@@ -146,7 +146,7 @@ import {segmented} from './dom.js';  // the one segmented choice (UX › control
 import {autoSameSessions} from './scoreCheckApi.js';
 import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,partExceptionWords,exceptionStage,exceptionBadge,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
-import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
+import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,workloadAnswer,answerLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
@@ -169,7 +169,7 @@ import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups
 import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
 import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,unlinkedCollectionBlocked} from './terms.js';
+import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
 import {checkIssues,checkSection,checkAge,type CheckHooks,type CheckSource} from './check_issues.js';
 import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
@@ -2910,7 +2910,7 @@ function pageSkeleton(){
   const sk=skeleton(shape,`Loading ${(paths[view]||paths.home).title}…`,{fill:true});sk.classList.add('page-sk');sk.dataset.view=key;
   // Configuration's menu is known before anything is read: it shows, and works, at once beside the waiting pane.
   if(view==='configuration'){const kinds=configSections(),kind=sectionOf(routeParts[0]||'')||(!configPicked&&!setupComplete()?'setup':catalogueKind);
-    sk.classList.add('sk-config');sk.classList.remove('sk-wait');sk.prepend(waitingSide(kinds,kind,k=>navigate('configuration/'+addressOf(k)),settingsSearch()));}
+    sk.classList.add('sk-config');sk.classList.remove('sk-wait');sk.prepend(waitingSide(kinds,kind,k=>{navigate('configuration/'+addressOf(k))?.catch(reportError);},settingsSearch()));}
   return sk;
 }
 const PLANNER_DRAFTS='planner-drafts';
@@ -2963,8 +2963,8 @@ function swapStaleScheduleBody(serial:number,target:HTMLElement,nextKey:string,t
  *  drops a focused top bar or toolbar control: the newest drawn page gives focus back to the same control. */
 let lostFocus:ControlKey|null=null,lostCause:string|null=null;
 /** What a page kept on screen while the next one loads may not be used: a Configuration section's pane (its nav stays
- *  live), else everything kept. */
-const staleShown=(kept:HTMLElement)=>kept.querySelector<HTMLElement>('.config-pane')||kept;
+ *  live, also while the first section is still a skeleton), else everything kept. */
+const staleShown=(kept:HTMLElement)=>kept.querySelector<HTMLElement>('.config-pane,.sk-config>.sk-grid')||kept;
 let sectionOnScreen='';
 let configNavScroll:{top:number;left:number}|null=null;
 const captureConfigNavScroll=(scope:Element|null)=>{const nav=scope?.querySelector<HTMLElement>('.config-nav');configNavScroll=nav?{top:nav.scrollTop,left:nav.scrollLeft}:null;};
@@ -3171,7 +3171,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
       const scoped=may('publications.read_team')||permits(CAPABILITY.STAFF)
         ?await publicationSource(null,'Fairness','').catch(e=>{if(sessionChanged(e))throw e;return null;}):null;
       await fairnessPage(ctx(),t,{...(allowed('schedule')?{publication:id=>{publicationId=id;navigate('published');},focus:()=>plannerRota}:{}),
-        scopeControl:scoped?.control,
+        scopeControl:scoped?.control,version:()=>scoped?insightsScopeRows.find(p=>p.id===publicationId):undefined,
         onPeriodChange:()=>{publicationPinned=false;publicationId='';syncInsightsScopeControl();}});
       // Auditors and programme leads read only person-fact approvals in Requests: they read the wishes here.
       if(!permits(CAPABILITY.STAFF,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER)&&permits(CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD))t.append(await wishesPanel(ctx()));},workload:workloadPage,exports:exportsPage}),
@@ -9030,7 +9030,7 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   if(before&&!target.contains(before)){
     const beforeSkip=before.previousElementSibling;
     if(beforeSkip?.matches('a.skip-link'))beforeSkip.textContent=`Skip to ${sectionLabel(shown)}`;
-    before.querySelectorAll<HTMLElement>('.config-nav [data-section]').forEach(b=>{const on=b.dataset.section===shown;b.classList.toggle('active',on);if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
+    markSection(before,shown);
     before.querySelector('.config-here')?.replaceWith(menuRow(shown,sectionLabel(shown)));before.querySelector('.config-side')?.classList.remove('menu-open');
     revealConfigNav(before);
     const old=before.querySelector<HTMLElement>('.config-pane');
@@ -9038,7 +9038,9 @@ async function renderCatalogue(target:HTMLElement,kinds:string[],mySerial:number
   }
   if(kinds.includes('setup'))await ensureRotaTotal();
   // The current section's button opens it afresh (its data read again), never a dead click.
-  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>navigate(page+'/'+addressOf(kind)),'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
+  // The pane waits (a skeleton, or what went wrong), the menu never does: a spinner beside a long name would push it out of
+  // its box. A read that fails is said in the pane; any other fault is still reported here.
+  const navButton=(kind:string)=>{const health=kind==='setup'&&setupComplete(),b=button(sectionLabel(kind),()=>{navigate(page+'/'+addressOf(kind))?.catch(reportError);},'secondary',{'aria-current':shown===kind?'page':undefined,class:'button'+(shown===kind?' active':''),'data-section':kind});
     if(kind==='setup'){
       const steps=requiredSteps(),done=steps.filter(stepDone).length;
       if(!health){b.append(el('span',{class:'nav-count-muted','aria-hidden':'true'},`${done}/${steps.length}`));return b;}
@@ -9300,8 +9302,11 @@ function peopleBulkActions(ids:string[]):BulkAction[]{
     ...(permits(CAPABILITY.COORDINATOR)?[{label:'Record leave',icon:'leave' as const,more:true,run:(i:string[],d:()=>void)=>formDialog(`Record leave for ${plural(i.length,'person','people')}`,'',form=>{
       const save=availabilityFields(ctx(),form,false,{person_ids:i});return async()=>{await save();d();};},'Record leave')}]:[]),
     ...(picked.some(p=>(p.configured_active??p.active)!==false)&&manage?[{label:'Switch off',icon:'power' as const,danger:true,more:true,run:(i:string[],d:()=>void)=>switchOff('people',i,'Switch off',d)}]:[]),
-    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:(i:string[],d:()=>void)=>confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,'For people who have left. Their name, contact and staff details, private leave reasons and notes, calendar links, sign-in and rows in applied imports are removed for good; they appear as “Former staff member”. Rotas, publications and the audit log keep what they recorded. Announcements, events and messages stay as written. In records about the person, such as the reason for a duty, the name is replaced. E-mails and push messages already delivered cannot be called back.',async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:n=>`Personal details removed for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
-      body:{item_kind:'person.anonymise',items:i.map(id=>({target_id:id,expected_revision:picked.find(p=>p.id===id)!.revision})),reason}});},'Remove details')}]:[]),
+    ...(picked.length&&picked.every(p=>p.active===false)&&permits(CAPABILITY.ADMIN)?[{label:'Remove personal details',icon:'trash' as const,danger:true,run:async(i:string[],d:()=>void)=>{
+      // Asked now: another admin may have changed the setting since this page was read.
+      const {clear_leaver_absence_notes:clears}=await freshBackground<Me>('/api/me');
+      confirmAction(`Remove personal details of ${plural(i.length,'former staff member')}`,removeDetailsText(clears!==false),async reason=>{await runBulk({collection:'people',noun:['person','people'],destructive:true,verb:'Remove details of',message:n=>`Personal details removed for ${plural(n,'person','people')}.`,onDone:async()=>{d();await refresh();},
+      body:{item_kind:'person.anonymise',items:i.map(id=>({target_id:id,expected_revision:picked.find(p=>p.id===id)!.revision})),reason}});},'Remove details');}}]:[]),
   ];
   return actions;
 }
@@ -11091,7 +11096,8 @@ async function workloadPage(target:HTMLElement){
   const maxHours=Math.max(1,...report.rows.map((r:any)=>Number(r.scheduled_hours)||0));
   // Hours as a bar against the busiest person, so imbalance shows at a glance.
   const hoursBar=(h:number,max:number)=>{const bar=el('span',{class:'hbar','aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('width',Math.round(h/max*100)+'%');return el('span',{class:'hbar-cell'},bar,el('span',{class:'num'},String(h)));};
-  const head=el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn'));
+  const answer=mine?null:workloadAnswer(report.rows,reportGrouping);
+  const title=el('div',{class:'panel-head'},el('h2',{class:'panel-title'},'Scheduled workload'),el('span',{class:'muted'},report.overtime_marked_shifts?plural(Number(report.overtime_marked_shifts),'overtime-marked session'):''),report.current?null:badge('Superseded','warn')),head=answer?el('div',{},title,answerLine(answer)):title;
   const stack=insightsStack(
     // Just your own row: say it in a line rather than a one-row table.
     // Otherwise the collection toolbar sits outside the card in the shared Insights stack (matching Fairness).
@@ -11121,7 +11127,7 @@ async function workloadPage(target:HTMLElement){
         {key:'ot_hours',label:'Overtime hours',num:true,sort:r=>Number(r.planned_overtime_hours),cell:r=>r.planned_overtime_hours},
         ...(report.rows.some((r:Row)=>r.overtime_offered_hours!=null)?[{key:'ot_offered',label:'Overtime offered (h)',num:true,hidden:report.rows.every((r:Row)=>!Number(r.overtime_offered_hours)),sort:(r:Row)=>Number(r.overtime_offered_hours),cell:(r:Row)=>r.overtime_offered_hours}]:[]),
         ...(report.metric_version!=='scheduled-v1'?[{key:'reserved',label:'Reserved hours',num:true,sort:(r:Row)=>Number(r.reserved_hours),cell:(r:Row)=>r.reserved_hours},{key:'off_cover',label:'Off-cover hours',num:true,sort:(r:Row)=>Number(r.off_cover_hours),cell:(r:Row)=>r.off_cover_hours}]:[]),
-      ],onOpen:r=>void reportDuties(r,pub.current),rowButtons:r=>[button('View duties',()=>reportDuties(r,pub.current),'ghost small')]}).root,
+      ],onOpen:r=>void reportDuties(r,pub.current),rowButtons:r=>[iconButton('View duties','chevronRight',()=>reportDuties(r,pub.current),{class:'bare','data-tip':'View duties'})]}).root,
   );
   // Nothing applies: no empty panel.
   const noQuotas=report.quotas&&!report.quotas.rows.length&&report.quotas.complete&&!report.quotas.empty_policy_ids?.length;
@@ -11131,16 +11137,19 @@ async function workloadPage(target:HTMLElement){
   // The footer counts people, not table rows (a weekly breakdown has several rows per person).
   if(!mine&&reportGrouping)target.append(footerStatus(el('span',{class:'muted'},plural(new Set(report.rows.map((r:Row)=>r.person_id)).size,'person','people')+' with duties')));
 }
-/** Insights › Exports: every download of one publication, a person's calendar file and the calendar subscription.
- * Every row draws at once (I-13); only the Personal calendar row waits for the version's people, and a failure there
- * says so in that row. No report is built until a file is asked for. */
+/** Insights › Exports: take this rota with you. One list, each row saying what you get and what it opens in: a calendar, a
+ * spreadsheet, paper, another system. Every file is a copy of the version chosen above; the calendar subscription, the
+ * one that updates itself, stands beside the list (first for staff, who mostly want that).
+ * Every row draws at once (I-13); only one person's calendar waits for the version's people, and a failure there says so
+ * in that row. No report is built until a file is asked for. */
 async function exportsPage(target:HTMLElement){
   const pub=await publicationSource(target,'Exports','Files are copies of this version: they do not change when the rota is amended.');
-  // Staff mostly want their duties in their own calendar: the subscription comes first for them.
   // The committed page adopts the visit's panel. A discarded live redraw must leave the visible controls usable.
   const subscription=me?.person_id?el('div',{'data-calendar-subscription':''}):null;
-  const full=holdsLists(catalogues);
-  if(subscription&&!full)target.append(subscription);
+  const full=holdsLists(catalogues),page=el('div',{class:'exports-grid'});target.append(page);
+  const kind=(row:HTMLElement,glyph:IconName)=>{row.prepend(el('span',{class:'export-kind','aria-hidden':'true'},icon(glyph)));return row;};
+  const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
+  if(subscription&&!full)page.append(subscription);
   if(!pub)target.append(nothingPublished(allowed('schedule')?button('Open Schedule',()=>navigate('schedule'),'secondary'):null));
   else{
     const grouping=breakdownSelect(),q=()=>reportGrouping?'&grouping='+reportGrouping:'',base='/api/reports/'+pub.id;
@@ -11148,28 +11157,30 @@ async function exportsPage(target:HTMLElement){
       exportDownloadRow(title,what,file,url,download,control,available);
     // One person's duties as a calendar file (a copy); staff get their own, others pick one of the version's people.
     const calendar=(people:Choice[]|null,failed=false)=>
-      personalCalendarExportRow({full,base,selfPersonId:me?.person_id,people,failed,onDownload:download});
+      kind(personalCalendarExportRow({full,base,selfPersonId:me?.person_id,people,failed,onDownload:download}),'calendar');
     const pending=full||me?.person_id?calendar(null):'';
     // I-20: a staff member (no people list) needs their own calendar only; the department's files are the planners'.
-    target.append(el('section',{class:'panel'},el('h2',{class:'panel-title'},'Downloads'),el('ul',{class:'export-list'},
-      ...(full?[row('Workload CSV','','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),
-      row('Duties CSV','','published-assignments.csv',()=>`${base}?format=assignments`),
-      // No commitments report for this version: no row, rather than a button that cannot work.
-      pub.has_quota_report?row('Commitments CSV','','published-commitments.csv',()=>`${base}?format=quotas`):'',
-      row('Report JSON','','publication-report.json',()=>`${base}?format=json${q()}`)]:[]),pending)));
+    page.append(el('section',{class:'panel export-panel'},el('h2',{class:'panel-title'},'Downloads'),
+      el('ul',{class:'export-list'},
+      ...(full?[kind(row('Hours per person','Spreadsheet','scheduled-workload.csv',()=>`${base}?format=csv${q()}`,grouping),'chart'),
+        kind(row('Every duty','Spreadsheet','published-assignments.csv',()=>`${base}?format=assignments`),'rules'),
+        // No commitments report for this version: no row, rather than a button that cannot work.
+        pub.has_quota_report?kind(row('Commitments','Spreadsheet','published-commitments.csv',()=>`${base}?format=quotas`),'target'):'']:[]),
+      pending,
+      // Only for a role that has the Schedule, whose own print dialog makes the paper copy.
+      full&&allowed('schedule')?kind(el('li',{class:'export-row'},el('div',{class:'export-what'},el('strong',{},'Printed rota'),el('small',{class:'muted'},'PDF')),
+          iconButton('Open Schedule to print this rota','chevronRight',()=>{publicationId=pub.id;navigate('published');},{class:'secondary','data-tip':'Open Schedule to print'})),'printer'):'',
+      ...(full?[kind(row('Full report','JSON','publication-report.json',()=>`${base}?format=json${q()}`),'layers')]:[]))));
     // Not awaited: the page is shown, and every other download works, while the people load (I-13). A row from a page
     // since replaced is detached, so a late answer changes nothing; a changed session is the shell's to handle.
     if(full&&pending)void publicationDetail(pub.id,pub.current)
       .then(d=>pending.replaceWith(calendar(choices(Object.values(d.snapshot.people||{}),true))))
       .catch(e=>{if(!sessionChanged(e))pending.replaceWith(calendar(null,true));});
   }
-  if(subscription&&full)target.append(subscription);
-  else if(!me?.person_id){
-    const linkBtn=allowed('access')&&tabsFor('access').some(t=>t.key==='people')?button('Open Access & approvals',()=>navigate('access/people'),'secondary'):null;
-    target.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
-      el('p',{class:'muted'},EXPORTS_UNLINKED_LINE),
-      ...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
-  }
+  if(subscription&&full)page.append(subscription);
+  // An account that is nobody's own has no duties to subscribe to: said here, with who can link it.
+  if(!me?.person_id)page.append(el('section',{class:'panel subscription-unlinked'},el('h2',{class:'panel-title'},'Personal calendar subscription'),
+    el('p',{class:'muted'},'Account not linked to a person',helpButton('About linking your account',EXPORTS_UNLINKED_LINE,'page-info')),...(linkBtn?[el('div',{class:'actions'},linkBtn)]:[])));
 }
 /** Subscribe once: a private link your calendar app refreshes, so amendments and swaps appear by themselves.
  *  Two rows once subscribed (I-21): the calendar apps, then the link with Copy and a ⋯ menu; replacing or stopping the
@@ -14758,6 +14769,22 @@ window.setInterval(()=>{
   if(!recovering&&live&&Date.now()-lastPoll<60_000&&!(view==='system'&&routeParts[0]==='operations'&&opsBusy))return;
   lastPoll=Date.now();void onPulse();
 },10_000);
+/** Home left open past the department's midnight: every card of it says something about a day that is over, so all of it is
+ *  drawn again once, as after a live change. While the reader is busy it waits, and is drawn as soon as they are done. */
+let homeDayRead='',homeDayWait=0;
+function newDayOnHome(){
+  window.clearTimeout(homeDayWait);
+  const home=me&&!booting&&!resuming()&&!document.hidden&&view==='home'?document.querySelector<HTMLElement>('#main[data-loaded-view=home] [data-home]'):null,day=departmentToday();
+  if(!home||home.dataset.home===day||homeDayRead===day)return;  // a draw that failed is tried again as any other (readAgain)
+  if(readerBusy()||pressing(home)||again.paused()){homeDayWait=window.setTimeout(newDayOnHome,250);return;}
+  homeDayRead=day;
+  if(home.querySelector('.home-today-view'))home.querySelector('.home-today')!.dispatchEvent(new Event('new-day'));  // it says who is on now: that goes at once (home_today.ts)
+  // A menu or form opened while it read: it gave way, and is owed as soon as that is closed.
+  void redraw(true).then(()=>{if(redrawOwed&&!refreshFailed){homeDayRead='';newDayOnHome();}});
+}
+window.setInterval(newDayOnHome,10_000);
+document.addEventListener('visibilitychange',newDayOnHome);
+for(const back of ['focus','pageshow'])window.addEventListener(back,newDayOnHome);
 // Back from the background: a phone may have ended the stream without a word, so one that said nothing for longer than
 // its own beat is opened again, and the state is asked for at once (never waiting for the next check above).
 document.addEventListener('visibilitychange',()=>{

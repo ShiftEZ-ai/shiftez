@@ -10,6 +10,7 @@ from .test_browser import browser, live_server, sign_in, navigate  # noqa: F401
 pytestmark = pytest.mark.browser
 
 
+@pytest.mark.both_looks
 def test_the_only_assignee_on_leave_leaves_the_day_short(browser, live_server, h):
     person = h.seed['people'][0]
     w = h.shift(h.workspace('Leave after the check rota'), people=[person])['workspace']

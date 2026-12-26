@@ -1347,7 +1347,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
     if(gt){tag(ghead,gt);if(!hooks.open){const rb=el('button',{type:'button',class:'icon-button bare rk-pin-btn','aria-label':'Rules for '+name,'data-tip':'Rules for '+name},icon('rules'));rb.addEventListener('click',e=>{e.stopPropagation();pin(gt,'rules','',e.shiftKey||e.ctrlKey||e.metaKey);});ghead.append(rb);}}
-    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},ghead);
+    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':'')+(isCollapsed?'':' wk-group-open'),role:'row'},ghead);
     for(const day of days){
       const t=tally(all.filter(s=>dayOf(s)===day));
       if(!tallies||outside(day)||!isCollapsed&&ordered.length===1&&!sub){grow.append(el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'}));continue;}

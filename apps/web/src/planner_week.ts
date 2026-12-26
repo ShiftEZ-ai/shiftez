@@ -6,7 +6,7 @@ import {working,savingMark,failedMark,skeleton,elapsed,observeSize,say as sayPol
 import {fillOptions,assignFingerprint,askRegistry} from './candidates.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import {sidePanel,claimSlot,panelHead,panelResizeButton,type Leave} from './side_panel.js';
-import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
+import {pressing,type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LEGEND_ORDER,legendMark,markOrder,markTag,reasoned,pairWords,autoCode,type MarkKey,el,icon,hoverCard,hoverWithin,keepHover,type HoverContent,popover,menuItem,type IconName,colourOf,formatDate,formatTime,formatDay,formatDutySpan,toLocal,labelOf,button,withIcon,note,notify,empty,emptyLine,panelHighlight,tabs,WEEKEND_DAYS,reasonForm,focusQuietly,reportError,type Legend,hostLegend,avatar,departmentToday} from './dom.js';
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
@@ -1076,7 +1076,7 @@ export const CELL_FACTS={
 export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Period,onPage:(page:number)=>void,hooks:WeekHooks){
   const zone=ctx.me.organisation.timezone,w=data.workspace,checked=hasCheck(w),checks=hooks.checks!==false;
   // Changed since the last check: the clock says so, and nothing of the old result is drawn while the new one is on its way.
-  const stale=outOfDate(w);
+  let stale=outOfDate(w);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
   const services=new Map((ctx.catalogues.services||[]).map(s=>[s.id,s]));
   const locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -1190,8 +1190,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function asNow<T>(f:()=>T):T{
     const d=hooks.live?.();if(!d||d===data)return f();
     let held=heldIndexes.get(d);if(!held){held={cover:coverOf(d),byKey:findingIndex(findingsNow(d.workspace)),coverageByShift:coverageIndex(coverageNow(d.workspace))};heldIndexes.set(d,held);}
-    const was={cover,byKey,coverageByShift,rota,facts,cur};cover=held.cover;byKey=held.byKey;coverageByShift=held.coverageByShift;rota=d.shifts;facts=new Map();cur=d;
-    try{return f();}finally{({cover,byKey,coverageByShift,rota,facts,cur}=was);}
+    const was={cover,byKey,coverageByShift,rota,facts,cur,stale};stale=outOfDate(d.workspace);cover=held.cover;byKey=held.byKey;coverageByShift=held.coverageByShift;rota=d.shifts;facts=new Map();cur=d;
+    try{return f();}finally{({cover,byKey,coverageByShift,rota,facts,cur,stale}=was);}
   }
   let cur=data;
   /** What the controls inside a cell do, as this draw answers it: a cell kept from an earlier draw asks the newest one. */
@@ -1310,6 +1310,12 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       for(const {marks,loose} of drawn)for(const [n,k,sw,t,o] of marks){grid_key.mark(n,k,loose&&typeof sw!=='string'&&!listed.has(k)?sw.cloneNode(true) as HTMLElement:sw,t,o);listed.add(k);}
       // A menu open on a kept name goes on with the session as it is now.
       highlightFocus(root,w.id);forgetClosedPopups(grid.querySelectorAll('.pchip'));refreshMenu(grid);}});
+  /** Draws a Week cell again from the draft as held now. False when a session no longer belongs in it (gone, moved, another
+   *  duty or place), a filter may now leave it out, or a button in it is held down: only the whole redraw shows that. */
+  const drawAgain=(cell:HTMLElement,was:Row[],build:(list:Row[])=>void)=>()=>{
+    const now=was.map(s=>sessionNow(s.id)).filter((s):s is Row=>!!s),at=(s:Row)=>JSON.stringify([s.start,s.end,s.assignment_type_id,s.location_id,s.service_ids,s.type_snapshot?.name]);
+    if(filtered||pressing(cell)||now.length!==was.length||now.some((s,i)=>at(s)!==at(was[i])))return false;
+    cell.replaceChildren();cell.classList.toggle('has-lock',now.some(s=>s.locked&&!s.context));asNow(()=>build(now));return true;};
   /** What the sessions of one cell are drawn from, beside the view: their rows, checks and names as this draw has them. */
   const cellInputs=(id:string,list:Row[])=>[expanded.has(id),...list.flatMap(s=>[s,cover.get(s.id),byKey.get('a|'+s.id),coverageByShift.get(s.id),
     // The words of a session that waits turn when its check starts or ends; the view's colours can hang on other sessions.
@@ -1467,8 +1473,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
         for(const s of here){if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
         const id=cellKey(r,day);
-        keeper.fill([r.sub,r.service,id].join('|'),cell,cellInputs(id,here),()=>{
-          for(const s of here)cell.append(...cellContent(s));
+        const build=(list:Row[])=>{
+          for(const s of list)cell.append(...cellContent(s));
           // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
           cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
           const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];
@@ -1479,14 +1485,15 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
             const more=overflowMore(chips.length-CELL_LIMIT,CELL_MORE.noun,{...CELL_MORE,cls:'pchip more',attrs:{'data-limit':String(CELL_LIMIT),'data-cell':id}});
             chips[CELL_LIMIT-1].after(carryIssues(more,hiddenIn(chips.slice(CELL_LIMIT)),{title:`${r.type} · ${dayTitle(day)}`,key}));
           }
-        },()=>{
+        };
+        keeper.fill([r.sub,r.service,id].join('|'),cell,cellInputs(id,here),()=>build(here),()=>{
           // A box is ticked and cleared on the page itself, so it is set from the selection, never taken for what was drawn.
           for(const box of cell.querySelectorAll<HTMLInputElement>('input.wk-check'))box.checked=hooks.selected.has(box.dataset.shift!);
           // Every session's coverage word turns when a check starts or ends; nothing else in its cell does.
           const words=here.map(coverageWord).filter((n):n is HTMLElement=>!!n),was=[...cell.querySelectorAll(':scope>[data-coverage-word]')];
           if(words.length!==was.length)return false;
           was.forEach((n,i)=>{if(!n.isEqualNode(words[i]))n.replaceWith(words[i]);});return true;
-        });
+        },drawAgain(cell,here,build));
         row.append(cell);
       }
       grid.append(row);
@@ -1697,9 +1704,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
    *  readers alone. A role or advisory gap is named as in Coverage; the full state is always read out, and is the tip. */
   function coverageWord(s:Row):HTMLElement|null{
     if(s.context||isClosed(s)||!checks||!cur.workspace.validation)return null;
-    const state=coverageProjection(coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],hooks.fresh!==false);if(!state)return null;
+    // Drawn ahead of the redraw (drawAgain), `fresh` is still the answer from before the save.
+    const fresh=hooks.fresh!==false&&!(cur!==data&&stale.has(s.id)),state=coverageProjection(coverageByShift.get(s.id)||[],byKey.get('a|'+s.id)||[],fresh);if(!state)return null;
     const full=coverageText(state),opened=openOn(s,stale.has(s.id))>0;
-    const seen=state.labels.map(l=>l==='Covered'||l==='Unknown'&&hooks.fresh===false||l==='Mandatory headcount gap'&&opened?'':GAP_WORDS[l]||l).filter(Boolean).join(' · ');
+    const seen=state.labels.map(l=>l==='Covered'||l==='Unknown'&&!fresh||l==='Mandatory headcount gap'&&opened?'':GAP_WORDS[l]||l).filter(Boolean).join(' · ');
     return el('small',{class:'wk-coverage-state'+(seen?'':' sr-only'),...(seen&&seen!==full?{'data-tip':full}:{}),'data-coverage-word':''},el('span',{class:'sr-only'},full),seen?el('span',{'aria-hidden':'true'},seen):'');
   }
   function cellContent(s:Row):HTMLElement[]{
@@ -1804,9 +1812,9 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const lacks=weekView.look&&!weekView.forPrint&&open===1&&prop('open').form!=='count'?lacking(errorsFor(s.id)):'';
       if(lacks)g.querySelector('.gap-full')!.textContent='+ '+lacks;
       out.push(g);
-    }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){
+    }else if(prop('open').on&&!adds.length&&roleGap(cur,s.id,c)&&!(!pending&&boxTells(s))){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
-      const role=roleGap(data,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
+      const role=roleGap(cur,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
       const g=tag(el('button',{type:'button',class:'pchip gap role-gap','data-open':'fill','data-shift':s.id,'aria-label':`${words} on ${sessionWords(s)}; every place is filled. ${hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details'}.`},
         el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?legendMark('lead').short+'?':'Choose team lead'):words)),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
@@ -1831,7 +1839,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       if(rest.length)out.push(el('span',{class:'wk-cell-mark'},issueMarker(rest.map(f=>findingIssue(f)),{title,key,...sessionMarks(link,s.id,split,must(rest))})));
     }
     // While an affected cell is checking, replace its earlier markers with the clock until checking settles.
-    if(waiting)out.push(el('span',{class:'wk-cell-mark'},waitMark(w,key)));
+    if(waiting)out.push(el('span',{class:'wk-cell-mark'},waitMark(cur.workspace,key)));
     if(usual)out.push(el('small',{class:'wk-coverage-state'},usual));
     const word=coverageWord(s);if(word)out.push(word);
     return out;

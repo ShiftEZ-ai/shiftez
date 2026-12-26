@@ -15,6 +15,7 @@ import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
 import {staffingDialog} from './staffing.js';
 import {draftImpact} from './draft_impact.js';
+import {drawSessionsNow,shownFirst} from './kept_cells.js';
 import {sendOnceMore} from './duty_now.js';
 import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {dutyStaffingReviews} from './duty_staffing.js';
@@ -647,6 +648,10 @@ async function readWindow(meta:Awaited<ReturnType<typeof rotaMeta>>,days:string[
 // redraws reading only the draft. `inPlace`: every save since the last refresh was patched so (refreshOnce).
 let inPlace=true;
 window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!patchDraft(d?.result,d?.kind||'')){forgetSchedule();inPlace=false;}});
+// The changed session is on the grid as its editor closes, one frame before the page is redrawn (kept_cells.ts shownFirst).
+window.addEventListener('rota-saved',e=>{const {kind,result,replayed}=(e as CustomEvent).detail||{},id=String(result?.workspace?.id||'');
+  if(kind!=='shift.update'||replayed||view!=='schedule'||schedSubPage()||id!==workspaceId)return;
+  const now=scheduleCache.drafts.get(id);if(now&&Number(now.workspace.revision)===Number(result.workspace.revision))drawSessionsNow(((result.shifts||[]) as Row[]).map(s=>String(s.id)));});
 // Session saves use the same must-fix total as the Fix list and footer.
 window.addEventListener('rota-saved',e=>{
   const {kind,result}=(e as CustomEvent).detail||{};
@@ -2690,7 +2695,7 @@ let refreshSteady='';
 let refreshHeard=false;
 // One run at a time (loading.ts flight): a pulse or a save joins the run on its way; a Retry never stays dead behind one.
 // Count reads before the account and catalogues reload: a page drawn from those lists may make no reads of its own.
-const refreshes=flight(stale=>refreshOnce(stale,readsDone()),()=>!!me);
+const refreshes=flight(async stale=>{const first=shownFirst();if(first){await first;if(stale())return;}return refreshOnce(stale,readsDone());},()=>!!me);
 function refresh(quiet=false,scopes?:Set<LiveScope>,changes?:LiveChange[],retry=false,steady=''):Promise<void>{
   if(!me)return Promise.resolve();
   refreshSteady=refreshScopes===undefined||refreshSteady===steady?steady:'';

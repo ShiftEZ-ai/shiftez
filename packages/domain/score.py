@@ -366,10 +366,10 @@ def schedule_score(data, validation, options=None, baseline=None, limit=12, *, a
         unfilled = open_hours / required if required else 0.0
         short = min(1.0, below / (required or wanted)) if desired else 0.0
         components['coverage'] = coverage_satisfaction(unfilled, short, factor=settings['desired_cover_factor'])
-        instances += [('coverage', unfilled * hours / open_hours, f'{hours:g} unfilled seat-hours · {when(shifts[sid])}', None, sid, None, provenance())
+        instances += [('coverage', unfilled * hours / open_hours, f'{hours:g} h uncovered · {when(shifts[sid])}', None, sid, None, provenance())
                       for sid, hours in gaps.items() if hours]
         instances += [('coverage', settings['desired_cover_factor'] * short * (1 - unfilled) * hours / below,
-                       f'{hours:g} seat-hours below desired cover · {when(shifts[sid])}', None, sid, None, provenance())
+                       f'{hours:g} h below the desired cover · {when(shifts[sid])}', None, sid, None, provenance())
                       for sid, hours in desired.items()]
 
     # Rules: each advisory rule per person (per session for cover rules) and each advisory quota row.

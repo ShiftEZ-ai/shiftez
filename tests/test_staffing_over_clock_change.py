@@ -359,6 +359,22 @@ def test_a_published_night_shows_the_gap_and_names_a_later_minimum(london):  # n
     assert all(f['message'].startswith("Today's requirement:") for f in found)
 
 
+@pytest.mark.parametrize('people,later', [(0, False), (1, True)])
+def test_only_a_gap_that_a_later_minimum_makes_is_called_todays_requirement(london, people, later):  # noqa: F811
+    """One person was asked for up to the end on the wall, then two. A night without anybody was short already, in its last
+    hour too."""
+    h = london
+    typ, w = booked(h, [row(0, 720, 1)], h.seed['people'][:people])
+    data = {**h.snapshot(w), 'operational': True}
+    data['workspace'] = {**data['workspace'], 'status': 'published'}
+    changed = data['types'][typ['id']]
+    data['types'][typ['id']] = {**changed, 'revision': changed['revision'] + 1,
+                                'definition': {**changed['definition'], 'requirements': [row(0, 720, 2)]}}
+    found = [f for f in evaluate(data)['findings'] if f['code'] == 'COVERAGE_GAP']
+    assert cover_gaps(found) == [(at(START), at(END), 2, people)]
+    assert {f['message'].startswith("Today's requirement:") for f in found} == {later}
+
+
 def test_the_check_and_every_way_to_resolve_a_type_agree(london):  # noqa: F811
     h = london
     _, w = booked(h, [row(0, 600, 1), row(600, 720, 1)], h.seed['people'][:1])

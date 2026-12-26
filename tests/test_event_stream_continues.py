@@ -15,6 +15,7 @@ from starlette.requests import Request
 from apps.api import live, models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
+from apps.api.services.organisations import provision
 from apps.api.settings import Settings
 from scripts.system_command import LEGACY_PREFIX
 from tests.governance_support import identity, second_department
@@ -128,7 +129,7 @@ def test_a_change_heard_while_the_first_pulse_is_read_is_named_in_it(h, monkeypa
 
 
 @BOTH
-@pytest.mark.parametrize('how', ['a role lost', 'a role gained', 'another person', 'another department', 'a restart', 'a listener reconnect',
+@pytest.mark.parametrize('how', ['a role lost', 'a role gained', 'another person', 'another department', 'another organisation', 'a restart', 'a listener reconnect',
                                  'a gap', 'a write nobody named', 'a lost connection', 'access changed', 'no job', 'nonsense', 'no cursor',
                                  'a made-up place', 'a future place', 'a place not encrypted', 'cut short', 'another secret'])
 def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
@@ -149,13 +150,15 @@ def test_without_proof_a_new_stream_names_nothing(h, monkeypatch, how):
         elif how == 'another person':
             identity(h, 'second', ['coordinator', 'staff'])
             who = 'second'
-        elif how == 'another department':
+        elif how in ('another department', 'another organisation'):
             # The same person with the same roles there: only the department differs in what the cursor was given for.
             with transaction(h.app.state.engine, write=True) as db:
-                here = db.get(m.Department, h.seed['department_id'])
-                other = m.Department(organisation_id=here.organisation_id, name='Synthetic separate department')
-                db.add(other)
-                db.flush()
+                if how == 'another organisation':
+                    _, other = provision(db, name='Synthetic second', timezone='Europe/Berlin', week_start=0, department_name='Synthetic there')
+                else:
+                    other = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic separate department')
+                    db.add(other)
+                    db.flush()
                 for role in ('coordinator', 'staff'):
                     db.add(m.RoleBinding(identity_id=h.seed['identities']['coordinator'], department_id=other.id, role=role, starts_on=date(2020, 1, 1)))
                 for session in db.scalars(select(m.Session).filter_by(identity_id=h.seed['identities']['coordinator'])):
@@ -659,11 +662,10 @@ def test_what_is_taken_back_to_a_savepoint_is_not_announced(h):
 
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
 def test_a_notification_names_the_organisation_of_its_department(h):
-    """The worker reconciles the departments of all organisations in one transaction, and works for one of them."""
+    """The worker serves one organisation in each transaction; what it says of another's department names that one's own."""
     import psycopg
     from sqlalchemy.engine import make_url
     from apps.api.db import bind_organisation
-    from apps.api.services.organisations import provision
     from apps.worker.main import dispatch_batch
     own, here, today = h.seed['organisation_id'], h.seed['department_id'], m.now().date()
     with transaction(h.app.state.engine, write=True) as db:
@@ -682,8 +684,11 @@ def test_a_notification_names_the_organisation_of_its_department(h):
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute(f'LISTEN {live.CHANNEL}')
         with transaction(h.app.state.engine, write=True) as db:
-            assert {here, there} <= dispatch_batch(db)
-            assert db.info['rota_organisation_id'] == own
+            bind_organisation(db, other)
+            assert dispatch_batch(db) == {there}
+        with transaction(h.app.state.engine, write=True) as db:
+            bind_organisation(db, own)
+            assert dispatch_batch(db) == {here}
             live.signal(db, live.job_topic(there, 'job'), scope='jobs', id='job')
             live.signal(db, 'no-department', scope='jobs', id='last')
         notes = []

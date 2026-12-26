@@ -14,6 +14,7 @@ from packages.contracts.schemas import PWA_DETAIL_LEVELS
 from packages.domain import schedule_export as files
 from packages.domain.time import aware
 from .governance_support import identity
+from .test_home_team_payload import supervision_type
 from .test_series_overlap_publications import imported_publication
 from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source, workbook_rows
 
@@ -346,6 +347,62 @@ def test_a_file_about_one_person_does_not_say_that_a_colleague_is_double_booked(
     people, coverage = statuses(h, source, person_id=me)[both]
     assert people == {name_of(h, me): "Scheduled"} and coverage not in ("Double-booked", "Covered")
     assert "ouble-booked" not in download(h, "coordinator", source, person_id=me).text
+
+
+@pytest.mark.parametrize("beside", ["the earlier session", "the later session"])
+def test_beside_a_colleagues_clash_coverage_reads_must_fix_for_either_session(h, beside):
+    """A clash is one error, under one of its two sessions. The person working beside it on the other one is told as well."""
+    me, peer = h.seed["people"][:2]
+    early, late = ([me, peer], [peer]) if beside == "the earlier session" else ([peer], [me, peer])
+    first = h.shift(h.workspace("Synthetic older rota"), people=early)
+    second = h.shift(first["workspace"], "2026-10-04T11:00:00+02:00", "2026-10-04T14:00:00+02:00", people=late, service=1, location=1)
+    mine = (first if beside == "the earlier session" else second)["shift_id"]
+    source = published_source(h, imported_publication(h, h.lifecycle(second["workspace"], "validate")["workspace"]))
+    evaluation = h.get("coordinator", f"/api/publications/{source['id']}/coverage")["evaluation"]
+    assert [f["code"] for f in evaluation["findings"] if f["severity"] == "error"] == ["TIME_OVERLAP"]
+    assert statuses(h, source, person_id=me) == {mine: ({name_of(h, me): "Scheduled"}, "Must fix")}
+
+
+def test_coverage_beside_a_colleagues_clash_needs_no_error_of_its_own():
+    """The check finds the session covered and names no error at all; the file about one person still does not say so."""
+    start, end = "2026-10-04T08:00:00+00:00", "2026-10-04T12:00:00+00:00"
+    shift = {"id": "s", "start": start, "end": end, "participants": [{"person_id": "a"}, {"person_id": "b"}],
+             "double_booking_conflicts": [{"person_id": "b", "code": "TIME_OVERLAP"}]}
+    checked = files.CoverageIndex({"s": ({"shift_id": "s", "start": start, "end": end, "status": "covered", "required": 1,
+                                          "available_eligible": 1, "places_open": 0},)}, {})
+    said = {person: files._coverage_value(shift, checked, person_id=person) for person in (None, "a", "b")}
+    assert said == {None: "Double-booked", "a": "Must fix", "b": "Double-booked"}
+    assert files._coverage_value({**shift, "double_booking_conflicts": []}, checked, person_id="a") == "Covered"
+
+
+@pytest.mark.parametrize("kind", ["assignments", "print&on=2026-10-04"])
+def test_a_report_about_one_person_marks_that_person_only(h, kind):
+    """Asked for through the page's own address, by somebody who reads the whole team."""
+    trainee, supervisor, _ = h.seed["people"]
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
+    rota = h.shift(h.workspace("Synthetic teaching rota"), typ=supervision_type(h), people=[
+        {"person_id": trainee, "start": start, "end": end, "participation": "trainee", "supervisor_person_id": supervisor},
+        {"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"}])["workspace"]
+    pub = h.publish(rota)["publication_id"]
+    away(h, 1, "2026-10-04T00:00:00+02:00", "2026-10-05T00:00:00+02:00")
+    boss = name_of(h, supervisor)
+
+    def report_of(person=None):
+        answer = h.client("coordinator").get(f"/api/reports/{pub}?format={kind}" + (f"&person_id={person}" if person else ""))
+        assert answer.status_code == 200, answer.text
+        return answer.text
+
+    def marked(text):
+        """Whoever a report marks: a column of its own in the CSV, words beside the name on paper."""
+        if kind == "assignments":
+            rows = csv.DictReader(StringIO(text.lstrip("\ufeff"), newline=""))
+            return {row["person"] for row in rows if row["absent"] == "true"} | ({boss} if "(absent)" in text else set())
+        return {boss} if "(absent)" in text or "absent; " in text or "; absent)" in text else set()
+
+    assert marked(report_of()) == {boss}
+    alone = report_of(trainee)
+    assert boss in alone and name_of(h, trainee) in alone and marked(alone) == set()
+    assert marked(report_of(supervisor)) == {boss}
 
 
 def name_of(h, person):

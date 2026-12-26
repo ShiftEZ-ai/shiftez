@@ -3615,9 +3615,10 @@ def copy_shifts(db, actor, command):
     return changed(db, actor, workspace, before, value.reason)
 
 
-def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False):
+def replace_participants(db, actor, workspace, before, replacements, supervisors=None, *, pick=False, named=None):
     """Hand these places of a draft over ({assignment id: person id}): whoever comes is what `joined_participants` says, and
-    `name_supervisors` names their supervisor (`supervisors`, `pick`: see there). `before` is the draft's content."""
+    `name_supervisors` names their supervisor (`supervisors`, `pick`: see there; `named`: {trainee who comes: whom an earlier
+    form of the same change named}, who stays while they may). `before` is the draft's content."""
     from packages.domain.validation import joined_participants
     from .supervisor_options import name_supervisors
     touched = {row['id']: row for row in before['shifts'] if any(p['id'] in replacements for p in row['participants'])}
@@ -3625,6 +3626,9 @@ def replace_participants(db, actor, workspace, before, replacements, supervisors
     after = {ident: {**row, 'participants': [dict(p) for p in joined_participants(data, row, replacements)]}
              for ident, row in touched.items()}
     was = {p['id']: p for row in touched.values() for p in row['participants']}
+    for p in (p for row in after.values() for p in row['participants'] if named and p['person_id'] != was[p['id']]['person_id']):
+        if p['participation'] == 'trainee':
+            p['supervisor_person_id'] = named.get(p['person_id'])
     name_supervisors(db, actor, workspace, {**before, 'shifts': [after.get(row['id'], row) for row in before['shifts']]}, [
         (ident, p['person_id']) for ident, row in after.items() for p in row['participants']
         if p['person_id'] != was[p['id']]['person_id']], supervisors, pick=pick)
@@ -3647,7 +3651,7 @@ def refusal_details(findings):
         for row in findings if row.get('severity') == 'error']}
 
 
-def swap(db, actor, command, *, pick=False):
+def swap(db, actor, command, *, pick=False, named=None):
     value = s.DraftSwap.model_validate(command.payload)
     workspace = draft(db, actor, value.workspace_id, command.expected_revision)
     before = workspace_content(db, workspace)
@@ -3667,7 +3671,7 @@ def swap(db, actor, command, *, pick=False):
     require_change_authority(db, actor, workspace, before, after={**before, 'shifts': [
         {**row, 'participants': [{**p, 'person_id': exchanged.get(p['id'], p['person_id'])} for p in row['participants']]}
         for row in before['shifts']]})
-    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick)
+    replace_participants(db, actor, workspace, before, exchanged, value.supervisors, pick=pick, named=named)
     for participant in (one, two):
         for key, field in assignment_source(actor, 'swap').items():
             setattr(participant, key, field)
@@ -4633,8 +4637,11 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
             data = acquired[0]
         else:
             result, data = validation
-        require(reviews.inputs_match(workspace, data), "STALE_INPUTS",
-                "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.", 409)
+        if not reviews.inputs_match(workspace, data):
+            swap_id = db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.workspace_id == workspace.id))
+            raise Problem(409, "STALE_INPUTS", swaps.BEING_PREPARED if swap_id else
+                          "The inputs used for submission have changed. Reopen this rota, check it and submit it again before review.",
+                          {"swap_id": swap_id} if swap_id else None)
         # This check save stamps a settled rota's wish reservation at flush; keep that own
         # advance after the input lock so the lock compares only other writers' changes.
         with db.no_autoflush:
@@ -4715,6 +4722,7 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         result['gap_acknowledgements'] = acknowledged_gaps.audit_rows(workspace)
         result['review_items'] = acknowledged_gaps.review_items(workspace)
         result['review_item_decisions'] = (workspace.validation or {}).get('review_item_decisions', [])
+        swaps.watch_before_publication(db, workspace.department_id)
         freed = schedule.free_archived_days(db, workspace)
         superseded, trimmed, effective_until = schedule.make_room(db, workspace)
         sequence = (db.scalar(select(func.max(m.Publication.sequence)).where(m.Publication.department_id == actor.department_id)) or 0) + 1
@@ -4767,6 +4775,9 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         on_publish(db, publication, trimmed, own_shifts=own, data=ledger_data, shared_inputs=shared_inputs)
         swaps.published(db, actor, swap_request, publication.id, value.reason)
         person_changes = on_published(db, actor, workspace, publication, change_row, value.reason)
+        if trimmed:
+            from .published_changes import continue_swaps
+            continue_swaps(db, actor, trimmed, publication)
         wishes.published(db, actor, workspace, publication, zone)
         db.flush()
         db.info.pop('_isolated_publication', None)

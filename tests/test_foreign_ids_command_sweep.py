@@ -47,7 +47,8 @@ NOT_REFUSED = {
         ('table_view.create:fairness', 'categories'), ('table_view.create:fairness', 'assignment_types'))},
 }
 # Requests that name no stored record. Any other request must name one, so a case cannot quietly stop testing anything.
-NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled billing.plan.choose billing.plan.save
+NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled
+    billing.details.save billing.payment.record billing.plan.choose billing.plan.save billing.settings.save
     branding.undo branding.update
     catalogue.create catalogue.create:people email.microsoft.connect email.microsoft.disconnect event_types.import_defaults
     feedback.create integration.github.connect integration.github.disconnect integration.github.test notification.ack_all

@@ -1,8 +1,9 @@
 /** The account both billing pages show: what is owed, the invoices and the payments, and the forms behind them. */
-import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,showDialog,table,type Child} from './dom.js';
+import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,table,type Child} from './dom.js';
 import {command} from './api.js';
 import {dateValue} from './date_picker.js';
 import {digits,money} from './money.js';
+import {dockPanel} from './side_panel.js';
 import {INVOICE_LIMITS,type BillingAccount,type BillingDetails,type Invoice,type InvoiceSettings} from './generated.js';
 
 const STATUS:Record<Invoice['status'],[string,'ok'|'info'|'err'|'neutral']>={open:['To pay','info'],overdue:['Overdue','err'],paid:['Paid','ok'],credit:['Credit','neutral']};
@@ -46,8 +47,8 @@ function printInvoice(i:Invoice){
   try{window.print();}catch(error){done();throw error;}
 }
 function openInvoice(i:Invoice){
-  showDialog(`Invoice ${i.number}`,'',(body,close)=>body.append(invoiceSheet(i),el('div',{class:'form-actions'},
-    button('Print or save as PDF',()=>{close();printInvoice(i);},'primary'))));
+  dockPanel({key:'invoice',item:i.number,title:`Invoice ${i.number}`,width:620,build:({body})=>body.append(invoiceSheet(i),
+    el('div',{class:'form-actions'},button('Print or save as PDF',()=>printInvoice(i),'primary')))});
 }
 
 /** The three fields printed for either side of an invoice. */

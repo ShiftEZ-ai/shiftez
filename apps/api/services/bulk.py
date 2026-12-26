@@ -1754,7 +1754,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
         if command.kind == "tag.members" and (reply.get("added") or reply.get("removed")):
             related[command.kind] = {"tag_id": after["id"], "added": reply.get("added", []), "removed": reply.get("removed", [])}
         # Reverse commands run in reverse order; each uses the revision produced by the forward command.
-        pending_approval = bool(reply.get("approval") and not reply["approval"]["complete"])
+        pending_approval = bool((reply.get("approval") and not reply["approval"]["complete"])
+                                or reply.get("approval_required"))
         no_change = (pending_approval or (command.kind in {"eligibility.update_dates", "grant.update_dates", "membership.update_dates",
                                       "availability.update", "tag.members"}
                       and after.get("id") == prior.get("id") and after.get("revision") == prior.get("revision"))
@@ -1826,7 +1827,8 @@ def _dispatch_item(db, actor, item, value, settings, batch_id):
                              before and not changed and not related) else "ready"
     if any(reply.get('staffing_proposal') or reply.get('staffing_proposals')
            or _public_row(reply).get("status") == "proposed" and command.kind.endswith(".propose")
-           or reply.get("approval") and not reply["approval"]["complete"] for command, reply in zip(commands, result)):
+           or reply.get("approval") and not reply["approval"]["complete"]
+           or reply.get("approval_required") for command, reply in zip(commands, result)):
         status = "waiting"
     return {"target_id": item.get("target_id") or current.get("id"), "result": status,
             "before": {**{k: before.get(k) for k in sorted(changed)}, **{k: None for k in related}},

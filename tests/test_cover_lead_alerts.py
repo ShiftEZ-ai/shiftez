@@ -303,7 +303,7 @@ def test_pending_inbox_check_drops_when_issued_duty_changes(ready, monkeypatch, 
         email = db.scalar(select(m.EmailDelivery).where(m.EmailDelivery.source_outbox_id == note['outbox_id']))
         assert db.get(m.Outbox, push.outbox_id).state == 'superseded'
         assert email.sent_at is None and db.get(m.Outbox, email.outbox_id).state == 'available_in_app'
-    assert checked == ([(clone['id'], set())] * 3 if resolved == 'filled' else [])
+    assert checked == ([(clone['id'], {})] * 3 if resolved == 'filled' else [])
     if resolved != 'filled':
         assert not cover_notes(h)[0]['link']
         h.get('coordinator', f'/api/notifications/{note["id"]}/destination', status=404)

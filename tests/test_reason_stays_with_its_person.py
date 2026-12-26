@@ -172,7 +172,7 @@ def test_leave_of_the_new_person_after_publication(rota, path):
         workspace = db.get(m.Workspace, shift.workspace_id)
         live = finding_observations(evaluate(domain_snapshot(db, workspace, operational=True)))
         found = {'leave': {f['severity'] for f in live if f['code'] == 'UNAVAILABLE' and f['person_id'] == person},
-                 'cover alert': published_cover_alerts.short_duties(db, workspace, [shift]) == {shift.id}}
+                 'cover alert': published_cover_alerts.short_duties(db, workspace, [shift]) == {shift.id: published_cover_alerts.COVER}}
     draft = h.workspace(base=publication_id)
     slot = next(row['id'] for row in h.detail(draft)['shifts'] if aware(row['start']) == aware(FIRST[0]))
     added = generate(h.snapshot(draft), time_budget_seconds=5)['additions']

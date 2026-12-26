@@ -1160,24 +1160,27 @@ def reason_for(reason, detail, person_id, reviewer):
     """The end of a swap as this reader gets it: a reason about the rota as it is, one about a person for that person and
     for whoever plans or decides, and one common sentence for everybody else."""
     about = (detail or {}).get("about")
-    return detail["reason"] if about is not None and (reviewer or person_id in about) else reason
+    if about is None:
+        return reason
+    return detail["reason"] if reviewer or person_id in about else detail.get("own", {}).get(person_id, reason)
 
 
-def end_swap(db, row, reason, *, about=None):
+def end_swap(db, row, reason, *, about=None, own=None):
     """Close a swap that cannot go on. Both people and whoever decides swaps get one notice, however late it is sent.
 
-    `about`: the people whom the reason is about, if it is not about the rota (reason_for)."""
-    detail = None if about is None else {"reason": reason, "about": [pid for pid in about if pid]}
-    extra = {**ending(db, row, reason), "detail": detail}
+    `about`: the people whom the reason is about, if it is not about the rota (reason_for). `own`: another reason that the
+    other person has, by person."""
+    detail = None if about is None else {"reason": reason, "about": [pid for pid in about if pid], **({"own": own} if own else {})}
+    ended = {**ending(db, row, reason), "detail": detail}
     if detail is not None:
-        extra["reason"] = reason = ENDED_FOR_THE_OTHER
-    starts = min(aware(duty["start"]) for duty in extra["duties"])
+        ended["reason"] = reason = ENDED_FOR_THE_OTHER
+    starts = min(aware(duty["start"]) for duty in ended["duties"])
     row.status, row.revision = "withdrawn", row.revision + 1
     archive_amendment(db, row)
     drop_unsent(db, row)
     if starts > m.now():
-        extra["duty_start"] = starts.isoformat()  # sent after that moment, it says that the swap ended before (ended_words)
-    event(db, system_actor(db, row.department_id), row, "ended", reason, detail, extra=extra)
+        ended["duty_start"] = starts.isoformat()  # sent after that moment, it says that the swap ended before (ended_words)
+    event(db, system_actor(db, row.department_id), row, "ended", reason, detail, ended=ended)
 
 
 def drop_unsent(db, row):
@@ -1215,7 +1218,7 @@ def ending(db, row, reason):
     duties = [summary(publication, a) for a in (row.first_assignment_id, row.second_assignment_id) if a]
     prepared = row if row.workspace_id else last_prepared(db, row)
     review = change_before_archive(db, prepared)["review_snapshot"] if prepared else None
-    return {**({"notice": "ended", "reason": reason} if reason else {}), "moved": reason in {ALREADY_DONE, PARTLY_DONE}, "review_route": bool(review and review["route_id"]),
+    return {"reason": reason, "moved": reason in {ALREADY_DONE, PARTLY_DONE}, "review_route": bool(review and review["route_id"]),
             "duties": [{key: duty[key] for key in ("type", "location", "start", "end")} for duty in duties]}
 
 
@@ -1238,7 +1241,7 @@ def end_undecided(db, row):
     archive_amendment(db, row, "Automatic archive: the swap this rota change carried was not approved before its first duty began")
     db.flush()
     drop_unsent(db, row)
-    event(db, system_actor(db, row.department_id), row, "expired", reason, extra=ending(db, row, reason))
+    event(db, system_actor(db, row.department_id), row, "expired", reason, ended=ending(db, row, reason))
 
 
 def _agreed_ahead(db):
@@ -1378,14 +1381,16 @@ def watch_agreed(db, swap_id):
         db.add(m.SwapEvent(swap_id=row.id, actor_id=actor.identity_id, action="still_waits", pair_hash=pair_hash(row),
                            reason=STILL_WAITS, detail={"waits_for_approval": True}))
         if step == "renew":
-            outbox(db, actor, f"swap:{row.id}:still_waits", "swap", {**ending(db, row, None), "swap_id": row.id,
-                "person_ids": [row.proposer_person_id, row.recipient_person_id], "notice": "still_waits",
-                "duty_start": first_start(db, row).isoformat()})
+            about = ending(db, row, None)
+            outbox(db, actor, f"swap:{row.id}:still_waits", "swap", {
+                "swap_id": row.id, "person_ids": [row.proposer_person_id, row.recipient_person_id], "notice": "still_waits",
+                "duty_start": first_start(db, row).isoformat(), "duties": about["duties"], "review_route": about["review_route"]})
     elif step == "remind":
         # Who gets it and what it asks for is worked out when it is sent (whose_step).
-        outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:approval_due", "swap",
-               {"swap_id": row.id, "person_ids": [], "notice": "approval_due", "duty_start": live_until(db, row).isoformat(),
-                **ending(db, row, None)})
+        about = ending(db, row, None)
+        outbox(db, system_actor(db, row.department_id), f"swap:{row.id}:approval_due", "swap", {
+            "swap_id": row.id, "person_ids": [], "notice": "approval_due", "duty_start": live_until(db, row).isoformat(),
+            "duties": about["duties"], "review_route": about["review_route"]})
     return step
 
 
@@ -1445,9 +1450,12 @@ def check_agreed(db, swap_id):
     if result["eligible"]:
         return {"refusal": None}
     found = [(staff_refusal(f), pid) for f, pid in preview.concerned]
-    finding = next((f for f, _ in found if f["code"] in ENDED_WORDS), found[0][0])
-    about = sorted({pid for f, pid in found if f == finding and pid})
-    return {"refusal": ENDED_WORDS.get(finding["code"], finding["message"]), "about": about or None}
+    # What has words of its own here comes first, else the order of the check.
+    found = [(ENDED_WORDS.get(f["code"], f["message"]), pid) for f, pid in sorted(found, key=lambda one: one[0]["code"] not in ENDED_WORDS)]
+    refusal = found[0][0]
+    about = sorted({pid for words, pid in found if pid and words == refusal})
+    own = {pid: words for words, pid in reversed(found) if pid in {row.proposer_person_id, row.recipient_person_id} - set(about)}
+    return {"refusal": refusal, "about": about or None, "own": own}
 
 
 def settle_agreed(db, swap_id, result, error=None):
@@ -1458,7 +1466,7 @@ def settle_agreed(db, swap_id, result, error=None):
     if row is None or row.status != "accepted" or effective_status(db, row) not in {"accepted", "access_revoked"}:
         return
     if not error and result["refusal"]:
-        end_swap(db, row, result["refusal"], about=result.get("about"))
+        end_swap(db, row, result["refusal"], about=result.get("about"), own=result.get("own"))
         return
     prepared = last_prepared(db, row)
     if prepared is None and not db.get(m.Department, row.department_id).swap_auto_prepare:
@@ -1710,15 +1718,18 @@ def pair_hash(row):
                           **({"kind": row.kind} if row.kind == "give" else {})})
 
 
-def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=False, extra=None):
+def event(db, actor, row, action, reason, detail=None, *, notify=True, repeated=False, ended=None):
     db.flush()
     if action in {"confirm", "reopened"} and row.status == "accepted":
         detail = {**(detail or {}), "waits_for_approval": True}
     event_id = m.uid()
     db.add(m.SwapEvent(id=event_id, swap_id=row.id, actor_id=actor.identity_id, action=action,
                        pair_hash=pair_hash(row), reason=reason, detail=detail))
-    payload = {"swap_id": row.id, "person_ids": [pid for pid in (row.proposer_person_id, row.recipient_person_id) if pid],
-               **(extra or {})}
+    payload = {"swap_id": row.id, "person_ids": [pid for pid in (row.proposer_person_id, row.recipient_person_id) if pid]}
+    if ended:
+        # Each key is written out: which records a notice names decides who may get it (notification_audience).
+        payload.update(notice="ended", reason=ended["reason"], detail=ended.get("detail"), moved=ended["moved"],
+                       review_route=ended["review_route"], duties=ended["duties"], duty_start=ended.get("duty_start"))
     pending = row.open_offer and row.recipient_person_id is None and action in {"offered", "reopened"}
     # Publication can be refused again after reapproval, and a change prepared again, without changing protected consent.
     key = f"swap:{row.id}:{event_id if repeated or action == 'publish_refused' else row.revision}:{action}"

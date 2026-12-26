@@ -3,15 +3,18 @@ import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
+from apps.api.auth import current_roles
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import reviews, swaps
-from apps.worker import main as worker
+from apps.api.services import pwa, reviews, swaps
+from apps.worker import email_delivery, main as worker
+from packages.contracts.schemas import EmailSettings
 from packages.domain.time import aware
 from .clock_support import freeze_clock
 from .governance_support import add_department_people, identity, route, swap_automation, transition
@@ -368,17 +371,23 @@ def test_leave_recorded_meanwhile_ends_the_swap_without_saying_so(both, prepare)
     assert swaps.ONE_NOT_FREE not in str(h.get('staff', '/api/requests/all?id=' + row['id']))
 
 
+TOO_LITTLE_REST = 'This swap leaves too little rest between duties.'
+NOBODYS = {swaps.ONE_NOT_FREE, TOO_LITTLE_REST, swaps.ENDED_FOR_THE_OTHER}
+
+
 @pytest.mark.parametrize('doubles', [0, 2], ids=['no doubles', 'two alike before it'])
-@pytest.mark.parametrize('away', [(1,), (0, 1)], ids=['one of them', 'both'])
-def test_a_reason_keeps_its_reader(both, monkeypatch, away, doubles):  # noqa: F811
-    """Also when others before it read the same and are said only once."""
+@pytest.mark.parametrize('why', ['one is away', 'both are away', 'one is away, a rule stops the other'])
+def test_a_reason_keeps_its_reader(both, monkeypatch, why, doubles):  # noqa: F811
+    """Each person reads their own reason, and whoever decides reads the first one: in the Inbox and in the history alike.
+    An alert outside the app says none. The same when other findings before it are said only once."""
     h = both  # noqa: F811
     publication, first, second, _ = _base_source_pair(h)
     row = agree(h, publication, first, second)
-    for person, day in ((0, 5), (1, 4)):
-        if person in away:
-            h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][person], 'kind': 'recorded_leave',
-                'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T12:00:00+02:00', 'private_reason': 'Synthetic'})
+    if why == 'one is away, a rule stops the other':
+        h.policy({'kind': 'min_rest', 'hours': 24})  # the first person gets the 5th, and the 6th by the other change
+    for person, day in ((0, 5), (1, 4))[why != 'both are away':]:
+        h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][person], 'kind': 'recorded_leave',
+            'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T12:00:00+02:00', 'private_reason': 'Synthetic'})
     unrelated_change(h, publication)
 
     def check(data, _check=swaps.evaluate, **options):
@@ -387,10 +396,25 @@ def test_a_reason_keeps_its_reader(both, monkeypatch, away, doubles):  # noqa: F
         return {**result, 'session_findings': [*({**gap} for _ in range(doubles)), *result['session_findings']]}
     monkeypatch.setattr(swaps, 'evaluate', check)
     audience_ready(h)
-    assert newest(h, row['id'])['status'] == 'withdrawn'
-    for role, own in (('staff', 0 in away), ('staff_two', True), ('approver', True)):
+    swap = newest(h, row['id'])
+    assert swap['status'] == 'withdrawn'
+    own = {'one is away': swaps.ENDED_FOR_THE_OTHER, 'both are away': swaps.ONE_NOT_FREE}.get(why, TOO_LITTLE_REST)
+    for role, reason in (('staff', own), ('staff_two', swaps.ONE_NOT_FREE), ('approver', swaps.ONE_NOT_FREE), ('coordinator', swaps.ONE_NOT_FREE)):
         notice, = ended_notices(h, role)
-        assert (swaps.ONE_NOT_FREE in notice['message']) == own and (swaps.ENDED_FOR_THE_OTHER in notice['message']) != own, role
+        event, = [item for item in h.get(role, '/api/swaps/' + swap['id'])['events'] if item['action'] == 'ended']
+        history = [str(item.get('reason')) for item in h.get(role, '/api/requests/all?id=' + swap['id'])['history']]
+        for said in (notice['message'], event['reason'], ' '.join(history)):
+            assert {words for words in NOBODYS if words in said} == {reason}, (role, said)
+        assert event['detail'] is None
+    with transaction(h.app.state.engine) as db:
+        for note in db.scalars(select(m.Notification).where(m.Notification.title.like('% ended'))):
+            source, identity_ = db.get(m.Outbox, note.outbox_id), db.get(m.Identity, note.identity_id)
+            kind = pwa.classify_event(source, identity_, current_roles(db, identity_.id, source.department_id))
+            alerts = [' '.join(pwa.alert_words(db, pwa.policy(db, source.department_id)[0], level, kind, source, identity_, note)) for level in pwa.DETAIL]
+            email = email_delivery._notification_message(db, SimpleNamespace(payload={'event_id': kind, 'notification_id': note.id},
+                department_id=source.department_id), identity_, EmailSettings(sender_address='rota@example.org', sender_name='Rota'), h.settings)
+            alerts.append(email.get_body(preferencelist=('plain',)).get_content())
+            assert not [words for words in NOBODYS for said in alerts if words in said]
 
 
 def test_a_worker_that_comes_back_after_the_duty_began_still_says_once_that_the_swap_ended(both, monkeypatch):  # noqa: F811

@@ -15,6 +15,17 @@ def test_repository_ownership():
     check.check_repository()
 
 
+@pytest.mark.parametrize("statement", [
+    "ALTER TABLE jobs ENABLE ROW LEVEL SECURITY", "ALTER TABLE jobs NO FORCE ROW LEVEL SECURITY",
+    "CREATE POLICY organisation_owner ON jobs USING (true)", "drop policy organisation_owner on jobs",
+])
+def test_undeclared_row_security_migration(statement):
+    migrations = dict.fromkeys(tenancy.ROW_SECURITY_MIGRATIONS, "CREATE POLICY")
+    check.check_row_security(migrations)
+    with pytest.raises(ValueError, match="9999_new"):
+        check.check_row_security({**migrations, "9999_new": f'op.execute("{statement}")'})
+
+
 def test_test_sign_ins_are_platform_data_but_person_flags_belong_to_people():
     tables = Base.metadata.tables
     identity, person = tables["test_classifications"], tables["person_test_classifications"]

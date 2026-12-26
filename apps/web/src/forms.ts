@@ -1499,7 +1499,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
         const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);

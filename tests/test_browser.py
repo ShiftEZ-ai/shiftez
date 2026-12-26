@@ -1569,6 +1569,10 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     navigate(staff,"schedule/week/2026-10-04")
     # Their own absence stands on their duty.
     expect(staff.locator("#schedule-view").get_by_role("button",name=re.compile("Your duty overlaps unavailability$")).first).to_be_visible(timeout=16000)
+    # The staffing says what was planned.
+    expect(staff.locator("#schedule-view .pchip.gap:not(.lg-mark)")).to_have_count(0)
+    planned=h.get("staff","/api/publications/"+pub["id"]+"/coverage")["evaluation"]["coverage"]
+    assert [(r["scheduled"],r["places_open"]) for r in planned]==[(1,0)]
     assert "Private synthetic evidence" not in staff.locator("body").inner_text()
     staff.set_viewport_size({"width":390,"height":844});staff.screenshot(path=str(evidence/"staff-mobile-absence.png"),full_page=True)
     assert staff.evaluate("document.documentElement.scrollWidth<=window.innerWidth+2")

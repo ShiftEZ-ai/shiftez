@@ -903,6 +903,7 @@ def test_new_draft_after_a_whole_month_is_the_next_whole_month(browser, live_ser
     try:
         navigate(page, 'schedule')
         page.get_by_role('button', name=re.compile('^(New rota|Switch draft · |Choose a draft)')).first.click()
+        expect(page.get_by_role('dialog', name=re.compile('^(New rota|Drafts)$'))).to_be_visible()
         if not page.get_by_role('dialog', name='New rota', exact=True).count():
             page.get_by_role('dialog', name='Drafts', exact=True).get_by_role('button', name='New rota', exact=True).click()
         dialog = page.get_by_role('dialog', name='New rota', exact=True)

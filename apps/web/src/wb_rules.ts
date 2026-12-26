@@ -236,7 +236,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   function drawSide(){
     const v=store.view,on=v.side.on&&!!check&&v.layout!=='week'&&!list.captured;side.hidden=!on;cols.classList.toggle('no-side',!on);
     if(!on)return;
-    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;if(key==='history'&&!entry)b.disabled=true;return b;};
+    const now=kept.side==='history'&&!entry||kept.side==='exceptions'&&!o.exceptions?'check':kept.side,tab=(key:typeof kept.side,icon:WbIcon,label:string)=>{const b=wbButton(icon,label,()=>{kept.side=key;kept.wide=true;drawSide();},{words:now===key,pressed:now===key});b.dataset.focusKey='wr-side:'+key;b.setAttribute('aria-label',label);if(key==='history'&&!entry)b.disabled=true;return b;};
     const tabs=el('div',{class:'wr-side-tabs'},tab('check','user-check','Which rule applies?'),tab('history','history','History'),o.exceptions?tab('exceptions','calendar-check','Exceptions'):'',el('span',{class:'wr-grow'}),wbButton('x','Close',()=>{if(sheetOpen()||narrow.matches){kept.wide=false;drawSide();}else store.change(x=>{x.side.on=false;});
       if(side.hidden)sideBtn?.focus();else if(document.activeElement===document.body)side.querySelector('button')?.focus();}));
     const body=el('div',{class:'wr-side-body'});
@@ -246,7 +246,9 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   }
   const sheetOpen=()=>!!main.querySelector('.wr-sheet')||!!entry&&isTable(entry.id);
   /** A staffing table, or a rule as a table, needs the width, and a small screen has none to spare: the right side is a strip of icons until one is pressed. */
-  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);}
+  function drawRail(){const rail=(sheetOpen()||narrow.matches)&&!kept.wide;side.classList.toggle('is-rail',rail);cols.classList.toggle('has-rail',!side.hidden&&rail);
+    // The strip hides the words of the part that is open: they stay its name, and a tip says them.
+    const open=side.querySelector<HTMLElement>('.wr-side-tabs>[aria-pressed=true]');if(open){if(rail)open.dataset.tip=open.getAttribute('aria-label')!;else delete open.dataset.tip;}}
   /** The edge between two columns: dragged, or moved with the arrow keys. */
   function splitter(which:'nav'|'side'):HTMLElement{
     const [low,high]=which==='nav'?[56,340]:[270,520],value=()=>store.view[which].width,label=which==='nav'?'Width of the side list':'Width of the right side';

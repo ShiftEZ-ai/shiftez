@@ -372,6 +372,8 @@ def test_staffing_for_many_clinics_reads_as_a_table_moved_through_with_the_arrow
         expect(table.locator('.wr-cell:not(.wr-add)')).to_have_count(len(lines))
         # The table needs the width: the right side is a strip of icons until one is pressed.
         expect(page.locator('.wr-side')).to_have_class(re.compile('is-rail'))
+        # Only icons are left there: the open part keeps its name, for a reader and as a tip.
+        expect(page.locator('.wr-side').get_by_role('button', name='Which rule applies?', exact=True)).to_have_attribute('data-tip', 'Which rule applies?')
         cells = table.locator('tbody button[tabindex="0"]')
         expect(cells).to_have_count(1)
         cells.focus()

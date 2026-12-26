@@ -130,6 +130,7 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     # Rules readers may list, inspect capabilities, and explain department rules.
     'rules.read': ('admin', 'coordinator', 'approver', 'auditor', 'programme_lead'),
     "schedule.read_team": ("admin", "coordinator", "approver", "programme_lead", "auditor"),
+    "staffing_outlook.read": TEAM_READER_ROLES,
     "fairness.read_team": TEAM_READER_ROLES,
     "publications.read_team": ("coordinator", "approver", "auditor"),
     "date_sets.read_all": ("admin", "coordinator"),
@@ -5960,6 +5961,42 @@ class RotaSummary(Schema):
     findings: list[FindingSummary]
     cause_groups: PublicCauseGroups = Field(default_factory=list)
     coverage_gaps: list[RotaCoverageGap]
+
+
+class StaffingGapDuty(Schema):
+    shift_id: ID
+    start: AwareDatetime
+    end: AwareDatetime
+    assignment_type_id: ID
+    location_id: ID
+    status: Literal['checked', 'understaffed', 'cancelled', 'unavailable']
+    places_needed: int = Field(ge=0)
+    places_open: int = Field(ge=0)
+
+
+class StaffingGapGroup(Schema):
+    day: date
+    department_id: ID
+    assignment_type_id: ID
+    location_id: ID
+    duties_checked: int = Field(ge=0)
+    duties_below_cover: int = Field(ge=0)
+    places_open: int = Field(ge=0)
+    duties_cancelled: int = Field(ge=0)
+    duties_unavailable: int = Field(ge=0)
+    duties: list[StaffingGapDuty]
+
+
+class StaffingGapReport(Schema):
+    starts_on: date
+    ends_on: date
+    duties_checked: int = Field(ge=0)
+    duties_below_cover: int = Field(ge=0)
+    places_open: int = Field(ge=0)
+    shortfall: int = Field(ge=0)
+    duties_cancelled: int = Field(ge=0)
+    duties_unavailable: int = Field(ge=0)
+    groups: list[StaffingGapGroup]
 
 
 class JobScopeWindow(Schema):

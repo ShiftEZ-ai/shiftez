@@ -3884,6 +3884,19 @@ def create_app(settings: Settings | None = None, engine=None):
             response.headers.update(cached)
             return fairness.goals(db, actor, workspace_id, who, starts_on, ends_on, validator=validator)
 
+    @app.get("/api/staffing-gaps", response_model=s.StaffingGapReport)
+    @app.get("/api/staffing-outlook", response_model=s.StaffingGapReport)
+    def staffing_gap_report(request: Request, starts_on: date | None = None, ends_on: date | None = None,
+                            weeks: int = Query(4, ge=1, le=52), department_id: s.ID | None = None,
+                            location_id: s.ID | None = None,
+                            location_ids: list[s.ID] = Query([])):
+        from .services import staffing_gaps
+        with transaction(engine) as db:
+            actor = actor_for(request, db)
+            return staffing_gaps.report(db, actor, starts_on, ends_on, weeks=weeks,
+                                        department_id=department_id, location_id=location_id,
+                                        location_ids=location_ids)
+
     @app.get("/api/fairness/exposure", response_model=s.FairnessExposure)
     def fairness_exposure(request: Request, response: Response, rows: str | None = Query(None, max_length=20000), cols: str | None = Query(None, max_length=20000),
                           pairing: str = "present", assignment_type_ids: list[str] = Query([]), service_ids: list[str] = Query([]),

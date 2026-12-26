@@ -25,9 +25,11 @@ const labelOf=(c:Input)=>c.getAttribute('aria-label')||text(c.closest('label')?.
 /** Compares a form's own fields with what they held when it was drawn. For pages whose fields are built elsewhere (the
  *  auto-schedule options): `roots` are all their panels, shown or not. */
 export function fieldChanges(roots:readonly Element[]):()=>Change[]{
-  const fields=()=>roots.flatMap(r=>[...r.querySelectorAll<Input>('input:not([type=search],[type=file]),select,textarea')]);
-  const start=new Map(fields().map(c=>[c,said(c)]));
-  return ()=>fields().flatMap(c=>{const was=start.get(c)??'Empty',now=said(c);
+  // Settings panels keep their controls for the form's lifetime, including controls in hidden tabs. Cache the list so
+  // every save-bar repaint reads values without walking every panel again.
+  const fields=roots.flatMap(r=>[...r.querySelectorAll<Input>('input:not([type=search],[type=file]),select,textarea')]);
+  const start=new Map(fields.map(c=>[c,said(c)]));
+  return ()=>fields.flatMap(c=>{const was=start.get(c)??'Empty',now=said(c);
     // Of a set of radios only the one chosen speaks, for the whole set.
     if(isSwitch(c)&&c.type==='radio'){const set=c.closest('[role=radiogroup],fieldset');
       const before=[...start].find(([o,v])=>o!==c&&(o as HTMLInputElement).name===c.name&&v==='On');

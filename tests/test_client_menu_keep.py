@@ -188,6 +188,36 @@ console.log(JSON.stringify(out));process.exit(0);
     assert got['cleared'] == {'closed': True}
 
 
+def test_selection_bar_releases_global_listeners_when_cleared_or_removed(client_modules):
+    script = FAKE_DOM + SELECTORS + f"""
+const counts={{window:{{}},document:{{}},observer:0,disconnect:0}},track=(scope,type)=>{{scope[type]=(scope[type]||0)+1;}};
+window.addEventListener=(type,fn)=>track(counts.window,type);
+window.removeEventListener=(type,fn)=>track(counts.window,'remove '+type);
+document.addEventListener=(type,fn)=>track(counts.document,type);
+document.removeEventListener=(type,fn)=>track(counts.document,'remove '+type);
+let removed;
+globalThis.MutationObserver=class{{constructor(run){{removed=run;}}observe(){{counts.observer++;}}disconnect(){{counts.disconnect++;}}}};
+const sb=await import({json.dumps((client_modules / 'selection_bar.js').as_uri())});
+const host=document.createElement('div');body.append(host);const bar=sb.selectionBar();host.append(bar.root);
+const state={{count:1,noun:['line','lines'],key:'k',clear(){{}},actions:[]}};
+const snapshot=()=>({{window:{{...counts.window}},document:{{...counts.document}},observer:counts.observer,disconnect:counts.disconnect}});
+bar.show(state);const attached=snapshot();
+bar.show(null);const cleared=snapshot();
+bar.show(state);bar.root.remove();removed();const removedCounts=snapshot();
+console.log(JSON.stringify({{attached,cleared,removed:removedCounts}}));process.exit(0);
+"""
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got == {
+        'attached': {'window': {'resize': 1}, 'document': {'keydown': 1}, 'observer': 1, 'disconnect': 0},
+        'cleared': {'window': {'resize': 1, 'remove resize': 1},
+                    'document': {'keydown': 1, 'remove keydown': 1}, 'observer': 1, 'disconnect': 1},
+        'removed': {'window': {'resize': 2, 'remove resize': 2},
+                    'document': {'keydown': 2, 'remove keydown': 2}, 'observer': 2, 'disconnect': 2},
+    }
+
+
 def test_kept_menu_and_selection_bar_rearm_redrawn_confirms_by_key(client_modules):
     script = FAKE_DOM + SELECTORS + DESCENDANTS + f"""
 globalThis.HTMLButtonElement=N;globalThis.CSS={{escape:s=>s}};

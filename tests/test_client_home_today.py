@@ -45,6 +45,18 @@ def test_a_day_says_who_is_on_what_is_next_and_where_the_gap_is(client_modules):
         ('Recovery', 'next', True), ('ENT', 'now', False), ('Imaging', 'now', False), ('Assessment', 'done', False)]
 
 
+def test_today_grouping_keeps_a_busy_clinic_in_input_order(client_modules):
+    """The phone's block grouping handles a busy clinic without rebuilding its accumulated list per block."""
+    script = (f"const m=await import({json.dumps((client_modules / 'home_today.js').as_uri())});"
+              "const groups=Array.from({length:10000},(_,i)=>({clinic:i%2?'Ward B':'Ward A',id:i}));"
+              "const grouped=m.groupTodayGroups(groups);"
+              "console.log(JSON.stringify({sizes:[...grouped.values()].map(x=>x.length),"
+              "first:[...grouped.values()].map(x=>x[0].id),last:[...grouped.values()].map(x=>x.at(-1).id)}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {'sizes': [5000, 5000], 'first': [0, 1], 'last': [9998, 9999]}
+
+
 def test_an_overnight_duty_from_yesterday_is_on_now_and_keeps_its_day(client_modules):
     night = session('n', 'Emergency', '2026-12-21T20:00:00Z', f'{DAY}T08:00:00Z', ('p1', 'p2'))
     tonight = session('m', 'Emergency', f'{DAY}T20:00:00Z', '2026-12-23T08:00:00Z', ('p3',))

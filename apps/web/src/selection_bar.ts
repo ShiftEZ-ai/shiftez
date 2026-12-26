@@ -17,16 +17,32 @@ export interface SelectionState{count:number;noun:[string,string];
   key:string;actions:SelectionAction[];clear:()=>void}
 
 const run=(a:SelectionAction)=>{try{const r=a.run();if(r instanceof Promise)r.catch(reportError);}catch(e){reportError(e);}};
-const live=new Set<{root:HTMLElement;clear:()=>void;place:()=>void}>();
-let bars=0;
-if(typeof window!=='undefined')window.addEventListener('resize',()=>{for(const b of live)b.place();});
-// Esc clears the selection of the list you are in (not while a dialog, menu or field has the key).
-if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('keydown',e=>{
+type LiveBar={root:HTMLElement;clear:()=>void;place:()=>void;deactivate:(disarm?:boolean)=>void};
+const live=new Set<LiveBar>();
+let globalListeners=false,removedObserver:MutationObserver|null=null;
+const pruneRemoved=()=>{for(const b of live)if(!b.root.isConnected)b.deactivate();};
+const syncGlobalListeners=()=>{
+  if(live.size&&!globalListeners){
+    if(typeof window!=='undefined')window.addEventListener('resize',onResize);
+    if(typeof document!=='undefined'&&typeof document.addEventListener==='function')document.addEventListener('keydown',onKeydown);
+    if(typeof MutationObserver!=='undefined'&&typeof document!=='undefined'&&document.documentElement){
+      removedObserver=new MutationObserver(pruneRemoved);removedObserver.observe(document.documentElement,{childList:true,subtree:true});
+    }
+    globalListeners=true;
+  }else if(!live.size&&globalListeners){
+    if(typeof window!=='undefined')window.removeEventListener('resize',onResize);
+    if(typeof document!=='undefined'&&typeof document.removeEventListener==='function')document.removeEventListener('keydown',onKeydown);
+    removedObserver?.disconnect();removedObserver=null;globalListeners=false;
+  }
+};
+const onResize=()=>{for(const b of live){if(!b.root.isConnected){b.deactivate();continue;}b.place();}};
+const onKeydown=(e:KeyboardEvent)=>{
   if(e.key!=='Escape'||e.defaultPrevented||document.querySelector('dialog[open],.popover'))return;
   const t=e.target as HTMLElement;if(t.closest?.('input:not([type=checkbox]),textarea,select,[contenteditable=true]'))return;
-  for(const b of live){if(!b.root.isConnected){live.delete(b);continue;}
+  for(const b of live){if(!b.root.isConnected){b.deactivate();continue;}
     const host=b.root.parentElement;if(!b.root.hidden&&(t===document.body||host?.contains(t))){e.preventDefault();b.clear();return;}}
-});
+};
+let bars=0;
 
 /**
  * The one selection bar for every collection: a dark bar floating over the bottom of its list (centred on it, never
@@ -43,8 +59,7 @@ export function selectionBar(o:{label?:string;id?:string}={}){
   let extra:SelectionAction[]=[];
   const moreItems=():MenuItem[]=>extra.map(a=>({label:a.label,icon:a.icon,run:a.run,armed:a.armed}));
   menuSource(root,moreItems);
-  for(const b of live)if(!b.root.isConnected)live.delete(b);
-  const entry={root,clear:()=>{},place:()=>place()};
+  for(const b of live)if(!b.root.isConnected)b.deactivate();
   // Centred on its list: the bar is fixed above the footer, so its place follows the list's box.
   const place=()=>{const host=root.parentElement;if(!host||root.hidden)return;const r=host.getBoundingClientRect();
     root.style.setProperty('--sel-left',`${r.left+r.width/2}px`);root.style.setProperty('--sel-max',`${Math.max(0,r.width-16)}px`);fit();};
@@ -56,10 +71,11 @@ export function selectionBar(o:{label?:string;id?:string}={}){
     for(let n=0;n<=foldable+1;n++){if(n!==folded)draw(state,n);if(!over())return;}};
   // The list's size changes with the window, the sidebar and docked panels: one observer follows it.
   let unwatch=()=>{},watched:Element|null=null;
+  const entry:LiveBar={root,clear:()=>{},place:()=>place(),deactivate:(disarm=false)=>{unwatch();unwatch=()=>{};watched=null;live.delete(entry);if(disarm)disarmKey(armPrefix);syncGlobalListeners();}};
   function show(s:SelectionState|null){
     root.hidden=!s||!s.count;state=s&&s.count?s:null;folded=-1;
-    if(!s||!s.count){extra=[];drawnKey=undefined;disarmKey(armPrefix);root.replaceChildren();return;}
-    entry.clear=s.clear;if(root.isConnected)live.add(entry);
+    if(!s||!s.count){extra=[];drawnKey=undefined;entry.deactivate(true);root.replaceChildren();return;}
+    entry.clear=s.clear;if(root.isConnected){live.add(entry);syncGlobalListeners();}
     draw(s,0);
     const host=root.parentElement;if(host&&host!==watched){unwatch();unwatch=observeSize(host,()=>place());watched=host;}
     place();

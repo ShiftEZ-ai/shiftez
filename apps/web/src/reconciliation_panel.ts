@@ -62,11 +62,12 @@ export function openReconciliationPanel(o:ReconciliationPanelOptions){
         search:[people,session,change,reason,detail].join(' ').toLowerCase(),
         facets:{reason:[reason],change:[change]} as Record<string,string[]>};
     };
+    let decoratedRows:{row:Row;view:ReturnType<typeof rowView>}[]=[];
 
     const distinct=(key:string,fallback:string[]=[])=>{
       const counts=new Map<string,number>();
       for(const v of fallback)counts.set(v,0);
-      for(const r of rows)for(const v of rowView(r).facets[key]||[])counts.set(v,(counts.get(v)||0)+1);
+      for(const {view} of decoratedRows)for(const v of view.facets[key]||[])counts.set(v,(counts.get(v)||0)+1);
       return [...counts.entries()].sort((a,b)=>collator.compare(a[0],b[0]))
         .map(([value,n])=>({value,label:value,hint:n?String(n):undefined}));
     };
@@ -111,8 +112,7 @@ export function openReconciliationPanel(o:ReconciliationPanelOptions){
     const draw=()=>{
       const needle=query.trim().toLowerCase();
       const tree=joinFilter(filterState.filters,filterState.conditions);
-      const decorated=rows.map(row=>({row,view:rowView(row)}));
-      let shown=decorated.filter(({view})=>{
+      let shown=decoratedRows.filter(({view})=>{
         if(needle&&!view.search.includes(needle))return false;
         if(tree&&!holds(tree,field=>view.facets[field]||[]))return false;
         return true;
@@ -182,6 +182,7 @@ export function openReconciliationPanel(o:ReconciliationPanelOptions){
           if(mine!==token||!body.isConnected)return;
         }
         rows=page.rows;
+        decoratedRows=rows.map(row=>({row,view:rowView(row)}));
         total=page.total;
         offset=page.offset;
         step=Math.max(1,page.limit||pageSize);

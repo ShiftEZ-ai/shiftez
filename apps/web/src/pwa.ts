@@ -42,10 +42,10 @@ export const pushCapable=()=>hasNavigator&&typeof window!=='undefined'&&'service
 interface InstallPrompt extends Event {prompt():Promise<void>;userChoice:Promise<{outcome:'accepted'|'dismissed'}>}
 let deferred:InstallPrompt|null=null;
 let workerRegistration:Promise<ServiceWorkerRegistration|null>|null=null,workerFailed=false;
-const listeners=new Set<()=>void>();
-const changed=()=>listeners.forEach(f=>f());
+const listeners=new Set<()=>void|boolean>();
+const changed=()=>listeners.forEach(f=>{if(f()===false)listeners.delete(f);});
 /** Redraw when install becomes possible or done (the browser says so at any time). */
-export const onInstallChange=(run:()=>void)=>{listeners.add(run);return ()=>listeners.delete(run);};
+export const onInstallChange=(run:()=>void|boolean)=>{listeners.add(run);return ()=>listeners.delete(run);};
 if(typeof window!=='undefined'){
   window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e as InstallPrompt;changed();});
   window.addEventListener('appinstalled',()=>{deferred=null;changed();});
@@ -401,24 +401,34 @@ export async function offerAlertsAfterReport(){
  *  Uses secondary actions so the dismissible offer never competes with Home's single primary action (D-041). */
 export function offerRow():HTMLElement{
   const slot=el('div',{class:'offer-slot'});
-  const row=(name:string,title:string,line:string,lead:Node,action:HTMLButtonElement,offer:'install'|'alerts')=>el('section',{class:'panel app-offer','aria-label':title,'data-offer':name},
+  const slotRef=new WeakRef(slot);
+  let generation=0;
+  const row=(slotRef:WeakRef<HTMLElement>,name:string,title:string,line:string,lead:Node,action:HTMLButtonElement,offer:'install'|'alerts')=>el('section',{class:'panel app-offer','aria-label':title,'data-offer':name},
     lead,el('span',{class:'txt'},el('strong',{},title),el('small',{},line)),
-    el('span',{class:'actions'},action,iconButton('Not now','close',()=>{dismiss(offer);slot.replaceChildren();},{class:'bare'})));
-  const draw=async()=>{
+    el('span',{class:'actions'},action,iconButton('Not now','close',()=>{dismiss(offer);slotRef.deref()?.replaceChildren();},{class:'bare'})));
+  const draw=async(slotRef:WeakRef<HTMLElement>)=>{
+    const currentGeneration=++generation;
+    const current=()=>slotRef.deref();
+    const currentDraw=()=>currentGeneration===generation;
     const way=installWay();
     if(way&&!dismissed('install')){
-      const paint=(alerts:boolean)=>slot.replaceChildren(row('install',`Get the ${brand().short_name} app`,alerts?'Icon and duty alerts':'An icon on your Home Screen',brandEmblem(),
-        button(way==='prompt'?'Install':'How to add',()=>install(),'secondary small'),'install'));
+      const paint=(alerts:boolean)=>{if(!currentDraw())return;current()?.replaceChildren(row(slotRef,'install',`Get the ${brand().short_name} app`,alerts?'Icon and duty alerts':'An icon on your Home Screen',brandEmblem(),
+        button(way==='prompt'?'Install':'How to add',()=>install(),'secondary small'),'install'));};
       // SX-09: alerts are promised only where the department has them ready.
-      paint(false);void pushStatus().then(s=>{if(s?.readiness==='ready'&&slot.querySelector('[data-offer=install]'))paint(true);},()=>{});return;}
-    slot.replaceChildren();
+      paint(false);void pushStatus().then(s=>{const target=current();if(currentDraw()&&s?.readiness==='ready'&&target?.isConnected&&target.querySelector('[data-offer=install]'))paint(true);},()=>{});return;}
+    if(!currentDraw())return;
+    current()?.replaceChildren();
     if(dismissed('alerts')||!pushCapable()||Notification.permission!=='default')return;
     const s=await pushStatus().catch(()=>null);
-    if(s?.readiness!=='ready'||await deviceState(s)!=='off')return;
-    slot.replaceChildren(row('alerts','Turn on alerts','Duty changes, swaps and requests',el('span',{class:'offer-icon','aria-hidden':'true'},icon('bell')),
-      button('Turn on',async()=>{if(await turnOn(s)){slot.replaceChildren();turnedOn();}},'secondary small'),'alerts'));
+    if(!currentDraw())return;
+    if(s?.readiness!=='ready'||await deviceState(s)!=='off'||!currentDraw())return;
+    const target=current();
+    if(!target?.isConnected)return;
+    const actionGeneration=currentGeneration;
+    target.replaceChildren(row(slotRef,'alerts','Turn on alerts','Duty changes, swaps and requests',el('span',{class:'offer-icon','aria-hidden':'true'},icon('bell')),
+      button('Turn on',async()=>{if(await turnOn(s)){const current=slotRef.deref();if(actionGeneration===generation&&current?.isConnected){current.replaceChildren();turnedOn();}}},'secondary small'),'alerts'));
   };
-  const stop=onInstallChange(()=>{if(!slot.isConnected){stop();return;}void draw();});
-  void draw();
+  const stop=onInstallChange(()=>{const current=slotRef.deref();if(!current||!current.isConnected){stop();return false;}void draw(slotRef);});
+  void draw(slotRef);
   return slot;
 }

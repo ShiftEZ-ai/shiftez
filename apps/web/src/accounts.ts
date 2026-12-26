@@ -289,11 +289,14 @@ export function orderSignInIdentities<T extends SignInIdentity>(
   identities:readonly T[],
   accounts:Readonly<Record<string,SignInAccount|undefined>>={},
 ):T[]{
-  return [...identities].sort((a,b)=>
-    signInStatusRank(a,accounts[a.id])-signInStatusRank(b,accounts[b.id])||
-    collator.compare(cleanSignInText(a.display_name),cleanSignInText(b.display_name))||
-    collator.compare(cleanSignInText(accounts[a.id]?.username),cleanSignInText(accounts[b.id]?.username))||
-    collator.compare(cleanSignInText(a.id),cleanSignInText(b.id)));
+  const keyed=identities.map(identity=>({identity,
+    status:signInStatusRank(identity,accounts[identity.id]),
+    display:cleanSignInText(identity.display_name),
+    username:cleanSignInText(accounts[identity.id]?.username),
+    id:cleanSignInText(identity.id)}));
+  keyed.sort((a,b)=>a.status-b.status||collator.compare(a.display,b.display)||
+    collator.compare(a.username,b.username)||collator.compare(a.id,b.id));
+  return keyed.map(({identity})=>identity);
 }
 
 /** Concise "Signs in with" parts without repeating the adjacent Person name or an identical email. */

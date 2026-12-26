@@ -59,6 +59,8 @@ export async function leaveAllowanceSettings(ctx:Context){
     const carry=field('Maximum carry-over days','number',configuration.carry_over_days??0,{required:true,min:0,max:366,step:1});
     const rows=el('div',{class:'span-2'});
     const entries=new Map<HTMLElement,()=>LeaveAllowanceLine>();
+    const syncs=new Map<EventTarget,()=>void>();
+    rows.addEventListener('change',event=>{if(event.target)syncs.get(event.target)?.();});
     const add=(line?:LeaveAllowanceLine)=>{
       const type=select('Leave type',types,line?.leave_type_id||'',true);
       const person=select('Person',people,line?.person_id||'',false,'Everyone');
@@ -70,10 +72,11 @@ export async function leaveAllowanceSettings(ctx:Context){
         from.input.required=!!person.input.value||configuredDefaults.has(type.input.value);
         from.input.min=person.input.value?'':defaultMin;
       };
-      person.input.addEventListener('change',sync);
-      type.input.addEventListener('change',sync);sync();
+      syncs.set(person.input,sync);syncs.set(type.input,sync);sync();
       group.append(el('legend',{},closed?'Allowance for closed leave years':'Allowance'),type.wrap,days.wrap,person.wrap,from.wrap);
-      if(!closed)group.append(button('Remove allowance',()=>{entries.delete(group);group.remove();},'ghost small'));
+      if(!closed)group.append(button('Remove allowance',()=>{
+        syncs.delete(person.input);syncs.delete(type.input);entries.delete(group);group.remove();
+      },'ghost small'));
       rows.append(group);
       entries.set(group,()=>closed&&line?line:{leave_type_id:type.input.value,days:Number(days.input.value),
         person_id:person.input.value||null,starts_on:dateValue(from.input)||null});

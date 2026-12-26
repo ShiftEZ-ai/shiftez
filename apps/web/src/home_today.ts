@@ -18,6 +18,17 @@ export interface TodayClinic {name:string;groups:TodayGroup[];lanes:number;state
 export interface TodayModel {clinics:TodayClinic[];groups:TodayGroup[];from:number;to:number;at:number;ticks:{at:number;label:string}[];
   onNow:number;next:{time:string;groups:TodayGroup[];on:number}|null;open:number;otherGaps:number;/** Every session still ahead has a coverage result, so "no open places" is known. */coverKnown:boolean}
 
+/** Group the already-normalized blocks without copying each clinic's accumulated list. */
+export function groupTodayGroups(groups:readonly TodayGroup[]):Map<string,TodayGroup[]> {
+  const byClinic=new Map<string,TodayGroup[]>();
+  for(const group of groups){
+    const list=byClinic.get(group.clinic);
+    if(list)list.push(group);
+    else byClinic.set(group.clinic,[group]);
+  }
+  return byClinic;
+}
+
 /** The instant a local day starts, on a clock-change day too. */
 export function localMidnight(day:string,zone:string):number{
   const wall=Date.parse(day+'T00:00:00Z'),offset=(t:number)=>Date.parse(toLocal(new Date(t).toISOString(),zone)+':00Z')-t;
@@ -59,8 +70,7 @@ export function todayModel(data:Row,today:string,zone:string,at:number):TodayMod
   const from=Math.max(day0,day0+Math.floor((first-day0)/HOUR)*HOUR),to=Math.max(from+6*HOUR,Math.min(day1,day0+Math.ceil((last-day0)/HOUR)*HOUR));
   const hours=Math.round((to-from)/HOUR),step=[1,2,3,4].find(n=>hours/n<=8)||6,ticks:TodayModel['ticks']=[];
   for(let t=from;t<=to;t+=HOUR){const iso=new Date(t).toISOString();if(+toLocal(iso,zone).slice(11,13)%step===0)ticks.push({at:t,label:formatTime(iso,zone)});}
-  const byClinic=new Map<string,TodayGroup[]>();
-  for(const g of groups)byClinic.set(g.clinic,[...(byClinic.get(g.clinic)||[]),g]);
+  const byClinic=groupTodayGroups(groups);
   const least=(to-from)/14;  // a short session is still drawn wide enough to read and press
   const clinics=[...byClinic].map(([name,list]):TodayClinic=>{
     const ends:number[]=[];

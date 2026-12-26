@@ -142,7 +142,10 @@ def show(page, route):
     settled(page)
     # A redraw already under way (e.g. live coverage arriving) can finish first: wait for the view this address names.
     parts = route.split('?')[0].split('/')
-    if parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
+    if 'look=new' in route:  # its tabs stand where today's toolbar does
+        expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
+        settled(page)
+    elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
         expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
         settled(page)
 
@@ -172,7 +175,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(view_button(page)).to_have_accessible_name('View settings: Year')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
-        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
+        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot issued$'))  # solid: published, no verdict
         draft_only = year.get_by_role('button', name=re.compile(r'^16 Oct 2026: Overlap draft, draft, 1 session'))
         expect(draft_only.locator('.sd-dot')).to_have_class(re.compile(r'\bdraft\b'))  # hollow: draft
         both = year.get_by_role('button', name=re.compile(r'^12 Oct 2026: October rota, published, 1 session.*; Overlap draft, draft, 2 sessions'))
@@ -364,12 +367,13 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
         context.close()
 
 
-def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h):
+@pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
+def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
     errors = watch(page)
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 18 Oct – Sat 24 Oct')
         settled(page)
@@ -535,8 +539,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         card = page.get_by_role('region', name=colleague_name, exact=True).locator('.pc')
         expect(card.get_by_role('list', name='Contact')).to_contain_text(phone)
         expect(card).not_to_contain_text(email)
-        card.get_by_role('button', name='More', exact=True).click()
-        expect(card.locator('.pc-facts dd .pc-lines > span')).to_have_count(3)
+        expect(card.locator('.pc-group').filter(has=page.get_by_role('heading', name='Next', exact=True)).locator('.pc-line')).to_have_count(3)
         card_url = page.url
         card.get_by_role('button', name='Open in Schedule', exact=True).click()
         expect(first_item).to_be_visible()

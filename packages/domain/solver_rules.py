@@ -45,7 +45,19 @@ from .rule_serialization import stored_definition
 # 74: settle each duty's places and links before ranked fair turns choose who fills them, closed sessions counting as work included.
 # 75: the same model and schedules; a worker of an earlier build must not take up a run whose evidence rows were stored ahead (#4257).
 # 90: read rule hours and quota periods at a clock change (#4561); main counts from 90, the release branch from 77.
-COMPILER_VERSION = 'cp-sat-90'
+# 91: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
+# 92: only an unsupervised duty's own reason waives its missing supervisor (#4719).
+# 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
+# 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
+# 93: hours published in other rotas count once against a limit for a period (#5016).
+# 94: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
+# 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
+# 95: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 95: a kept duty with a typed reason is left out of the limit the reason covers, as in the check (#4934).
+# 95: a neighbouring rota's breach raises a limit only where this rota's kept work already shares it (#4903).
+COMPILER_VERSION = 'cp-sat-95'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 
 

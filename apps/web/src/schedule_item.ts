@@ -58,6 +58,11 @@ export function sessionPlace(services:readonly (string|null|undefined)[],locatio
   if(!loc||loc.toLowerCase()===svcLow)return service;
   return `${service}${sep}${loc}`;
 }
+/** A person's own duty on Home: rooms that already carry the clinic's name ("Eye clinic", "Eye clinic rooms") say it for both. */
+export function dutyPlaceWords(services:readonly (string|null|undefined)[],location?:string|null):string{
+  const rooms=String(location||'').trim().toLowerCase();
+  return sessionPlace(services.filter(s=>{const name=String(s||'').trim().toLowerCase();return !name||!rooms.startsWith(name+' ')||rooms.startsWith(name+' · ');}),location);
+}
 /** A session's canonical place from the loaded catalogues (service and location together, deduplicated). */
 export function shiftPlace(ctx:{catalogues:Record<string,Row[]>},s:Row):string{
   const services=((s.service_ids||[]) as string[]).map(id=>labelOf(byId(ctx.catalogues.services,id)));

@@ -15,7 +15,7 @@ from apps.api.snapshots import (DRAFT_POLICY_BASIS, REVIEW_CURRENCY_PROJECTION, 
 from packages.domain.input_manifest import advice_cache_hint, digest
 from .planning import health
 from .conditional_reads import revision_etag, row_revision_stamp
-from .read_projections import _store, source_identity, CANONICAL_AUDIENCE
+from .read_projections import _store, source_identity, CANONICAL_AUDIENCE, FINGERPRINT_VERSION
 
 
 def fingerprint_environment(db, actor, workspace=None):
@@ -25,7 +25,8 @@ def fingerprint_environment(db, actor, workspace=None):
     from .events import projection_expiry
 
     baseline = _baseline_hint(db, workspace) if workspace is not None else None
-    return digest([current_toolchain_digest(), SUPPORTED, projection_expiry(db, actor.organisation_id), baseline,
+    return digest([FINGERPRINT_VERSION, current_toolchain_digest(), SUPPORTED,
+                   projection_expiry(db, actor.organisation_id), baseline,
                    *advice_cache_hint(workspace.status if workspace is not None else 'draft').values()])
 
 
@@ -208,8 +209,10 @@ def summary_etag(db, actor, workspace, view, group_version_id):
 def worker_summary_etag(db, actor, workspace):
     """Validator for the bounded worker evidence projection."""
     from .operations import worker_heartbeat_max_age_seconds, worker_state
+    from .rota_summary import validation_job_stamp
     now = m.now()
-    return revision_etag("workspace-summary-worker-v1", workspace.id, workspace.revision,
+    return revision_etag("workspace-summary-worker-v2", workspace.id, workspace.revision,
+                         validation_job_stamp(db, workspace_id=workspace.id),
                          actor.organisation_id, actor.department_id, actor.identity_id, actor.person_id,
                          sorted(actor.roles), worker_state(db, now)['worker_liveness'],
                          worker_heartbeat_max_age_seconds(db))
@@ -284,6 +287,7 @@ def publication_coverage_etag(db, actor, publication, workspace, organisation, d
 def check_projection(workspace, check, *, retained=None, summary_cache=None):
     from .acknowledged_gaps import review_items
     from apps.api.serialization import CHECK_SUMMARY
+    from packages.domain.coverage import COUNTED_SESSIONS
     from .rota_summary import amendment_evidence, whole_amendment_evidence
     manifest = (check or {}).get('input_manifest') or {}
     context = SimpleNamespace(id=workspace.id, validation=check, accepted_issues=workspace.accepted_issues,
@@ -300,6 +304,7 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
                         'uncapped_score': None, 'capped': False}
     return {'checked': bool(check),
         'validation': {key: check[key] for key in CHECK_SUMMARY if key in (check or {})},
+        **({COUNTED_SESSIONS: check[COUNTED_SESSIONS]} if COUNTED_SESSIONS in (check or {}) else {}),
         'review_items': items,
         **{key: (check or {}).get(key) for key in ('fingerprint', 'evaluated_at')},
         **({'amendment': amendment_evidence(check)} if (check or {}).get('scope') == 'published_changes' else {}),
@@ -314,7 +319,7 @@ def check_projection(workspace, check, *, retained=None, summary_cache=None):
 def _validation_stamp_summary(val):
     """Compact semantic stamp for a structured rota check without sorting multi-MB JSON."""
     from apps.api.serialization import CHECK_SUMMARY
-    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
+    from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE
     manifest = val.get('input_manifest')
     manifest_part = ({key: manifest[key] for key in ('format', 'token', 'dirty_hint', 'components', 'review_token')
                       if key in manifest} if isinstance(manifest, dict) else manifest)
@@ -367,6 +372,7 @@ def _validation_stamp_summary(val):
         manifest_part,
         score_part,
         pending_part,
+        *([val[COUNTED_SESSIONS]] if COUNTED_SESSIONS in val else []),
         len(findings), f_hash.hexdigest(),
         len(coverage), c_hash.hexdigest(),
     ]
@@ -464,6 +470,19 @@ def store_check(_mapper, connection, workspace):
         index_elements=['workspace_id', 'audience', 'kind'], set_={key: value[key] for key in ('stamp', 'value')}))
     if projection_changed:
         connection.execute(C.delete().where(C.c.workspace_id == workspace.id, C.c.kind == 'warm'))
+
+
+def count_direct_check(db, workspace_id):
+    """Count a check a command ran itself, for the live stream's own look (live.activity): it moves no revision and
+    leaves no finished job, so a page that missed its one announcement would keep the old result."""
+    if db.bind.dialect.name == 'postgresql':
+        from sqlalchemy.dialects.postgresql import insert
+    else:
+        from sqlalchemy.dialects.sqlite import insert
+    C = m.WorkspaceReadProjection.__table__
+    first = dict(workspace_id=workspace_id, audience=CANONICAL_AUDIENCE, kind='direct_checks', stamp='1', value=None)
+    db.execute(insert(C).values(**first).on_conflict_do_update(
+        index_elements=['workspace_id', 'audience', 'kind'], set_={'stamp': cast(cast(C.c.stamp, Integer) + 1, String)}))
 
 
 _SHARED_INPUTS_CACHE: OrderedDict = OrderedDict()

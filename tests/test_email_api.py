@@ -348,3 +348,93 @@ def test_maintained_event_sender_still_requires_organiser_and_configured_modes(h
     settings(h, smtp_enabled=False)
     rejected = sender_update(h, scope, current, {'description': 'Modes must still permit this sender'}, status=409)
     assert rejected['error']['code'] == 'EMAIL_SENDER_MODE'
+
+
+def test_cancelled_recurring_occurrence_reconstructs_receipt_and_person_only_recipients_without_leakage(h):
+    staff_address(h, 'former-staff@example.test')
+    with transaction(h.app.state.engine, write=True) as db:
+        coord_id = h.seed['identities']['coordinator']
+        staff_id = h.seed['identities']['staff']
+        coord_person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Coordinator Recipient',
+            work_email='current-coord@example.test', active=True)
+        person_only = m.Person(organisation_id=h.seed['organisation_id'], display_name='Unlinked Recipient',
+            work_email='former-person-only@example.test', active=True)
+        converted_person = m.Person(organisation_id=h.seed['organisation_id'], display_name='Converted Recipient',
+            work_email='former-converted@example.test', active=True)
+        db.add_all([coord_person, person_only, converted_person])
+        db.flush()
+        db.get(m.Identity, coord_id).person_id = coord_person.id
+        person_only_id, converted_person_id = person_only.id, converted_person.id
+
+    row = event(h, repeat=repeat(), repeat_until='2026-10-12', audience={'roles': ['coordinator']},
+                heading='Active occurrence agenda', description='Visible only to current audience')
+    occ_active, occ_cancelled = occurrences(h)[:2]
+
+    # Record prior receipt and person-only email deliveries strictly on occ_cancelled, then link converted_person to a sign-in.
+    with transaction(h.app.state.engine, write=True) as db:
+        parent = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='event', payload={'event_id': row['id']})
+        child_only = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='email', payload={})
+        child_conv = m.Outbox(department_id=h.seed['department_id'], event_key=m.uid(), kind='email', payload={})
+        db.add_all([parent, child_only, child_conv])
+        db.flush()
+        db.add(m.AnnouncementReceipt(event_occurrence_id=occ_cancelled['id'], identity_id=staff_id,
+            person_id=db.get(m.Identity, staff_id).person_id))
+        db.add(m.EmailDelivery(department_id=h.seed['department_id'], outbox_id=child_only.id, source_outbox_id=parent.id,
+            identity_id=None, person_id=person_only_id, event_occurrence_id=occ_cancelled['id'],
+            sender_mode='smtp', address='former-person-only@example.test', state='sent'))
+        db.add(m.EmailDelivery(department_id=h.seed['department_id'], outbox_id=child_conv.id, source_outbox_id=parent.id,
+            identity_id=None, person_id=converted_person_id, event_occurrence_id=occ_cancelled['id'],
+            sender_mode='smtp', address='former-converted@example.test', state='sent'))
+    identity(h, 'converted_staff', ['staff'], converted_person_id)
+
+    cancelled = h.command('coordinator', 'event.occurrence.update', {'value': input_of(row, repeat=None, repeat_until=None,
+        start=occ_cancelled['start'], end=occ_cancelled['end'], audience={'roles': ['coordinator']}, cancelled=True,
+        heading='Confidential cancelled agenda', description='Do not leak to former audience',
+        place='Private Room 9', url='https://example.test/private-cancel'),
+        'reason': 'Cancel second occurrence only'}, occ_cancelled['id'], occ_cancelled['revision'])['occurrence']
+
+    # Mixed series draft must refuse to combine active and cancelled occurrences with different audiences.
+    series_reply = h.client('coordinator').get(f"/api/events/{row['id']}/draft.eml")
+    assert series_reply.status_code == 409 and series_reply.json()['error']['code'] == 'EMAIL_AUDIENCES_DIFFER'
+    assert 'Confidential cancelled agenda' not in series_reply.text
+
+    # Active occurrence stays scoped strictly to current audience (no leakage from cancelled occurrence's former recipients).
+    active_preview = h.get('coordinator', f"/api/events/{occ_active['id']}/email-preview")
+    assert active_preview['addresses'] == ['current-coord@example.test']
+    active_mail = parsed(h.client('coordinator').get(f"/api/events/{occ_active['id']}/draft.eml"))
+    assert str(active_mail['Bcc']) == 'current-coord@example.test'
+
+    # Cancelled occurrence preview reconstructs receipt identity, unlinked person-only delivery, and later-linked person delivery.
+    cancelled_preview = h.get('coordinator', f"/api/events/{cancelled['id']}/email-preview")
+    assert set(cancelled_preview['addresses']) == {
+        'current-coord@example.test',
+        'former-staff@example.test',
+        'former-person-only@example.test',
+        'former-converted@example.test',
+    }
+    by_addr = {item['address']: item for item in cancelled_preview['recipients']}
+    assert by_addr['former-person-only@example.test']['identity_id'] is None
+    assert by_addr['former-person-only@example.test']['person_id'] == person_only_id
+    assert by_addr['former-converted@example.test']['identity_id'] is not None
+    assert by_addr['former-converted@example.test']['person_id'] == converted_person_id
+
+    # Current group draft reaches only current audience with full details.
+    current_mail = parsed(h.client('coordinator').get(f"/api/events/{cancelled['id']}/draft.eml?group=current"))
+    assert str(current_mail['Bcc']) == 'current-coord@example.test'
+    assert 'Confidential cancelled agenda' in current_mail.as_string()
+    for leaked in ('former-staff@example.test', 'former-person-only@example.test', 'former-converted@example.test'):
+        assert leaked not in str(current_mail['Bcc'])
+
+    # Former group draft reaches only former recipients (receipt + person-only + converted) with redacted content.
+    former_mail = parsed(h.client('coordinator').get(f"/api/events/{cancelled['id']}/draft.eml?group=former"))
+    former_bcc = str(former_mail['Bcc'])
+    assert 'current-coord@example.test' not in former_bcc
+    for expected_addr in ('former-staff@example.test', 'former-person-only@example.test', 'former-converted@example.test'):
+        assert expected_addr in former_bcc
+    former_raw = former_mail.as_string()
+    assert 'Cancelled: Event' in former_raw
+    assert 'An event previously shared with you has been cancelled.' in former_raw
+    for secret in ('Confidential cancelled agenda', 'Do not leak to former audience', 'Private Room 9', 'private-cancel'):
+        assert secret not in former_raw
+    cal = next(former_mail.iter_attachments()).get_content()
+    assert 'STATUS:CANCELLED' in cal and 'Confidential cancelled agenda' not in cal

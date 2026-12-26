@@ -520,3 +520,59 @@ def test_other_admins_keeps_open_ended_default_for_last_admin_guard(installation
         )
         assert access.other_admins(db, installation.department_id, installation.first_admin_id) is False
         assert access.other_admins(db, installation.department_id, installation.first_admin_id, permanent=False) is True
+
+
+@pytest.mark.parametrize("case,expected", [
+    pytest.param("bound_only_in_department", True, id="target-bound-only-in-department"),
+    pytest.param("bound_elsewhere_same_org_unrevoked", False, id="target-bound-elsewhere-same-org-unrevoked"),
+    pytest.param("bound_elsewhere_same_org_revoked", True, id="target-bound-elsewhere-same-org-revoked"),
+    pytest.param("bound_elsewhere_other_org_revoked", False, id="target-bound-elsewhere-other-org-revoked"),
+    pytest.param("person_linked_other_org", False, id="target-person-linked-other-org"),
+    pytest.param("protected_explicit_role_plain_admin", False, id="protected-explicit-role-plain-admin"),
+    pytest.param("protected_explicit_role_system_admin", True, id="protected-explicit-role-system-admin"),
+    pytest.param("candidate_disabled", False, id="candidate-disabled"),
+    pytest.param("candidate_pending", False, id="candidate-pending"),
+])
+def test_other_invite_resenders_matrix_fails_closed(installation, case, expected):
+    system_role = s.PERMISSIONS["access.system_roles"][0]
+    with transaction(installation.engine, write=True) as db:
+        dept_id = installation.department_id
+        org_id = db.get(m.Department, dept_id).organisation_id
+        day = today(db, dept_id)
+        target_roles = ("admin", system_role) if case.startswith("protected_") else ("admin",)
+        target_id = add_identity(db, dept_id, subject=f"target-{case}", roles=target_roles, managed=True, accepted=False)
+
+        if case in ("bound_elsewhere_same_org_unrevoked", "bound_elsewhere_same_org_revoked"):
+            other_dept = m.Department(organisation_id=org_id, name="Other same-org department")
+            db.add(other_dept)
+            db.flush()
+            db.add(m.RoleBinding(department_id=other_dept.id, identity_id=target_id, role="staff",
+                                 starts_on=day, revoked=(case == "bound_elsewhere_same_org_revoked")))
+        elif case == "bound_elsewhere_other_org_revoked":
+            other_org = m.Organisation(name="Other synthetic organisation", timezone="UTC")
+            db.add(other_org)
+            db.flush()
+            other_dept = m.Department(organisation_id=other_org.id, name="Foreign org department")
+            db.add(other_dept)
+            db.flush()
+            db.add(m.RoleBinding(department_id=other_dept.id, identity_id=target_id, role="staff",
+                                 starts_on=day, revoked=True))
+        elif case == "person_linked_other_org":
+            other_org = m.Organisation(name="Other synthetic organisation", timezone="UTC")
+            db.add(other_org)
+            db.flush()
+            foreign_person = m.Person(organisation_id=other_org.id, display_name="Foreign Person", active=True)
+            db.add(foreign_person)
+            db.flush()
+            db.get(m.Identity, target_id).person_id = foreign_person.id
+
+        candidate_roles = ("admin", system_role) if case == "protected_explicit_role_system_admin" else ("admin",)
+        add_identity(
+            db, dept_id, subject=f"candidate-{case}", roles=candidate_roles,
+            managed=True,
+            disabled=(case == "candidate_disabled"),
+            accepted=(case != "candidate_pending"),
+        )
+        db.flush()
+
+        assert access.other_invite_resenders(db, dept_id, target_id) is expected

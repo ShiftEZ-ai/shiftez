@@ -1,9 +1,9 @@
 """Cheap maintenance repins: client edit gates match the single-edit command roles."""
-import json
 from pathlib import Path
 
 from apps.api.commands import command_roles
 from packages.contracts import schemas as s
+from tests.generated_tables import generated_table
 
 
 def _single_edit_roles():
@@ -21,9 +21,8 @@ def _single_edit_roles():
 def test_bulk_editable_kinds_match_single_edit_roles_for_every_role():
     """The generated Sheet and every single-edit gate use command-bus roles, for all ROLE_NAMES."""
     expected = _single_edit_roles()
-    source = (Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src' / 'generated.ts').read_text(encoding='utf-8')
-    line = next(line for line in source.splitlines() if line.startswith('export const BULK_COLLECTIONS = '))
-    generated = json.loads(line.removeprefix('export const BULK_COLLECTIONS = ').removesuffix(' as const;'))
+    source = (Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src' / 'generated_tables.ts').read_text(encoding='utf-8')
+    generated = generated_table('BULK_COLLECTIONS', source)
     for kind, roles in expected.items():
         action = next(name for name in ('edit', 'update', 'update_dates', 'propose')
                       if name in generated[kind]['actions'])

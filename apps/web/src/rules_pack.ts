@@ -7,10 +7,12 @@ import {pageBox,TEXT,stamp,type ExportHost,type Paged} from './schedule_export.j
 import {STANDARD,type Print,type Include} from './print_presets.js';
 import {CONDITION_FIELD_DEFINITIONS,DEPARTMENT_EXPLAINED_RULE_ID_LIMIT,type Conditions,type RuleLine} from './generated.js';
 import {departmentRules,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelWords,levelTip,UNRESOLVED,UNRESOLVED_PACK_NOTE} from './rule_view.js';
+import {levelTip,UNRESOLVED_PACK_NOTE} from './rule_view.js';
+import {levelWords,UNRESOLVED} from './rule_numbers.js';
 import {TERMS} from './terms.js';
-import {get} from './api.js';
-import {linesOf,lineWords,settingsOf,ruleLevels,whoWins,type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
+import {get,onSessionReset} from './api.js';
+import {type Entry,type Namer,type Catalogue} from './rule_catalogue.js';
+import {linesOf,lineWords,settingsOf,ruleLevels,whoWins} from './rule_words.js';
 import {rulesText} from './rules_tree.js';
 import type {Context} from './forms.js';
 
@@ -24,6 +26,7 @@ export const RULE_PRESETS=[{id:'builtin:rules',name:'Standard · A4 portrait',pr
 const FORMATS:[Print['format'],string][]=[['print','Print / PDF'],['text','Plain words (TXT)']];
 // This tab's last Rules settings (closing never asks).
 const rulesSession:{last:{id:string;print:Print}|null}={last:null};
+onSessionReset(()=>{rulesSession.last=null;});
 /** The server's fingerprint as printed: its first 12 hex characters in groups of four. */
 export const ruleSet=(fp?:string|null)=>(fp||'').slice(0,12).toUpperCase().replace(/(.{4})(?=.)/g,'$1 ');
 /** Terms: the records a printed line names, by the field whose label they print under (a "can work at" clinic is a
@@ -182,7 +185,7 @@ export function rulesPackHost(o:{ctx:Context;data:Catalogue;names:Namer;byQuesti
     const groups=[...d.groups??[]].sort((a,b)=>a.order-b.order),known=new Set(groups.map(g=>g.key));
     const blocks:HTMLElement[]=[...(pack.unread?[el('p',{class:'rp-unread',role:'note'},UNREAD)]:[]),...groups.flatMap(g=>keep(el('h3',{},`${g.letter}. ${g.label}`),pack.printed.filter(p=>p.r.question_group===g.key).map(rule))),
       ...pack.printed.filter(p=>!known.has(p.r.question_group)).map(rule),
-      ...keep(el('h3',{},'Conflicts'),(d.conflicts??[]).map(c=>el('p',{class:'rp-conflict'},`${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`)))];
+      ...keep(el('h3',{},'Conflicts'),(d.conflicts??[]).map(c=>el('p',{class:'rp-conflict'},`${c.sentence}${c.kind!=='cannot_be_met'&&c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`)))];
     if(inc('key')){const part=(label:string,rows:[string,string][])=>keep(el('div',{class:'rp-k'},label),rows.map(([a,b])=>el('div',{class:'rp-def'},el('strong',{},a),el('span',{},b))));
       blocks.push(...keep(el('h3',{},'Definitions'),[...part('Reading these rules',pack.reading),...part('Rule kinds',pack.kinds),...part('Terms',pack.terms)]));}
     const line=(label:string)=>el('div',{class:'rp-line'},el('span',{},label),el('i',{}));

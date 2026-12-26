@@ -4,18 +4,21 @@
  *  the rules' drafts and is proposed together ("Propose N changes"): one version per rule, each approved by another
  *  person. */
 import {mayDecide} from './independence.js';
-import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
-import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
+import {CAPABILITY,collator,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
+import {type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,capturedRuleLevels,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine,splitMaximum} from './rule_catalogue.js';
+import {ruleLevels,whoWins,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_words.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelBadge,levelWords} from './rule_view.js';
+import {levelBadge} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
@@ -28,9 +31,8 @@ import {exportDialog} from './schedule_export.js';
 import {rulesPackHost,type RuleScope} from './rules_pack.js';
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
-import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
-  newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,
-  type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
+import {WAITING,isOn,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,pills,numbersNode,sourceWords,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,leaving,missingNeeds,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
+import {linesOf,numberText,noLimitWords,namer,treeText,numbersText,daysText,validText,newLine,changeList,settingsOf} from './rule_words.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
 import {ruleProblemMark,ruleProblemWords,runsOut} from './rule_notices.js';
@@ -62,6 +64,12 @@ const read=<T>(key:string,fallback:T):T=>{try{return {...fallback,...JSON.parse(
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{/* this browser keeps nothing: the defaults apply */}};
 let state:State|null=null,viewId='',preset='',treeSession=-1,treeStore='';
 let treePosition:{scope:string;layout:'rules'|'issues';left:number;top:number}|null=null;
+/** An opened rule's lines past this many wait (`rt-far`: the browser skips their style and layout) until they are near
+ *  the view: a rule can hold a thousand. Find and Tab reach them all. A screen reader has every line in its list, but in
+ *  Chrome a line's words only once it is near. */
+const NEAR_LINES=40;
+const nearView=()=>{const seen=new IntersectionObserver(rows=>{for(const r of rows)if(r.isIntersecting){r.target.classList.remove('rt-far');seen.unobserve(r.target);}},
+  {rootMargin:'800px 0px',scrollMargin:'800px 0px'} as IntersectionObserverInit);return seen;};
 // The open Rules page's print watch; a new render replaces it.
 let printWatch:AbortController|null=null;
 /** Page renderers prepare detached content; native coordinates are restored only after the page is mounted. */
@@ -91,15 +99,22 @@ const ISSUE_COLS=[{key:'issue-rule',label:'Rule'},{key:'issue-lines',label:'Line
 /** `level`: the Fix list level each kind counts as (the footer's words). An issue carries facts only, no level of its own
  *  (rule_lines.attention), so this map is its one source; the tone only colours the badge. */
 export const KINDS:Record<string,{label:string;tone:BadgeTone;about:string;level:'must'|'could'}>={
+  impossible:{label:'Cannot be met',tone:'err',level:'must',about:'one line needs more people in a session than another allows'},
   inherits:{label:'Inherits a conflict',tone:'err',level:'must',about:'a blank number taken from a broader line contradicts the line’s own'},
   shadowed:{label:'Applies to no one',tone:'warn',level:'could',about:'more specific lines replace every number it sets, for all its people today'},
   both:{label:'Both apply',tone:'warn',level:'could',about:'equally specific lines both count; the stricter number binds'},
+  weaker:{label:'Weaker than another line',tone:'warn',level:'could',about:'a broader safety line allows less, for all or some of its people; the stricter one holds there'},
   duplicate:{label:'Duplicate',tone:'err',level:'must',about:'the same who, where and days twice'},
   ended:{label:'Ended',tone:'warn',level:'could',about:'a mandatory limit that is no longer checked'},
   ending:{label:'Ending soon',tone:'info',level:'could',about:`valid dates end within ${RULE_ENDING_DAYS} days`},
   counting_ends:{label:'Counting ends early',tone:'warn',level:'could',about:'a counting period ends before the line stops applying'},
+  calendar_day:{label:'Counts by calendar day',tone:'warn',level:'could',about:'a daily maximum beside a minimum or target is counted from midnight to midnight'},
   nobody:{label:'Reaches nobody',tone:'',level:'could',about:'no active person matches today'},
   blocks:{label:'Blocks a draft',tone:'err',level:'must',about:'a mandatory line causes schedule issues'}};
+/** What a staffing line asks for: a minimum must hold, a target is wished for. */
+const wants=(number?:string)=>number==='target'?'prefers':'at least';
+/** "line 4", "lines 12, 40, 41"; past six "… and 27 more" (rule_conflicts.py says it the same way). */
+export const lineList=(lines:string[]):string=>lines.length<2?lines.join():`lines ${lines.slice(0,6).map(x=>x.replace('line ','')).join(', ')}${lines.length>6?` and ${lines.length-6} more`:''}`;
 /** A kind's words; one the server adds before this client knows it still shows, under its own name (never dropped). */
 const kindOf=(k:string)=>KINDS[k]||{label:k.charAt(0).toUpperCase()+k.slice(1).replace(/_/g,' '),tone:'' as BadgeTone,about:'',level:'could' as const};
 /** The kind an issue is shown as: one whose last day has passed is no longer "ending soon". */
@@ -126,7 +141,7 @@ export function rulesText(d:DepartmentRules,name:(r:RuleSummary)=>string,lines:(
   for(const g of groups){const asked=rules.filter(r=>r.question_group===g.key);if(asked.length)out.push(`${g.letter}. ${g.label}`,'',...asked.flatMap(rule));}
   out.push(...rules.filter(r=>!known.has(r.question_group)).flatMap(rule));
   const conflicts=d.conflicts??[];
-  if(conflicts.length)out.push('Conflicts','',...conflicts.map(c=>`- ${c.sentence}${c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`),'');
+  if(conflicts.length)out.push('Conflicts','',...conflicts.map(c=>`- ${c.sentence}${c.kind!=='cannot_be_met'&&c.line_refs.length===2?` Lines #${c.line_refs[0]} and #${c.line_refs[1]}.`:''}`),'');
   out.push(...pack?.tail??[]);
   return out.join('\n');
 }
@@ -359,7 +374,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
       ...(!captured&&o.exceptions?[compact(button(pendingExceptions?`Exceptions (${pendingExceptions} pending)`:'Exceptions',o.exceptions,'secondary'),'shield')]:[]),
       simplify||''],(!captured&&o.exceptions?pendingExceptions:0)+(context?otherPending:0)),
     ...(bench?.header(captured?0:waitingCount(all,older),ctx.permits(CAPABILITY.APPROVER)&&[...all.flatMap(e=>e.proposed?[e.proposed as Row]:[]),...older].some(p=>mayDecide(ctx.me,'rule.activate',p.created_by===ctx.me.identity_id)))||[]),...(canEdit&&v2?[addRule()]:[]),...(canEdit?[discardBtn,proposeBtn]:[])),
-    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(ctx,unlisted,o)]),holder,footerStatus(...(bench?.footer()||[]),bench&&unexplainedCount()?el('span',{class:'muted'},TERMS.rulesUnexplained(unexplainedCount())):'',count,status));
+    ...(captured?[]:[...movedNotes(all,names,()=>void refresh()),unlistedNote(ctx,unlisted,o),bench&&simplify?.line()||'']),holder,footerStatus(...(bench?.footer()||[]),bench&&unexplainedCount()?el('span',{class:'muted'},TERMS.rulesUnexplained(unexplainedCount())):'',count,status));
   /** + Add rule: a type not in use opens on its own page, starting from its first line. Names only (a description cut to
    *  "How many people …" in the narrow picker said nothing); the description still finds it in the search. */
   function addRule(){const b:HTMLButtonElement=formButton('Add rule',()=>openPicker(b,b.parentElement!,{label:'Add rule',multiple:false,selected:new Set(),
@@ -505,9 +520,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines','attention'].includes(k));
+    // What a line sorts by, once per line and sort: read per comparison it was most of a long rule's draw.
+    const texts=new Map<RuleLine,string[]>(),ranks=new Map<RuleLine,number>();
+    const textsOf=(e:Entry,l:RuleLine)=>{let t=texts.get(l);if(!t)texts.set(l,t=lineSorts.map(([k])=>LINE_SORT[k](e,l)));return t;};
+    const rankOf=(l:RuleLine)=>{let n=ranks.get(l);if(n===undefined)ranks.set(l,n=specificFirst(l));return n;};
     const compareLines=(e:Entry,a:RuleLine,b:RuleLine)=>{
-      if(!lineSorts.length)return specificFirst(a)-specificFirst(b);
-      for(const [k,dir] of lineSorts){const n=LINE_SORT[k](e,a).localeCompare(LINE_SORT[k](e,b),undefined,{numeric:true})*(dir==='desc'?-1:1);if(n)return n;}
+      if(!lineSorts.length)return rankOf(a)-rankOf(b);
+      const x=textsOf(e,a),y=textsOf(e,b);
+      for(let i=0;i<lineSorts.length;i++){const n=collator.compare(x[i],y[i])*(lineSorts[i][1]==='desc'?-1:1);if(n)return n;}
       return 0;
     };
     return {ruleSorts,compareLines};
@@ -610,7 +630,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const ids=rows.filter(r=>r.e.rule?.id&&c.rule_ids.includes(String(r.e.rule.id))).map(r=>r.e.id);
     const refs=c.line_refs;
     return el('li',{class:'rt-conflict','data-conflict':c.conflict_id},
-      el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
+      el('span',{class:'rt-conflict-in'},issueGlyph('error'),el('span',{},c.sentence,c.kind!=='cannot_be_met'&&refs.length===2?` Lines #${refs[0]} and #${refs[1]}.`:''),
         ids.length?button('Open both',()=>setOpen(ids,true),'secondary small'):''));
   }
   // Reach is today's: only an active line matching no one today ("No one") hides its blank-strength candidates.
@@ -666,7 +686,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const one=levels(e,x.lines.map(i=>i.line)).length<=1,sorted=[s.sort,...s.then_sort].some(k=>!!k&&k[0] in LINE_SORT);
     const region=el('div',{class:'rt-lines',id,role:'region','aria-label':`${e.name} lines`});
     const set=(l:RuleLine)=>!!l.where?.conditions?.length,groups=new Map<string,Shown['lines']>();
-    for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';groups.set(k,[...(groups.get(k)||[]),it]);}
+    for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';const at=groups.get(k);if(at)at.push(it);else groups.set(k,[it]);}
     [...groups.values()].sort((a,b)=>Number(set(a[0].line))-Number(set(b[0].line))).forEach((g,i)=>{
       const where=g[0].line.where;
       region.append(el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',isNegatedTree(where)?2:3,marks),el('span',{class:'dt-group-count'},String(g.length)),
@@ -684,6 +704,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           ...(always.length?[el('li',{class:'rt-sub'},el('span',{class:'rt-always-word','aria-hidden':'true'},'Always applies'),el('ol',{class:'rt-lns rt-always','aria-label':`Always applies: ${plural(always.length,'line')}`},...always.map(item)))]:[])];
       }
     });
+    const far=[...region.querySelectorAll('.rt-ln')].slice(NEAR_LINES);
+    if(far.length){const seen=nearView();for(const row of far){row.classList.add('rt-far');seen.observe(row);}}
     if(editable(e)&&!s.q){const add:HTMLButtonElement=button(`+ New line in ${e.name}`,()=>{const d=draftOf(e);newLinePicker(ctx,e,add,d,()=>{keepDraft(e,d);if(!d.on&&!e.rule)d.on=true;s.open=[...new Set([...s.open,e.id])];redraw();},lid=>o.navigate(`rules/${e.id}/${lid}`));},'',{class:'link-button rt-add'});
       region.append(el('div',{class:'rt-new'},add));}
     else if(canEdit&&e.proposed&&!s.q)region.append(el('div',{class:'rt-new'},disabledWhy(button(`+ New line in ${e.name}`,()=>undefined,'',{class:'link-button rt-add'}),`${e.name} already has a change waiting for approval`,
@@ -930,12 +952,22 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** "Line 1 gives way to line 3 for 12 people: they lose its min 2 → target 4" — an issue in words (one place). */
   function what(x:Issue):string{
     const L=(id:string)=>`line ${(byId.get(x.catalogue_id)?linesOf(byId.get(x.catalogue_id)!):[]).findIndex(l=>l.id===id)+1}`,f=x.facts,p=plural(x.people||0,'person','people');
+    if(x.kind==='impossible')return `Cannot be met${f.from?` from ${formatDate(f.from)}`:''}: ${L(x.line_ids[0])} ${wants(f.number)} ${f.need}; ${[...new Set(f.limits as number[])].map(n=>`${lineList(x.line_ids.slice(1).filter((_,at)=>f.limits[at]===n).map(L))} at most ${n}`).join(', ')}`;
     if(x.kind==='inherits')return `${cap(L(f.line))} inherits ${Object.entries(f.inherited as Record<string,{value:number;from:string}>).map(([k,v])=>`${k} ${numberText(v)} from ${L(v.from)}`).join(' and ')}, which contradicts its own numbers`;
     if(x.kind==='both')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} both apply to ${p}: the stricter number binds`;
+    if(x.kind==='weaker'){
+      type Cover={number:string;value:number;line_id:string;starts_on?:string;ends_on?:string};
+      const last=(c:Cover)=>formatDate(lastIncludedDate(c.ends_on!)),limit=(c:Cover)=>`${c.number==='min'?'at least':'at most'} ${numberText(c)} in ${L(c.line_id)}`;
+      if(f.always)return `${cap(L(x.line_ids[0]))} is covered by ${(f.covers as Cover[]).map(limit).join(' and ')} for ${p}`;
+      // Not on every day or not for everybody: each limit says when and for how many, so nobody takes the line for useless.
+      const when=(c:Cover)=>c.starts_on&&c.ends_on?` from ${formatDate(c.starts_on)} to ${last(c)}`:c.starts_on?` from ${formatDate(c.starts_on)}`:c.ends_on?` until ${last(c)}`:'';
+      return `${cap(L(x.line_ids[0]))} is covered in part: ${(f.covers as Cover[]).map((c,i)=>`${limit(c)}${when(c)}, today for ${f.today.reach[i]} of ${plural(f.today.of,'person','people')}`).join(' and ')}`;
+    }
     if(x.kind==='duplicate')return `${cap(L(x.line_ids[0]))} and ${L(x.line_ids[1])} are the same line (who, where, days and what they count)`;
     if(x.kind==='ending'&&f.days<0)return `Ended ${formatDate(f.last_day)}. No longer checked`;
     if(x.kind==='ending')return `Ends ${formatDate(f.last_day)} (${plural(f.days,'day')})`;
     if(x.kind==='counting_ends')return countingEndText(f as unknown as {counting_end:string;validity_end:string|null});
+    if(x.kind==='calendar_day')return `${cap(L(x.line_ids[0]))}: at most ${f.max} counts per calendar day${f.metric==='scheduled_hours'?', and a night counts on both days':''}. Did you mean any 24 hours?`;
     if(x.kind==='nobody')return 'No active person matches this scope today';
     // Every number it sets is replaced, for all its people today, by more specific lines: it holds for no one.
     if(x.kind==='shadowed'){const w=(f.winners as string[]|undefined)||[],ks=(f.numbers as string[]|undefined)||[];
@@ -949,14 +981,19 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   function fixWords(x:Issue,f:Fix,action=false):string{
     const e=byId.get(x.catalogue_id),L=(id:string)=>`line ${(e?linesOf(e):[]).findIndex(l=>l.id===id)+1}`;
     if(f.kind==='inherit')return `Let ${L(f.line_id!)} inherit its ${(f.numbers||[]).join(' and ')}`;
+    if(f.kind==='raise'){const to=new Set(f.lines!.map(l=>l.to)),at=lineList(f.lines!.map(l=>L(l.line_id)));
+      return to.size===1?`Raise ${at} to at most ${[...to][0]}`:`Raise ${at} to make room for ${x.facts.need}`;}
+    if(f.kind==='lower')return `Lower ${L(f.lines![0].line_id)} to ${f.lines![0].number==='target'?'a target of':'at least'} ${f.lines![0].to}`;
+    if(f.kind==='change')return 'Change a number…';
     if(f.kind==='none')return `Give ${L(f.ops[0].line_id)} no ${(f.numbers||[]).join(' and ')}`;
     // The line a removal targets: its own id, else its one op's (a fix may carry only the op).
     if(f.kind==='remove')return `Remove ${L(f.line_id??f.ops[0]?.line_id??x.line_ids[0])}`+(f.recommended&&x.kind==='both'?` (${L(x.line_ids.find(i=>i!==f.line_id)!)} already covers it)`:'');
+    if(f.kind==='own_line')return 'Yes: put the maximum on a line of its own';
     if(f.kind==='extend')return `Extend to ${formatDate(lastIncludedDate(f.ops[0].ends_on!))}`;
     if(f.kind==='renew')return `Renew for a year from ${formatDate(f.ops[0].renew!.starts_on)}`;
     if(f.kind==='advisory')return `Make ${f.ops.map(op=>L(op.line_id)).join(', ')} advisory`;
     if(f.kind==='resolve')return `Open Fix list (${f.workspace})`;
-    const outcome={both:'Keep both',ending:'Let it end',ended:'Leave it ended',nobody:'Keep',duplicate:'Keep both'}[shownKind(x)]||'Keep';
+    const outcome={both:'Keep both',ending:'Let it end',ended:'Leave it ended',nobody:'Keep',duplicate:'Keep both',calendar_day:'No: keep the calendar day'}[shownKind(x)]||'Keep';
     return action?`${outcome} · acknowledge…`:outcome;
   }
   function issueRow(x:Issue,pick:(label:string,ids:string[])=>HTMLElement){
@@ -997,6 +1034,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   /** A fix goes into the rule's draft (the same proposal as every other change); keeping is an acknowledgement. */
   function fix(x:Issue,f:Fix,say=true){
     if(f.kind==='resolve'){go('schedule/issues?draft='+encodeURIComponent(f.workspace_id||''));return false;}  // Schedule › Fix list
+    if(f.kind==='change'){go(`rules/${x.catalogue_id}/${f.line_id}`);return false;}
     if(!f.ops.length){acknowledge([x]);return false;}
     const e=byId.get(x.catalogue_id);if(!e||!editable(e)){notify(`A change to ${e?.name||'this rule'} is already waiting for approval; approve or decline it first.`,'warning');return false;}
     const before=draftOf(e),d:Draft=JSON.parse(JSON.stringify(before)),same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b);
@@ -1006,6 +1044,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     for(const op of f.ops){const i=d.lines.findIndex(l=>l.id===op.line_id),stored=linesOf(e).find(l=>l.id===op.line_id);
       if(i<0){if(op.remove)continue;return blocked();}if(!stored)return blocked();
       const line=d.lines[i];
+      if(op.split){if(!same(line,stored))return blocked();const two=splitMaximum(line);if(!two){go(`rules/${e.id}/${op.line_id}`);return false;}
+        d.lines.splice(i,1,two.rest,two.own);continue;}
       if(op.renew){d.lines.splice(i+1,0,renewedLine(stored,op.renew));continue;}
       if(op.remove){if(!same(line,stored))return blocked();d.lines.splice(i,1);continue;}
       if(op.numbers)for(const key of new Set([...Object.keys(stored.numbers),...Object.keys(op.numbers)])){
@@ -1031,7 +1071,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     if(stop.length){notify(stop.join(' '),'error');return;}
     const total=totalChanges();
     const intro=el('div',{class:'span-2 rt-propose'},...rules.flatMap(e=>{const d=draftOf(e);return [el('h4',{},`${e.name} · ${plural(changesIn(e,d),'change')}`),
-      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
+      (e.rule?d.on!==isOn(e):d.on)?el('p',{},d.on?'Turns the rule on.':'Turns the rule off; its lines are kept.'):'',leaving(e,checks[rules.indexOf(e)]?.leavers,d.lines,d.settings,names)||'',changeList(e,linesOf(e),d.lines,names,d.settings,undefined,settingsOf(e))];}));
     // Kept across a retry in the same dialog: what was sent is not sent again, unless its Undo brought the change back.
     const sent=new Set<string>();
     confirmAction(`Propose ${plural(total,'change')}`,'',async reason=>{

@@ -1,7 +1,7 @@
 /** Every setting's words, once: the name shown on its row, the one line where the effect is not obvious, its unit, its
  *  group on the page and the default it can go back to. The settings pages draw from these and the settings search reads
  *  them, so a setting cannot be on a page without being found, or found under other words. No DOM here (Node tests). */
-import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
+import {SWAP_KINDS,WISH_KINDS,BULK_SETTING_FIELDS,COVER_ALERT_LEAD_TIMES,DEPARTMENT_SETTING_DEFAULTS as START,EMAIL_SETTINGS_DEFAULTS as EMAIL,GENERATION_FILL_FIELDS as FILL,GENERATION_STOP_FIELDS as STOP,GENERATION_TIME_FIELDS as TIME,OFFLINE_DUTIES_TTL_HOURS_DEFAULT,ORGANISATION_SETTING_DEFAULTS as ORG,PRINT_MIN_SCALE_DEFAULT,WHEREABOUTS_DEFAULTS,WISH_PRIORITY_FIELDS as WISH} from './generated.js';
 import {SAFETY_RETIREMENT_NOTICE,TERMS} from './terms.js';
 import type {Row} from './types.js';
 
@@ -38,6 +38,8 @@ export const SETTINGS={
       more:'For new reset links. Links already sent keep their own end.'},
     invitation_email_domains:{label:'Invite only these email domains',group:'People and sign-in',words:'allowed restrict invitation member company address',fallback:ORG.invitation_email_domains.join(', '),
       line:'Empty allows any address.',more:'Several are separated by a comma or a space. Each is matched exactly, so list subdomains too. People who already joined keep their access; an open invitation elsewhere cannot be sent again.'},
+    clear_leaver_absence_notes:{label:'Clear absence notes with personal details',group:'When people leave',words:'leaver former staff remove privacy document reference certificate absence report keep retention',fallback:ORG.clear_leaver_absence_notes,
+      line:'Off keeps leavers’ notes and document references.',more:'When an admin removes the personal details of someone who left, the notes and document references on their absence reports are cleared too. Off, both are kept. The dates and kinds of absence stay either way. A change applies to later removals.'},
   },
   department:{
     department_name:{label:'Department name',group:'Names',words:'rename unit title'},
@@ -86,6 +88,32 @@ export const SETTINGS={
       more:'Daily checks prepare receipts this many days ahead. Delivery, reading and responses record receipts when needed.'},
     cover_alert_lead_hours:{label:'Cover alert lead times',group:'Published cover',words:'short staffed understaffed gap warning coordinator uncovered duty before hours',fallback:[...COVER_ALERT_LEAD_TIMES.default],
       more:'Coordinators are alerted this long before a published duty that is below mandatory cover.'},
+  },
+  email:{
+    announcement_default:{label:'Email announcements too',group:'What is emailed',words:'send mail notice',fallback:EMAIL.announcement_default,line:'Each announcement can say otherwise.'},
+    event_invites:{label:'Calendar invitations with event emails',group:'What is emailed',words:'invite ics attachment outlook meeting',fallback:EMAIL.event_invites,
+      more:'People who follow their calendar link already see events there; an invitation as well would show the event twice.'},
+    recipient_header:{label:'Recipients are written as',group:'What is emailed',words:'bcc to hidden addresses privacy',fallback:EMAIL.recipient_header,line:'In drafts to download.',more:'Hidden, nobody sees who else was sent it. Visible, everyone sees all addresses.'},
+    default_sender:{label:'Emails are sent from',group:'What is emailed',words:'sender smtp microsoft outlook mailbox usual',fallback:EMAIL.default_sender},
+    smtp_enabled:{label:'Send from the department address',group:'Department address',words:'smtp relay mail server turn on',fallback:EMAIL.smtp_enabled},
+    sender_name:{label:'Sender name',group:'Department address',words:'from smtp'},
+    sender_address:{label:'Sender address',group:'Department address',words:'from smtp no-reply'},
+    reply_to:{label:'Replies go to',group:'Department address',words:'reply-to answer address',line:'Empty: the person who sent it.'},
+    smtp_host:{label:'Mail server',group:'Department address',words:'smtp relay host',line:'Without a username only.',more:'A relay that needs no password. With a username, the mail server and password whoever runs this server has set are used instead.'},
+    smtp_port:{label:'Mail server port',group:'Department address',words:'smtp 587 25',fallback:EMAIL.smtp_port},
+    smtp_starttls:{label:'Encrypt the connection',group:'Department address',words:'smtp starttls tls security',fallback:EMAIL.smtp_starttls},
+    smtp_username:{label:'Mail server username',group:'Department address',words:'smtp login account'},
+    m365_enabled:{label:'Send from people’s own Microsoft mailbox',group:'Microsoft 365',words:'outlook office exchange graph turn on',fallback:EMAIL.m365_enabled,more:'Each coordinator connects their own mailbox below. Nobody can send from another person’s.'},
+    m365_tenant_id:{label:'Tenant',group:'Microsoft 365',words:'microsoft directory id domain entra azure',line:'The directory ID or a verified domain.'},
+    m365_client_id:{label:'Application (client) ID',group:'Microsoft 365',words:'microsoft app registration entra azure'},
+    m365_cloud:{label:'Microsoft cloud',group:'Microsoft 365',words:'global government china national',fallback:EMAIL.m365_cloud},
+    oauth_flow_minutes:{label:'Time to finish the Microsoft sign-in',unit:'minutes',group:'Microsoft 365',words:'connect mailbox expire',fallback:EMAIL.oauth_flow_minutes},
+    batch_size:{label:'Emails sent in one go',unit:'emails',group:'Sending pace',words:'batch size limit throttle',fallback:EMAIL.batch_size},
+    send_interval_seconds:{label:'Pause between emails',unit:'seconds',group:'Sending pace',words:'throttle rate limit slow',fallback:EMAIL.send_interval_seconds},
+    timeout_seconds:{label:'Wait for the mail server',unit:'seconds',group:'Sending pace',words:'timeout',fallback:EMAIL.timeout_seconds},
+    max_attempts:{label:'Tries before an email counts as failed',unit:'tries',group:'Sending pace',words:'attempts retry again',fallback:EMAIL.max_attempts},
+    retry_base_seconds:{label:'Wait before the second try',unit:'seconds',group:'Sending pace',words:'retry backoff',fallback:EMAIL.retry_base_seconds,more:'The wait doubles after each failed try, up to the longest wait.'},
+    retry_max_seconds:{label:'Longest wait between tries',unit:'seconds',group:'Sending pace',words:'retry backoff maximum',fallback:EMAIL.retry_max_seconds},
   },
   display:{
     area_share:{label:'Share of a column’s duties that names an area',unit:'%',group:'Where is everyone',words:'whereabouts worked in clinic timeline people percent',fallback:WHEREABOUTS_DEFAULTS.area_share,

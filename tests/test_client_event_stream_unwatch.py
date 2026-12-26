@@ -321,11 +321,18 @@ await Promise.resolve();
 const afterExpiredOpened = opened.length;
 const afterExpiredJobs = jobParams(opened.at(-1));
 
+// 5. The server could not be asked whether the session still holds: nobody is told that it ended.
+const ended = [];
+window.addEventListener('session-expired', () => ended.push(1));
+renewResult = null;
+opened.at(-1).emit('expired', new MessageEvent('expired', { data: '{}' }));
+for (let i = 0; i < 5; i++) await Promise.resolve();
+
 console.log(JSON.stringify({
   lostEventDispatches, lostEventPulses,
   closedAfterError, recoveredJobs, resumedBack, resumedDispatches,
   openedBeforeTick, replayedActivity: replayedEntry?.pulse?.activity ?? null,
-  afterExpiredOpened, afterExpiredJobs, maxActive,
+  afterExpiredOpened, afterExpiredJobs, maxActive, endedWhenUnknown: ended.length,
 }));
 """)
     assert got['lostEventDispatches'] == [['jobs-changed', None], ['catalogue-changed', None]]
@@ -337,6 +344,7 @@ console.log(JSON.stringify({
     assert got['replayedActivity'] == 14
     assert got['afterExpiredOpened'] == got['openedBeforeTick'] + 1
     assert got['afterExpiredJobs'] == []
+    assert got['endedWhenUnknown'] == 0
     assert got['maxActive'] == 1
 
 

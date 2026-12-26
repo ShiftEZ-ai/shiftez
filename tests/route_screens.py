@@ -273,7 +273,7 @@ class Studio:
         self.out.mkdir(parents=True, exist_ok=True)
 
     def context(self, role, viewport):
-        context = new_context(self.browser, VIEWPORTS[viewport], todays_look=False, phone_notice=True, color_scheme=THEMES[0],
+        context = new_context(self.browser, VIEWPORTS[viewport], phone_notice=True, color_scheme=THEMES[0],
                               reduced_motion="reduce", has_touch=viewport == "phone", storage_state=self.sessions[role])
         context.clock.set_fixed_time(NOW)  # timers still run; "now" on the page never moves
         return context

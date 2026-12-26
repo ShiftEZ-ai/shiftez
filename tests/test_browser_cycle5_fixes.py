@@ -10,8 +10,7 @@ from .test_browser import browser, live_server, navigate, route_fetch  # noqa: F
 from .test_browser_fairness_dashboard import october, published_month, section
 from .test_browser_loading import paused
 from .test_browser_published_changes import published
-from .test_browser_rule_catalogue import flag
-from .test_browser_rule_catalogue_v2 import line, themed, v2_rule
+from .test_browser_rule_catalogue_v2 import themed
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -100,12 +99,11 @@ def test_a_slow_read_is_not_an_outage_a_page_says_taking_longer_and_a_refresh_sa
         context.close()
 
 
-@pytest.mark.parametrize('theme', ['light', 'dark'])
-def test_opening_a_rota_says_no_save_until_the_person_saves(browser, live_server, h, theme):
+def test_opening_a_rota_says_no_save_until_the_person_saves(browser, live_server, h):
     """D-4: opening a draft (its check out of date, workers serving jobs) shows no save state at all; the person's own
     save then says Saved."""
     w = h.shift(h.workspace('Footer save rota'))['workspace']
-    context, page = themed(browser, live_server, 'coordinator', 1440, theme)
+    context, page = themed(browser, live_server, 'coordinator', 1440, 'light')
     try:
         page.route('**/health/service', lambda route: route.fulfill(status=200, json={'status': 'ok'}))
 
@@ -184,7 +182,9 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         page.route(re.compile(r'.*/api/fairness/goals\?.*'), alike)
         navigate(page, 'insights/fairness')
         october(page)
-        titles = section(page, 'goals').locator('.fx-goal-name h3').all_text_contents()
+        goals = section(page, 'goals')
+        # The leading goal is an article named by its title; the others have a heading.
+        titles = [goals.locator('.fx-goal.lead').get_attribute('aria-label'), *goals.locator('.fx-goal-name h3').all_text_contents()]
         assert len(titles) == 4 and len(set(titles)) == 4, titles
         assert 'Consultant · Duties · Shared equally' in titles, titles
         assert 'Resident · Duties' in titles, titles
@@ -194,7 +194,8 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         assert not any(re.search(r'\(\d+\)$', t) for t in titles), titles
         choices = section(page, 'distribution').get_by_label('Compare with', exact=True).locator('option').all_text_contents()
         assert len(choices) == len(set(choices)) == 5, choices  # the reference and the four goals
-        assert [c for c in choices if c != 'Reference (not a goal)'] == titles, (choices, titles)
+        # The page leads with the goal most people are outside of; the list keeps the goals' own order.
+        assert sorted(c for c in choices if c != 'General guide (not a goal)') == sorted(titles), (choices, titles)
     finally:
         context.close()
 

@@ -9,7 +9,7 @@ ARG CI_NPM_REGISTRY=""
 RUN if [ -n "$CI_NPM_REGISTRY" ]; then export npm_config_registry="$CI_NPM_REGISTRY"; fi \
     && npm ci --ignore-scripts
 COPY apps/web ./apps/web
-COPY scripts/bundle_web.mjs ./scripts/bundle_web.mjs
+COPY scripts/bundle_web.mjs scripts/css_lookup.mjs ./scripts/
 RUN ./node_modules/.bin/tsc -p apps/web/tsconfig.json --outDir modules && cp -R apps/web/public apps/web/dist \
     && node scripts/bundle_web.mjs modules apps/web/dist
 FROM ${PYTHON_IMAGE} AS runtime

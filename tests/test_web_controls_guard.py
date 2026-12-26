@@ -61,9 +61,9 @@ RATCHET = {
     ('step rail', 'score_check.ts'): 1,
     # Segmented choices still hand-built: app.ts Appearance (names-c19b; becomes the Account menu's radio items) and
     # Auto-schedule priorities (autosched-stop, autosched-no-chain); drafts.ts (audit-words, fixlist-live-fixes,
-    # footer-health-click); fairness.ts (names-c19b). Lanes: fix_list.ts FIXLIST; view_settings.ts LABEL.
+    # footer-health-click); fairness.ts (names-c19b). Lanes: fix_list.ts FIXLIST; segment.ts.
     ('segmented', 'app.ts'): 2, ('segmented', 'drafts.ts'): 1, ('segmented', 'fairness.ts'): 1, ('segmented', 'fix_list.ts'): 1,
-    ('segmented', 'view_settings.ts'): 1,
+    ('segmented', 'segment.ts'): 1,
     # Group headers still drawn with a chevron: planner_people.ts and rules_tree.ts
 
     # (the per-rule toggle, kept with its column head "Show all lines" so the tree changes at once) wait for wave-1

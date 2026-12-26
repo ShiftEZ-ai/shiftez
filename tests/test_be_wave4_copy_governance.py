@@ -9,14 +9,14 @@ from tests.test_bulk_single_commands import SOURCE, recorded_leave, source_alias
 from .test_event_delivery import notes, scheduled
 
 
-def test_event_without_description_names_requests(h):
+def test_event_without_description_names_home(h):
     _, [occurrence_id] = scheduled(h)
     with transaction(h.app.state.engine, write=True) as db:
         occurrence = db.get(m.EventOccurrence, occurrence_id)
         occurrence.data = {**occurrence.data, 'description': ''}
     process_one(h.app.state.engine)
     [notification] = notes(h)
-    assert notification['message'] == 'Open Requests for the details.'
+    assert notification['message'] == 'Open Home for the details.'
     assert notification['source_kind'] == 'event' and notification['source_id'] == occurrence_id
 
 

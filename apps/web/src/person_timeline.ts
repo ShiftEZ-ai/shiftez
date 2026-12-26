@@ -5,7 +5,8 @@ import {leaveShown} from './findings.js';
 import {get,background,ApiError,sessionChanged,onSessionReset,keptRead,keptAnswers,type KeptReadOptions} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
-import {timelineView,timelineAgenda,timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineView,timelineAgenda,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords} from './timeline_dates.js';
 import type {TableSpec,TimelineDraw} from './table_view.js';
 import {AWAY_KINDS,awayOf,type AwayKind} from './rota_availability.js';
 import type {TimelineConflict,TimelineItem,TimelineLayer,TimelinePerson,TimelineResponse,TimelineSegment} from './generated.js';
@@ -99,7 +100,7 @@ export function personLine(p:TimelinePerson,o:{full:boolean;hueOf:(key:string,co
     const draft=g.kind==='work'&&g.source!=='published',external=g.kind==='away';
     const what=leave?g.leave_type||g.label:g.label,short=leave?g.leave_short_name||g.short_label:g.short_label;
     const hue=g.kind==='work'?o.hueOf(areas[0]?.short_name||short,areas[0]?.colour):g.kind==='home'?o.hueOf(short):undefined;
-    const status=leave?(g.status?g.status[0].toUpperCase()+g.status.slice(1).replace(/_/g,' '):'Recorded'):g.kind==='work'?[SOURCE[g.source],(g.rotas||[]).length>1?plural(g.rotas!.length,'rota'):g.rota].filter(Boolean).join(' · '):'';
+    const status=leave?(g.status?g.status[0].toUpperCase()+g.status.slice(1).replace(/_/g,' '):'Recorded'):g.kind==='work'?[SOURCE[g.source],(g.rotas||[]).length>1?plural(g.rotas!.length,'rota'):g.rota,g.status].filter(Boolean).join(' · '):'';
     const end=g.ends_on,dates=spanWords(g.starts_on,end);
     const facts:[string,Child][]=[['Dates',dates],['Duration',plural(dayNumber(end)-dayNumber(g.starts_on),'day')],
       ...(leave?[['Type',what] as [string,Child]]:[]),
@@ -225,8 +226,8 @@ export function peopleTimeline<T extends {id:string;display_name?:unknown}>(o:{o
        const paintLine=(data:TimelineResponse)=>{takeAreas(data);const people=new Map(data.people.map(p=>[p.id,p])),hueOf=areaHues(data.people),order=areaOrder(data.people);
         const rows=groups.map(g=>({key:g.key,name:g.name,rows:g.rows.map((r):TimelineRow=>{const pp=people.get(r.id),name=String(r.display_name||''),sub=t.sub(r);
           // The name alone: the grade is the group's heading and in each stretch's card (approved v2).
-          // A person's record is desktop work (M29): on a phone the name is not a button.
-          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open&&!phoneQuery.matches?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
+          // On a phone too: the name opens the person's page, as every other name does (app.ts personDetails).
+          return {id:r.id,name,person:true,label:personName(r.id,name),open:o.open?()=>o.open!(r):undefined,bars:pp?personLine({...pp,display_name:name||pp.display_name},{full:t.settings.bar_label==='name',hueOf,sub,areaOrder:order}):[]};})}));
         // People, not rows: someone with two ranks is in both groups.
         const all=new Set(rows.flatMap(g=>g.rows.map(r=>r.id)));
         // A phone too: one person per row, the months swipe under the names (no list of cards).

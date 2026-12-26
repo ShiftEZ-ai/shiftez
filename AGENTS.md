@@ -15,9 +15,10 @@ ShiftEZ (`ShiftEZ-ai/shiftez`) is an open-source, multi-tenant shift & rota plan
 
 Define every shared concept once across backend and frontend—never duplicate domain logic, schemas, permissions, limits, or labels. Key canonical sources include (not limited to):
 
-- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
+- **Contracts:** `packages/contracts/schemas.py` generates `apps/web/src/generated.ts`, `apps/web/src/generated_tables.ts` and `packages/contracts/public-schemas.json` (`npm run contracts`). Never duplicate kinds, fields, limits, permissions, or `ROLE_NAMES` in web code.
 - **Domain logic:** Shared scheduling, validation, scoring, and condition evaluation live once in `packages/domain` (e.g., `conditions.active_rules`, mirrored by `apps/web/src/conditions.ts`)—do not duplicate across `apps/api` and `apps/worker`.
 - **Branding & UI:** Brand strings live in `BRANDING_DEFAULTS` only; shared DOM helpers live in `apps/web/src/dom.ts` and design tokens in [DESIGN.md](DESIGN.md).
+- **Code on demand:** `app.ts` loads a page's own code with its first visit (`page_code.ts`) and a form, check or bulk change with its first press (`openers.ts`), and warms the likely next ones while idle (`lazy.ts`). Import from those files, not from the module behind them; `tests/test_web_lazy_code.py` holds the list.
 - **Immutability:** Domain readers and evaluators (rule lines, conditions, validation, scoring, solver) never mutate caller snapshots; return caches/findings or copy.
 
 ## Commands

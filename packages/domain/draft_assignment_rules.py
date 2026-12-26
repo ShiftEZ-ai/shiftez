@@ -12,6 +12,8 @@ _DEFERRED_LIMITS = {
     'max_consecutive_weekends': ('maximum', ('CONSECUTIVE_WEEKENDS',), 'maximum'),
     'travel_buffer': ('minutes', ('TRAVEL_BUFFER',), 'required_hours'),
 }
+# The finding a personal limit reports when it is passed.
+LIMIT_CODES = {kind: codes[0] for kind, (_, codes, _) in _DEFERRED_LIMITS.items()}
 
 
 def defer_draft_assignment_rule(definition, *, quota_amount=None):

@@ -810,11 +810,9 @@ def review(db, actor, policy_id, *, decision=None):
         m.Job.workspace_id.in_([workspace.id for workspace in workspaces]),
         or_(matches(frozen, (m.Job.read_metadata, 'input_snapshot')),
             matches(m.Job.result_summary['result'], (m.Job.result_summary, 'result')))]
-    safety_selectors = {}
-    if s.safety_rule(policy.definition):
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors[policy.id] = selector_currency
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {policy.id: policy.definition})
+    if selector_currency := safety_selectors.get(policy.id):
         candidate.append(or_(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency,
             m.Job.result_summary['result']['bindings'][0]['safety_selector_currency'].as_string() == selector_currency))
     # Read the latest matching job and just its baseline manifest, leaving both large job columns deferred.
@@ -885,7 +883,10 @@ def review(db, actor, policy_id, *, decision=None):
             'new_or_worse_count': len(completed_result.get('new_or_worse_findings') or []) if complete else 0,
             'requires_acknowledgement': effect['status'] != 'ready' or not no_new_problems(completed_result),
             'summary': effect.get('summary') or 'Effect not established; an approver may decide with a recorded reason.'})
-    relations = {}
+    relations, leaving = {}, {}
+    if policy.kind == 'catalogue' and policy.status == 'proposed':
+        from .rule_leavers import of_proposal
+        leaving = {'leavers': of_proposal(db, actor, policy.definition, predecessors, policy.ends_on)}
     if policy.kind == 'catalogue':
         # Use the editor's dated population reach as well as its limit resolver;
         # an unrelated rank's line must not be described as binding this person.
@@ -914,7 +915,7 @@ def review(db, actor, policy_id, *, decision=None):
         summary.setdefault('summary', reason)
     may_approve = (not any(e.get('repair_evidence') for e in effects)
                    or independent_policy_approver(db, actor, policy))
-    return {**protection, 'relations': relations, **summary, 'effect': effects,
+    return {**protection, 'relations': relations, **leaving, **summary, 'effect': effects,
             'ready': all(e['status'] == 'ready' and not e['activation_blocker'] for e in effects),
             'can_decide': may_approve and effects_allow_decision(effects),
             'requires_acknowledgement': any(e['requires_acknowledgement'] for e in effects)}

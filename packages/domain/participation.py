@@ -71,12 +71,14 @@ def double_booked_people(shift) -> set[str]:
     return {row['person_id'] for row in shift.get('double_booking_conflicts') or () if row['code'] == 'TIME_OVERLAP'}
 
 
-def mark_absent(shifts) -> list[dict]:
+def mark_absent(shifts, person_id=None) -> list[dict]:
     """The same sessions for the files, marking who is absent and whose supervisor is: never the kind of absence or its
-    reason."""
+    reason. `person_id`: the one person a file is about, who then is the only one it can mark."""
     result = []
     for shift in shifts:
         away = absent_people(shift)
+        if person_id is not None:
+            away &= {person_id}
         result.append({**shift, 'participants': [
             {**p, 'absent': p['person_id'] in away, 'supervisor_absent': p.get('supervisor_person_id') in away}
             for p in shift['participants']]} if away else shift)

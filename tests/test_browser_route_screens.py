@@ -1,7 +1,7 @@
 """The screen capture itself (tests/route_screens.py), on a few screens. scripts/route_screens.py captures them all."""
 import pytest
 
-from .browser_route_screens import department, listed
+from .browser_route_screens import department, listed, schedule_look  # noqa: F401 -- a fixture
 from .route_screens import THEMES, Studio, sign_in_all
 from .test_browser import browser, live_server  # noqa: F401 -- fixtures
 

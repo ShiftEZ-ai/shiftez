@@ -60,3 +60,31 @@ def test_a_week_names_the_rules_that_could_not_be_worked_out_on_a_day(h, monkeyp
         raise ScopeContextLimit('Synthetic budget')
     monkeypatch.setattr(person_day, 'holds_on_day', refuses)
     assert all('Workload limit' in {row['name'] for row in day['incomplete']} and not day['lines'] for day in week(h, a)['days'])
+
+
+def test_a_week_reads_whom_each_line_is_for_as_that_day_alone_does(h, monkeypatch):
+    """One read serves all seven days. It leaves the deciding line's `scope` as written: a tag by its id, not its members."""
+    from apps.api.services import policies
+    a, b = h.seed['people'][:2]
+    tag = h.configure('tags', {'name': 'Synthetic senior', 'labels': ['people'], 'colour': 'violet'})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': b}], 'reason': 'Synthetic tag'}, tag['id'], tag['revision'])
+    lines = [limit(6), limit(4, who=tree(among('person_ids', tag['id']))), limit(3, who=tree(among('person_ids', a)), starts_on='2026-10-07')]
+    rule = approve(h, propose(h, 'workload_limit', lines, catalogue_version=2, acknowledged=[row['id'] for row in lines])['record'])
+    read, one_day = [], policies.rules_for_person
+
+    def kept(*args, loaded=None, **named):
+        answer = one_day(*args, loaded=loaded, **named)
+        read.append((loaded is not None, answer))
+        return answer
+    monkeypatch.setattr(policies, 'rules_for_person', kept)
+
+    def scopes(answer):
+        return [row['scope'] for row in answer['rules'] if row['policy_id'] == rule['id']]
+    for person in (a, b):
+        read.clear()
+        week(h, person)
+        assert [(shared, answer['day']) for shared, answer in read] == [(True, day) for day in DAYS]
+        alone_ = [scopes(h.get('coordinator', f'/api/policies/applies?person_id={person}&day={day}&partial=true')) for day in DAYS]
+        assert [scopes(answer) for _, answer in read] == alone_ and all(alone_)
+        named = [str(found) for found in alone_]
+        assert all(tag['id'] in found and b not in found for found in named) if person == b else [a in found for found in named] == [False] * 3 + [True] * 4

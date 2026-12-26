@@ -2,7 +2,7 @@
  *  person who leaves. The server says who may (fill options: `handover`); here it is shown, chosen where it has to be, and
  *  sent with the change. */
 import {el,select} from './dom.js';
-import type {DutyHandover} from './generated.js';
+import type {DutyHandover,StaffingSupervisionPlan} from './generated.js';
 import type {Row} from './types.js';
 
 type Choice={person_id:string;display_name:string};
@@ -32,17 +32,18 @@ export const handoverWords=(h:DutyHandover|null|undefined,name:(id:string)=>stri
 export const toldWords=(ids:(string|null|undefined)[],name:(id:string)=>string)=>{const names=[...new Set(ids.filter((id):id is string=>!!id))].map(name);
   return `${names.length>1?`${names.slice(0,-1).join(', ')} and ${names.at(-1)} are`:`${names[0]} is`} told once it is approved.`;};
 
-/** Whom this trainee can still get: each list follows the choices above it, so every combination can be reached. */
-const fitting=(h:Handover,at:number)=>{const rows=h.supervision||[],chosen=rows.map((t,i)=>i<at?t.supervisor_person_id:null).concat(h.joining??null);
-  return !h.pairs?rows[at]!.choices:rows[at]!.choices.filter(x=>h.pairs!.some(p=>p[at]===x.person_id&&chosen.every((id,i)=>!id||p[i]===id)));};
-/** One supervisor chosen. A choice elsewhere that does not go with it is asked for again, or made where only one is left.
- *  The place after the last trainee is that of whoever comes. */
-export const chooseSupervisorOf=(h:Handover,at:number,id:string)=>{const rows=h.supervision||[],now=rows.map(t=>h.pairs?null:t.supervisor_person_id).concat(h.joining??null);
+/** One supervisor chosen. Every list stays as it was, so each choice can be changed. A choice elsewhere that does not go with
+ *  this one is asked for again, or made for a trainee who stays where only one is left. The place after the last trainee is that
+ *  of whoever comes. */
+export const chooseSupervisorOf=(c:Row,at:number,id:string)=>{const h=of(c);if(!h)return;
+  const rows=h.supervision||[],was=[...rows.map(t=>t.supervisor_person_id),h.joining??null],now=h.pairs?was.map(():string|null=>null):[...was];
   now[at]=id;
   const fits=()=>h.pairs!.filter(p=>now.every((x,i)=>!x||p[i]===x));
-  if(h.pairs)rows.forEach((t,i)=>{if(i===at||!t.supervisor_person_id)return;now[i]=t.supervisor_person_id;if(!fits().length)now[i]=null;});
+  if(h.pairs)was.forEach((x,i)=>{if(i===at||!x)return;now[i]=x;if(!fits().length)now[i]=null;});
   if(h.pairs)rows.forEach((_,i)=>{const left=now[i]?[]:[...new Set(fits().map(p=>p[i]))];if(left.length===1)now[i]=left[0]??null;});
-  rows.forEach((t,i)=>{t.supervisor_person_id=now[i]!;});h.joining=now[rows.length]!;};
+  rows.forEach((t,i)=>{t.supervisor_person_id=now[i]!;});h.joining=now[rows.length]!;
+  const plan=c.supervision as StaffingSupervisionPlan|null|undefined;
+  if(plan?.choice_required)c.supervision={...plan,proposal:plan.choices.find(x=>x.supervisor_person_id===h.joining)?.proposal??null};};
 
 /** On a person's card: each role with who takes it. A choice only where there is one; it is never made silently. Where no
  *  rule asks for a lead the duty has none, unless one is picked. */
@@ -50,16 +51,16 @@ export function handoverFields(c:Row,redraw:()=>void):HTMLElement|null{
   const h=of(c);if(!h)return null;
   const line=(label:string,all:number,choices:Choice[],chosen:string|null,none:string,choose:(id:string)=>void)=>{
     if(all<2)return el('p',{class:'muted'},`${label}: ${choices[0]?.display_name||none}`);
-    const pick=select(label,choices.map(x=>({value:x.person_id,label:x.display_name})),chosen||'',false,chosen?undefined:'Choose…');
-    pick.wrap.classList.add('wk-pick');
+    const pick=select(label,choices.map(x=>({value:x.person_id,label:x.display_name})),chosen||'',!!chosen,'Choose…');
+    pick.wrap.classList.add('wk-pick');pick.wrap.dataset.lookup='';  // nothing is unsaved by choosing: only Assign makes the change
     pick.input.addEventListener('change',()=>{if(pick.input.value){choose(pick.input.value);redraw();}});
     return pick.wrap;};
   const free=(lead:NonNullable<Handover['team_lead']>)=>{
     const pick=select('Team lead',lead.choices.map(x=>({value:x.person_id,label:x.display_name})),lead.person_id||'',false,'Nobody');
-    pick.wrap.classList.add('wk-pick');
+    pick.wrap.classList.add('wk-pick');pick.wrap.dataset.lookup='';
     pick.input.addEventListener('change',()=>{lead.person_id=pick.input.value||null;redraw();});
     return pick.wrap;};
   return el('div',{class:'wk-handover'},
     h.team_lead?.optional?free(h.team_lead):h.team_lead?line('Team lead',h.team_lead.choices.length,h.team_lead.choices,h.team_lead.person_id,'nobody',id=>{h.team_lead!.person_id=id;}):'',
-    ...(h.supervision||[]).map((t,at)=>line(`Who supervises ${t.display_name}`,t.choices.length,fitting(h,at),t.supervisor_person_id,'nobody by name',id=>chooseSupervisorOf(h,at,id))));
+    ...(h.supervision||[]).map((t,at)=>line(`Who supervises ${t.display_name}`,t.choices.length,t.choices,t.supervisor_person_id,'nobody by name',id=>chooseSupervisorOf(c,at,id))));
 }

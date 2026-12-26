@@ -19,6 +19,7 @@ def test_a_change_names_the_new_persons_role_unless_they_are_staff(client_module
     assert run(client_modules, "['trainee','supervisor','staff',null].map(role=>m.roleWords({role},id=>id)).concat(m.roleWords(undefined,id=>id))") == \
         [' · Trainee', ' · Supervisor', '', '', '']
     assert run(client_modules, "m.roleWords({role:'trainee',supervisor_person_id:'s1'},id=>id.toUpperCase())") == ' · Trainee · supervised by S1'
+    assert run(client_modules, "m.roleWords({role:'trainee',supervisor_person_id:null,supervisor_open:true},id=>id)") == ' · Trainee · supervisor not chosen yet'
     assert run(client_modules, "m.roleWords({role:'staff',overtime_left:true},id=>id)") == ' · as ordinary work, it was overtime before'
 
 
@@ -321,7 +322,11 @@ const hooks={zone:'UTC',name:id=>'Staff '+id,place:()=>'Room',sessions:()=>[duty
 def test_a_change_says_who_supervises_somebody_who_stays(client_modules):
     from tests.test_client_read_recovery import run as run_with_dom
     run_with_dom(client_modules, SOMEBODY_STAYS + r"""
-const words=c=>m.changeWhat({id:'c1',shift_id:'sh-1',status:'draft',...c},hooks,new Map([['sh-1',duty]]));
+const flat=nodes=>nodes.map(n=>typeof n==='string'?n:n.textContent).join('');
+const words=c=>{const {shown,said}=m.changeWhat({id:'c1',shift_id:'sh-1',status:'draft',...c},hooks,new Map([['sh-1',duty]]));
+  assert.equal(flat(shown),said);  // drawn as said, and each name in its own <bdi>
+  assert.deepEqual(shown.filter(n=>typeof n!=='string').map(n=>[n.tagName,n.textContent]),said.match(/Staff [A-Z]/g).map(name=>['BDI',name]));
+  return said;};
 const handed=id=>({team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:id}]});
 assert.equal(words({kind:'supervise',person_id:'T',supervisor_person_id:'B'}),'Staff T · supervised by Staff B');
 assert.match(words({kind:'absence',assignment_id:'as-A',handover:handed('B')}),/^Staff A · absent.* · Staff T: supervised by Staff B$/);
@@ -361,6 +366,52 @@ assert.deepEqual([sent[0].kind,sent[0].person_id,sent[0].shift_id],['supervise',
 """)
 
 
+def test_the_names_stay_on_offer_until_the_absence_is_made(client_modules):
+    """Two trainees, one place each: a choice fills in the other one, and both lists keep every name (#5095)."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const both=['B','C'].map(id=>({person_id:id,display_name:'Staff '+id})),sent=[];
+const trainee=id=>seat(id,{participation:'trainee',supervisor_person_id:'A'});
+const two={...duty,participants:[seat('A'),seat('B'),seat('C'),trainee('T'),trainee('U')]};
+const handover={supervision:['T','U'].map(id=>({person_id:id,display_name:'Staff '+id,choices:both,supervisor_person_id:null})),pairs:[['B','C'],['C','B']]};
+const reply=body=>new Response(JSON.stringify(body),{status:200,headers:{'content-type':'application/json'}});
+globalThis.fetch=async(url,init)=>{
+  if(String(url).includes('/api/commands')){const asked=JSON.parse(init.body);
+    if(asked.kind==='publication.changes.prepare')return reply({workspace:{id:'hidden',revision:2},changes:[],shifts:[two]});
+    sent.push(asked.payload);return reply({change:{id:'c1',status:'draft',...asked.payload,sessions:[]},changes:[],workspace:{id:'hidden',revision:3},validation:{},issues:{}});}
+  if(String(url).includes('fill-options'))return reply({handover,candidates:[],slot:{}});
+  return reply({workspace:null,changes:[],urgent_route:{active:false,approver_count:0}});};
+const panel=document.createElement('section'),root=document.createElement('div');panel.append(root);main.replaceChildren(panel);
+m.publishedSession({panel,body:root,close(){},tryClose(){},setHead(){},clean(){}},two,'pub-1',hooks,person=>{
+  const list=document.createElement('div');for(const p of two.participants){const b=person?.(p);if(b)list.append(b);}return list;});
+await settle();
+root.querySelectorAll('button').find(b=>b.getAttribute('aria-label')==='Change Staff A on this session').click();await settle();
+document.body.querySelectorAll('[role="menuitem"]').find(n=>n.textContent.includes('Mark absent · Sick')).click();
+await until(()=>root.querySelectorAll('select').length===2);
+const offered=()=>root.querySelectorAll('select').map(s=>s.querySelectorAll('option').map(o=>o.value).filter(Boolean));
+const chosen=()=>root.querySelectorAll('select').map(s=>s.value);
+const choose=(at,id)=>{const s=root.querySelectorAll('select')[at];s.value=id;s.dispatchEvent(new Event('change',{bubbles:true}));};
+assert.deepEqual(offered(),[['B','C'],['B','C']]);
+choose(0,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['B','C']]);
+choose(1,'B');assert.deepEqual([offered(),chosen()],[[['B','C'],['B','C']],['C','B']]);
+assert.ok(root.querySelectorAll('.wk-pick').length===2&&root.querySelectorAll('.wk-pick').every(n=>n.dataset.lookup===''),'choosing is no edit');
+assert.equal(sent.length,0);
+root.querySelectorAll('button').find(b=>b.textContent==='Mark absent').click();await until(()=>sent.length);
+assert.deepEqual(sent[0].handover,{team_lead_person_id:null,supervisors:[{trainee_person_id:'T',supervisor_person_id:'C'},{trainee_person_id:'U',supervisor_person_id:'B'}]});
+""")
+
+
+def test_an_ended_change_of_the_supervisor_says_what_it_was_for(client_modules):
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, SOMEBODY_STAYS + r"""
+const box=m.endedChanges([{id:'c1',kind:'supervise',status:'withdrawn',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B',
+  sessions:[{id:'sh-1',start:duty.start,end:duty.end,before_person_ids:['A','B','T'],after_person_ids:['A','B','T']}],
+  ended:{code:'supervisor_left',message:'Who was to supervise the trainee is no longer on this session',sessions:[]}}],hooks,()=>{});
+assert.match(box.textContent,/Yours *Staff T · supervised by Staff B/);
+assert.equal(box.querySelector('button').getAttribute('aria-label'),'Take this ended change off the list: Staff T · supervised by Staff B');
+""")
+
+
 def test_the_list_says_when_only_a_supervisor_is_missing(client_modules):
     from tests.test_client_read_recovery import run as run_with_dom
     run_with_dom(client_modules, SOMEBODY_STAYS + r"""
@@ -381,3 +432,217 @@ assert.match(shown.textContent,/Fill the open place to send/);assert.ok(button(s
 shown=await list({id:'c2',kind:'supervise',status:'draft',shift_id:'sh-1',person_id:'T',supervisor_person_id:'B'});
 assert.match(shown.textContent,/Supervisor.*Staff T · supervised by Staff B/);
 """)
+
+
+def test_the_approver_of_an_outdated_swap_reads_that_it_is_being_prepared_again(client_modules):
+    """The same words beside the review and as the server's answer: never the advice to decline what comes back by itself."""
+    from apps.api.services.swaps import BEING_PREPARED
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+assert.equal(m.SWAP_BEING_PREPARED,%s);
+""" % __import__('json').dumps(BEING_PREPARED))
+
+
+def test_an_ended_swap_shows_the_reason_it_was_recorded_with(client_modules):
+    """Also one that ended because its first duty began: why nobody could approve it, if there is a reason."""
+    from apps.api.services.swaps import NOT_READY, PERSON_UNAVAILABLE
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+const next=(effective_status,action,reason)=>m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status},undefined,
+  [{action:'swap.offered',actor:'Staff A'},{action,reason}]);
+assert.equal(next('expired','swap.expired',%s),%s);
+assert.equal(next('withdrawn','swap.ended',%s),%s);
+assert.match(m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status:'expired'}),/Not approved before the first duty began/);
+""" % tuple(__import__('json').dumps(words) for words in (NOT_READY, NOT_READY, PERSON_UNAVAILABLE, PERSON_UNAVAILABLE)))
+
+
+def test_a_change_that_ended_shows_why_and_yours_beside_now(client_modules):
+    """Another change was published first: the reason, what was prepared and who is on the session now."""
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const at = {start: '2026-10-05T08:00:00Z', end: '2026-10-05T12:00:00Z'};
+const over = {id: 'c1', kind: 'replace', status: 'withdrawn', shift_id: 's', person_id: 'p-3',
+  sessions: [{id: 's', ...at, before_person_ids: ['p-1'], after_person_ids: ['p-3']}],
+  ended: {code: 'person_left', message: 'The person it changes is no longer on this session', at: at.start,
+    sessions: [{id: 's', ...at, person_ids: ['p-2']}]}};
+const gone = {...over, id: 'c2', kind: 'cancel', ended: {...over.ended, code: 'removed', message: 'This session is no longer on the rota', sessions: []}};
+const pc = await import(__PC_URI__);
+const hooks = {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
+const dismissed = [];
+const hours = {...over, id: 'c4', sessions: [over.sessions[0], {id: 't', ...at, before_person_ids: ['p-2'], after_person_ids: ['p-2']}]};
+const box = pc.endedChanges([over, gone, hours], hooks, c => { dismissed.push(c.id); });
+const rows = box.querySelectorAll('li').map ? box.querySelectorAll('li') : [...box.querySelectorAll('li')];
+const drawn = n => [...n.querySelectorAll('bdi')].map(x => x.textContent);
+console.log(JSON.stringify({rows: rows.map(r => r.textContent), names: rows.map(drawn),
+  labels: rows.map(r => r.querySelector('button').getAttribute('aria-label')), none: pc.endedChanges([], hooks, () => {})}));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    first, second, third = got['rows']
+    assert 'The person it changes is no longer on this session' in first
+    assert 'YoursStaff 1 → Staff 3' in first and 'NowStaff 2' in first
+    assert 'This session is no longer on the rota' in second and 'NowRemoved' in second
+    assert 'YoursStaff 1 → Staff 3 · Hours or other details' in third
+    # Each name stands on its own, whatever letters it is written in; a label says the order in a word (#5122).
+    assert got['names'] == [['Staff 1', 'Staff 3', 'Staff 2'], ['Staff 1', 'Staff 3'], ['Staff 1', 'Staff 3', 'Staff 2']]
+    assert got['labels'][0] == 'Take this ended change off the list: Staff 1 to Staff 3'
+    assert got['none'] == ''
+
+
+def test_the_top_bar_counts_changes_that_ended_until_their_line_is_taken_away(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const over = {id: 'c1', kind: 'replace', status: 'withdrawn', shift_id: 's', ended: {code: 'person_left', message: 'Gone', sessions: []}};
+const lists = {'pub-both': [over, {id: 'c2', kind: 'add', shift_id: 's', status: 'draft'}], 'pub-over': [over],
+  'pub-seen': [{...over, ended: {...over.ended, dismissed: true}}]};
+globalThis.fetch = async path => new Response(JSON.stringify({workspace: null, urgent_route: {active: false, approver_count: 0},
+  changes: lists[Object.keys(lists).find(pub => String(path).includes(pub))]}), {status: 200, headers: {'Content-Type': 'application/json'}});
+const pc = await import(__PC_URI__);
+const hooks = {zone: 'UTC', name: id => id, redraw() {}, sessions: () => [], sources: () => [], place: () => '', open() {}};
+for (const pub of Object.keys(lists)) pc.loadChanges([pub], () => {});
+await new Promise(done => setTimeout(done, 50));
+console.log(JSON.stringify(Object.keys(lists).map(pub => pc.changesChip([pub], hooks)?.textContent ?? null)));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == ['1 change · not sent · 1 ended', '1 ended', None]
+
+
+def test_the_approver_sees_that_a_session_changed_after_its_change_was_prepared(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+globalThis.HTMLAnchorElement = class extends N { constructor() { super('a'); } };
+const pc = await import(__PC_URI__);
+const row = (id, changed) => ({before: {id, participants: [{person_id: 'p-2'}]}, after: {id, start: '2026-10-05T08:00:00Z',
+  end: '2026-10-05T12:00:00Z', type_snapshot: {name: 'Clinic'}, participants: [{person_id: 'p-2'}, {person_id: 'p-3'}]},
+  changes: [{kind: 'add', ...(changed ? {session_changed: true} : {})}]});
+const box = pc.changedSessions({sessions: [row('s', true), row('t', false)]}, {zone: 'UTC', name: id => 'Staff ' + id.slice(-1), place: () => 'Room'});
+console.log(JSON.stringify([...box.querySelectorAll('li')].map(r => r.textContent)));
+process.exit(0);
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    changed, same = json.loads(out.stdout)
+    assert 'Staff 3' in changed and 'Session changed since' in changed and 'Session changed since' not in same
+
+
+FOLLOWS = r"""
+const {ApiError}=await import(__API_URI__),pc=await import(__PC_URI__);
+const at=(revision,...changes)=>({workspace:{id:'copy',revision},changes,urgent_route:{active:false,approver_count:0}});
+const change=(id,kind='cancel',more={})=>({id,kind,shift_id:'s1',status:'draft',workspace_id:'copy',...more});
+const live=changes=>window.dispatchEvent(Object.assign(new Event('live-changes'),{detail:changes}));
+const count=()=>pc.stagedCoverage({coverage:[{shift_id:'s1',status:'covered'}]}).coverage[0].status;
+const session={id:'s1',start:'2099-01-05T08:00:00Z',end:'2099-01-05T12:00:00Z',type_snapshot:{name:'Clinic'},participants:[{id:'a1',person_id:'Staff 01'}]};
+const second={...session,id:'s2',participants:[{id:'a2',person_id:'Staff 02'}]};
+const hooks={zone:'UTC',name:id=>id,place:()=>'Clinic A',sessions:()=>[session,second],sources:()=>[],redraw:()=>{},open:()=>{}};
+/** The published session's panel on "Close the session", its reason typed; the answer presses its button. */
+function closing(){
+  const panel=document.createElement('div'),dock=document.createElement('div');panel.append(dock);document.body.append(panel);
+  pc.publishedSession({body:dock,panel,setHead(){},clean(){}},session,'pub',hooks,()=>document.createElement('div'));
+  dock.querySelectorAll('button').find(b=>b.textContent==='Close the session…').click();
+  const form=dock.querySelector('form');dock.querySelector('input').value='Clinic moved';form.reportValidity=()=>true;
+  const confirm=dock.querySelectorAll('button').find(b=>b.textContent==='Close session');
+  return async()=>{form.dispatchEvent(new Event('submit',{cancelable:true}));
+    while(confirm.disabled&&dock.querySelector('form'))await new Promise(r=>setTimeout(r,5));
+    return {reason:dock.querySelector('input')?.value??null,said:dock.querySelector('.pc-failed')?.textContent??null};};
+}
+"""
+
+
+def follows(client_modules, body):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+    script = (SET_PASSWORD_DOM + FOLLOWS + body + '\nprocess.exit(0);') \
+        .replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri())) \
+        .replace('__API_URI__', json.dumps((client_modules / 'api.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_a_colleagues_change_is_read_and_drawn(client_modules):
+    """A list read once is read again after somebody else's change names its publication or its working copy, also while
+    it is being read; a change to another rota, or no change at all, reads nothing."""
+    got = follows(client_modules, r"""
+let answer=()=>({workspace:null,changes:[],urgent_route:{active:false,approver_count:0}}),reads=0,drawn=0;
+globalThis.fetch=async()=>{reads++;return json(answer());};
+const page=async()=>{pc.loadChanges(['pub'],()=>drawn++);await settle();return [reads,drawn,count()];};
+const first=await page(),again=await page();
+live([{scope:'publication',id:'other'},{scope:'workspace',id:'other'},{scope:'people',id:'pub'}]);const other=await page();
+answer=()=>at(3,change('c1'));live([{scope:'publication',id:'pub'}]);const named=await page();
+answer=()=>at(4);live([{scope:'workspace',id:'copy'}]);const copy=await page();
+// Changed once more while the list is on its way.
+answer=()=>{answer=()=>at(6,change('c2'));live([{scope:'publication',id:'pub'}]);return at(5);};live(null);const during=await page();
+console.log(JSON.stringify({first,again,other,named,copy,during}));""")
+    assert got == {'first': [1, 0, 'covered'], 'again': [1, 0, 'covered'], 'other': [1, 0, 'covered'],
+                   'named': [2, 1, 'cancelled'], 'copy': [3, 2, 'covered'], 'during': [5, 3, 'cancelled']}
+
+
+def test_a_late_read_never_replaces_a_newer_answer(client_modules):
+    got = follows(client_modules, r"""
+let late;globalThis.fetch=(path,o)=>o?.method==='POST'?Promise.resolve(json({...at(5,change('c1')),change:change('c1')})):new Promise(ok=>{late=data=>ok(json(data));});
+pc.loadChanges(['pub'],()=>{});await settle();
+await closing()();const newer=count();
+late(at(4));await settle();
+console.log(JSON.stringify([newer,count()]));""")
+    assert got == ['cancelled', 'cancelled']
+
+
+def test_a_refused_change_keeps_what_was_typed_and_shows_the_colleagues_change(client_modules):
+    """Refused because the list moved on (409, or 428 when it was read empty): the list is read again, the reason stays,
+    the colleague's change is named, and only the next press sends, with the revision now held."""
+    got = follows(client_modules, r"""
+const theirs=change('c2','absence',{shift_id:'s2',assignment_id:'a2'}),sent=[];
+let answer={workspace:null,changes:[],urgent_route:{active:false,approver_count:0}},refuse=[428,'REVISION_REQUIRED'];
+globalThis.fetch=async(path,o)=>{
+  if(o?.method!=='POST')return json(answer);
+  const c=JSON.parse(o.body);sent.push([c.payload.kind,c.payload.reason,c.expected_revision??null]);
+  if(refuse)return new Response(JSON.stringify({error:{code:refuse[1],message:'refused'}}),{status:refuse[0],headers:{'Content-Type':'application/json'}});
+  return json({...at(9,theirs,change('c3')),change:change('c3')});};
+pc.loadChanges(['pub'],()=>{});await settle();
+const press=closing();
+answer=at(7,theirs);const first=await press(),once=sent.length;
+refuse=[409,'STALE_REVISION'];answer=at(8,theirs);const next=await press();
+refuse=null;const last=await press();
+console.log(JSON.stringify({first,once,next,last,sent}));""")
+    said = 'The session was not closed. The rota changed meanwhile. Check the changes, then try again.'
+    assert got['first']['reason'] == 'Clinic moved' and got['once'] == 1
+    assert got['first']['said'].startswith(said) and 'Staff 02 · absent' in got['first']['said']
+    assert got['next'] == {'reason': 'Clinic moved', 'said': said}
+    assert got['last']['reason'] is None
+    assert got['sent'] == [['cancel', 'Clinic moved', None], ['cancel', 'Clinic moved', 7], ['cancel', 'Clinic moved', 8]]
+
+
+def test_a_change_that_went_on_stays_marked_when_a_colleagues_change_arrives(client_modules):
+    """The open list shows what went on, what ended and the colleague's change; a reason typed meanwhile is kept, also when
+    the rota was published again before it was sent."""
+    got = follows(client_modules, r"""
+const base=N.prototype.matches;N.prototype.matches=function(s){return s==='h2'?this.tagName==='H2':base.call(this,s);};  // the small page reads a tag as letters only
+const went=change('c1','absence',{assignment_id:'a1',session_changed:true,send_again:true});
+const over=change('c2','add',{shift_id:'s2',status:'withdrawn',ended:{code:'person_joined',message:'Already on this session',sessions:[]}});
+const theirs=change('c3','absence',{shift_id:'s2',assignment_id:'a2'});
+let answer=at(3,went),drawn=0;
+globalThis.fetch=async(path,o)=>o?.method==='POST'
+  ?new Response(JSON.stringify({error:{code:'SUPERSEDED_BASE',message:'Open the current published rota'}}),{status:409,headers:{'Content-Type':'application/json'}}):json(answer);
+const page=async()=>{pc.loadChanges(['pub'],()=>drawn++);await settle();return drawn;};
+const chip=()=>pc.changesChip(['pub'],hooks)?.textContent;
+await page();pc.openChanges('pub',hooks);await settle();
+const list=()=>document.querySelector('.pc-panel').textContent,has=()=>['Session changed since','Send again','Staff 01 · absent','Staff 02 · absent','Already on this session'].map(words=>list().includes(words));
+const press=closing(),before=[has(),chip()];
+answer=at(4,went,over);live([{scope:'publication',id:'pub'}]);const only=[await page(),has(),chip()];
+answer=at(5,went,over,theirs);live([{scope:'workspace',id:'copy'}]);const both=[await page(),has(),chip()];
+const refused=await press();
+console.log(JSON.stringify({before,only,both,refused}));""")
+    assert got['before'] == [[True, True, True, False, False], '1 change · not sent']
+    assert got['only'] == [2, [True, True, True, False, True], '1 change · not sent · 1 ended']  # an end alone is drawn too
+    assert got['both'] == [3, [True, True, True, True, True], '2 changes · not sent · 1 ended']
+    assert got['refused'] == {'reason': 'Clinic moved', 'said': 'The session was not closed. Open the current published rota'}

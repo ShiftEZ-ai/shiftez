@@ -11,6 +11,7 @@ from .test_browser_cp_sat import _joins, _check_after_apply
 from .test_browser_rule_catalogue_v2 import choose, supervision_server  # noqa: F401
 from .test_events import event_type
 from .test_browser import auto_setup, auto_result, holding, route_fetch, wait_held, wait_run_created, browser, live_server, sign_in, navigate, open_scheduling, open_rota, planner_tool  # noqa: F401
+from .test_browser_message_room import home_drawn
 
 pytestmark = pytest.mark.browser
 
@@ -937,7 +938,7 @@ def test_nothing_is_cut_off_on_a_phone(browser, live_server, h, role):
         cut = {}
         for view in pages:
             navigate(page, view)
-            page.evaluate('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))')
+            home_drawn(page)
             found = page.evaluate(PHONE_CUT_OFF)
             if found:
                 cut[view] = found

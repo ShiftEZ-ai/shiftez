@@ -40,15 +40,28 @@ def test_the_trainee_of_an_absent_supervisor_gets_the_one_chosen_and_both_read_i
     context, page = sign_in(browser, live_server, 'coordinator', viewport, phone_notice=phone)
     try:
         show(page, f'schedule/week/{day.isoformat()}')
-        page.locator(f'#schedule-view [data-person~="{absent}"]:visible').first.click()
         panel = page.locator('.dock-panel')
-        panel.get_by_role('button', name='Change Staff 01(test) on this session').click()
-        page.get_by_role('menuitem', name='Mark absent · Sick').click()
-        # Nothing is saved yet: who supervises the trainee is asked in the same step.
-        who = panel.get_by_label('Who supervises Fictional Trainee', exact=True)
-        expect(who).to_be_visible()
-        assert not h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']
-        who.select_option(chosen)
+
+        def choose(item):
+            page.locator(f'#schedule-view [data-person~="{absent}"]:visible').first.click()
+            name = 'Staff 01(test)' if item.startswith('Mark') else 'Fictional Trainee'
+            panel.get_by_role('button', name=f'Change {name} on this session').click()
+            page.get_by_role('menuitem', name=item).click()
+            who = panel.get_by_label('Who supervises Fictional Trainee', exact=True)
+            expect(who).to_be_visible()
+            who.select_option(chosen)
+            # Every name stays on offer after a choice.
+            assert set(who.locator('option').evaluate_all('rows => rows.map(o => o.value).filter(Boolean)')) == {stays, chosen}
+            # Nothing is saved yet: who supervises the trainee is asked in the same step.
+            assert not h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']
+        if not phone:
+            # Chosen, and the panel closed: only the button makes the change, so nothing is unsaved.
+            for item in ('Mark absent · Sick', 'Change supervisor…'):
+                choose(item)
+                page.keyboard.press('Escape')
+                expect(panel).to_have_count(0)
+                expect(page.locator('.unsaved-bar')).to_have_count(0)
+        choose('Mark absent · Sick')
         fits(page)
         panel.get_by_role('button', name='Mark absent', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Staff 01(test) marked absent')).to_be_visible()

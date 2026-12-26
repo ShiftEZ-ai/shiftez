@@ -81,7 +81,7 @@ assert.match(words,/08:00.*10:15/);assert.doesNotMatch(words,/06:00/);
 def test_their_workflow_records_open_on_the_collections_first_statuses(client_modules, child):
     """Proposed, Active, Approved…: never Current / Future, and counted as the list's own filter, not as one the reader set."""
     run(client_modules, FORM + f"const child={json.dumps(child)};" + r"""
-const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated.js');
+const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated_tables.js');
 const status=BULK_COLLECTIONS[child].status,first=status.defaults.map(v=>status.options.find(o=>o.value===v).label);
 let asked;globalThis.fetch=async(path,options)=>{if(!path.includes('/bulk/rows'))return json({views:[],defaults:{},tokens:[]});
   asked=JSON.parse(options.body).selection.where;return json({count:2,rows:status.defaults.map(v=>({id:v,revision:1,person_id:'p',status:v}))});};
@@ -128,4 +128,16 @@ pop.querySelectorAll('.pick-button').at(-1).click();await settle();
 document.querySelectorAll('[role=option]').find(o=>o.textContent==='Waiting for approval').click();await settle();await tick(300);
 assert.deepEqual(JSON.parse(asked).conditions,{match:'all',conditions:[{field:'stage',op:'none',values:['waiting']}]});
 assert.match(main.textContent,/Declined/);
+""")
+
+
+def test_an_empty_number_is_asked_for_at_the_field_and_never_sent_as_zero(client_modules):
+    run(client_modules, FORM + r"""
+const empty=n=>(n.required||n.hasAttribute('required'))&&n.value==='';
+N.prototype.checkValidity=N.prototype.reportValidity=function(){return !(this.tagName==='INPUT'?empty(this):this.querySelectorAll('input').some(empty));};
+await open('categories',[{id:'rank-1',sort_order:7}]);await choose('Sort order');
+form.querySelector('.bulk-foot').querySelectorAll('button').find(b=>b.className.includes('primary')).click();await settle();
+assert.deepEqual(sent,[]);
+fill('Sort order','0');
+assert.deepEqual(await preview(),[{field:'sort_order',how:'set',value:0}]);
 """)

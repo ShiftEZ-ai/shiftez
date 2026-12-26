@@ -5,6 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .test_browser import browser, live_server, sign_in  # noqa: F401
+from .browser_acceptance_support import shot
 
 pytestmark = pytest.mark.browser
 
@@ -58,6 +59,47 @@ def test_each_layout_draws_the_rota_and_opens_what_is_pressed(browser, live_serv
         # The old look still draws today's own views.
         show(page, f"schedule/month/2026-10-14?edit={d['id']}&look=today")
         expect(page.locator('.wl-host')).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+def test_days_around_a_draft_are_published_only_where_a_publication_covers_them(browser, live_server, h):
+    """The October rota is published for 4-13 October: the days before it belong to no rota, and Coverage shows who is on
+    its session of the 12th instead of an empty day."""
+    from .test_browser_schedule import october, watch
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
+    errors = watch(page)
+    try:
+        key = page.get_by_role('list', name='Key')
+        show_new(page, f"schedule/month/2026-10-14?edit={d['id']}")
+        day = lambda n: page.locator(f'.wl-day-head[data-day="2026-10-{n:02}"]')
+        expect(day(1)).to_have_accessible_name(re.compile('^1 Oct 2026.*, outside this rota, nothing planned'))
+        expect(day(4)).to_have_accessible_name(re.compile('^4 Oct 2026.*, published, read-only, 1 session'))
+        expect(day(5)).to_have_accessible_name(re.compile('^5 Oct 2026.*, published, read-only, nothing planned'))
+        expect(day(14)).not_to_have_accessible_name(re.compile('published|outside'))
+        expect(key).to_contain_text('Outside this rota')
+        expect(key).to_contain_text('Published, read-only')
+        day(1).hover()
+        expect(page.locator('.hovercard')).to_contain_text('Outside this rota')
+        expect(page.locator('.hovercard')).not_to_contain_text('Published')
+        page.mouse.move(2, 2)
+        shot(page, 'month-around-a-draft', full_page=False)
+        show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}")
+        head = lambda n: page.locator(f'.wl-cover .wl-dh[data-details="day:2026-10-{n}"]')
+        expect(head(12)).to_have_accessible_name(re.compile('^12 Oct 2026.*, published, read-only, 1 session$'))
+        cell = page.locator('.wl-cell.published')
+        expect(cell).to_have_count(1)
+        expect(cell).to_have_accessible_name(re.compile('12 Oct 2026: 2 people, published, read-only$'))
+        expect(cell).to_have_text('2')
+        expect(page.locator('.wl-cover')).not_to_contain_text('0 sessions')
+        # The draft's sums are the draft's alone: one place filled of the two it needs.
+        expect(page.locator('.wl-cover-all td').last).to_contain_text('1 of 2 places filled')
+        cell.click()
+        expect(page.locator('.dock-panel').get_by_role('heading', name=re.compile('^Mon 12 Oct'))).to_be_visible()
+        page.keyboard.press('Escape')
+        shot(page, 'coverage-around-a-draft', full_page=False)
         assert not errors, errors
     finally:
         context.close()
@@ -248,7 +290,7 @@ def test_a_running_auto_schedule_moves_a_month_and_counts_up_coverage(browser, l
     errors = watch(page)
     # One place filled, as the live view draws it, then the same person taken off again.
     fill = """async selector => {
-        const base = document.querySelector('script[src$="app.js"]').src.replace(/app\\.js.*/, '');
+        const base = document.querySelector('script[src$="start.js"]').src.replace(/start\\.js.*/, '');
         const live = await import(base + 'autoschedule_live.js'), grid = document.querySelector(selector);
         const cell = [...grid.querySelectorAll('[data-session]')].find(n => n.matches('.short,.bad') && !n.closest('.wl-out')), s = cell.dataset.session.split(' ')[0];
         const day = cell.closest('.wl-day')?.querySelector('.wl-day-head').dataset.day || '';
@@ -262,6 +304,63 @@ def test_a_running_auto_schedule_moves_a_month_and_counts_up_coverage(browser, l
         show_new(page, f"schedule/coverage/2026-10-14?edit={d['id']}&look=new")
         before, after, ringed, back = page.evaluate(fill, '.wl-cover')
         assert int(after[1].split('/')[0]) == int(before[1].split('/')[0]) + 1 and ringed and back == before
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('role', ['coordinator', 'approver', 'staff'])
+def test_year_never_says_that_a_published_day_with_somebody_away_is_well(browser, live_server, h, role):
+    """Leave recorded after the rota was published: Year says who is away and what is to fix, in both looks, and gives
+    the other published days no verdict. Staff read the published day."""
+    from .test_browser_schedule import at, watch
+    me, colleague, _ = h.seed['people']
+    w = h.workspace('October rota', '2026-10-04', '2026-10-11')
+    for day, people in ((4, [me]), (5, [colleague]), (6, [me, colleague])):
+        w = h.shift(w, *at(day), people=people)['workspace']
+    h.publish(w)
+    h.command('coordinator', 'availability.record', {'person_id': colleague, 'kind': 'actual_absence', 'private_reason': 'Synthetic absence',
+        'start': '2026-10-05T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00'})
+    context, page = sign_in(browser, live_server, role, {'width': 1440, 'height': 900}, todays_look=False)
+    errors = watch(page)
+    day = lambda n: page.locator(f'.wl-yc[data-day="2026-10-{n:02}"]')
+    key = page.get_by_role('list', name='Key')
+    old = page.get_by_role('region', name='Year view')
+    try:
+        show_new(page, 'schedule/year/2026-10-04?edit=none')
+        if role == 'staff':
+            for n in (4, 6):
+                expect(day(n)).to_have_accessible_name(f'{n} Oct 2026, published, 1 session')
+                expect(day(n)).to_have_class(re.compile(r'\bpublished\b'))
+            expect(day(5)).to_have_accessible_name('5 Oct 2026, not planned')
+            expect(key).not_to_contain_text('Filled')
+            page.evaluate("location.hash = 'schedule/year/2026-10-04?edit=none&look=today'")
+            expect(old.get_by_role('button', name='6 Oct 2026: October rota, published, 1 session', exact=True)).to_be_visible()
+            assert not errors, errors
+            return
+        expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(6)).to_have_accessible_name('6 Oct 2026, published, 1 away, 1 to fix')
+        expect(day(4)).to_have_accessible_name('4 Oct 2026, published')
+        expect(key).to_contain_text('Published')
+        expect(key).not_to_contain_text('Nothing to fix')
+        day(5).click()
+        expect(page.locator('.dock-panel')).to_contain_text('1 session · 1 away · 1 open place')
+        page.keyboard.press('Escape')
+        page.get_by_role('radio', name='Filled', exact=True).click()
+        expect(day(5)).to_have_accessible_name('5 Oct 2026, published, 1 away, 0 of 1 places filled')
+        expect(day(6)).to_have_accessible_name('6 Oct 2026, published, 1 away, 1 of 1 places filled')
+        expect(day(4)).to_have_accessible_name('4 Oct 2026, published, 1 of 1 places filled when published')
+        expect(key).not_to_contain_text('Filled')
+        shot(page, f'year-somebody-away-{role}', full_page=False)
+        # The week around a single day is drawn from the same numbers.
+        show_new(page, 'schedule/day/2026-10-04?edit=none')
+        expect(page.locator('.wl-dh[data-day="2026-10-05"]')).to_have_accessible_name(re.compile('0 of 1 places filled, 1 to fix'))
+        page.evaluate("location.hash = 'schedule/year/2026-10-04?edit=none&look=today'")
+        gone = old.get_by_role('button', name='5 Oct 2026: October rota, published, 1 session, 1 away, 1 open place', exact=True)
+        expect(gone.locator('.sd-dot')).to_have_class('sd-dot err')
+        fine = old.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
+        expect(fine.locator('.sd-dot')).to_have_class('sd-dot issued')
+        expect(page.get_by_role('list', name='Published and draft days')).not_to_contain_text('No issues')
         assert not errors, errors
     finally:
         context.close()

@@ -15,7 +15,8 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view, month_day, drawn_people  # noqa: F401
+from .test_published_staffing import approval_ends
 
 pytestmark = pytest.mark.browser
 
@@ -93,18 +94,17 @@ def _staff_shared_duty_colleague(h):
 @seeded
 def _staff_vacancy_rota(h):
     staff, colleague, _ = h.seed['people']
-    identity(h, 'staff_two', ['staff'], colleague)
+    three = h.configure('assignment_types', {'name': 'Three-person clinic', 'starts_on': '2020-01-01',
+                        'definition': {'extra_cover': True, 'requirements': [{'minimum': 3}]}})['record']['id']
     h.policy({'kind': 'minimum_cover', 'minimum': 2})
-    rota = h.workspace('Staff rota', '2026-10-04', '2026-10-11')
-    for day in (4, 5):
-        rota = h.shift(rota, *at(day), people=[staff, colleague])['workspace']
+    h.policy({'kind': 'allocation_overtime'}, severity='advisory')  # extra cover is worked as overtime
+    rota = h.shift(h.workspace('Staff rota', '2026-10-04', '2026-10-11'), *at(4), people=[staff, colleague])['workspace']
+    start, end = at(5)
+    rota = h.shift(rota, start, end, typ=three, people=[{'person_id': p, 'start': start, 'end': end, 'overtime': True}
+                                                        for p in (staff, colleague)])['workspace']
     pub = h.publish(rota)['publication_id']
+    approval_ends(h, colleague, '2026-10-04')  # the numbers stay as published
     full, gap = sorted(h.get('coordinator', f'/api/publications/{pub}')['snapshot']['shifts'], key=lambda s: s['start'])
-    away = next(p for p in gap['participants'] if p['person_id'] == colleague)
-    report = h.command('staff_two', 'request.create', {'kind': 'absence_report', 'publication_id': pub,
-                       'assignment_id': away['id'], 'reason': 'Synthetic absence'})['record']
-    h.command('approver', 'request.decide', {'decision': 'approve', 'reason': 'Independent absence decision'},
-              target=report['id'], revision=report['revision'])
     return staff, colleague, full, gap
 
 
@@ -146,15 +146,11 @@ def show(page, route):
         expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
         settled(page)
     elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
+        expect_schedule_view(page, parts[1].capitalize())
         settled(page)
 
 
 VIEWS = ('year', 'month', 'week', 'day', 'people', 'coverage', 'list')
-
-
-def view_button(page):
-    return page.get_by_role('button', name=re.compile(r'^View settings: '))
 
 
 def hash_of(page):
@@ -172,10 +168,10 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
     errors = watch(page)
     try:
         show(page, f"schedule/year/2026-10-12?edit={d2['id']}")
-        expect(view_button(page)).to_have_accessible_name('View settings: Year')
+        expect_schedule_view(page, 'Year', drafts='Off')
         year = page.get_by_role('region', name='Year view')
         published = year.get_by_role('button', name='4 Oct 2026: October rota, published, 1 session', exact=True)
-        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot\s*$'))  # solid: published
+        expect(published.locator('.sd-dot')).to_have_class(re.compile(r'^sd-dot issued$'))  # solid: published, no verdict
         draft_only = year.get_by_role('button', name=re.compile(r'^16 Oct 2026: Overlap draft, draft, 1 session'))
         expect(draft_only.locator('.sd-dot')).to_have_class(re.compile(r'\bdraft\b'))  # hollow: draft
         both = year.get_by_role('button', name=re.compile(r'^12 Oct 2026: October rota, published, 1 session.*; Overlap draft, draft, 2 sessions'))
@@ -196,7 +192,7 @@ def test_year_dots_show_state_and_the_day_panel_opens_week_at_that_date(browser,
         expect(panel).to_contain_text('Overlap draft · Draft')
         panel.get_by_role('button', name='Open in Week').click()
         settled(page)
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert hash_of(page) == f"#schedule/week/2026-10-16?edit={d2['id']}"
         expect(page.get_by_role('region', name='Week view').get_by_role('columnheader', name=re.compile(r'^16 Oct 2026'))).to_be_visible()
         assert not errors, errors
@@ -258,23 +254,33 @@ def test_week_shows_published_days_grey_and_read_only_around_the_draft(browser, 
         context.close()
 
 
-def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, live_server, h):
+@pytest.mark.both_looks
+def test_day_overlay_shows_published_and_draft_with_changed_and_new(browser, live_server, h, schedule_look):
     _, _, d2 = _october_with_overlap(h)
     context, page = sign_in(browser, live_server, 'coordinator')
     errors = watch(page)
     try:
         # Edit one: on the draft's days its sessions replace the published ones.
         show(page, f"schedule/day/2026-10-12?edit={d2['id']}")
-        table = page.get_by_role('region', name='Day view').get_by_role('table', name=re.compile('^Sessions on 12 Oct 2026'))
-        expect(table.get_by_role('button', name=re.compile('^Draft, '))).to_have_count(2)
-        expect(table.get_by_role('button', name=re.compile('^Published, '))).to_have_count(0)
+        if schedule_look == 'default':  # people have places of their own on a bar; a draft's bar does not say it is one
+            table = page.get_by_role('grid', name='Sessions by the hour, 12 Oct 2026')
+            bar = lambda name: table.locator('.wl-session').filter(has=page.get_by_role('button', name=re.compile(name)))
+            drafted, published = '^Clinical review session, ', '^Published, '
+        else:
+            table = page.get_by_role('region', name='Day view').get_by_role('table', name=re.compile('^Sessions on 12 Oct 2026'))
+            bar = lambda name: table.get_by_role('button', name=re.compile(name))
+            drafted, published = '^Draft, Clinical review session · ', '^Published, '
+        expect(bar(drafted)).to_have_count(2)
+        expect(bar(published)).to_have_count(0)
         # Overlay: both layers, with what the draft changes.
         show(page, f"schedule/day/2026-10-12?edit={d2['id']}&mode=overlay")
-        expect(view_button(page)).to_have_accessible_name('View settings: Day · Overlay')
-        expect(table.get_by_role('button', name=re.compile(r'^Published, Clinical review session · .*Staff 02\(test\).* 08:00–12:00'))).to_have_count(1)
-        changed = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session · .* 08:00–12:00.*, changed$'))
+        expect_schedule_view(page, 'Day', drafts='Overlay')
+        before = bar(published + 'Clinical review session.* 08:00–12:00')
+        expect(before).to_have_count(1)
+        expect(drawn_people(before, 'Staff 02(test)') if schedule_look == 'default' else before.and_(page.get_by_role('button', name=re.compile(r'Staff 02\(test\)')))).to_have_count(1)
+        changed = bar(drafted + '.*08:00–12:00.*, changed$')
         expect(changed.get_by_text('Changed', exact=True)).to_be_visible()
-        new = table.get_by_role('button', name=re.compile(r'^Draft, Clinical review session · .* 13:00–17:00.*, new$'))
+        new = bar(drafted + '.*13:00–17:00.*, new$')
         expect(new.get_by_text('New', exact=True)).to_be_visible()
         expect(page.locator('footer')).to_contain_text('2 changes from published')
         assert not errors, errors
@@ -293,7 +299,7 @@ def test_view_picker_and_keys_open_every_view_on_the_same_day(browser, live_serv
                   'Day': ('table', re.compile('^Sessions on 15 Oct 2026')), 'Week': ('grid', re.compile('^Sessions grouped by'))}
         for letter, name in (('p', 'People'), ('c', 'Coverage'), ('l', 'List'), ('y', 'Year'), ('m', 'Month'), ('d', 'Day'), ('w', 'Week')):
             page.locator('body').press(letter)
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
             settled(page)
             role, label = region[name]
             view = page.get_by_role('region', name=f'{name} view')
@@ -306,7 +312,7 @@ def test_view_picker_and_keys_open_every_view_on_the_same_day(browser, live_serv
         choose_layout(panel, 'List')
         choose_radio(panel, 'Range', 'Month')
         settled(page)
-        expect(view_button(page)).to_have_accessible_name('View settings: List')
+        expect_schedule_view(page, 'List', drafts='Off')
         rows = page.get_by_role('region', name='List view').get_by_role('row').filter(has_text='Clinical review session')
         expect(rows).to_have_count(2)
         panel = view_settings(page)
@@ -367,12 +373,13 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
         context.close()
 
 
-def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h):
+@pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
+def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
     errors = watch(page)
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 18 Oct – Sat 24 Oct')
         settled(page)
@@ -398,11 +405,11 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
         show(page, f"schedule/week/2026-10-15?edit={d['id']}")
 
         def mode(name):
-            view_settings(page, 'Layers').get_by_role('radiogroup', name='Show drafts').get_by_role('radio', name=name, exact=True).click()
+            choose_radio(view_settings(page, 'Layers'), 'Show drafts', name)
             settled(page)
 
         mode('Side by side')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week · Side by side')
+        expect_schedule_view(page, 'Week', drafts='Side by side')
         assert '&mode=side' in hash_of(page)
         compare = page.locator('#schedule-view').get_by_label('Compare with', exact=True)
         expect(compare).to_be_visible()
@@ -410,10 +417,10 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
         expect(page.locator('#schedule-view')).to_contain_text('Overlap draft')
         expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)  # no primary while comparing
         mode('Overlay')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week · Overlay')
+        expect_schedule_view(page, 'Week', drafts='Overlay')
         assert '&mode=overlay' in hash_of(page)
         mode('Edit one')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert 'mode=' not in hash_of(page)
         # Leave and wishes is People's layer (D80): the Week draws none, so its Layers do not offer it.
         expect(view_settings(page, 'Layers').get_by_label('Leave and wishes', exact=True)).to_have_count(0)
@@ -436,7 +443,7 @@ def test_layer_modes_side_by_side_overlay_leave_and_no_draft(browser, live_serve
 
 
 # ---- 5. Staff ----
-@pytest.mark.parametrize('phone', [False, True], ids=['desktop', 'phone'])
+@pytest.mark.parametrize('phone, schedule_look', [(False, 'default'), (False, 'earlier'), (True, 'earlier')], ids=['default_look', 'earlier_look', 'phone'])
 def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_server, h, phone):
     d = _staff_published_and_secret_draft(h)
     context, page = sign_in(browser, live_server, 'staff', {'width': 390, 'height': 844} if phone else None)
@@ -456,10 +463,11 @@ def test_staff_see_their_published_duties_only_on_the_same_page(browser, live_se
             # 6 Oct (a colleague's duty) and 15 Oct (a draft) are empty for staff: personal wording, never "without sessions".
             expect(month.locator('.ag-gap').filter(has_text='Mon 5 Oct – Sat 31 Oct')).to_contain_text('27 days without duties')
         else:  # the week grid once per week
-            mine = month.get_by_role('gridcell', name=re.compile(r'^4 Oct 2026 · ')).locator('.pchip')
+            mine = month_day(page, '2026-10-04').locator('.pchip,.wl-line')
             expect(mine).to_have_count(1)
-            expect(month.get_by_role('gridcell', name=re.compile(r'^6 Oct 2026 · ')).locator('.pchip')).to_have_count(0)
-            expect(month.get_by_role('gridcell', name=re.compile(r'^15 Oct 2026 · ')).locator('.pchip')).to_have_count(0)
+            expect(month_day(page, '2026-10-06')).to_be_visible()
+            expect(month_day(page, '2026-10-06').locator('.pchip,.wl-line')).to_have_count(0)
+            expect(month_day(page, '2026-10-15').locator('.pchip,.wl-line')).to_have_count(0)
         mine.click()
         expect(page.locator('.dock-panel')).to_contain_text('Published')  # docked, read-only (S-22)
         page.locator('.dock-panel').get_by_role('button', name='Close panel').click()
@@ -623,7 +631,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
                  ('published', 'Month', rf'#schedule/month/{today()}(\?|$)')]
         for old, name, address in cases:
             show(page, old)
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
             assert re.match(address, hash_of(page)), (old, hash_of(page))
             show(page, 'schedule/list/2026-01-01')  # move away, so the next old address is a change
         assert not errors, errors
@@ -632,7 +640,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
     context, page = sign_in(browser, live_server, 'staff')
     try:
         show(page, 'published')
-        expect(view_button(page)).to_have_accessible_name('View settings: Week')
+        expect_schedule_view(page, 'Week', drafts='Off')
         assert hash_of(page).startswith(f'#schedule/week/{today()}')
     finally:
         context.close()
@@ -641,7 +649,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 # ---- 7. Every role ----
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(browser, live_server, h, role):
-    if role not in ('credentialer', 'operator', 'installation_admin'):
+    if role not in ('credentialer', 'operator', 'installation_admin', 'billing'):
         _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
@@ -651,7 +659,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
         try:
             page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')
-            if role in ('credentialer', 'operator', 'installation_admin'):
+            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
                 expect(nav).to_have_count(0)
                 page.evaluate("() => {location.hash = 'schedule'}")
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()
@@ -660,7 +668,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
             # Bare #schedule is published-first across desktop and phone for every authorized role (schedule.ts).
             show(page, 'schedule')
             expect(nav).to_have_attribute('aria-current', 'page')
-            expect(view_button(page)).to_have_accessible_name(re.compile(r'^View settings: Week'))
+            expect_schedule_view(page, 'Week')
             expect(page.locator('.topbar h1')).to_have_text('Schedule')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
@@ -669,7 +677,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
                 expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
-                expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {name}'))
+                expect_schedule_view(page, name)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.
@@ -755,12 +763,12 @@ def test_slow_published_sessions_keep_the_page_working(browser, live_server, h):
         for route in held:
             route.continue_()
         # The week arrives once the slow read answers, with the published days filled in.
-        expect(view_button(page)).to_have_accessible_name('View settings: Week', timeout=20000)
+        expect_schedule_view(page, 'Week', drafts='Off')
         settled(page)
         expect(page.get_by_role('button', name=re.compile(r'^Staff 01\(test\), .*4 Oct 2026.*published, read-only$'))).to_be_visible()
         page.unroute('**/api/schedule/sessions*')
         page.locator('body').press('m')
-        expect(view_button(page)).to_have_accessible_name('View settings: Month')
+        expect_schedule_view(page, 'Month', drafts='Off')
         settled(page)
         assert not errors, errors
     finally:
@@ -887,7 +895,7 @@ def department_scale_schedule_views(browser, live_server, h):
             show(page, route)
             ready()
             timings[name] = time.perf_counter() - began
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
         print('schedule page timings: ' + ', '.join(f'{k} {v * 1000:.0f} ms' for k, v in timings.items()))
         yield page, count, timings, errors
     finally:

@@ -12,7 +12,7 @@ SAYS = 'The mandatory number always counts.'
 
 CARD = r"""
 const at = name => new URL(name, BASE).href;
-const L = await import(at('wb_rules_lines.js')), M = await import(at('wb_rules_model.js')), G = await import(at('generated.js'));
+const L = await import(at('wb_rules_lines.js')), M = await import(at('wb_rules_model.js')), G = {...await import(at('generated.js')), ...await import(at('generated_tables.js'))};
 globalThis.CSS ??= {escape: s => s}; globalThis.getSelection ??= () => null;
 /** An entry of each sort, and the number that is a safety number in it (or, without one, its first). */
 const safe = (e, k) => (e.numbers[k] || []).some(slot => G.NEVER_OVERRIDDEN.includes(slot.kind));
@@ -44,7 +44,7 @@ function card(c) {
     return {out: draft.lines.map(l => l.who.conditions.filter(x => x.op === 'none').length)};
   }
   return {wins: shown.querySelectorAll('button').map(b => b.getAttribute('aria-label') || '').filter(x => x.startsWith('This number wins')).map(x => Number(/\d+/.exec(x)[0])),
-    says: shown.textContent.includes('The mandatory number always counts.'), waits: ['Being checked', 'Not checked'].find(x => shown.textContent.includes(x)) || ''};
+    says: shown.textContent.includes('The mandatory number always counts.'), strengths: shown.querySelectorAll('.wr-pickside').map(p => p.querySelectorAll('.rc-level').map(b => b.dataset.level).join()), waits: ['Being checked', 'Not checked'].find(x => shown.textContent.includes(x)) || ''};
 }
 console.log(JSON.stringify(CASES.map(card)));process.exit(0);
 """
@@ -91,3 +91,13 @@ def test_a_press_looks_again_at_the_lines_as_they_now_stand(client_modules, mean
     """The button was drawn a moment ago. Pressed now, it leaves nobody out while an edit is being checked, nor for a line
     that no longer says everything the other one says."""
     assert cards(client_modules, [{'entry': 'plain', 'lines': [of(4), of(5, who=[TAG])], 'meanwhile': meanwhile}]) == [{'out': out}]
+
+
+@pytest.mark.parametrize('first,second,strengths', [
+    (of(4, 'high'), of(5, 'mandatory', who=[TAG]), ['advisory', 'mandatory', 'advisory']),
+    (of(4), of(5, who=[TAG]), ['mandatory', 'mandatory', 'mandatory']),
+    (of(5, 'high'), of(5, 'mandatory', who=[TAG]), ['advisory', 'mandatory', 'mandatory']),
+], ids=['a stricter wish beside a must', 'two musts', 'the same number twice'])
+def test_every_number_on_the_card_says_how_strong_it_is(client_modules, first, second, strengths):
+    """Line 1, line 2, and "Keep both, stricter counts": a 4 that is only wished for never reads like the mandatory number."""
+    assert cards(client_modules, [{'entry': 'plain', 'lines': [first, second]}])[0]['strengths'] == strengths

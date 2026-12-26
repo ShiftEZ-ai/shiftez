@@ -24,7 +24,7 @@ def reads_whole(page, name, full):
     """Pointing at a name says it in full, however much of it its column shows."""
     name.hover()
     expect(page.locator('.hovercard.who-card .who-name')).to_have_text(full)
-    page.mouse.move(1, 1)
+    page.mouse.move(page.viewport_size['width'] - 1, 1)  # not over the sidebar: folded, it opens over the names
     expect(page.locator('.hovercard')).to_have_count(0)
 
 
@@ -166,7 +166,9 @@ def test_a_tap_opens_the_card_and_shows_no_hover(browser, live_server, h):
 
 def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_server, h):
     """The new look (`?look=new`): a name on a duty has the duty's card with the person's facts first, a person's own row
-    has the person card, in the Week, the Month, People by rank and a grid with people as rows."""
+    has the person card, in the Week, the Month, People by rank and a grid with people as rows. The person's rank changes
+    the day before the duty: the duty's card has the rank of its day and says the day, in today's look too (#4954)."""
+    from datetime import date
     from apps.api import models as m
     from apps.api.db import transaction
     from .test_browser_new_schedule_layouts import show_new
@@ -179,6 +181,13 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         who = db.get(m.Person, alex)
         who.tags = TAGS
         name = who.display_name
+        rank = m.Category(department_id=h.seed['department_id'], name='Synthetic next rank', starts_on=date(2020, 1, 1))
+        db.add(rank)
+        db.flush()
+        for held in db.query(m.Membership).filter(m.Membership.person_id == alex):
+            held.ends_on = date(2026, 10, 13)
+        db.flush()
+        db.add(m.Membership(department_id=h.seed['department_id'], person_id=alex, category_id=rank.id, starts_on=date(2026, 10, 13)))
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     card = page.locator('.hovercard')
 
@@ -193,6 +202,8 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         for tag in TAGS:
             expect(facts_of(card, facts)).to_contain_text(tag)
         expect(facts_of(card, facts).locator('.role-chip')).to_have_count(1)
+        expect(card.locator('.pc-since')).to_have_text(['on 14 Oct'] if facts else [])
+        assert ('Synthetic next rank' in card.inner_text()) == bool(facts)
     faults = {}
 
     def look(place, node, facts, opened):
@@ -213,6 +224,9 @@ def test_every_name_of_the_new_schedule_shows_who_the_person_is(browser, live_se
         # The draft's own duty: a grey name of the published rota beside it has no card.
         look('Week', view.locator(f'button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who',
              lambda: show_new(page, f'schedule/week/2026-10-14{draft}&look=new'))
+        look("the Week in today's look", view.locator(f'button.pchip[data-assignment][data-person="{alex}"]').first, '.hc-who',
+             lambda: navigate(page, f'schedule/week/2026-10-14{draft}'))
+        show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
         look('People by rank', view.locator(f'[data-row-person="{alex}"] .pg-name strong').first, None, lambda: tab(page, 'People by rank'))
         look('Month', page.locator(f'.wl-day:not(.wl-out) .wl-line[data-assignment][data-person="{alex}"]:not(.wl-ctx)').first, '.hc-who',
              lambda: show_new(page, f'schedule/month/2026-10-14{draft}&look=new'))
@@ -266,5 +280,75 @@ def test_a_duty_says_no_more_of_a_person_than_the_readers_lists(browser, live_se
         says_the_duty_alone('.mx-grid')
         show(page, 'schedule/week/2026-10-12?duties=all&look=today')
         says_the_duty_alone('.wk-grid')
+    finally:
+        context.close()
+
+
+def test_a_heading_that_is_a_person_shows_who_they_are(browser, live_server, h):
+    """The new look: a group or a column that is a person, "Cover for …" in the people panel, and the published names
+    beside a draft (in today's look too) have the card every other name has (#4953)."""
+    from apps.api import models as m
+    from apps.api.db import transaction
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import checked, october
+    from .test_browser_workbench_schedule import CHANGE
+    _, d = october(h)
+    alex = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        who = db.get(m.Person, alex)
+        who.tags = TAGS
+        name = who.display_name
+    h.command('coordinator', 'availability.record', {'person_id': alex, 'kind': 'recorded_leave', 'private_reason': 'Synthetic leave',
+                                                     'start': '2026-10-14T00:00:00+02:00', 'end': '2026-10-15T00:00:00+02:00'})
+    d = checked(h, d)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    card, view, draft, faults = page.locator('.hovercard'), page.locator('#schedule-view'), f"?edit={d['id']}", {}
+    # The view writes "S. 01(test)", Coverage the whole name; the card always says the whole name.
+    written = re.compile('(' + re.escape(name) + '|' + re.escape(name[0] + '. ' + name.split(' ', 1)[1]) + ')')
+
+    def look(place, node, opened=None, keyboard=False):
+        """One place; the others are looked at whatever it says."""
+        try:
+            if opened:
+                page.evaluate(CHANGE, {'then': 'none', **opened})
+            node = node.filter(has_text=written).first
+            node.scroll_into_view_if_needed()
+            if keyboard:
+                page.keyboard.press('Shift')  # the keyboard is in use: focus shows what the pointer would
+                node.focus()
+            else:
+                node.hover()
+            expect(card).to_have_count(1)
+            expect(card.locator('.who-name')).to_have_text(name)
+            for tag in TAGS:
+                expect(card).to_contain_text(tag)
+        except (AssertionError, Error) as fault:
+            faults[place] = str(fault)[-900:]
+        page.evaluate('document.activeElement?.blur()')
+        page.mouse.move(720, 1)
+        try:
+            expect(card).to_have_count(0)
+        except AssertionError as fault:
+            faults[place + ', after it'] = str(fault)[-300:]
+    try:
+        show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
+        look('a published name in the Week', view.locator(f'button.sd-greychip[data-person="{alex}"]'))
+        look('a group of a grid', view.locator('.mx-grid .wk-group-head button'), {'layout': 'grid', 'group': 'person', 'rows': 'service', 'columns': 'weekday'})
+        look('a group by the keyboard', view.locator('.mx-grid .wk-group-head button'), keyboard=True)
+        look('a column of a grid', view.locator('.mx-grid .mx-day strong'), {'group': 'none', 'rows': 'service', 'columns': 'person'})
+        look('a column of the board', view.locator('.wl-col-head .truncate'), {'layout': 'board', 'group': 'person', 'columns': 'status', 'rows': 'none'})
+        look('a group of Coverage', view.locator('.wl-cover-group'), {'layout': 'coverage', 'group': 'person', 'columns': 'day', 'rows': 'type'})
+        look('a group of Coverage by the keyboard', view.locator('.wl-cover-group'), keyboard=True)
+        look('a column of Coverage', view.locator('.wl-cover thead b'), {'group': 'none', 'columns': 'person'})
+        if re.search('null|undefined', heads := view.locator('.wl-cover thead').inner_text()):
+            faults['the headings of Coverage'] = heads
+        show_new(page, f'schedule/day/2026-10-14{draft}&look=new')
+        look('a lane of the Day', view.locator('.wl-rh-name'), {'group': 'person'})
+        show_new(page, f'schedule/week/2026-10-14{draft}&look=new')
+        page.locator('.wg-bench').get_by_role('button', name=re.compile('^Cover: ')).first.click()
+        look('Cover for', page.locator('.wg-bench .wg-name', has_text='Cover for'))
+        navigate(page, f'schedule/week/2026-10-14{draft}')
+        look("a published name in today's look", view.locator(f'button.sd-greychip[data-person="{alex}"]'))
+        assert not faults, '\n\n'.join(f'{place}: {fault}' for place, fault in faults.items())
     finally:
         context.close()

@@ -87,7 +87,7 @@ def test_compact_legacy_projection_and_unchecked_workspace(backend):
         db.execute(delete(m.WorkspaceReadProjection).where(m.WorkspaceReadProjection.workspace_id == w['id']))
     value = h.get('coordinator', f"/api/workspaces/{w['id']}?view=compact")
     assert value['summary'] is None and value['health'] == {'checked': False, 'fresh': False}
-    assert value['workspace']['validation'] == {}
+    assert value['workspace']['validation'] is None  # as in the full read: an empty check would look like one that found nothing
 
 
 def test_windowed_parts_page_overlap_findings_and_keep_full_detail(backend):

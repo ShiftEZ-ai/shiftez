@@ -1,4 +1,4 @@
-"""#4798: a rest or next-day limit that names duty types holds between two rotas, whichever of the two holds the named duty.
+"""#4798, #4906: a rest or next-day limit that names duty types holds between two rotas, whichever of the two holds the named duty.
 
 The limit names the duty that needs the rest. A pair of duties counts when either of them is in the rota being checked,
 as it does inside one rota. Rota A is 4 to 10 Oct 2026, rota B the week after."""
@@ -500,6 +500,168 @@ def test_external_work_after_a_duty_of_the_rota_before_does_not_stop_this_schedu
                                      'start': '2027-06-15T08:00:00+00:00', 'end': '2027-06-15T09:00:00+00:00'})
         return data
     assert answers(border([-1, 'late'], [0, 'late'], NEXT_DAY, type=named), elsewhere) == [True] * 3
+
+
+def with_work_between(data, kind, *, day):
+    """The person also works from midnight to one o'clock on the border, between the evening and the morning."""
+    start, end = (f'{day}T0{hour}:00:00+00:00' for hour in (0, 1))
+    if kind == 'external work':
+        data['availability'].append({'id': uid('elsewhere'), 'person_id': uid('p0'), 'kind': 'external_commitment', 'start': start, 'end': end})
+        return data
+    hour = copy.deepcopy(next(row for row in data['shifts'] if row['id'] == uid('n0')))
+    hour.update(id=uid('between'), start=start, end=end, assignment_type_id=uid('hour'))
+    hour['participants'][0].update(id=uid('between-p0'), start=start, end=end)
+    data['types'][uid('hour')] = {**next(iter(data['types'].values())), 'id': uid('hour'), 'name': 'hour',
+                                  **({'department_id': uid('elsewhere')} if kind == 'another department' else {})}
+    data['shifts'].append(hour)
+    return data
+
+
+BETWEEN = ['external work', 'another department', 'another duty of that rota']
+
+
+@pytest.mark.parametrize('own', ['later', 'earlier'], ids=['this rota is the later one', 'this rota is the earlier one'])
+@pytest.mark.parametrize('kind', BETWEEN)
+@pytest.mark.parametrize('named', ['late', 'day', 'hour', None])
+def test_work_between_two_duties_does_not_hide_the_one_the_limit_names(own, kind, named):
+    """#4906: a limit that names the evening holds for the morning ten hours later, whatever the person does at midnight."""
+    case, day = ((border([-1, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': 11}, type=named), '2027-06-15') if own == 'later'
+                 else (border([5, 'day'], [4, 'late'], {'kind': 'min_rest', 'hours': 11}, type=named), '2027-06-20'))
+    # The hour itself is named only as a duty of this department.
+    allowed = named == 'hour' and kind != 'another duty of that rota'
+    assert answers(case, lambda data: with_work_between(data, kind, day=day)) == [allowed] * 3
+    found = [f['detail'] for f in evaluate(with_work_between(snapshot(case), kind, day=day))['findings'] if f['code'] == 'MIN_REST']
+    other = 'late' if own == 'later' else 'day'
+    pair = [row for row in found if {row['previous_shift_id'], row['next_shift_id']} == {uid('n0'), uid('d0')}]
+    # The pair is said, once and with its own gap, unless work that the limit names (or a limit for all) speaks for it.
+    assert [row['actual_hours'] for row in pair] == ([10] if named in {'late', 'day'} else [])
+    assert len(found) == (0 if allowed else 2 if named not in {other, 'hour', None} else 1)
+
+
+@pytest.mark.parametrize('start,end', [('13:00', '23:00'), ('22:30', '23:00'), ('14:00', '22:00')], ids=['around it', 'after it', 'at its times'])
+@pytest.mark.parametrize('named,allowed', [('late', False), ('day', False), ('night', True)])
+def test_external_work_beside_the_named_duty_does_not_hide_it(start, end, named, allowed):
+    """The evening of the rota before ends at 22:00, ours begins at 08:00. The external work ends at 22:00 or 23:00."""
+    def elsewhere(data):
+        data['availability'].append({'id': uid('elsewhere'), 'person_id': uid('p0'), 'kind': 'external_commitment',
+                                     'start': f'2027-06-14T{start}:00+00:00', 'end': f'2027-06-14T{end}:00+00:00'})
+        return data
+    assert answers(border([-1, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': 11}, type=named), elsewhere) == [allowed] * 3
+
+
+@pytest.mark.parametrize('own', ['later', 'earlier'], ids=['this rota is the later one', 'this rota is the earlier one'])
+@pytest.mark.parametrize('hours,allowed', [(11, False), (10, True)])
+def test_two_works_between_do_not_hide_the_named_duty_either(own, hours, allowed):
+    """Evening until 22:00, other work from 00:00 to 01:00 and from 02:00 to 03:00, morning at 08:00."""
+    rule = {'kind': 'min_rest', 'hours': hours}
+    case, day = ((border([-1, 'late'], [0, 'day'], rule, type='late'), '2027-06-15') if own == 'later'
+                 else (border([5, 'day'], [4, 'late'], rule, type='day'), '2027-06-20'))
+
+    def two_works(data):
+        data['availability'] += [{'id': uid(f'elsewhere-{hour}'), 'person_id': uid('p0'), 'kind': 'external_commitment',
+                                  'start': f'{day}T0{hour}:00:00+00:00', 'end': f'{day}T0{hour + 1}:00:00+00:00'} for hour in (0, 2)]
+        return data
+    assert answers(case, two_works) == [allowed] * 3
+
+
+@pytest.mark.parametrize('kind', BETWEEN)
+@pytest.mark.parametrize('hours,allowed', [(10, True), (10.5, False)])
+def test_enough_rest_behind_other_work_is_enough(kind, hours, allowed):
+    case = border([-1, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': hours}, type='late')
+    assert answers(case, lambda data: with_work_between(data, kind, day='2027-06-15')) == [allowed] * 3
+
+
+def test_a_hidden_pair_outside_this_rota_is_not_its_breach():
+    case = border([-3, 'late'], [1, 'late'], {'kind': 'min_rest', 'hours': 11}, type='late')
+    case['neighbours'].append([-2, 'day', 0])
+    case['cover']['day'] = [1, 1]
+    assert answers(case, lambda data: with_work_between(data, 'external work', day='2027-06-13')) == [True] * 3
+
+
+def rest_pairs(findings):
+    return sorted(tuple(f['detail'][key] for key in ('previous_shift_id', 'next_shift_id')) for f in findings if f['code'] == 'MIN_REST')
+
+
+@pytest.mark.parametrize('named', ['late', 'day'])
+def test_which_rota_is_checked_never_changes_the_pairs_only_which_are_shown(named):
+    """An evening, an hour at midnight and a morning. The limit names one end; the hour hides nothing, whose rota it is in."""
+    data = with_work_between(snapshot(border([-1, 'late'], [0, 'day'], {'kind': 'min_rest', 'hours': 11}, type=named)),
+                             'another duty of that rota', day='2027-06-15')
+    late, hour, day = uid('n0'), uid('between'), uid('d0')
+    everything = {(late, hour), (late, day)} if named == 'late' else {(late, day), (hour, day)}
+    # Each on its own (the duty being tried), this rota's two, an amendment with the person's other duties, all.
+    for focus in ([late], [hour], [day], [hour, day], [late, day], [late, hour, day]):
+        shown = rest_pairs(evaluate({**data, 'focus_ids': focus})['findings'])
+        assert shown == sorted(pair for pair in everything if set(pair) & set(focus)), focus
+
+
+@pytest.mark.parametrize('hour_is', ['fixed', 'open'])
+@pytest.mark.parametrize('evening_in', ['the other rota', 'this rota'])
+def test_the_fill_options_name_the_same_pair_as_the_check(h, hour_is, evening_in):
+    """The evening is named; an unnamed hour of this rota stands between it and the morning that is tried."""
+    own = h.seed['people'][0]
+    late, day, code = limited(h, 'rest after a late')
+    hour = h.configure('assignment_types', {'name': 'Hour', 'starts_on': '2020-01-01',
+                                            'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    if evening_in == 'the other rota':
+        h.publish(rota(h, 'Rota A', A, LATE, late, [own]))
+        w = h.workspace('Rota B', *B)
+    else:
+        w = h.shift(h.workspace('One rota', A[0], B[1]), *LATE, people=[own], typ=late)['workspace']
+    w = h.shift(w, '2026-10-11T00:00:00+02:00', '2026-10-11T01:00:00+02:00', people=[own] if hour_is == 'fixed' else [],
+                typ=hour, seed_restricted=True)['workspace']
+    data = h.snapshot(h.shift(w, *MORNING, people=[], typ=day)['workspace'])
+    ids = {row['assignment_type_id']: row['id'] for row in data['shifts']}
+    tried = next(row for row in data['shifts'] if row['id'] == ids[day])
+    [option] = staffing.check_people(data, tried, None, [own])[0]
+    assert option['status'] == 'blocked' and rest_pairs(option['findings']) == [(ids[late], ids[day])]
+    placed = copy.deepcopy(data)
+    seat = next(p for row in data['shifts'] for p in row['participants'] if row['id'] == ids[late])
+    next(row for row in placed['shifts'] if row['id'] == ids[day])['participants'] = [
+        {**seat, 'id': uid('placed'), 'shift_id': ids[day], 'start': tried['start'], 'end': tried['end']}]
+    assert rest_pairs(evaluate(placed)['findings']) == sorted(
+        [(ids[late], ids[day])] + [(ids[late], ids[hour])] * (hour_is == 'fixed'))
+    for scheduler in (cp_sat, bounded_greedy):
+        result = scheduler(alone(copy.deepcopy(data), own), 5, deterministic=True)
+        assert ids[day] not in proposed(result)
+
+
+def test_the_short_reply_after_an_edit_keeps_both_gaps_of_one_duty(h):
+    """The evening is too close to two duties of the next rota. Both findings stand on it, from the same moment."""
+    own = h.seed['people'][0]
+    late, day, code = limited(h, 'rest after a late')
+    hour = h.configure('assignment_types', {'name': 'Hour', 'starts_on': '2020-01-01',
+                                            'definition': {'requirements': [{'minimum': 1}]}})['record']['id']
+    after = h.shift(h.workspace('Rota B', *B), '2026-10-11T00:00:00+02:00', '2026-10-11T01:00:00+02:00', people=[own], typ=hour)['workspace']
+    h.publish(h.shift(after, *MORNING, people=[own], typ=day)['workspace'])
+    w = rota(h, 'Rota A', A, LATE, late, [own])
+    both = breaches(h, w, code)
+    assert sorted(f['detail']['actual_hours'] for f in both) == [2, 10] and len({f['finding_key'] for f in both}) == 1
+    # Another duty of the same person, days before: the reply replaces what the page holds about that person.
+    reply = h.shift(w, '2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00', people=[own], typ=day)
+    said = [f for f in reply['delta']['findings']['items'] if f['code'] == code]
+    assert own in reply['delta']['findings']['person_ids']
+    assert sorted(f['detail']['actual_hours'] for f in said) == [2, 10]
+
+
+@pytest.mark.parametrize('first', ['the evening', 'the morning'])
+def test_external_work_between_two_rotas_does_not_let_the_second_be_published(h, first):
+    own = h.seed['people'][0]
+    late, day, code = limited(h, 'rest after a late' if first == 'the evening' else 'rest before a day duty')
+    rows = [('Rota A', A, LATE, late), ('Rota B', B, MORNING, day)]
+    other, this = rows if first == 'the evening' else rows[::-1]
+    h.publish(rota(h, *other, [own]))
+    h.command('coordinator', 'availability.record', {'person_id': own, 'kind': 'external_commitment', 'private_reason': 'Synthetic work elsewhere',
+              'start': '2026-10-11T00:00:00+02:00', 'end': '2026-10-11T01:00:00+02:00'})
+    w = rota(h, *this, [own])
+    assert [f['detail']['actual_hours'] for f in breaches(h, w, code)] == [10]
+    assert h.lifecycle(w, 'submit', status=422)['error']['code'] == 'VALIDATION_FAILED'
+    data = h.snapshot(w)
+    shift = next(row for row in data['shifts'] if row['id'] in data['focus_ids'])
+    shift['participants'] = []
+    [row] = staffing.check_people(data, shift, None, [own])[0]
+    assert row['status'] == 'blocked' and code in {f['code'] for f in row['findings']}
+    assert staffing.check_people(data, shift, None, [own], best=True)[0] == []
 
 
 @pytest.mark.parametrize('named', ['late', 'day', None])

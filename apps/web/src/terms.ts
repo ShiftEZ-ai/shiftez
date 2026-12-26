@@ -32,7 +32,15 @@ export const onlyRotaCoordinator = (action: RotaCoordinatorAction) => `Only ${RO
 
 const safetyProtection = 'Rota adjustments may only tighten protection. Reducing mandatory department protection needs independent approval.';
 
+/** What a maximum of 0 says in place of a number. */
+export const ZERO_MAX_LABEL = 'Not allowed';
+/** A covered line's mark names what covers it, by its numbers: "Covered by ≤ 4". */
+export const coveredBy = (numbers: string) => numbers ? `Covered by ${numbers.replace(ZERO_MAX_LABEL, `“${ZERO_MAX_LABEL}”`)}` : TERMS.covered;
+
 export const TERMS = {
+  // A line a tighter must always comes before (packages/domain/rule_no_effect.py, whose sentence is shown as it is). Never
+  // "Covered" alone: on the Schedule that is a session that has all its people.
+  covered: 'Covered by another line',
   leaveIncomplete: 'Leave may be incomplete for these days',
   safetyRuleProtection: 'Safety rule. '+safetyProtection,
   safetyLineProtection: 'Safety line. '+safetyProtection,
@@ -132,3 +140,9 @@ export const SAFETY_RETIREMENT_NOTICE='Retiring a safety rule needs approval fro
 /** What Remove personal details says before it runs. `clearsAbsenceNotes`: the organisation's setting clear_leaver_absence_notes. */
 export const removeDetailsText=(clearsAbsenceNotes:boolean)=>{const texts='notes and document references on their absence reports';
   return `For people who have left. Their name, contact and staff details, private leave reasons and notes, ${clearsAbsenceNotes?`the ${texts}, `:''}calendar links, sign-in and rows in applied imports are removed for good; they appear as “Former staff member”. ${clearsAbsenceNotes?'':`The ${texts} are kept, as your organisation’s settings say. `}The dates and kinds of their leave and absences stay. Rotas, publications and the audit log keep what they recorded. Announcements, events and messages stay as written. In records about the person, such as the reason for a duty, the name is replaced. E-mails and push messages already delivered cannot be called back.`;};
+
+export const APPLY_NOT_CONFIRMED=['Suggestions were not applied','The rota changed while this proposal was being reviewed. Review the updated proposal before trying again.'] as const;
+export const DRAFT_CONFIG_TITLE='This rota’s configuration';
+export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
+/** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
+export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';

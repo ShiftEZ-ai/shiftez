@@ -104,7 +104,7 @@ def event(h, kind='availability', *, fan_out=True, **payload):
 
 
 def claims(h):
-    return retry_write(h.app.state.engine, lambda db: delivery.claim_batch(db, h.settings))
+    return delivery.claim_pending(h.app.state.engine, h.settings)
 
 
 def test_vapid_signature_audience_expiration_and_draining(ready):

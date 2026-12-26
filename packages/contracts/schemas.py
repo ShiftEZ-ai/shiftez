@@ -1,4 +1,5 @@
 """Bounded schema contract: reject unknown fields and unsupported semantics."""
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
@@ -29,14 +30,17 @@ Tag = Annotated[str, Field(min_length=1, max_length=TAG_LIMITS["length"])]
 Clock = Annotated[str, StringConstraints(pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$|^24:00$")]
 # The one list of roles: the server, the database check and the generated frontend types all read it.
 RoleName = Literal["staff", "coordinator", "approver", "credentialer", "admin", "auditor", "programme_lead", "operator",
-                   "installation_admin"]
+                   "installation_admin", "billing"]
 ROLE_NAMES: tuple[RoleName, ...] = get_args(RoleName)
 TEAM_READER_ROLES: tuple[RoleName, ...] = ("admin", "coordinator", "approver", "programme_lead", "auditor")
 SYSTEM_ROLES: tuple[RoleName, ...] = ("operator",)
 INSTALLATION_ADMIN_ROLE: RoleName = "installation_admin"
-EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE))
+# Plan and payment information is this role's alone: an administrator does not inherit it.
+BILLING_ROLE: RoleName = "billing"
+EXPLICIT_ROLES: frozenset[RoleName] = frozenset((*SYSTEM_ROLES, "auditor", INSTALLATION_ADMIN_ROLE, BILLING_ROLE))
 ROLE_LABELS: dict[RoleName, str] = {role: role.replace("_", " ").capitalize() for role in ROLE_NAMES}
 ROLE_LABELS["operator"] = "Developer"
+ROLE_LABELS["billing"] = "Billing manager"
 ROLE_WITH_ARTICLE: dict[RoleName, str] = {
     role: ("an " if label[0] in "AEIOU" else "a ") + label for role, label in ROLE_LABELS.items()}
 COMMAND_WRITE_TIMEOUT = 'COMMAND_WRITE_TIMEOUT'
@@ -139,6 +143,8 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "department.create": SYSTEM_ROLES,
     "platform.organisations": SYSTEM_ROLES,
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
+    "billing.manage": (BILLING_ROLE,),
+    "billing.plans": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),
@@ -229,7 +235,7 @@ for _family in ('membership', 'eligibility', 'programme_membership'):
 # registry unchanged: `/api/me.permissions` is an action list, while this UI map also carries role-shaped gates.
 PERMISSION_NAMES: tuple[str, ...] = tuple(PERMISSIONS)
 ROLE_GRANT_PERMISSIONS: dict[RoleName, str] = {
-    role: ("access.installation_admin" if role == INSTALLATION_ADMIN_ROLE else
+    role: ("access.installation_admin" if role in (INSTALLATION_ADMIN_ROLE, BILLING_ROLE) else
            "access.system_roles" if role in EXPLICIT_ROLES else "role.grant")
     for role in ROLE_NAMES
 }
@@ -2017,6 +2023,62 @@ class EmailSettings(Schema):
         return self
 
 
+class EmailOptions(Schema):
+    senders: list[Literal['smtp', 'microsoft']]
+    default_sender: Literal['smtp', 'microsoft']
+    announcement_default: bool
+
+
+class EmailSettingsStatus(Schema):
+    value: EmailSettings
+    revision: int
+    smtp_password_configured: bool
+    m365_client_secret_configured: bool
+    data_key_configured: bool
+
+
+class EmailContact(Schema):
+    identity_id: str | None
+    person_id: str | None
+    display_name: str
+    address: str | None = None
+
+
+class EmailDeliveryRow(Schema):
+    id: str
+    revision: int
+    created_at: datetime
+    department_id: str
+    outbox_id: str
+    source_outbox_id: str
+    receipt_id: str | None
+    identity_id: str | None
+    person_id: str | None
+    event_occurrence_id: str | None
+    sender_identity_id: str | None
+    sender_mode: Literal['smtp', 'microsoft']
+    address: str
+    state: Literal['queued', 'sent', 'failed', 'draft']
+    error_code: str | None
+    sent_at: datetime | None
+    channel: Literal['email']
+
+
+class EmailPreview(Schema):
+    addresses: list[str]
+    recipients: list[EmailContact]
+    missing_addresses: list[EmailContact]
+    recipient_header: Literal['Bcc', 'To']
+    sender_mode: Literal['smtp', 'microsoft']
+    sender_identity_id: str | None
+    draft_url: str
+    message: str
+    email_deliveries: list[EmailDeliveryRow]
+    delivery_page: int
+    delivery_page_size: int
+    delivery_total: int
+
+
 class EmailSettingsInput(Schema):
     value: EmailSettings
     reason: Reason
@@ -3617,6 +3679,13 @@ def _prefix_setting_error(error, prefix):
     _setting_errors([(e['loc'], e['type'], e['msg']) for e in error.errors(include_input=False)], prefix)
 
 
+def _number_refusal(error, line, key):
+    """What to change of a number outside its limits, as an error on that line's number."""
+    name = {'min': 'minimum', 'max': 'maximum'}.get(key, key.replace('_', ' '))
+    return ('lines', line - 1, 'numbers', key), error['type'], f"Line {line}: change the {name}. " + (
+        'It must be a whole number' if error['type'] == 'int_from_float' else error['msg'].replace('Input should be', 'It must be', 1))
+
+
 def _credit_pair_errors(conditions, others):
     if (conditions is not None) != bool(others):
         field = 'credit_conditions' if conditions is None else 'credit_minimum_others'
@@ -4440,6 +4509,13 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
     _setting_errors(errors)
 
 
+def _range_refusals(n, line):
+    """A line whose minimum is above its target or maximum."""
+    from .rule_catalogue import number_range_errors
+    return [(('lines', n - 1, 'numbers', key), 'invalid_number_range', message)
+            for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})]
+
+
 class CatalogueRule(Schema):
     """The rule of one catalogue entry: on or off (off keeps its lines), its settings by old kind, and its lines."""
     kind: Literal['catalogue']
@@ -4451,8 +4527,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import (apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number,
-                                     number_range_errors)
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -4513,9 +4588,11 @@ class CatalogueRule(Schema):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} cannot be {number.level}")
                 if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory'] and not mandatory_share_cap:
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
-                if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
-                    value = int(number.value) if float(number.value).is_integer() else number.value
-                    _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                if refused := self._refused_number(entry, n, line, key, chosen):
+                    # Everything wrong with the numbers of this line and those after it, so that one correction is enough.
+                    keys = list(line.numbers)
+                    _setting_errors([*refused, *(e for later in keys[keys.index(key) + 1:] for e in self._refused_number(entry, n, line, later)),
+                                     *self._refused_after(entry, n, info)])
                 if chosen['kind'] == 'block_quota' and chosen['fixed'].get('comparison') == 'target' and number.value is not None:
                     settings = {**entry['default_settings'].get('block_quota', {}), **self.settings.get('block_quota', {}),
                                 **line.settings.get('block_quota', {}), **chosen['fixed']}
@@ -4541,9 +4618,8 @@ class CatalogueRule(Schema):
             if issue := exact_line_issue(entry, self.settings, line):
                 _setting_errors([(('numbers',), 'invalid_exact_workload', f'Line {n}: {issue}')], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
-                _setting_errors([(('numbers', key), 'invalid_number_range', message)
-                    for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
-                    ('lines', n - 1))
+                if refused := _range_refusals(n, line):
+                    _setting_errors([*refused, *self._refused_after(entry, n, info)])
             if line.who is not None and any(slot_for_number(entry, key, {'settings': self.settings},
                                                            {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}}, line.numbers)['kind']
                                             in WORKLOAD_COUNT_KINDS for key in line.numbers):
@@ -4572,6 +4648,55 @@ class CatalogueRule(Schema):
                 settings = {**base, **(line.settings.get('balance_goal', {}) if line else {})}
                 _balance_share_metric(settings.get('metric'), settings.get('share_by'))
         return self
+
+    def _refused_number(self, entry, n, line, key, chosen=None):
+        """The errors of one number of line n (1 is the first): none when it is within its limits. `chosen`: its slot, if known."""
+        from .rule_catalogue import slot_for_number
+        number = line.numbers[key]
+        if self.catalogue_version != 2 or number.value is None or not line.numbers.keys() <= entry['numbers'].keys():
+            return []
+        try:
+            chosen = chosen or slot_for_number(entry, key, {'settings': self.settings},
+                                               {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
+                                               line.numbers)
+        except ValueError:
+            return []  # refused for another reason, told once these numbers are right
+        if not chosen['field']:
+            return []
+        try:
+            _validate_primitive_value(chosen['kind'], chosen['field'], int(number.value) if float(number.value).is_integer() else number.value)
+        except ValidationError as error:
+            return [_number_refusal(e, n, key) for e in error.errors(include_input=False)]
+        return []
+
+    def _refused_after(self, entry, n, info):
+        """The refused numbers of the lines after line n, each line's limits before the order of its numbers."""
+        return [e for m, line in enumerate(self.lines[n:], n + 1) for e in (
+            [e for key in line.numbers for e in self._refused_number(entry, m, line, key)]
+            or ([] if (info.context or {}).get('historical') else _range_refusals(m, line)))]
+
+    @model_validator(mode='wrap')
+    @classmethod
+    def far_numbers(cls, data, handler):
+        """A number so large that no line may hold it (LineNumber) is told like any other, with its own line and limit. Read
+        again with the largest a line may hold, the rule names its true limit and every other refused number with it."""
+        try:
+            return handler(data)
+        except ValidationError as error:
+            far = {e['loc'][:4]: e for e in error.errors(include_input=False) if e['type'] in ('less_than_equal', 'greater_than_equal')
+                   and len(e['loc']) == 5 and e['loc'][0] == 'lines' and e['loc'][2] == 'numbers' and e['loc'][4] == 'value'}
+            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2:
+                raise
+            nearer = {**data, 'lines': deepcopy(data['lines'])}
+            for (_, n, _, key), e in far.items():
+                nearer['lines'][n]['numbers'][key]['value'] = e['ctx'].get('le', e['ctx'].get('ge'))
+            try:
+                handler(nearer)
+                told = []
+            except ValidationError as again:
+                told = [(e['loc'], e['type'], e['msg']) for e in again.errors(include_input=False)]
+        told += [_number_refusal(e, loc[1] + 1, loc[3]) for loc, e in far.items() if loc not in {at for at, _, _ in told}]
+        _setting_errors(sorted(told, key=lambda e: e[0][1] if e[0][:1] == ('lines',) and len(e[0]) > 1 else -1))
 
 
 RulePrimitive = Annotated[Union[PRIMITIVE_MODELS + (CatalogueRule,)], Field(discriminator="kind")]
@@ -4681,6 +4806,91 @@ class FeatureFlagEntry(Schema):
 
 class FeatureFlagList(Schema):
     flags: list[FeatureFlagEntry]
+
+
+# What a plan can limit, in words. A limit stops growth only: nothing already saved is hidden, changed or removed.
+PLAN_LIMITS = {'people': 'Active people', 'departments': 'Departments'}
+PLAN_FIELD_LIMITS = {'trial_days': 365, 'description': 300, 'price_minor': MAX_DB_INT}
+PlanInterval = Literal['month', 'year']
+SubscriptionStatus = Literal['none', 'trial', 'trial_ended', 'active', 'ended']
+PlanCount = Annotated[int, Field(strict=True, ge=1, le=MAX_DB_INT)]
+PlanMoney = Annotated[int, Field(strict=True, ge=0, le=PLAN_FIELD_LIMITS['price_minor'])]
+
+
+class PlanLimitValues(Schema):
+    """The most of each that a plan allows; null is no limit."""
+    people: PlanCount | None = None
+    departments: PlanCount | None = None
+
+
+class PlanTerms(Schema):
+    """What an organisation agrees to. A subscription keeps its own copy, so a later edit of the plan never changes it.
+    Money is in the currency's smallest unit."""
+    name: Name
+    description: str = Field(default='', max_length=PLAN_FIELD_LIMITS['description'])
+    currency: str = Field(pattern=r'^[A-Z]{3}$')
+    interval: PlanInterval
+    price_minor: PlanMoney
+    person_price_minor: PlanMoney = 0
+    trial_days: int = Field(default=0, strict=True, ge=0, le=PLAN_FIELD_LIMITS['trial_days'])
+    limits: PlanLimitValues = Field(default_factory=PlanLimitValues)
+
+
+class BillingPlanInput(PlanTerms):
+    # Whether organisations can choose it. Those already on it keep it either way.
+    available: bool = Field(strict=True)
+    reason: Reason
+
+
+class BillingPlan(PlanTerms):
+    id: ID
+    revision: int
+    available: bool
+
+
+class BillingPlanList(Schema):
+    plans: list[BillingPlan]
+
+
+class PlanChoiceInput(Schema):
+    """Choose the target plan at the revision that was shown, so nobody agrees to a price they did not see."""
+    trial: bool = Field(strict=True)
+    subscription_revision: int | None = Field(default=None, ge=1)
+    reason: Reason
+
+
+class PlanUsage(Schema):
+    used: int
+    limit: int | None
+
+
+class PlanUsages(Schema):
+    people: PlanUsage
+    departments: PlanUsage
+
+
+class Subscription(Schema):
+    id: ID
+    revision: int
+    plan_id: ID
+    terms: PlanTerms
+    started_on: date
+    trial_ends_on: date | None
+    # The current paid period; both null outside one.
+    period_starts_on: date | None
+    period_ends_on: date | None
+    # The first day without the plan, once its end is set.
+    ends_on: date | None
+
+
+class BillingOverview(Schema):
+    status: SubscriptionStatus
+    subscription: Subscription | None
+    usage: PlanUsages
+    auto_schedule_runs: int
+    trial_available: bool
+    today: date
+    plans: list[BillingPlan]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to
@@ -5860,6 +6070,8 @@ class WorkerSummary(Schema):
     revision: int
     worker_liveness: WorkerLiveness
     worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
+    # A check of this rota waits or runs: a page that may not read its jobs asks here whether an answer is still to come.
+    checking: bool = False
 
 
 class RotaSummary(Schema):
@@ -7564,12 +7776,14 @@ class ExplainedConflictReach(Schema):
 
 
 class ExplainedConflict(Schema):
-    """Two authored lines that the server found applying together."""
+    """Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every
+    line that allows fewer; its sentence names them all."""
     conflict_id: str = Field(min_length=1, max_length=200)
+    kind: Literal['overlap', 'cannot_be_met'] = 'overlap'
     sentence: str
-    line_ids: list[ID] = Field(min_length=2, max_length=2)
+    line_ids: list[ID] = Field(min_length=2, max_length=2000)
     rule_ids: list[ID] = Field(min_length=2, max_length=2)
-    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2)
+    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2000)
     reach: ExplainedConflictReach
 
 
@@ -7682,6 +7896,43 @@ class RuleRelation(Schema):
     default_severity: dict[str, str | None] | None = None
     effective_numbers: dict[str, float | None] | None = None
     default_settings: dict[str, Any] | None = None
+
+
+class RuleNumberAfter(Schema):
+    line_id: ID
+    number: str
+    level: Level
+
+
+class RuleDays(Schema):
+    starts_on: date | None
+    ends_on: date | None = Field(description='Exclusive; null: from then on.')
+
+
+class RuleLeftOut(Schema):
+    line_id: ID
+    people: int = Field(ge=1)
+
+
+class RuleLeaver(Schema):
+    """People for whom one mandatory number of a line stops, or begins, to hold with the proposed version."""
+    line_id: ID
+    number: str
+    after: Literal['nothing', 'wish', 'partly', 'weaker'] = Field(
+        description='What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.')
+    people: int = Field(ge=0)
+    person_ids: list[ID]
+    now: list[RuleNumberAfter] = Field(description='The numbers that hold instead.')
+    days: list[RuleDays] = Field(description='The days it stops, when the person keeps the number on others; empty: on every day it held.')
+    left_out_of: list[RuleLeftOut] = Field(description='The mandatory lines that would hold these people if they were not left out of them ("is not").')
+
+
+class RuleLeavers(Schema):
+    """Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not
+    be worked out, which never means nobody."""
+    complete: bool
+    leave: list[RuleLeaver]
+    join: list[RuleLeaver]
 
 
 class PromoteAdjustmentInput(Schema):
@@ -8048,6 +8299,8 @@ class EventInput(Schema):
 class EventOccurrenceEdit(Schema):
     value: EventInput
     reason: Reason
+    # False: the date follows its event again (an Undo of its first own change).
+    overridden: bool = True
 
 
 class EventRSVP(Schema):
@@ -8088,6 +8341,8 @@ class EventOccurrenceRow(Schema):
     data: dict[str, Any]
     overridden: bool
     cancelled: bool
+    # The place in words: staff hold no list of locations.
+    location_name: str | None = None
     event_type: dict[str, Any] | None = None
     audience_summary: str = ''
     counts: EventCounts | None = None
@@ -10811,6 +11066,8 @@ class SettingsHistoryEntry(Schema):
     # A shared setting saved from another department of the organisation: its name.
     department: str | None = None
     undo: SettingsUndo | None = None
+    # Its page has a restore, but the version this save made was not found: nothing is offered instead of a neighbour.
+    no_restore: bool = False
 
 
 # Where the next page goes on: the next save of each table it reads, '.' between them.
@@ -11640,6 +11897,11 @@ class PersonContactInput(Schema):
     reason: Reason
 
 
+class ContactDialPart(Schema):
+    value: str
+    dial_target: str | None = None
+
+
 class VisibleContact(Schema):
     id: ID | None = None
     revision: int | None = None
@@ -11650,6 +11912,8 @@ class VisibleContact(Schema):
     sort_order: int
     value: str
     dial_target: str | None = None
+    dial_parts: list[ContactDialPart] | None = Field(default=None, exclude_if=lambda value: value is None,
+        description='Several extensions in one value, each with its own target; absent otherwise.')
     can_edit: bool
     legacy_field: str | None = None
 
@@ -13836,10 +14100,11 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
-# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
 # Someone who cannot come, beside their name: every screen and file.
 ABSENT_WORD = 'absent'
-SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
+# What a session says instead of its coverage: someone on it is double-booked or absent, or a rule other than cover is broken.
+# `needs_cover`: a colleague is absent, in a file about one person.
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover', 'needs_cover': 'Needs cover', 'must': 'Must fix'}
 
 
 FINDING_MESSAGES = {

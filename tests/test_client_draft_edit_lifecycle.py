@@ -1216,7 +1216,7 @@ console.log(JSON.stringify({out,replay,control}));
 
 def test_marked_reply_invalidates_fix_lists_and_a_late_read_cannot_restore_them(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=/\*\*|const |//)') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
+    freshness = ''.join(cut(source, rf'\n(const {name} ?=.*?;)\n(?=const )') + '\n' for name in ('fixInputs', 'freshFix', 'readFix'))
     run(client_modules, ''.join(app_fn(source, name) for name in ('forgetDraftFixes', 'applyFixReply', 'fixListFor')) + freshness + r"""
 const me={organisation:{input_revision:1}};
 const {readFixList,forgetFixList,lastFixList,heldFixList,fixSummaryOf,fixDeltaOf,deltaWords}=await mod('fix_list.js');

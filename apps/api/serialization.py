@@ -150,6 +150,7 @@ def compact_reply(result):
 _RECORD_EXCLUSIONS = {
     'publications': ('calendar_lineage',),
     'push_subscription_versions': ('endpoint_ciphertext', 'endpoint_digest', 'p256dh_ciphertext', 'auth_ciphertext'),
+    'organisations': ('paused_at', 'paused_reason'),
     'jobs': ('resume_state', 'resume_checkpoint', 'read_metadata', 'result_summary', 'worker_id', 'supersedes'),
     'rotations': ('mentor_id',),
     'requests': ('private_undo_note',),
@@ -245,7 +246,7 @@ def _finish_record(table, value, row=None):
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
     if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
         value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
-                                  if key not in {'_trace', 'phase_timings', 'recovery_wait'}}
+                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over'}}
     if table == 'outbox' and isinstance(value.get('payload'), dict):
         value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:

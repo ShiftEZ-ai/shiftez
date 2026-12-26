@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_browser import unfold, browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -561,6 +561,7 @@ def test_staff_browses_colleague_duties_and_returns_to_own_schedule_on_phone(bro
         close_popover(page)
         expect(first_item).to_be_visible()
         expect(second_item).to_be_visible()
+        unfold(page)
         search = page.get_by_role('searchbox', name='Search sessions')
         search.fill(colleague_name)
         expect(agenda.locator(f'.ag-item[data-session="{own_only["shift_id"]}"]')).to_have_count(0)
@@ -974,6 +975,7 @@ def test_the_toolbar_fits_its_space_with_the_auto_schedule_panel_open(browser, l
             page.wait_for_function('w => innerWidth === w', arg=width)
             assert drawn(page)
             expect(planner_bar.get_by_role('button', name='Add session', exact=True)).to_be_visible()
+            unfold(page)
             for name in ('Filter', 'Sort') if width > 720 else ('Filter',):  # the phone's day agenda has no sort
                 expect(toolbar.get_by_role('button', name=name, exact=True)).to_be_visible()
             for bar in (toolbar, planner_bar):

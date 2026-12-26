@@ -5,7 +5,7 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
-from .test_browser import open_add_session, reads_settled, filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
+from .test_browser import unfold, open_add_session, reads_settled, filter_pick, browser, live_server, sign_in, navigate, open_rota, pick_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -116,6 +116,7 @@ def test_team_calendar_filters_live_in_the_collection_toolbar(browser, live_serv
     try:
         navigate(page, 'calendar')
         filter_button = page.get_by_role('button', name=re.compile('^Filter'))
+        unfold(page)
         filter_button.click()
         pop = page.get_by_role('dialog', name='Filter')
         filter_pick(pop, 'Person', 'Staff 01(test)')

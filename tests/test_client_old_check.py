@@ -43,6 +43,8 @@ SETUP = """
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
     if(input.away==='spare')shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});}
+  // Published, read by the staff member who is away themselves: the cover they are sent still has them on it.
+  if(input.mine){data.workspace.status='published';ctx.me.person_id='a';if(input.mine==='leave')shifts[0].approvedLeaveFor='a';}
   if(input.booked){if(data.workspace.validation)data.workspace.validation.findings=[];(shifts[0].double_booking_conflicts||=[]).push({shift_id:'broke',person_id:'a',code:'TIME_OVERLAP',date:days[0],start:shifts[0].start,end:shifts[0].end,person_name:'Staff A Example',session_name:'Duty broke',other_shift_id:'else',other_session_name:'Elsewhere'});}
   // Two people fill a Month cell; what the session still lacks stands behind its "+N".
   if(input.role){shifts[0].participants.push({id:'on-broke-c',person_id:'c',start:shifts[0].start,end:shifts[0].end,participation:'staff'});data.workspace.validation.findings=[];
@@ -57,7 +59,7 @@ SETUP = """
     if(input.counted)v.counted_shift_ids=['broke','fine'];
     if(input.gap)v.findings=[{code:'COVERAGE_GAP',severity:'error',message:'Too few people',shift_id:'broke',start:shifts[0].start,end:shifts[0].end}];}
   pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
-  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
+  const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:!input.mine,dnd:n=>n,...(input.mine?{checks:false}:{}),checkEnded:()=>!!input.ended};
   const period={unit:'week',days:drawnDays,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
   const lookOf=(more)=>Object.assign(scheduleDefaults(),{bench:{on:'off'}},more);
   const other=(more,extra={})=>{const view=lookOf(more),at=host(),named=pl.displayName,dims=dimensions({catalogues:ctx.catalogues,data,times:[],zone:'UTC',name:named,test:()=>true},view);
@@ -347,6 +349,20 @@ def test_a_published_day_beside_a_draft_names_the_absence_its_head_counts(client
     assert any('1 person, published, read-only' in cell for cell in there['cells']) and ' away' not in there['said'], there['cells']
 
 
+@pytest.mark.parametrize(('mine', 'words'), [('leave', 'Leave approved'), ('pattern', 'Your duty overlaps unavailability')])
+def test_a_staff_members_own_absence_is_said_to_them_without_a_count_of_places(client_modules, mine, words):
+    """As the earlier look says it, never "Staff A away", and no "1 of 1 places filled" beside it."""
+    views = ['month', 'monthMarks', 'hours', 'board']
+    own, plain = drawn(client_modules, views, away=True, mine=mine), drawn(client_modules, views, mine=mine)
+    for view in views:
+        said = own[view].get('said', '')
+        assert words in said and 'A Example away' not in said and 'SA away' not in said, (view, own[view])
+        beside = [part for part in said.split(' | ')[1:] if words in part]
+        assert beside and not any('places filled' in part for part in beside), (view, beside)
+        assert words not in plain[view]['said'], view
+    assert 'places filled' in plain['month']['said']
+
+
 def test_a_session_with_enough_people_without_the_one_away_stays_covered_and_says_so(client_modules):
     said = drawn(client_modules, ['panel', 'agenda', 'day'], away='spare')
     assert 'Covered, though a is away' in said['panel']['said'], said['panel']['said'][:300]
@@ -383,7 +399,7 @@ def test_a_sheet_from_an_old_check_counts_no_places(client_modules):
     for old in ({'dated': True}, {'changed': True}, {'never': True}):
         for name, state in drawn(client_modules, sheets, **old).items():
             assert 'error' not in state and not re.search(places, state['said']), (old, name, state)
-            assert 'dated' not in old or 'Covered' not in state['said'], (name, state)
+            assert 'Covered' not in state['said'], (old, name, state)
 
 
 def test_a_sheet_counts_only_from_a_check_that_holds(client_modules):

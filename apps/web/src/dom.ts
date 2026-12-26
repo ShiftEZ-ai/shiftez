@@ -3679,14 +3679,16 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
-/** Focusable controls remembered across an in-place toolbar or collection redraw (keepFocus). */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea';
+/** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,:is([role=separator],[role=columnheader],[role=rowheader],[role=gridcell])[tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
+/** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */
+const stableKey=(n:HTMLElement)=>n.getAttribute('data-focus-key')??n.getAttribute('data-details');
 export const controlKey=(n:HTMLElement):ControlKey=>({kind:n.getAttribute('role')||n.tagName.toLowerCase()+(n.tagName==='INPUT'?':'+(n as HTMLInputElement).type:''),
   name:(n.getAttribute('aria-label')||(n as HTMLInputElement).labels?.[0]?.textContent||n.textContent||'').trim(),
   row:(r=>r?ROW_KEYS.map(k=>r.getAttribute(k)).find(Boolean)||'':'')(n.closest(ROW_KEYS.map(k=>`[${k}]`).join(','))),
-  ...(n.hasAttribute('data-focus-key')?{key:n.getAttribute('data-focus-key')!}:{})});
+  ...(k=>k===null?{}:{key:k})(stableKey(n))});
 const textInput=(n:HTMLElement|null):n is HTMLInputElement|HTMLTextAreaElement=>!!n&&(n.tagName==='INPUT'||n.tagName==='TEXTAREA');
 /** Swap part of the page that may hold keyboard focus (a toolbar, collection or planner area redrawn in place):
  *  a focused control hands focus to its live replacement by stable key, kind and name (focus_key.ts sameControl)

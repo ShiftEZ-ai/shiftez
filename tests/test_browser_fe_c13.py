@@ -5,7 +5,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .browser_seed import seeded
-from .test_browser import browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
+from .test_browser import unfold, browser, live_server, sign_in, navigate, keyboard_focus, wait_held  # noqa: F401
 from .legend_guard import legend_entries
 from .test_browser import whole_list, view_settings, pick_calendar_layout, close_popover
 from .test_browser import fix_pill
@@ -167,6 +167,7 @@ def test_help_shows_on_keyboard_focus_and_not_on_focus_the_app_sets(browser, liv
         page.route('**/api/publications/*/coverage', lambda route: held.append(route))
         navigate(page, 'schedule/week/2026-10-05')
         wait_held(page, held)
+        unfold(page)
         target = page.locator('#main button.dt-tool').and_(page.get_by_role('button', name=re.compile('^View settings')))
         expect(target).to_be_visible()
         tip = target.get_attribute('data-tip')

@@ -2,7 +2,7 @@
 import re
 import pytest
 from playwright.sync_api import expect
-from .test_browser import auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
+from .test_browser import bar_step, unfold, auto_setup, reads_settled, auto_result, footer_working, browser, live_server, sign_in, navigate, pick_view, pick_calendar_layout, view_settings, planner_filter, filter_pick, toolbar, choose, close_popover, planner_tool, reconnect  # noqa: F401
 
 from .test_browser_phone_panels import assert_sheet
 from .rules_support import rule_row
@@ -326,9 +326,7 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
                 expect(page.locator('.dt-card')).to_have_count(2)
             # Help preserves the renderer and the existing collection controls, rather than switching layouts.
             bar = page.locator('.planner-toolbar').element_handle() if view == 'List' else None
-            help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
-            help_button.click()
-            expect(help_button).to_have_attribute('aria-pressed', 'true')
+            bar_step(page, 'How to read this schedule')
             help_panel = page.locator('.wk-panel')
             expect(help_panel).to_contain_text('How to read this schedule')
             expect(help_panel).to_contain_text('Someone is needed')
@@ -338,10 +336,10 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
             else:
                 help_panel.get_by_role('button', name='Close help', exact=True).click()
             expect(page.locator('.wk-panel')).to_have_count(0)
-            expect(help_button).to_be_focused()
-            expect(help_button).to_have_attribute('aria-pressed', 'false')
+            expect(page.get_by_role('button', name='Rota tools', exact=True)).to_be_focused()
             if bar:
                 assert bar.evaluate('node=>node.isConnected')
+                unfold(page)
                 search = page.get_by_label('Search sessions', exact=True)
                 expect(search).to_have_count(1)
                 search.fill('No such session')
@@ -414,23 +412,25 @@ def test_phone_fill_routes_resolve_and_help_share_the_agenda_panel(browser, live
 def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server, h, viewport):
     """A redraw that lands after a toolbar action (a slow draft switch, a live update) replaces the top bar and the
     toolbar: keyboard focus stays on the same control instead of dropping to the page (the help-button flake)."""
+    name = 'Rota tools' if viewport == PHONE else 'How to read this schedule'  # a phone keeps the help in Rota tools
     _draft_week(h)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
     try:
         # A control focused the moment the page shows keeps focus: the page's own focus after its first paint does not
-        # take it (issue 2113). The help button is focused in the same task that marks the Schedule loaded.
-        page.evaluate("""() => {const seen = new MutationObserver(() => {
+        # take it (issue 2113). A top bar button is focused in the same task that marks the Schedule loaded.
+        page.evaluate("""name => {const seen = new MutationObserver(() => {
             if (document.querySelector('#main')?.dataset.loadedView !== 'schedule') return;
             seen.disconnect();
-            const help = document.querySelector('.topbar button[aria-label="How to read this schedule"]');
+            const help = document.querySelector(`.topbar button[aria-label="${name}"]`);
             window.focusedOnLoad = !!help; help?.focus();});
-            seen.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['data-loaded-view']});}""")
+            seen.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['data-loaded-view']});}""", name)
         navigate(page, 'planner')
         # Callbacks run in the order they were asked for: this frame and task come after the page's own.
         page.evaluate('() => new Promise(done => requestAnimationFrame(() => setTimeout(done)))')
         assert page.evaluate('window.focusedOnLoad') is True
-        expect(page.get_by_role('button', name='How to read this schedule', exact=True)).to_be_focused()
-        for control in (page.get_by_role('button', name='How to read this schedule', exact=True),
+        expect(page.get_by_role('button', name=name, exact=True)).to_be_focused()
+        unfold(page)
+        for control in (page.get_by_role('button', name=name, exact=True),
                         page.locator('.planner-toolbar').get_by_role('button', name=re.compile(r'^View settings'))):
             control.focus()
             old = control.element_handle()
@@ -439,7 +439,7 @@ def test_a_schedule_redraw_keeps_focus_on_the_same_control(browser, live_server,
             expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
             expect(control).to_be_focused()
         # A refresh that starts while the grid is off screen (another redraw still loading) rebuilds the frame (issue 2113).
-        help_button = page.get_by_role('button', name='How to read this schedule', exact=True)
+        help_button = page.get_by_role('button', name=name, exact=True)
         help_button.focus()
         old = help_button.element_handle()
         page.evaluate("document.querySelector('#main .planner-main').remove()")
@@ -495,7 +495,7 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
                 return animation;
             }''')
         with page.expect_response(lambda response: response.url == detail_url) as opened:
-            page.get_by_role('button', name='Auto-schedule', exact=True).click()
+            bar_step(page, 'Auto-schedule')
         assert opened.value.status == 200 and opened.value.json()['job']['id'] == completed['id']
         expect(page.locator('#auto-panel').get_by_text('Full rota check passed', exact=True)).to_be_visible()
         expect(page.get_by_role('button', name='Open Fix list', exact=True)).to_be_visible()  # SW3-A-07: a check opens the Fix list
@@ -514,17 +514,17 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
         auto_result(panel)
         assert panel.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
         shot(page, 'auto-panel-phone-open-' + str(viewport['width']), full_page=False)
-        # Esc and Close share the same state and return to the header's trigger.
-        opener = page.get_by_role('button', name='Auto-schedule', exact=True)
+        # Esc and Close share the same state and return to where a phone's Auto-schedule is: Rota tools.
+        opener, tools = page.locator('.planner-bar .auto-button'), page.get_by_role('button', name='Rota tools', exact=True)
         panel.get_by_role('button', name='Close auto-schedule', exact=True).press('Escape')
         expect(panel).not_to_be_visible()
         expect(opener).to_have_attribute('aria-expanded', 'false')
-        expect(opener).to_be_focused()
-        opener.click()
+        expect(tools).to_be_focused()
+        bar_step(page, 'Auto-schedule')
         assert_sheet(page, panel)
         panel.get_by_role('button', name='Close auto-schedule', exact=True).click()
         expect(panel).not_to_be_visible()
-        expect(opener).to_be_focused()
+        expect(tools).to_be_focused()
         # A real live check remains queued until the worker runs; the page's next read finds it. D76: a check is the
         # footer's working item (with Cancel), never the Auto-schedule panel's, so the panel stays closed.
         # (Nothing is polled while no run is going, PL-03: the page's next read is what finds a job started elsewhere.)
@@ -541,7 +541,7 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
         expect(pop.get_by_role('button', name='Cancel: waiting to check', exact=True)).to_be_visible()
         page.keyboard.press('Escape')
         expect(page.locator('#auto-panel')).to_be_hidden()
-        expect(page.get_by_role('button', name='Auto-schedule', exact=True)).to_have_attribute('aria-expanded', 'false')
+        expect(opener).to_have_attribute('aria-expanded', 'false')
         assert process_one(h.app.state.engine)
         expect(page.locator('.app-footer .long-work')).to_have_count(0, timeout=15000)
         opener.click()

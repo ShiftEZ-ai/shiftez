@@ -11,7 +11,7 @@ import {checkOver,waitingWords} from './planner_logic.js';
 import type {DateSetMarker} from './types.js';
 
 export type YearShow='fix'|'fill'|'away';
-export interface YearSource{id:string;kind:string;name:string;status?:string;starts_on:string;ends_on:string;in_force_until?:string|null;checked?:boolean;workspace_id?:string}
+export interface YearSource{id:string;kind:string;name:string;status?:string;starts_on:string;ends_on:string;in_force_until?:string|null;checked?:boolean;/** A draft whose last check no longer holds (withStale). */stale?:boolean;workspace_id?:string}
 /** GET /api/schedule/days, for the year in view. */
 export interface YearDays{sources:readonly YearSource[];days:Readonly<Record<string,readonly DayEntry[]>>;date_set_markers?:Record<string,DateSetMarker[]>}
 export interface YearOptions{year:number;show:YearShow;setShow:(show:YearShow)=>void;/** The drafts drawn; published rotas always are. */drafts:readonly string[];
@@ -24,24 +24,25 @@ export const YEAR_SHOWS:[YearShow,string][]=[['fix','To fix'],['fill','Filled'],
 export const counted=(data:YearDays,day:string,list:readonly DayEntry[],edited:string|undefined):readonly DayEntry[]=>{
   const s=edited?data.sources.find(x=>x.id===edited):undefined;return s&&day>=s.starts_on&&day<s.ends_on?list.filter(e=>e.source===edited):list;};
 export interface YearDay{tone:'none'|'bad'|'better'|'short'|'ok'|'published'|'unchecked'|'count';level:number;count:number;words:string}
-/** `issued`: a published rota is among them. Its numbers are those of the day it was published, and only who is away is
+/** `unchecked`: never checked, or 'stale': its last check does not hold. What that found stays, and nothing is green.
+ *  `issued`: a published rota is among them. Its numbers are those of the day it was published, and only who is away is
  *  known since: they can say what is wrong, and never that all is well. */
-export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unchecked=false,issued=false):YearDay{
+export function yearDay(list:readonly DayEntry[],show:YearShow,away:number,unchecked:boolean|'stale'=false,issued=false):YearDay{
   if(show==='away')return {tone:away?'count':'none',level:Math.min(4,Math.ceil(away/2)),count:away,words:away?`${away} away`:'nobody away'};
   if(!list.length)return {tone:'none',level:0,count:0,words:'not planned'};
   const sum=(f:(e:DayEntry)=>number)=>list.reduce((n,e)=>n+f(e),0),open=sum(openPlacesOf),waits=sum(e=>e.sessions_waiting??0),
-    unknown=waits?waitingWords(waits,list.some(e=>!!e.sessions_waiting&&checkOver(e.source))):'not checked yet',also=waits?', '+unknown:'',
+    unknown=waits?waitingWords(waits,list.some(e=>!!e.sessions_waiting&&checkOver(e.source))):'not checked yet',stale=unchecked==='stale',also=waits?', '+unknown:stale?', from the last check':'',
     absent=awayWords(sum(e=>e.away?.people??0)),gone=absent&&absent+', ';
   if(show==='fix'){
     // Sessions, as every other layout counts them; an older server says only how many findings there are.
     const n=sum(e=>(e.sessions_to_fix??Math.min(e.sessions,Math.max(e.errors,e.places_open_mandatory??0)))+(e.away?.to_fix??0));
     const errors=sum(e=>e.errors);  // of the day itself, on no session
-    return n?{tone:'bad',level:4,count:n,words:`${gone}${n} to fix${also}`}:errors?{tone:'bad',level:4,count:0,words:gone+mustWords(errors)+also}:unchecked?{tone:'unchecked',level:0,count:0,words:unknown}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))}:issued?{tone:'published',level:0,count:0,words:''}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
+    return n?{tone:'bad',level:4,count:n,words:`${gone}${n} to fix${also}`}:errors?{tone:'bad',level:4,count:0,words:gone+mustWords(errors)+also}:unchecked&&(waits||!stale)?{tone:'unchecked',level:0,count:0,words:unknown}:open?{tone:'better',level:1,count:0,words:plural(open,'open place')+also}:sum(e=>e.warnings)?{tone:'better',level:1,count:0,words:couldWords(sum(e=>e.warnings))+also}:stale?{tone:'unchecked',level:0,count:0,words:'nothing to fix'+also}:issued?{tone:'published',level:0,count:0,words:''}:{tone:'ok',level:1,count:0,words:'nothing to fix'};
   }
   const need=sum(e=>e.places_needed??0),have=sum(e=>e.away?.places_filled??e.places_filled??0);
-  if(!need)return {tone:unchecked?'unchecked':issued?'published':'ok',level:0,count:0,words:unchecked?unknown:gone+plural(sum(e=>e.sessions),'session')};
+  if(!need)return {tone:unchecked?'unchecked':issued?'published':'ok',level:0,count:0,words:unchecked&&(waits||!stale)?unknown:gone+plural(sum(e=>e.sessions),'session')+also};
   const words=`${gone}${have} of ${need} places filled${also}`;
-  return open||have<need?{tone:'short',level:Math.max(1,Math.min(4,Math.ceil((1-have/need)*4))),count:Math.max(open,need-have),words}:waits?{tone:'unchecked',level:0,count:0,words}:issued?{tone:'published',level:0,count:0,words:absent?words:words+' when published'}:{tone:'ok',level:have>need?3:2,count:0,words};
+  return open||have<need?{tone:'short',level:Math.max(1,Math.min(4,Math.ceil((1-have/need)*4))),count:Math.max(open,need-have),words}:waits||stale?{tone:'unchecked',level:0,count:0,words}:issued?{tone:'published',level:0,count:0,words:absent?words:words+' when published'}:{tone:'ok',level:have>need?3:2,count:0,words};
 }
 const monthName=(month:string)=>new Intl.DateTimeFormat('en-GB',{month:'long',timeZone:'UTC'}).format(new Date(month+'-15T12:00:00Z'));
 export const daysOfMonth=(month:string)=>{const [y,m]=month.split('-').map(Number);return Array.from({length:new Date(Date.UTC(y,m,0)).getUTCDate()},(_,i)=>`${month}-${String(i+1).padStart(2,'0')}`);};
@@ -60,7 +61,7 @@ export function daySummary(data:YearDays,day:string,o:{drafts:readonly string[];
     ...(own.length?[el('h3',{},'Your duties'),el('ul',{class:'wl-day-list'},...own.map(d=>el('li',{},el('strong',{},String(d.name)),el('small',{},`${formatTime(d.start,o.zone)}–${formatTime(d.end,o.zone)}`))))]:[]),
     ...(list.length?[el('h3',{},list.length===1?'Rota':'Rotas'),el('ul',{class:'wl-day-list'},...list.map(e=>{const s=source(e),open=openPlacesOf(e);
       return el('li',{},el('strong',{},s.name,' ',badge(s.kind==='draft'?statusLabel(s.status||'draft'):'Published',s.kind==='draft'?'draft':'ok')),
-        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[awayWords(e.away?.people??0),open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):'']:[])].filter(Boolean).join(' · ')),
+        el('small',{},[plural(e.sessions,e.duties?'duty':'session',e.duties?'duties':'sessions'),...(o.checks?[awayWords(e.away?.people??0),open?plural(open,'open place'):'',e.errors?mustWords(e.errors):'',e.warnings?couldWords(e.warnings):'',s.kind==='draft'&&!s.checked?'Not checked yet':'',e.sessions_waiting?waitingWords(e.sessions_waiting):s.stale?'From the last check':'']:[])].filter(Boolean).join(' · ')),
         o.checks&&e.issue?el('small',{},e.issue):null);}))]:[emptyLine('Not planned')]),
     el('div',{class:'actions'},step('Open the week','week','secondary'),step('Open the day','day','secondary'))];
 }
@@ -83,14 +84,14 @@ export function yearLayout(host:HTMLElement,b:LayoutBoard,data:YearDays,o:YearOp
     const grid=el('div',{class:'wl-yd',role:'group','aria-label':monthName(month)},...narrow.map(n=>el('small',{'aria-hidden':'true'},n)),
       ...Array.from({length:(weekdayOf(days[0])-b.weekStart+7)%7},()=>el('span',{'aria-hidden':'true'})));
     for(const day of days){
-      const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return !!e.sessions_waiting||s.kind==='draft'&&!s.checked;}),marks=data.date_set_markers?.[day];
+      const list=entries(day),unchecked=list.some(e=>{const s=sources.get(e.source)!;return !!e.sessions_waiting||s.kind==='draft'&&!s.checked;})||(numbers(day).some(e=>sources.get(e.source)!.stale)?'stale':false),marks=data.date_set_markers?.[day];
       const of=numbers(day),x=yearDay(of,show,b.away?.(day)||0,unchecked,of.some(e=>sources.get(e.source)!.kind==='published'));
       const state=list.length>1?'both':list.length&&sources.get(list[0].source)!.kind==='draft'?'draft':'',planned=!list.length?'':state==='both'?'two rotas':state||'published';
       const cell=el('button',{type:'button',class:`wl-yc ${x.tone} l${x.level}${state?' '+state:''}${day===b.today?' today':''}${marks?.length?' marked':''}`,'data-day':day,'data-details':'day:'+day,...(day===b.today?{'aria-current':'date'}:{}),
         'aria-label':[formatDate(day,b.zone),day===b.today?'today':'',marks?.length?dateMarkWords(marks):'',planned,x.words].filter(Boolean).join(', ')},dayNumber(day),x.count&&(x.tone==='bad'||x.tone==='count'&&x.count>4)?el('i',{'aria-hidden':'true'},x.count>99?'99+':String(x.count)):null);
       if(x.tone==='bad')entry(cell,'bad','bad','Day with something to fix',0);
       else if(x.tone==='better')entry(cell,'better','better',`${LEVEL_WORDS.could} or open places`,0.05);
-      else if(x.tone==='unchecked')entry(cell,'unchecked','unchecked','Not checked yet',0.4);
+      else if(x.tone==='unchecked')entry(cell,'unchecked','unchecked',data.sources.some(s=>s.stale)?'Changed since the last check':'Not checked yet',0.4);
       else if(x.tone==='published')entry(cell,'published','published','Published',0.25);
       else if(x.tone==='short')entry(cell,'short','short l3','Open places',0.1);
       else if(x.tone==='ok')entry(cell,'ok','ok l2',show==='fill'?'Filled':'Nothing to fix',0.2);

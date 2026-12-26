@@ -375,6 +375,11 @@ and a desktop window narrowed below it gets the same rule at once.
   Rules (`rules`, `exceptions`), the operator People table (`no_eligibility`, `no_rank`), Configuration (`no_hours`),
   Programmes (`rotations_soon`) and System (`failed_notifications`, `failed_runs`, `feedback`). The Rota card and New
   rota are desktop only. Staff get "Can't make it" (a quiet button on their next duty) on the phone too.
+- **The top of a phone's Schedule** is two rows and the dates, so the first day starts in the upper third. The rota's name;
+  under it its state, Undo, **Rota tools** and Add. Submit for review, Auto-schedule and the help are in Rota tools, Submit
+  with why it waits in words; it comes back beside Add while it works, and when its reason offers a way on (a save to
+  retry). The toolbar folds behind one button beside the dates, **Search, view and filters** (`folds`, `table_view.ts`),
+  which shows how many filters are on; a search in use keeps its box in sight.
 - **Schedule tools on a phone:** Print or export…, Published versions… and, for an account linked to a person,
   Subscribe in my calendar…, for every role that may use each; Change a published rota… and Archive… stay on the desktop.
   One place decides: each tool's `phone` flag beside its definition (`publishedTools` in `app.ts`), never the role mix.

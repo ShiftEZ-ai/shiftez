@@ -48,8 +48,14 @@ export function planned(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row[
   const w=b.data.workspace,facts=factsOf(b);
   return sessions.filter(s=>{if(!s.context)return true;const day=facts.of(s).day;return !(day>=String(w.starts_on)&&day<String(w.ends_on));});}
 /** All of a session's trouble in words: its name, tip and card. A narrow line says the first (troubleOn) and counts the rest. */
-export const troublesOn=(b:LayoutBoard,f:SessionFacts)=>f.troubles.map(t=>troubleWords(t,b.name)).join(' · ');
-export const troubleOn=(b:LayoutBoard,f:SessionFacts)=>f.trouble?troubleWords(f.trouble,b.name):'';
+export const troublesOn=(b:LayoutBoard,f:SessionFacts)=>f.troubles.map(t=>troubleWords(t,b.name,b.ctx.me.person_id)).join(' · ');
+export const troubleOn=(b:LayoutBoard,f:SessionFacts)=>f.trouble?troubleWords(f.trouble,b.name,b.ctx.me.person_id):'';
+/** The reader's own published duty that they are away from (ownDutyNotice says it). */
+export const ownAway=(b:LayoutBoard,f:SessionFacts)=>f.troubles.some(t=>t.kind==='away'&&!!t.own&&t.person===b.ctx.me.person_id);
+/** Staff beside their own absence: the places of that session are not counted. */
+export const placesQuiet=(b:LayoutBoard,f:SessionFacts)=>b.hooks?.checks===false&&ownAway(b,f);
+/** "2 of 3 places filled". */
+export const placesWords=(b:LayoutBoard,t:{have:number;need:number},sessions:readonly Row[])=>t.need&&!sessions.some(s=>placesQuiet(b,factsOf(b).of(s)))?`${t.have} of ${t.need} places filled`:'';
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */
 export const weekdayOf=(day:string)=>(new Date(day+'T12:00:00Z').getUTCDay()+6)%7;
@@ -67,6 +73,8 @@ export function dayCount(key:Legend,kind:'away'|'wish',n:number):HTMLElement|nul
   return key.mark(el('span',{class:'wl-count '+kind,'data-tip':words},glyph(),el('span',{'aria-hidden':'true'},String(n)),el('span',{class:'sr-only'},words)),
     kind==='away'?'away':'wish',el('span',{class:'wl-count '+kind,'aria-hidden':'true'},glyph()),label,LEGEND_ORDER.mark+0.5);
 }
+/** The same sign without a number: before the name of somebody who is away. */
+export const awaySign=(key:Legend):HTMLElement=>key.mark(el('span',{class:'wl-count away','aria-hidden':'true'},wbIcon('palmtree',12)),'away',el('span',{class:'wl-count away','aria-hidden':'true'},wbIcon('palmtree',12)),'People away',LEGEND_ORDER.mark+0.5);
 /** Arrow keys through a calendar of days: one tab stop, left and right by a day, up and down by a week, Home and End to
  *  the ends of the week, Page Up and Page Down by a month (APG grid keys on a group of buttons). */
 export function dayKeys(root:HTMLElement,buttons:ReadonlyMap<string,HTMLElement>,weekStart:number,start:string,paged?:(day:string)=>void){

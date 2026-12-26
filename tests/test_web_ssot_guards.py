@@ -688,8 +688,8 @@ def test_the_department_today_has_one_definition():
     assert lines == {line_of(DOM_TS, DOM_TS.index('export const departmentToday='))}, 'dom.ts works it out once'
 
 
-# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 25 Dec 2026:
-# 7,452,396 bytes of compiled modules, without comments, and 746,675 of app.css. Raw bytes: a compressed size would depend on
+# The page loads every client module at start, so each byte counts against LCP < 2.5 s (DESIGN.md). Measured 22 Dec 2026:
+# 7,561,028 bytes of compiled modules and 691,612 of app.css, plus about 18%. Raw bytes: a compressed size would depend on
 # the zlib build. Load a module on demand or remove dead code before raising a budget.
 SCRIPT_BUDGET_BYTES = 8_900_000
 STYLE_BUDGET_BYTES = 815_000

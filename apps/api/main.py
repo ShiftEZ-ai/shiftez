@@ -64,7 +64,7 @@ from .services.leave_disclosure import disclose_leave, with_leave_wording
 from .settings import Settings
 from .read_io import IndependentFileResponse, IndependentStaticFiles, background_io
 from packages.web_assets import WEB, asset_url, available_bundle_version, is_bundle_id
-from .schema import supported_revision
+from .schema import accepts_schema, supported_revision
 from .snapshots import (domain_snapshot,
                         publication_snapshot, fingerprint, snapshot_hash)
 from .services.common import CATALOGUES, scoped, expected
@@ -223,7 +223,7 @@ def create_app(settings: Settings | None = None, engine=None):
 
     def schema_ready(db):
         db.execute(text("SELECT 1"))
-        return list(db.scalars(text("SELECT version_num FROM alembic_version"))) == [schema_revision]
+        return accepts_schema(db)
 
     def warm_worker():
         with transaction(engine) as db:
@@ -3347,6 +3347,8 @@ def create_app(settings: Settings | None = None, engine=None):
                                   **undo,
                                   "name": visible_rota_name(db, actor, workspace.id, workspace.name),
                                   "publication_id": publication_id,
+                                  # The working copy behind the changes of its published rota, which a link opens instead.
+                                  "published_change_copy": etag_meta.get('change_lists', True),
                                   "allowed_actions": allowed_actions(db, actor, workspace, historical=historical,
                                                                       published=publication_id is not None)},
                     "current_input_revision": org.input_revision, "current_availability_revision": org.availability_revision,
@@ -3718,6 +3720,12 @@ def create_app(settings: Settings | None = None, engine=None):
                 person_id = actor.person_id
             if person_id:
                 require(person_id in projection["people"], "NOT_FOUND", "Person not found in this publication", 404)
+            if format in {'print', 'assignments', 'ics'}:
+                # A copy taken now says who is absent now, to the readers who see it on the Schedule.
+                from packages.domain.participation import mark_absent
+                from .services.schedule_view import publication_session_flags
+                projection['shifts'] = mark_absent(publication_session_flags(
+                    db, actor, pub, projection['shifts'], projection['timezone']))
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')
@@ -4632,12 +4640,15 @@ def create_app(settings: Settings | None = None, engine=None):
                     can_recheck=application_recheckable(projection['input_snapshot'], projection['result'], source),
                     superseded=job.status == 'succeeded' and bool(found[1]),
                     deferred=deferred)
+                from .services import hand_over
+                handed = projection.get(hand_over.KEY)
+                value['handed_over'] = hand_over.for_the_run(handed, attempts=job.attempts)
                 if job.status == 'running':
                     # Beside heartbeat_at, the second sign that the worker of this run lives. The page watches whether
                     # either changes and never compares them with a clock (web run_watch.ts).
                     from .services.generation_resume import attempts_left
                     from .services.recovery_wait import KEY as RECOVERY_WAIT, for_the_run
-                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job),
+                    value.update(worker_seen_at=found[3], last_attempt=not attempts_left(job, handed=hand_over.hand_over(handed, job.attempts)),
                                  recovery_wait=for_the_run(projection.get(RECOVERY_WAIT), status=job.status, attempts=job.attempts,
                                                            result_status=(projection['result'] or {}).get('status')))
             value['delta'] = complete_validation_delta(db, job, workspace, actor=actor)

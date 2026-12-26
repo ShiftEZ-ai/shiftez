@@ -131,7 +131,7 @@ export function sessionCard(b:LayoutBoard,given:Row,person?:string):Node[]{
     p||f.state==='closed'?null:f.need?line(f.have<f.need?'warn':f.old?'na':'ok',`${f.have} of ${f.need} places filled`,f.open?plural(f.open,'open place'):''):null,
     adds.length&&!p?line('info','Proposed to add',adds.map(b.fullName).join(' · ')):null].filter((n):n is HTMLElement=>!!n);
   const target:Target=p?{kind:'assignment',person,shift:String(s.id),day:f.day,label:b.fullName(person!)}:{kind:'session',shift:String(s.id),label:b.duty(s).name};
-  const who=p&&whoHead(b.ctx.catalogues,person!);  // who the person is comes first, as on every name
+  const who=p&&whoHead(b.ctx.catalogues,person!,f.day);  // who the person is comes first, as on every name
   return [p?hcHead(sessionCode(b.ctx,s),b.fullName(person!),`${b.duty(s).name} · ${when}`,hue):hcHead(sessionCode(b.ctx,s),b.duty(s).name,when,hue),...(who?[who]:[]),
     ...(p||!peopleOf(s).length?[]:[el('ul',{class:'hc-people'},...peopleOf(s).map(x=>nameLine(b,s,x,gone)))]),
     ...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),

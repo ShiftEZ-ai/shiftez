@@ -89,10 +89,42 @@ def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whol
 
 
 @pytest.mark.browser
+@pytest.mark.both_looks
 @pytest.mark.wall_benchmark
 def test_the_planner_first_open_bytes_wall_budget(browser, live_server, h):
     state = test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whole(browser, live_server, h)
     assert sum(r[2] for r in state['before']) < 1_000_000
+
+
+@pytest.mark.parametrize('schedule_look', ['default'], ids=['new_look'])
+def test_the_new_schedule_home_to_draft_week_does_not_drop_kept_list_reads(browser, live_server, h):
+    """The new look's initial view settlement must not replace the Home draw with an unkept list read."""
+    w, *_ = scale_department(h)
+    w = h.lifecycle(w, 'validate')['workspace']
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=False)
+    held = []
+    asked = []
+    parts = []
+    list_url = lambda url: urlsplit(url).path == '/api/workspaces' and urlsplit(url).query == 'limit=50&offset=0'
+    try:
+        reads_settled(page)
+        page.on('request', lambda request: asked.append(request.url) if list_url(request.url)
+                else parts.append(request.url) if urlsplit(request.url).path.endswith('/parts') else None)
+        page.route(list_url, lambda route: held.append(route))
+        page.evaluate('key => { location.hash = key; }', f'schedule/week/2026-10-11?edit={w["id"]}')
+        week = page.locator('#schedule-view:not([data-reading]) [data-shift]').first
+        expect(week).to_be_visible(timeout=PAGE_LOAD_MS)
+        assert not asked, 'opening a draft week must reuse Home\'s kept rota list'
+        assert not held, 'the draft week must not wait behind a second rota list request'
+        assert parts, 'the draft week must request its rota parts without waiting for a second list'
+    finally:
+        page.unroute(list_url)
+        for route in held:
+            try:
+                route.continue_()
+            except Exception:  # noqa: BLE001 - the page may already have left the route
+                pass
+        context.close()
 
 
 # Each day's header (filled/needed, short of staff) and each session's open places, as drawn.

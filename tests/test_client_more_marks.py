@@ -66,7 +66,7 @@ CASES = {'week': ('rule', 'away'), 'weekTeam': ('rule', 'away'), 'monthBands': t
 def draw(client_modules, script=SCRIPT + DRAWN):
     names = {'dom': 'dom', 'pl': 'person_label', 'pw': 'planner_week', 'pp': 'planner_people', 'sg': 'schedule_grid', 'lay': 'schedule_layouts', 'wd': 'wb_dims', 'wv': 'wb_view'}
     imports = '\n'.join(f'const {name}=await import({json.dumps((client_modules / f"{file}.js").as_uri())});' for name, file in names.items())
-    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=(()=>{{{script}}})();console.log(JSON.stringify(got));process.exit(0);'
+    script = f'{PRINT_DOM}\n{imports}\nconst input=JSON.parse(process.argv[1]);const got=await(()=>{{{script}}})();console.log(JSON.stringify(got));process.exit(0);'
     run = subprocess.run(['node', '--input-type=module', '-e', script, json.dumps({'kinds': ['none', *WORDS]})], capture_output=True, text=True, timeout=30)
     assert run.returncode == 0, run.stderr[-3000:]
     return json.loads(run.stdout)
@@ -89,9 +89,10 @@ def test_more_carries_the_worst_of_what_it_hides(drawn, layout, kind):
 
 WEEK_STRIP = """
   const s=scene('none',{}),day6='2026-10-06',entry={source:'r',sessions:2,errors:0,warnings:0,issue:null,sessions_to_fix:0,places_needed:2,places_filled:2,places_open:0,people_on:2},
-    said=away=>{const root=look(s,{layout:'hours'},{week:{source:'r',days:{sources:[{id:'r',kind:'published',name:'Rota',starts_on:day,ends_on:'2026-10-12'}],days:{[day6]:[{...entry,...(away?{away}:{})}]}}}});
+    said=async away=>{const root=look(s,{layout:'hours'},{week:{source:'r',days:Promise.resolve({sources:[{id:'r',kind:'published',name:'Rota',starts_on:day,ends_on:'2026-10-12'}],days:{[day6]:[{...entry,...(away?{away}:{})}]}})}});
+      await new Promise(done=>setTimeout(done,0));  // the other days are filled in when they are read
       return root.querySelectorAll('.wl-dh').find(n=>n.getAttribute('data-day')===day6).getAttribute('aria-label');};
-  return [said(),said({people:1,sessions:1,to_fix:1,places_filled:1,people_on:1})];
+  return Promise.all([said(),said({people:1,sessions:1,to_fix:1,places_filled:1,people_on:1})]);
 """
 
 

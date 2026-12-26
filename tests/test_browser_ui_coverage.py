@@ -17,6 +17,7 @@ from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
 from .conftest import TEST_PASSWORD, sqlite_harness
 from .governance_support import identity
+from .route_seed import add_plan
 from .test_browser import (config_section,   # noqa: F401
     PAGE_LOAD_MS, ROOT, _live_server_env, _live_server_event, _wait_for_live_server,
     browser, expect_loaded, live_server, navigate, new_context, open_app,
@@ -116,6 +117,7 @@ def inventory_server(tmp_path_factory, database_template):
         seed_inventory(harness)
         for extra_role in ('programme_lead', 'installation_admin', 'billing'):
             identity(harness, extra_role, [extra_role])
+        add_plan(harness)
         with transaction(harness.app.state.engine, write=True) as db:
             # The programme lead has one of their own, with its trainee: otherwise their lists hold nothing to change.
             db.scalars(select(m.Programme)).one().owner_identity_id = harness.seed['identities']['programme_lead']

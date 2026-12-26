@@ -1979,7 +1979,7 @@ export function exportDialog(host:ExportHost){
           if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
-        // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they have.
+        // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they are.
         const laid=await pagesOfAsync(srcs,s,{...layoutOpts(stale),first:doc=>{if(saving)return;working();show(doc);}});
         if(!laid||stale())return;
         const {doc,count:n,clipped,tall,over,floorLimited}=laid;

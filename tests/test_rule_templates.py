@@ -59,9 +59,11 @@ def test_template_lines_are_quota_blocks_with_their_own_amounts(h):
         w = h.shift(w, *DAY, people=[person])['workspace']
         w = h.shift(w, '2026-10-05T08:00:00+02:00', '2026-10-05T12:00:00+02:00', people=[person])['workspace']
     result = evaluate(h.snapshot(w))
-    rows = {r['person_id']: r for r in result['quota_report']['rows'] if r['policy_id'] == rule['id']}
-    assert {p: (r['amount'], r['starts_on'], r['status']) for p, r in rows.items()} == {
-        a: (3, '2026-10-01', 'met'), b: (1, '2026-10-01', 'above_maximum'), c: (0, '2026-10-04', 'met')}
+    rows = [r for r in result['quota_report']['rows'] if r['policy_id'] == rule['id']]
+    assert len(rows) == 4 and {(r['person_id'], r['line']): (r['amount'], r['starts_on'], r['ends_on'], r['actual'], r['status']) for r in rows} == {
+        (a, None): (3, '2026-10-01', '2026-11-01', 2, 'met'), (b, 0): (1, '2026-10-01', '2026-11-01', 2, 'above_maximum'),
+        # c's own number holds on its own days, everyone's on the others.
+        (c, 1): (0, '2026-10-04', '2026-10-11', 0, 'met'), (c, None): (3, '2026-10-01', '2026-11-01', 0, 'met')}
     assert {f['person_id'] for f in result['findings'] if f['rule_id'] == rule['id']} == {b}
     assert rule['id'] not in result['quota_report']['empty_policy_ids']
 

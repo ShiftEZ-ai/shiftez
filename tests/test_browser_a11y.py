@@ -1407,7 +1407,7 @@ def test_account_menu_sign_out_focus_ring_stays_whole_in_its_scrolling_list(brow
             expect(page.locator('.popover[aria-label=Account] + .pop-arrow')).to_be_hidden()
         else:
             assert menu.get_by_role('menu').evaluate('list => list.scrollHeight > list.clientHeight')
-        page.evaluate("() => Promise.all(document.querySelector('.popover').getAnimations().map(a => a.finished))")
+        page.evaluate("() => Promise.allSettled(document.querySelector('.popover').getAnimations().map(a => a.finished))")
         page.wait_for_function('() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))')
         page.keyboard.press('End')
         expect(menu.get_by_role('menuitem', name='Sign out')).to_be_focused()

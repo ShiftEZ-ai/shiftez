@@ -115,7 +115,9 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         clinic.locator('.rk-row-head').click()
         spot = page.locator('.rk-spot.locked')
         expect(spot).to_contain_text(re.compile(r'applies to \d+ (person|people) · 1 session · 1 day'))
-        spot.evaluate('n => Promise.all(n.getAnimations().map(a => a.finished))')  # the bar's pop-in animation
+        # The bar's pop-in animation. A redraw puts a new bar there and ends the old one's: wait for the bar that stays.
+        page.wait_for_function('''() => {const bar = document.querySelector('.rk-spot.locked');
+            return !!bar && bar.getAnimations().every(a => a.playState !== 'running');}''')
         assert spot.bounding_box()['x'] + spot.bounding_box()['width'] <= page.locator('.rk-panel').bounding_box()['x']  # not under the panel
         # Nor while it pops in, which it does again on every redraw: the first frame of that animation, held still.
         first = spot.evaluate('''n => {n.style.animation = 'none'; n.offsetWidth; n.style.animation = '';

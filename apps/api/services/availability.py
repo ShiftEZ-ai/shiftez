@@ -1474,6 +1474,7 @@ def _project(db, actor, team, source, row, names, recorded_details=False, swap_c
                 "effective_status": state, "person_id": row.proposer_person_id,
                 **(swap_cache["audience_states"] if swap_cache is not None else swaps.audience_states(db, [row])).get(
                     row.id, {"audience_pending": False, "audience_failed": False}),
+                "supervision": (swap_cache["supervision"] if swap_cache is not None else swaps.supervision(db, [row])).get(row.id, []),
                 "proposer_name": names(row.proposer_person_id),
                 "recipient_name": names(row.recipient_person_id) if row.recipient_person_id else None,
                 "offered_assignment": ({**duty_cache[row.first_assignment_id], "publication_id": row.publication_id}
@@ -2048,6 +2049,7 @@ def list_all(db, actor, types=(), stages=(), person_id=None, limit=100, offset=0
     swap_rows = [row for source, row, _ in shown if source == "swap"]
     public_swaps = [row for row in swap_rows if swaps.public_offer(actor, row)]
     swap_cache = swaps.list_cache(db, actor, public_swaps) if public_swaps else {"audience_states": {}}
+    swap_cache["supervision"] = swaps.supervision(db, [row for row in swap_rows if not swaps.public_offer(actor, row)])
     swap_cache["audience_states"].update(swaps.audience_states(db, [row for row in swap_rows if not swaps.public_offer(actor, row)]))
     duty_cache = _duty_cache(db, swap_rows)
     type_ids = {row.assignment_type_id for source, row, _ in shown if source == "wish" and row.assignment_type_id}

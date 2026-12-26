@@ -292,6 +292,51 @@ def test_the_supervisor_named_for_a_swap_stays_while_they_may_whoever_else_comes
     assert department.stored(candidate) == [{'P': STAFF, 'S': SUPERVISOR}, {'R': STAFF, 'T': TRAINEE, 'S': STAFF}]
 
 
+def told(h, department, swap):
+    """The supervisor each of the two and the approver read for this swap before it is approved, in Requests and at its address,
+    and the one the approver reads in the change itself."""
+    read = {}
+    for role in ('staff_T', 'staff_P', 'approver'):
+        listed = next(row for row in h.get(role, '/api/requests/all?limit=100')['items'] if row['id'] == swap['id'])
+        opened = h.get(role, f"/api/requests/all?id={swap['id']}")['item']
+        by_itself = h.get(role, f"/api/swaps/{swap['id']}")['swap']
+        assert listed.get('supervision') == opened.get('supervision') == by_itself.get('supervision')
+        read[role] = [(department.names[row['person_id']], department.names[row['supervisor_person_id']]) for row in listed.get('supervision') or []]
+        assert all(row['person'] and row['supervisor'] for row in listed.get('supervision') or [])
+    changed = h.get('approver', f"/api/workspaces/{swap['workspace_id']}")['change_diff']['sessions']
+    read['the change'] = [(department.names[p['person_id']], department.names[p['supervisor_person_id']])
+                          for row in changed for p in row['after']['participants'] if p['supervisor_person_id']]
+    return read
+
+
+def notices(h, swap, step):
+    with transaction(h.app.state.engine) as db:
+        return [(row.state, set(row.payload['person_ids'])) for row in db.scalars(select(m.Outbox).where(m.Outbox.kind == 'swap'))
+                if row.payload['swap_id'] == swap['id'] and row.event_key.endswith(':' + step)]
+
+
+@pytest.mark.parametrize('by', ['a coordinator', 'the system'])
+def test_the_two_and_the_approver_read_who_supervises_before_the_approval(rota, by):  # noqa: F811
+    """Nobody asked them whom they want. Another name later is read again, and the two are told."""
+    department = Department(rota, further=LATER).publish()
+    reply = department.between_colleagues()
+    swap = {**reply['swap'], 'workspace_id': reply['workspace']['id']}
+    candidate = rota.lifecycle(reply['workspace'], 'submit')['workspace']
+    everybody = {'staff_T', 'staff_P', 'approver', 'the change'}
+    assert told(rota, department, swap) == dict.fromkeys(everybody, [('T', 'S')])
+    assert notices(rota, swap, 'supervisor') == []
+    if by == 'the system':
+        rota.lifecycle(candidate, 'approve', 'approver')
+    lost(rota, department, 'S')
+    if by == 'the system':
+        with transaction(rota.app.state.engine, write=True) as db:
+            swaps.automatically_publish(db, db.get(m.SwapRequest, swap['id']))
+    else:
+        rota.lifecycle(rota.lifecycle(candidate, 'reopen')['workspace'], 'submit')
+    assert told(rota, department, swap) == dict.fromkeys(everybody, [('T', 'R')])
+    assert notices(rota, swap, 'supervisor') == [('queued', {department.ids['T'], department.ids['P']})]
+
+
 @pytest.mark.parametrize('when', ['submitted', 'approved', 'approved, published by the system'])
 def test_a_supervisor_who_may_no_longer_is_replaced_without_asking_the_two_again(rota, when):  # noqa: F811
     department = Department(rota, further=LATER).publish()

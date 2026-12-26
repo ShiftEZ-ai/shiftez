@@ -23,7 +23,7 @@ from ortools.sat.python import cp_model
 from .candidate_evidence import candidate_evidence, direct_coverage_shortages, focused_candidate_people
 from . import leadership
 from .handover import handover_issue, handovers
-from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover,
+from .validation import (effective_type_definition, forbidden_transition_pairs, is_open_extra_cover, pair_scope,
                          staffing_peers, staffing_policy_key)
 from .participation import presence_intervals
 from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_allowed, duty_labels, assignment_fixed,
@@ -1165,7 +1165,9 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
     # The canonical latest-end sweep: nested work cannot replace a later occupied end.
     policies_by_severity = sorted(data['policies'], key=lambda p: p['definition']['severity'] != 'mandatory')
     pair_policies = [p for p in policies_by_severity if p['definition']['rule']['kind'] in {'min_rest', 'forbidden_transition'}]
-    focal_of = {}  # (policy, person) -> the focus duties the rule applies to
+    # (policy, person) -> the duties the rule names. One of them can stand in the rota before or after: a pair counts
+    # when the rule names either duty and either duty is in focus (validation.pair_scope).
+    focal_of = {}
     for policy in pair_policies:
         control.check()
         rule, named = policy['definition']['rule'], named_people(policy['definition']['scope'])
@@ -1174,9 +1176,24 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             if named is not None and pid not in named:
                 continue  # the rule names other people
             # Regular and overtime forms of one duty share the answer: check each duty once.
-            candidates = {(s['id'], a, b): s for s, p, a, b, _ in entries if s['id'] in focus
-                          and (rule.get('include_overtime', True) or not p['overtime'])}
-            focal_of[id(policy), pid] = {sid for (sid, a, b), s in sorted(candidates.items()) if policy_applies(data, policy, pid, s, a, b)}
+            spans = [(a, b) for s, _, a, b, _ in entries if s['id'] in focus]
+            if not spans:
+                continue
+            # A duty of another rota matters only this close to the person's own span here: less than the rest away, or
+            # starting on the local day before or after (which can lie more than 48 hours apart when the clocks change).
+            if rule['kind'] == 'min_rest':
+                reach = timedelta(hours=rule['hours'])
+                lo, hi = min(a for a, _ in spans) - reach, max(b for _, b in spans) + reach
+            else:
+                local = ZoneInfo(data['organisation']['timezone'])
+                first = min(a for a, _ in spans).astimezone(local).date() - timedelta(days=1)
+                last = max(a for a, _ in spans).astimezone(local).date() + timedelta(days=1)
+            named_duties = {(s['id'], a, b): row for row in entries for s, _, a, b, _ in (row,)
+                            if s['id'] in focus or (lo < b and a < hi if rule['kind'] == 'min_rest' else
+                                                    first <= a.astimezone(local).date() <= last)}
+            names = pair_scope(data, policy, pid)
+            focal_of[id(policy), pid] = {key[0] for key, row in sorted(named_duties.items(), key=lambda item: item[0])
+                                         if names(row)}
     # Per person, the pair rules run over "runs": focus duties at identical times that every pair rule treats alike
     # (type, overtime form, which rules apply) merge into one row whose choice is their sum. Rows at identical times
     # exclude each other, so a pair constraint over two runs is exactly the constraints over all their row pairs, and
@@ -1219,7 +1236,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             rows = timeline[pid]
             if rule['kind'] == 'forbidden_transition':
                 local = ZoneInfo(data['organisation']['timezone'])
-                for i, j in forbidden_transition_pairs(rule, rows, local, focal):
+                for i, j in forbidden_transition_pairs(rule, rows, local, focus, lambda row: row[0]['id'] in focal):
                     s, _, a, b, x = rows[i]
                     t, _, c, d, y = rows[j]
                     if (exception_for(data, policy, pid, a, d)
@@ -1244,7 +1261,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                     day = aware(r['start']).astimezone(local).date()
                     for s, _, a, b, x in rows:
                         target_day = a.astimezone(local).date()
-                        if s['id'] in focal and (
+                        if s['id'] in focal and s['id'] in focus and (
                             s['assignment_type_id'] in rule['to_type_ids'] and (target_day - day).days == 1
                             or s['assignment_type_id'] in rule['from_type_ids'] and (day - target_day).days == 1):
                             if mandatory:
@@ -1258,9 +1275,10 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 return s['id'] == t['id'] or c < b and (s['id'] in focus or t['id'] in focus)
 
             def rested(u, v):
-                """The rule keeps rows u < v apart: too close, one of them in its scope, no exception."""
+                """The rule keeps rows u < v apart: too close, one of them in its scope, one in focus, no exception."""
                 (s, _, _, b, _), (t, _, c, _, _) = rows[u], rows[v]
                 return (duration_hours(b, c) < rule['hours'] and (s['id'] in focal or t['id'] in focal)
+                        and (s['id'] in focus or t['id'] in focus)
                         and not exception_for(data, policy, pid, min(b, c), max(b, c)))
             window_end = -1  # the rows up to here are in the last window added
             for i, (s, _, a, b, x) in enumerate(rows):
@@ -1588,15 +1606,16 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                 if len(terms) > 1:
                     model.add_max_equality(distinct_terms[pid], terms)
             expression = sum(distinct_terms.values())
+            # The solver and validator share the same reporting duty.
+            subject = leadership.group_anchor(group, selected, focus)
             if req['minimum']:
-                coverage_floor(expression, req['minimum'], min(s['id'] for s, _ in group['duties']),
+                coverage_floor(expression, req['minimum'], subject,
                                max(1, int((group['end'] - group['start']).total_seconds() // 60)),
                                code='LEAD_GAP', start=group['start'], end=group['end'],
                                lead_requirement=req)
             if req['maximum'] is not None:
                 cap_count = sum(distinct(factual_flags).values()) if req.get('selection_order') else expression
-                model.add(cap_count <= req['maximum']).with_name(
-                    'duty:' + min(s['id'] for s, _ in group['duties']))
+                model.add(cap_count <= req['maximum']).with_name('duty:' + subject)
 
     pairings = {}
     pairs_by_trainee = defaultdict(dict)

@@ -27,7 +27,7 @@ from .conditions import eligible_supervisors, supervisor_condition, trainee_plac
 from .supervision_levelling import levelled_order, session_spread_policies
 from .participation import presence_intervals
 from .patterns import day_of, wish_outcomes, wish_shape
-from .recurrence import inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
+from .recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive, with_series_state, usual_assignee_fixed, series_candidate_allowed
 from .fill_priority import (STAGE_ORDER, allocation_order_rules, allocation_tier, mandatory_order_groups,
                             allocation_week, counts_distinct_trainees, recorded_trainee_pairs, stage_progress,
                             trainee_place_ordinal, trainee_place_pairs, trainee_place_policies, trainee_place_rows,
@@ -45,7 +45,10 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 70: read rule hours and quota periods at a clock change (#4561); main counts from 70, the release branch from 55.
 # 71: a strength taken from above is kept for the hours it was asked for (#4802); the release branch has its own number.
 # 72: only an unsupervised duty's own reason waives its missing supervisor (#4719).
-ALGORITHM_VERSION = "bounded-greedy-72"
+# 73: only sessions that take place count for a shared team lead, over midnight too (#4837).
+# 73: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
+# 73: a person's own quota line with dates takes the broader line away on those dates only (#4887).
+ALGORITHM_VERSION = "bounded-greedy-73"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',
                   'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS', *DUTY_RUN_CODES.values()}
@@ -2071,8 +2074,26 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
     lead_goals = [p for p in data['_distribution_goals'] if p['definition']['rule']['metric'] == 'lead_turns']
     lead_preferences = lead_preference_rules(data)
     historical_lead_goals = least_used_lead_goals(data)
-    lead_turns = leadership.lead_turn_pairs(data)
-    lead_turn_counts = Counter(pid for _, pid in lead_turns)
+    lead_turn_counts = Counter()
+    # Closed duties an absence policy keeps in the workload targets still count as turns, as in the fairness report.
+    # The least-used-lead history below reads only the duties that take place, as the score does.
+    closure_policies = active_absence_closure_policies(data)
+    counted_closures = {s['id'] for s in data['shifts'] if inactive(s) and any(p.get('team_lead') for p in s['participants'])
+                        and counts_in_workload_targets(data, s, policies=closure_policies)}
+
+    # The same live duties, with a planned copy of each counted closure (nobody's place on one changes in a run).
+    counted_data = {**data, 'shifts': [{**s, 'cancelled': False, 'closed': False} if s['id'] in counted_closures else s
+                                       for s in data['shifts']]} if counted_closures else data
+
+    def count_lead_turns():
+        nonlocal lead_turns, counted_turns
+        counted_turns = leadership.lead_turn_pairs(counted_data)
+        lead_turns = leadership.lead_turn_pairs(data) if counted_closures and historical_lead_goals else counted_turns
+        lead_turn_counts.clear()
+        lead_turn_counts.update(pid for _, pid in counted_turns)
+
+    lead_turns = counted_turns = None
+    count_lead_turns()
 
     focus_ids = set(data['focus_ids'])
     lead_times = defaultdict(list)
@@ -2181,28 +2202,33 @@ def _generate(snapshot: dict, time_budget_seconds: float, priority_shifts=(), *,
                     index_turn(shift, participant)
 
     def recount_lead_turns():
-        nonlocal lead_turns
-        lead_turns = leadership.lead_turn_pairs(data)
-        lead_turn_counts.clear()
-        lead_turn_counts.update(pid for _, pid in lead_turns)
+        count_lead_turns()
         rebuild_lead_times()
 
     rebuild_lead_times()
 
     def record_new_lead(shift, participant):
         pid = participant['person_id']
-        # Adding a flag can displace credit only inside the shared groups it joins.
-        duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(data, shift)
-                      for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
-        for sid, (duty, row) in duplicates.items():
-            if (sid, pid) in lead_turns:
-                lead_turns.remove((sid, pid))
-                lead_turn_counts[pid] -= 1
-                index_turn(duty, row, remove=True)
-        if shift['id'] not in duplicates:
-            lead_turns.add((shift['id'], pid))
-            lead_turn_counts[pid] += 1
+
+        def credit(view, turns):
+            # Adding a flag can displace credit only inside the shared groups it joins.
+            duplicates = {duty['id']: (duty, row) for group in leadership.concurrent_groups(view, shift)
+                          for duty, row in leadership.duplicate_lead_turns(group) if row['person_id'] == pid}
+            lost = [displaced for sid, displaced in duplicates.items() if (sid, pid) in turns]
+            turns.difference_update((duty['id'], pid) for duty, _ in lost)
+            gained = shift['id'] not in duplicates
+            if gained:
+                turns.add((shift['id'], pid))
+            return lost, gained
+
+        lost, gained = credit(data, lead_turns)
+        for duty, row in lost:
+            index_turn(duty, row, remove=True)
+        if gained:
             index_turn(shift, participant)
+        if counted_closures:  # One of them can hold this person's turn in the shared group.
+            lost, gained = credit(counted_data, counted_turns)
+        lead_turn_counts[pid] += gained - len(lost)
 
     def lead_order(shift, candidates):
         start = aware(shift['start'])

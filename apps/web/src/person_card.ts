@@ -14,7 +14,7 @@ import {activeOn,type Context} from './forms.js';
 import {appliesWords} from './rule_view.js';
 import {contactAutocomplete,contactTypeLabel,contactVisibleTo} from './contacts.js';
 import {sessionPlace} from './schedule_item.js';
-import {hoursNow} from './person_hours.js';
+import {hoursNow,unitQuota} from './person_hours.js';
 import {CONTACT_KIND_ACTIONS,type PersonCard,type PersonCardDuty,type VisibleContact,type ContactTypeInput} from './generated.js';
 import type {Row} from './types.js';
 
@@ -98,8 +98,8 @@ function more(ctx:Context,p:Row,card:PersonCard,hooks:CardHooks):{toggle:HTMLEle
   if(worked)facts.push(['Hours',`${num(worked.hours)} ${worked.maximum==null?'h':`of ${num(worked.maximum)} h`} · ${worked.period}`]);
   if(period){
     if(typeof period.totals.session_units==='number'){
-      const unitQuota=(period.quotas||[]).find(q=>q.metric==='session_units'&&!((q.assignment_type_ids as unknown[]|undefined)?.length));
-      facts.push(['Session units',unitQuota?.amount!=null?`${unitNum(period.totals.session_units)} of ${unitNum(Number(unitQuota.amount))}`:unitNum(period.totals.session_units)]);
+      const quota=unitQuota(period,p.id);
+      facts.push(['Session units',quota?`${unitNum(period.totals.session_units)} of ${unitNum(quota.amount)}`:unitNum(period.totals.session_units)]);
     }}
   const standing=(card.fairness?.goals||[]).flatMap(g=>g.people.filter(r=>r.person_id===p.id)).sort((a,b)=>b.cost-a.cost)[0];
   if(standing)facts.push(['Fairness',standing.status==='within'?'Within range':standing.status==='above'?'Above range':'Below range']);

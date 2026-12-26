@@ -1,4 +1,4 @@
-import {el,overflowMore,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -228,8 +228,15 @@ export function outsideRota(f:Row):string{
   const span=days%7?`${days}-day`:`${days/7}-week`;
   return f.reach?`From the ${span} ${f.reach==='before'?'look-back before':'look-ahead after'} this rota (${dates})`:`Counted over ${dates}, partly outside this rota`;
 }
-/** A finding's numbers and, when its rule window reaches outside the rota, that window: shown beside every issue's details. */
-export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f)].filter(Boolean).join(' · ');
+/** The duty of another rota that a rest, next-day or overlap finding is about ("with Night, Sat 10 Oct 20:00–08:00, in
+ *  Rota A (4–10 Oct 2026)"), so that the planner knows where to go (series_conflicts.py neighbour_duties). */
+function otherDuty(f:Row):string{
+  const o=((f.detail||{}) as Row).other_duty as {rota:string;duty:string;starts_on:string;ends_on:string;start:string;end:string}|undefined,zone=departmentTimeZone();
+  return o?`with ${o.duty}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}, in ${o.rota} (${spanLabel(o.starts_on+'T00:00:00Z',o.ends_on+'T00:00:00Z','UTC')})`:'';
+}
+/** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
+ *  issue's details. */
+export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */

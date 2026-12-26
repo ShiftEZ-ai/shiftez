@@ -272,7 +272,8 @@ def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
             answered[role] += reply.status_code == 200
             assert not [sign for sign in signs if sign in reply.text] and '_current_safety_scope' not in reply.text, (role, path)
             if reply.status_code == 200 and 'json' in reply.headers.get('content-type', ''):
-                assert not [key for key in keys_of(reply.json()) if key.startswith('_')], (role, path)
+                # The catalogues send `_versions` for their readers.
+                assert not {key for key in keys_of(reply.json()) if key.startswith('_')} - {'_versions'}, (role, path)
     assert all(count > 20 for count in answered.values()), answered
 
 

@@ -190,7 +190,8 @@ def errors_everywhere(h, made):
     checks['coverage page'] = h.get('coordinator', f'/api/publications/{publication(h, made)[0]}/coverage')['evaluation']
     found = {name: sorted({row['code'] for row in finding_observations(check) if row['severity'] == 'error'}) for name, check in checks.items()}
     causes = h.get('coordinator', f"/api/workspaces/{made['id']}/fix-list")['causes']
-    return {**found, 'fix list': [cause['title'] if 'title' in cause else cause for cause in causes if cause['level'] == 'must']}
+    musts = [cause for cause in causes if cause['level'] == 'must']
+    return {**found, 'fix list': sorted({key.split('|')[0] for cause in musts for key in cause['finding_keys'] or [cause['title']]})}
 
 
 def alerted(h, made):
@@ -258,8 +259,10 @@ def test_what_a_duty_type_asks_after_publishing_is_not_asked_of_the_published_ro
         row.definition, row.revision = now, row.revision + 1
         db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
     after = errors_everywhere(h, h.detail(made)['workspace'])
-    assert not any(after.values()) and not alerted(h, made), after
-    assert publication(h, made) == before
+    # Any change of a duty type is noted as such, in the check that compares definitions and in its Fix list.
+    noted = {False, 'fix list'}
+    assert after == {name: ['TYPE_VERSION_CHANGED'] if name in noted else [] for name in after} and noted < after.keys(), after
+    assert not alerted(h, made) and publication(h, made) == before
     # The same duties under the new definition: the check does find somebody without a programme.
     with transaction(h.app.state.engine) as db:
         data = domain_snapshot(db, db.get(m.Workspace, made['id']), operational=True)

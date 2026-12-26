@@ -621,6 +621,9 @@ dialog #toast-tray{bottom:20px}
 .publish-issues{display:flex;flex-direction:column;gap:var(--space-2);max-height:40vh;overflow:auto}
 .issue-spot{animation:issue-spot 1.6s var(--ease) 2}
 @keyframes issue-spot{0%,100%{box-shadow:none}50%{box-shadow:0 0 0 3px var(--accent)}}
+/* Its whole cell answers too: a ring on one small pill in view reads as nothing happened. */
+.wk-cell:has(.issue-spot){animation:issue-cell 1.6s var(--ease) 2}
+@keyframes issue-cell{0%,100%{box-shadow:none}50%{box-shadow:inset 0 0 0 3px var(--accent);background-color:var(--accent-soft)}}
 .card-status{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-xs);line-height:1.4;color:var(--muted)}
 .card-status.success{color:var(--ok-text)}
 .card-status.error{color:var(--err-text)}
@@ -4476,11 +4479,12 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
    Needs you and Today (home_today.ts) in the main column; the rota months, my duties, away today and notices beside
    them (home.ts). Two columns (main + 340px) on desktop, one on phones. */
 .home-grid{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:var(--space-4);align-items:start}
-/* The day strip needs its width: with Today on the page the side cards stand beside it from 1160 px, below it before. */
-@container work (max-width:1160px){.home-grid:has(.home-today){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-today) .home-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start}}
-@container work (min-width:1001px){.home-grid:has(>.home-weeks){grid-template-rows:auto 1fr}.home-grid>.home-weeks{grid-area:2/1}.home-grid:has(>.home-weeks)>.home-side{grid-area:1/2/span 2}
-  .home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}.home-grid:has(>.home-weeks):not(:has(>.home-main>.panel:not([hidden])))>.home-weeks{grid-row:1/span 2}}  /* a doctor's Home: the next duty with the weeks right under it, and what needs them beside both */
+/* The day strip and the weeks need their width: with one of them on the page the side cards stand beside it from 1160 px, in a row of their own before. */
+@container work (max-width:1160px){.home-grid:has(.home-today,>.home-weeks){grid-template-columns:minmax(0,1fr)}.home-grid:has(.home-today,>.home-weeks) .home-side{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));align-items:start}}
+@container work (min-width:1161px){.home-grid:has(>.home-weeks){grid-template-rows:auto 1fr}.home-grid>.home-weeks{grid-area:2/1}.home-grid:has(>.home-weeks)>.home-side{grid-area:1/2/span 2}
+  .home-grid:has(>.home-weeks):not(:has(>.home-main>.panel:not([hidden])))>.home-weeks{grid-row:1/span 2}}  /* a doctor's Home: the next duty with the weeks right under it, and what needs them beside both */
 .home-main,.home-side{display:flex;flex-direction:column;gap:var(--space-4);min-width:0}
+.home-grid:has(.home-hero[data-none])>.home-main:not(:has(>.panel:not([hidden]))){display:none}
 .home-main>.panel,.home-side>.panel{margin:0;overflow-x:clip}  /* whatever a card holds, it never widens the page */
 .home-card{padding:var(--space-3-5) var(--space-4)}
 .home-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-1) var(--space-2);min-height:24px;margin-bottom:var(--space-2-5);min-width:0}  /* every card head one height: cards with links line up with cards without */
@@ -4622,7 +4626,7 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .nested-card .swap-turnaround{margin-top:var(--space-1)}
 .swap-turnaround-slot:empty{display:none}
 /* Coming up on a desktop (home_weeks.ts): a small calendar of the reader's own duties and time away. */
-.home-grid>.home-weeks{margin:0;min-width:0}.hw-later{margin:var(--space-2-5) 0 0;font-size:var(--text-sm)}
+.home-grid>.home-weeks{margin:0;min-width:0;container:weeks/inline-size}.hw-later{margin:var(--space-2-5) 0 0;font-size:var(--text-sm)}
 .hw-key{width:16px;height:12px;border:1px solid var(--line-2);border-radius:var(--radius-2xs)}
 .home-weeks .view-legend{margin-top:var(--space-2-5)}
 .hw{width:100%;table-layout:fixed;border-collapse:collapse}
@@ -4642,6 +4646,19 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 .hw-label{display:block;overflow-wrap:anywhere}.hw-item .wk-tag{margin-right:var(--space-1)}
 .hw-note{display:flex;align-items:center;gap:var(--space-1);color:var(--warn-text);font-weight:500}.hw-note .icon{width:12px;height:12px;flex:none}
 .hw-item.cont .hw-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.hw-span{display:none}
+/* Under 100 px a day a duty's time no longer fits on one line: the same duties and time away as a list, by the room the card has. */
+@container weeks (width < 700px){
+  .hw,.hw tbody,.hw tr{display:block}
+  .hw-day{display:grid;grid-template-columns:84px minmax(0,1fr);gap:var(--space-1) var(--space-2-5);height:auto;padding:var(--space-1-5) 0;border:0;border-top:1px solid var(--line-soft)}.hw-day.today{box-shadow:none}
+  .hw thead,.hw-day:not(:has(.hw-item)),.hw:has(.hw-day:not(.past) .hw-item) .hw-day.past{display:none}
+  .hw-date{flex-direction:column;justify-content:flex-start;gap:0;padding-top:var(--space-1);font-size:var(--text-sm)}.hw-date>span{display:none}.hw-date::after{content:attr(data-day)}
+  .hw-item{grid-column:2;display:flex;flex-wrap:wrap;align-items:baseline;gap:0 var(--space-2);margin:0;padding:var(--space-1) var(--space-2);font-size:var(--text-sm)}.hw-item .wk-tag{margin:0}
+  .hw-time,.hw-span{display:block;font-family:var(--mono);font-size:var(--text-xs);font-weight:600}.hw-span+.hw-time{display:none}
+  .hw-item.cont .hw-label{position:static;width:auto;height:auto;overflow:visible;clip-path:none}
+  .hw-day:not(.today):not(:has(.hw-item:not([data-cont]))),.hw-day:not(.today) .hw-item[data-cont]{display:none}  /* what goes on is said once, by its first day or today */
+  .home-weeks .view-legend li:has(.hw-key),.home-weeks .view-legend:has(>li:first-child .hw-key){display:none}  /* no empty day is drawn, so no hatch */
+}
 .home-away-list{font-size:var(--text-sm)}
 .home-away-list li{display:flex;align-items:center;gap:var(--space-2);padding:calc(var(--space-1-5) - var(--space-px)) 0;min-width:0}
 .home-away-list .truncate{flex:1;font-weight:500}
@@ -4906,7 +4923,7 @@ button.hw-item{cursor:pointer}button.hw-item:hover{border-color:var(--accent-hov
 /* ---------- Schedule: one timeline, layers, day dots ---------- */
 /* Day dots: fill = state (solid published, hollow draft, half = two rotas on one day), colour = health. */
 .sd-dot{--c:var(--ok);display:inline-block;width:9px;height:9px;border-radius:var(--r-full);flex:none;background:var(--c)}
-.sd-dot.warn{--c:var(--warn)}.sd-dot.err{--c:var(--err)}.sd-dot.unchecked,.sd-dot.key{--c:var(--ink-2)}
+.sd-dot.warn{--c:var(--warn)}.sd-dot.err{--c:var(--err)}.sd-dot.unchecked,.sd-dot.issued,.sd-dot.key{--c:var(--ink-2)}
 .sd-dot.draft{background:var(--surface);box-shadow:inset 0 0 0 2px var(--c)}
 .sd-dot.both{background:linear-gradient(90deg,var(--c) 50%,var(--surface) 50%);box-shadow:inset 0 0 0 2px var(--c)}
 .sd-dot.none{visibility:hidden}

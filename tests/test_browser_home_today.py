@@ -378,8 +378,11 @@ def test_staff_see_the_weeks_ahead_and_what_is_not_published(browser, live_serve
         for width in (1440, 1100):
             page.set_viewport_size({'width': width, 'height': 1000})
             assert page.evaluate(CUT) == [], width
-            # The weeks stand right under the next duty, and Needs you beside both: no empty field between them.
             hero, card, needs = (page.locator(f'#main {s}').bounding_box() for s in ('.home-hero', '.home-weeks', '.home-needs'))
+            if width == 1100:  # one column: the weeks take all of it
+                assert card['width'] == hero['width'] and hero['y'] < needs['y'] < card['y'], (hero, card, needs)
+                continue
+            # The weeks stand right under the next duty, and Needs you beside both: no empty field between them.
             assert 0 < card['y'] - hero['y'] - hero['height'] <= 24 and abs(card['x'] - hero['x']) <= 1, (width, hero, card)
             assert needs['x'] >= hero['x'] + hero['width'] and abs(needs['y'] - hero['y']) <= 1, (width, hero, needs)
         weeks.get_by_role('button', name=re.compile(r'08:00–12:00')).last.click()
@@ -388,6 +391,54 @@ def test_staff_see_the_weeks_ahead_and_what_is_not_published(browser, live_serve
     with home(browser, live_server, 'staff', PHONE) as page:
         expect(page.locator('#main .home-duties, #main .home-hero').first).to_be_visible()
         expect(page.locator('#main .hw')).to_have_count(0)
+
+
+def test_the_weeks_stay_readable_in_the_room_a_side_panel_leaves(browser, live_server, h):
+    """By the room the card has, not the window's: seven days while a duty's time fits on one line, else the same duties and
+    time away as a list, where a night says both its ends and time away its last day."""
+    a, b, _ = h.seed['people']
+    day = local_today()
+    on = lambda n: day + timedelta(days=n)
+    at = lambda n, hour: f'{on(n)}T{hour:02}:00:00+02:00'
+    w = h.workspace('Weeks rota', day.isoformat(), on(10).isoformat())
+    for start, end, people in ((at(1, 8), at(1, 12), [a, b]), (at(2, 22), at(3, 6), [a]), (at(5, 13), at(5, 17), [a])):
+        w = h.shift(w, start=start, end=end, people=people)['workspace']
+    h.publish(w)
+    h.command('coordinator', 'availability.record', {'person_id': a, 'kind': 'recorded_leave', 'leave_type': 'Annual leave', 'start': at(7, 0), 'end': at(9, 0),
+        'private_reason': 'Fictional family visit'})
+    # One step: what each duty and time away shows, how many lines its time takes, and the form it all has.
+    drawn = """() => {const card = document.querySelector('#main .home-weeks'), lines = n => {const r = document.createRange(); r.selectNodeContents(n); return new Set([...r.getClientRects()].map(x => Math.round(x.top))).size;};
+        const seen = n => n.getClientRects().length > 0, words = n => n.innerText.replace(/\\s+/g, ' ').trim();
+        const items = [...card.querySelectorAll('.hw-item')].filter(seen);
+        return {list: getComputedStyle(card.querySelector('.hw')).display === 'block', card: card.clientWidth, whole: card.offsetWidth === document.querySelector('#main .home-hero').offsetWidth,
+            days: [...card.querySelectorAll('.hw-day')].filter(seen).length, hatch: [...card.querySelectorAll('.hw-key')].filter(seen).length, items: items.map(words),
+            times: items.flatMap(n => [...n.querySelectorAll('.hw-time, .hw-span')].filter(seen).map(lines)), tallest: Math.max(...items.map(n => n.offsetHeight))};}"""
+    with home(browser, live_server, 'staff', {'width': 1024, 'height': 900}) as page:
+        expect(page.locator('#main .hw-item.away').first).to_be_visible()
+
+        def look(width):
+            page.set_viewport_size({'width': width, 'height': 900})
+            found = page.evaluate(drawn)
+            assert found['whole'] and found['times'] and set(found['times']) == {1} and found['tallest'] <= 90, (width, found)
+            assert found['list'] == (found['card'] < 732), (width, found)  # 700 px of room and the card's own space
+            assert page.evaluate(CUT) == [], width
+            return found
+        closed = [look(width) for width in (900, 1024, 1225)]  # 1225: the first width with Needs you beside the weeks
+        assert all(not c['list'] and c['days'] == 35 for c in closed), closed
+        page.set_viewport_size({'width': 1024, 'height': 900})
+        page.locator('#main .home-hero-with').get_by_role('button', name=re.compile('^Staff 02')).click()
+        expect(page.locator('.dock-panel.person-panel')).to_be_visible()
+        opened = look(1024)
+        assert opened['list'] and opened['days'] == len(opened['items']) == 4 and not opened['hatch'], opened
+        assert [i.split(' ')[0] for i in opened['items'][:3]] == ['08:00–12:00', '22:00–06:00', '13:00–17:00'], opened
+        last = on(8)
+        assert re.fullmatch(rf'until \w{{3}} {last.day} \w{{3}} Annual', opened['items'][3]), opened
+        expect(page.locator('#main .home-weeks')).to_have_accessible_name('Coming up')
+        for width in (1100, 1200):
+            look(width)
+        # A duty in the list keeps its own menu.
+        page.locator('#main .hw-item.duty:not(.cont)').nth(1).click()
+        expect(page.get_by_role('menu', name=re.compile('^Actions for '))).to_be_visible()
 
 
 def test_grey_in_the_four_weeks_means_past_wherever_the_pointer_is(browser, live_server, h):

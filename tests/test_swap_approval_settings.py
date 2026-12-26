@@ -194,7 +194,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
                            {f["code"] for f in result["findings"]}))
         return result
 
-    def at_gate(db, actor, row, action):
+    def at_gate(db, actor, row, action, **more):
         w = db.get(m.Workspace, row.workspace_id)
         assert planning.background_checks_available(db)
         assert not db.scalar(select(m.Job.id).where(m.Job.workspace_id == w.id, m.Job.kind == "validation"))
@@ -215,7 +215,7 @@ def test_swap_automatic_gates_check_edited_duties_and_replay_once(request, datab
             db.add(m.Availability(department_id=row.department_id, start=duty.start, end=duty.end,
                 person_id=other if absence == "unrelated_after_approval" else second, kind="actual_absence",
                 private_reason="Synthetic late absence", recorded_by=actor.identity_id))
-        return automatic(db, actor, row, action)
+        return automatic(db, actor, row, action, **more)
 
     monkeypatch.setattr(planning, "evaluate", observe)
     monkeypatch.setattr(swaps, "automatic_lifecycle", at_gate)

@@ -205,7 +205,8 @@ export interface TableSpec<T>{
   timeline?:{draw:(groups:{key:string;name:string;rows:T[]}[],t:TimelineDraw<T>)=>HTMLElement;layers:(settings:Required<TimelineViewSettings>)=>Omit<Layer,'on'>[]};
   /** Built-in views that set a whole view (a layout, its grouping and settings), offered under Built-in after the
    *  default or status views: People › Where is everyone. Choosing one names the toolbar's Saved view until another view is chosen. */
-  presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void}[];
+  presets?:{label:string;definition:Partial<Definition>;/** Optional client-side filter applied while this preset is active. */where?:(row:T)=>boolean;/** Called when this preset becomes active (e.g. to load lazy preset data). */onApply?:()=>void;
+    /** Its rows could not be told, because a read failed: said in place of the empty list. */failed?:()=>HTMLElement|null}[];
   /** Pin this preset's layout (People on a phone: Where is everyone). Its state is kept apart from the list's own (another
    *  device's choices stay), and the Saved view control stays first while keeping the pinned layout. */
   pinned?:string;
@@ -2037,6 +2038,8 @@ export function dataTable<T>(spec:TableSpec<T>){
       el('a',{href:'#system/audit',class:'link-button'},'History')]:[]));
     // Nothing matches: one message, with the way back (Show all) inside it.
     if(!rows.length&&spec.loading?.()){spec.onEmptyAction?.(false);body.replaceChildren(skeleton('lines'));pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
+    const failed=rows.length?null:presetOn()?.failed?.();
+    if(failed){spec.onEmptyAction?.(false);body.replaceChildren(failed);pager.replaceChildren();drawn=null;if(root.isConnected)closeOrphanPopover();return;}
     // A built-in view with its own words, shown as it is (no search or conditions): those words, and the unfiltered view.
     const shownView=!rows.length&&!searching&&!v.conditions?builtinOn():undefined;
     if(shownView?.empty){spec.onEmptyAction?.(false);const every=builtins().find(b=>b!==shownView&&!b.open&&dims().every(k=>!b.filters[k]?.length));

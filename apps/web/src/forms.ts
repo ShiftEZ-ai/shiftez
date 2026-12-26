@@ -19,6 +19,7 @@ import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
+import {activeOn} from './dated_facts.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
@@ -115,8 +116,7 @@ const rankOptions=(ctx:Context)=>options(all(ctx,'categories')).map(c=>({...c,to
 /** Leave type sort_order is stored 0-based (0..100000); display and edit 1-based (1..100001) so Order starts at 1 (S-24). */
 export const displayOrder=(stored:unknown)=>Number(stored||0)+1;
 export const storedOrder=(shown:unknown)=>Number(shown)-1;
-/** Dated facts apply from their start, up to (but not including) their end. */
-export const activeOn=(r:Row|undefined,day:string)=>!!r&&!r.revoked&&r.active!==false&&(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day);
+export {activeOn};
 /** Why this person may not lead a session of this duty type on this day ('' = may lead, or no lead setting). Only the
  *  fallback while the server's lead context (planner_teams.ts leadContext) is unavailable: a hint mirroring
  *  packages/domain/conditions.py over the loaded catalogues (one missing is not held against anyone); the server check

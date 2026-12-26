@@ -43,11 +43,19 @@ def date_set_closes(calendar, start, end, date_sets=None, *, data=None):
     return False
 
 
+def _opening_time(day, clock, zone):
+    """00:00 and 24:00 are the edges of the local day, also where the clocks change at midnight."""
+    if clock in ("00:00", "24:00"):
+        return local_midnight(day + timedelta(days=clock == "24:00"), zone)
+    return local_stamp(day, clock, zone)
+
+
 def closed_intervals(calendar: dict, start, end, date_sets=None, *, data=None):
     """Return exact uncovered instants; a date override replaces that entire weekday.
 
-    Ambiguous/nonexistent local boundaries raise ValueError, to be presented as an
-    unresolved blocking finding instead of guessing an offset or approving cover.
+    00:00 and 24:00 are the edges of the local day. Any other ambiguous/nonexistent local boundary
+    raises ValueError, to be presented as an unresolved blocking finding instead of guessing an
+    offset or approving cover.
     """
     return _calendar_gaps(calendar, start, end, date_sets, data=data)[0]
 
@@ -87,8 +95,8 @@ def _calendar_gaps(calendar, start, end, date_sets=None, *, data=None, explain_c
             if a < b:
                 closed_days.append((day, a, b, reason))
         for window in opening:
-            a = local_stamp(day, window["start_time"], zone)
-            b = local_stamp(day, window["end_time"], zone)
+            a = _opening_time(day, window["start_time"], zone)
+            b = _opening_time(day, window["end_time"], zone)
             if a < b and overlaps(a, b, start, end):
                 windows.append((max(a, start), min(b, end)))
     gaps, cursor = [], start

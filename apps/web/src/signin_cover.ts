@@ -1,6 +1,6 @@
 /** The sign-in over a kept page (app.ts showResumeDialog). While it stands only the sign-in can be used: every key, copy,
  *  drop and step through the history is held here, before anything else hears it, so a shortcut added anywhere waits by
- *  itself. app.ts imports this module first: listeners on the window are heard in the order they were added. */
+ *  itself. dom.ts imports this module first: listeners on the window are heard in the order they were added. */
 let cover:HTMLDialogElement|null=null,watch:MutationObserver|null=null;
 let from:HTMLElement|null=null,place:Parameters<HTMLInputElement['setSelectionRange']>|null=null,title='',ours='',moved=false,later:(()=>unknown)|null=null;
 export const covered=()=>!!cover;

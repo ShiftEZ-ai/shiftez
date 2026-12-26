@@ -1,6 +1,7 @@
 """Shared classification for reasoned manual assignment overrides."""
 
 from packages.contracts.schemas import NEVER_OVERRIDDEN, safety_rule
+from .conditions import reported_rule_id
 from .fairness import AWAY
 from .time import aware, overlaps
 
@@ -28,6 +29,14 @@ def has_override_reason(participant) -> bool:
     """Whether a participant dict or raw reason carries a valid audited override reason."""
     reason = participant.get('override_reason') if isinstance(participant, dict) else participant
     return isinstance(reason, str) and len(reason.strip()) >= 3
+
+
+def standing_override_reason(shift_id, participant, overlap_pairs=()):
+    """The stored reason of a booking, or None. A booking that overlaps another duty is never excused by its reason."""
+    reason = participant.get('override_reason')
+    if not has_override_reason(reason) or (shift_id, participant['person_id']) in overlap_pairs:
+        return None
+    return reason
 
 
 def _person_availability(data, person_id):
@@ -102,6 +111,44 @@ def policy_override_allowed(data, finding) -> bool:
     if any(_is_safety_policy(p) for p in matched):
         return False
     return any(bool((p.get('definition') or {}).get('exception_allowed')) for p in matched)
+
+
+def retained_override_reason(previous, person_id, start, end):
+    """The stored reason an edit of one duty keeps: only while the same person stays on it at the same times.
+
+    `previous` holds that duty's own bookings before the edit, by person (saved rows or their records)."""
+    prior = previous.get(person_id)
+    if prior is None:
+        return None
+    booked = prior if isinstance(prior, dict) else {key: getattr(prior, key) for key in ('start', 'end', 'override_reason')}
+    if (aware(booked['start']), aware(booked['end'])) != (aware(start), aware(end)):
+        return None
+    return booked.get('override_reason')
+
+
+def limit_override_allowed(data, policy, code) -> bool:
+    """Whether a stored reason can excuse this rule line at all: a mandatory, non-safety line that allows exceptions."""
+    line = policy.get('template_line') or {}
+    return policy_override_allowed(data, {
+        'code': code, 'severity': 'error' if policy['definition']['severity'] == 'mandatory' else 'warning',
+        'rule_id': reported_rule_id(policy), 'detail': {k: line[k] for k in ('line', 'slot') if k in line}})
+
+
+def limit_excuse(data, policy, code, overlap_pairs=()):
+    """The one test of which bookings a personal limit leaves out of its count, for the check and for CP-SAT.
+
+    A booking is left out only when it is kept, that person's own place has a stored reason, and the rule allows
+    exceptions. A colleague's reason, a new place, and a safety rule or one without exceptions never leave work out."""
+    allowed = None
+
+    def excused(shift_id, participant, *, kept=True):
+        nonlocal allowed
+        if not kept or standing_override_reason(shift_id, participant, overlap_pairs) is None:
+            return False
+        if allowed is None:
+            allowed = limit_override_allowed(data, policy, code)
+        return allowed
+    return excused
 
 
 def assignment_reason_allowed(data, finding) -> bool:

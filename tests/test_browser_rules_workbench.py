@@ -141,7 +141,9 @@ def test_a_change_is_proposed_from_the_page_and_the_rule_waits_for_an_approver(b
 
 def test_a_long_name_leaves_the_proposed_number_in_view(browser, live_server, h):
     flag(h, legacy=False)
-    who = h.configure('people', {'display_name': 'Dr Alexandria-Wilhelmina Featherstonehaugh-Cholmondeley van der Westhuizen'})['record']['id']
+    who = h.seed['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Person, who).display_name = 'Dr Alexandria-Wilhelmina Featherstonehaugh-Cholmondeley van der Westhuizen'
     everyone, one = cap(5), cap(4, who=person(who))
     rule = v2_rule(h, 'workload_limit', [everyone, one])
     propose(h, 'workload_limit', [everyone, {**one, 'numbers': {'max': {'value': 2, 'level': 'mandatory'}}}],
@@ -280,7 +282,7 @@ def test_a_search_redraws_the_open_rule_only_when_other_lines_of_it_match(browse
         expect(cards).to_have_count(3)
         expect(lines.locator('.wr-reach')).to_have_count(3)  # how many people each reaches: the last thing read for them
         lines.evaluate("n => n.dataset.drawn = 'first'")
-        search.fill('workload')
+        search.fill('workload limit')
         expect(names).to_have_text(['Workload limit'])
         search.fill('days in')
         expect(names).to_have_text(['Days in a row'])

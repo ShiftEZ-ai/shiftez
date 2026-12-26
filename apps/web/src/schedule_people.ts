@@ -4,7 +4,7 @@ import {el,icon,labelOf,plural,LEGEND_ORDER} from './dom.js';
 import {personPill} from './person_pill.js';
 import {describePerson} from './person_label.js';
 import {teamGroups} from './planner_teams.js';
-import {drawnPeople} from './planner_week.js';
+import {drawnPeople,uncountedNote} from './planner_week.js';
 import {teamView,teamProblem} from './team_view.js';
 import {carryIssues,openMarkerFrom} from './issue_marker.js';
 import {dayIssues,dressSessions,issuesMark,markAdded,markGone,proposedOn,wishStar} from './schedule_dress.js';
@@ -54,6 +54,8 @@ export function sessionPeople(b:LayoutBoard,s:Row,o:PeopleOptions={}):HTMLElemen
     out.push(key.mark(n,'others',el('span',{class:'pchip others lg-mark','aria-hidden':'true'},'+2'),'Others on the session, not shown by the search',LEGEND_ORDER.mark));
   }
   for(const id of adds)out.push((n=>(markAdded(key,n),n))(personPill({label:'+ '+b.name(id),full:b.fullName(id),person:id,base:el('span',{'aria-label':'Proposed: '+b.fullName(id)})})));
+  // A row or column of its own may name only one of them: the session's number beside that one name would be about them.
+  if(s.uncounted_people&&new Set(drawn.shown.map(p=>String(p.person_id)).filter(id=>!f.away.has(id))).size>s.uncounted_people)out.push(uncountedNote(key,s.uncounted_people));
   if(o.gaps!==false&&shows('open')&&!s.context&&f.state!=='closed'){
     // Who takes a place is the planners' choice: a reader without the team's checks reads the number, with nothing to press.
     const reads=b.hooks?.checks===false;

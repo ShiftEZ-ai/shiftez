@@ -3374,9 +3374,11 @@ export function splitMaximum(l:RuleLine):{rest:RuleLine;own:RuleLine}|null{
   if(quota?.overtime==='exclude')settings[l.measure==='duties'?'max_duties':'max_hours']={include_overtime:false};
   return {rest:{...copy,numbers:left},own:{...copy,id:crypto.randomUUID(),numbers:{max},period:{kind:'rolling',days:p.days},settings:settings as RuleLine['settings'],starts_on:later,ends_on:sooner}};
 }
+/** Whether a commitment counts overtime duties only, by the line's own setting or its rule's. */
+const onlyOvertime=(l:RuleLine,rule:Settings)=>({...rule.block_quota,...l.settings?.block_quota}).overtime==='only';
 /** What a line's numbers count, after them in a list: "duties per calendar week", "hours between duties", "no duties",
- *  "hours in any 14 days". */
-export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.measures?(('apply' in (l.numbers||{}))?'no duties':[measureText(l).toLowerCase(),periodText(l)].filter(Boolean).join(' '))
+ *  "hours in any 14 days", "overtime duties per block". */
+export const unitText=(e:RuleCatalogueEntry,l:RuleLine,rule:Settings={})=>e.measures?(('apply' in (l.numbers||{}))?'no duties':[onlyOvertime(l,rule)?'overtime':'',measureText(l).toLowerCase(),periodText(l)].filter(Boolean).join(' '))
   :e.modes?('min' in (l.numbers||{})?'hours between duties':modeText(e,l,rule).toLowerCase())
   :l.numbers?.max?.value!=null&&windowText(e,l,rule)?`${e.unit||''} ${windowText(e,l,rule)}`.trim():goalUnit(e,l,rule)||leadUnit(l,rule);
 /** Team leads counted across concurrent duties together (count_scope), after the line's numbers: "1 team lead across

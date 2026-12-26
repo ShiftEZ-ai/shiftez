@@ -422,7 +422,7 @@ def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h, night,
     segments = [segment for segment in row['segments'] if segment['kind'] == 'work']
     assert len(segments) == 1
     assert segments[0]['starts_on'] == replacement.isoformat()
-    assert segments[0]['status'] == 'On duty until 08:00'
+    assert segments[0]['status'] == f"On duty until {end.astimezone(ZoneInfo(zone)).strftime('%H:%M')}"
     assert sum(clinic['count'] for clinic in segments[0]['clinics']) == 1
 
 

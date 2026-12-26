@@ -70,7 +70,7 @@ class Family:
         held = {**held, **{row['id']: 'unreadable_rule' for row in damaged}}
         # The reader's own access decides which rotas (and so which rota-only rules) are here at all.
         named = {row['definition']['workspace_id'] for row in members if row['definition'].get('workspace_id')}
-        self.rotas = {rota.id: record(rota) for rota in db.scalars(select(m.Workspace).where(
+        self.rotas = {rota.id: record(rota, exclude=('return_note',)) for rota in db.scalars(select(m.Workspace).where(
             m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named),
             m.Workspace.archived_at.is_(None)))} if named else {}
         # A department proposal names what it replaces, so a private rota's rule stays until its rota is shared.
@@ -179,7 +179,7 @@ def as_department_rules(db, actor, rows):
     """Rules about to be replaced by a department version, a rota-only one as what it is there: a rule on its rota's
     dates. One whose rota cannot be read stays as it is, so nothing counts as keeping it."""
     named = {row['definition']['workspace_id'] for row in rows if row['definition'].get('workspace_id')}
-    rotas = {rota.id: record(rota) for rota in db.scalars(select(m.Workspace).where(
+    rotas = {rota.id: record(rota, exclude=('return_note',)) for rota in db.scalars(select(m.Workspace).where(
         m.Workspace.department_id == actor.department_id, m.Workspace.id.in_(named)))} if named else {}
     return [family.as_applied(row, rotas[rota]) if (rota := row['definition'].get('workspace_id')) in rotas else row for row in rows]
 

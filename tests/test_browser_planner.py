@@ -1,5 +1,6 @@
 """Real browser task coverage for saved layouts and coherent bulk impact previews."""
 import contextlib
+import json
 import re
 import pytest
 from playwright.sync_api import expect, Error as PlaywrightError
@@ -154,9 +155,13 @@ def test_saved_month_person_layout_and_bulk_impact_are_real_server_workflows(bro
         # Only per-viewer display preferences and the sign-in page's remembered account (with its expiry timestamp) may be
         # stored; never rota, people or session data. (The phone notice's "Continue anyway" pages are one:
         # tests/test_browser.py seeds it; sign-out removes it. The shared picker's recently chosen ids, rota.recent.*,
-        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.)
+        # are another: picker.ts, cleared at sign-out. rota.rotated is when the session's token pair was last rotated.
+        # rota.first-reads is what the last starts asked for, api.ts endFirstReads: addresses only, no name in them.)
         stored=page.evaluate("({keys:Object.keys(localStorage),session:Object.keys(sessionStorage),prefs:JSON.parse(localStorage.getItem('rota.prefs')||'{}'),account:JSON.parse(localStorage.getItem('rota.account')||'{}')})")
-        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated'}
+        assert set(stored['session'])<={'rota.phone-continue'} and {k for k in stored['keys'] if not k.startswith('rota.recent.')}<={'rota.prefs','rota.account','rota.rotated','rota.first-reads'}
+        first=json.loads(page.evaluate("localStorage.getItem('rota.first-reads')") or '{}')
+        assert set(first)<={'account','day','reads'} and all(re.fullmatch(r'/(api|auth)/[\w./?=&%:,-]*',path) and 'q=' not in path for paths in first.get('reads',{}).values() for path in paths)
+        assert not any(word in json.dumps(first) for word in ('Planner tools','(test)','%28test%29'))
         assert set(stored['account'])<={'identity','name','username','at'}
         assert set(stored['prefs'])<={'theme','navPinned','names','forms'}
         assert not errors
@@ -615,6 +620,7 @@ def test_chip_menu_offers_replace_exchange_remove(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_exchange_from_chip_menu_prefills_first_side(browser, live_server, h):
     """SR-14 / SI-26 / LIVE-38: Shift+F10 on a name › Exchange with… opens the dialog with that assignment first and only
     the same week's other assignments to pick from (the shared picker), no helper sentence: three steps, not six."""
@@ -681,6 +687,7 @@ def test_drop_shows_the_preview_before_the_reason(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_drop_beside_the_names_of_a_cell_opens_the_move_or_says_why_not(browser, live_server, h):
     """The whole cell takes the drop: with an open place the move opens for that session, without one a word says why."""
     a, b, c = h.seed['people']
@@ -885,6 +892,7 @@ def test_why_tab_and_mode_move_the_ring_without_drawing_the_grid_again(browser, 
         context.close()
 
 
+@pytest.mark.both_looks
 def test_open_place_card_says_places_filled(browser, live_server, h):
     """SR-24: the open place's card counts places filled, not "counted"."""
     typ = needing_type(h)
@@ -899,6 +907,7 @@ def test_open_place_card_says_places_filled(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_refused_save_marks_the_session(browser, live_server, h):
     """SI-29: a refused edit puts the names back and marks the session "Couldn't save" for a few seconds."""
     w = two_people_week(h)
@@ -1042,6 +1051,7 @@ def test_agenda_swipes_to_the_next_week(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_exchange_refusal_is_said_at_once_and_save_does_not_ask_again(browser, live_server, h):
     """H-03: an exchange the server refuses (it would put someone in two places at once) says so in the dialog with the
     clash on the exchanged sessions first, and Exchange then brings that one refusal back at once: no second copy, no

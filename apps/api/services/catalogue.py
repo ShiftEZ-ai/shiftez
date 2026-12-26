@@ -9,6 +9,7 @@ from pydantic import Field
 from sqlalchemy import JSON, Text, cast, event, inspect, literal, or_, select, union_all
 from packages.contracts import schemas as s
 from packages.domain.recurrence import MAX_PREVIEW_DAYS, series_edit_defaults
+from packages.domain.whereabouts import short_label
 from apps.api import models as m
 from apps.api.auth import _local_today, department_person, require_permission, require_role, person_access
 from apps.api.errors import INTEGRITY_CONFLICT_MESSAGE, Problem, require
@@ -109,6 +110,11 @@ class CatalogueWrite(s.SeriesOverlapAcknowledgement):
     reason: s.Reason
     members: s.TagMemberChange | None = None
     owner_identity_id: None = None
+
+
+def with_code(kind, row):
+    """A clinic or place with the short form every view writes, the same in a list and in a save's answer."""
+    return {**row, 'code': short_label(row['name'], row['short_code'])} if kind in {'services', 'locations'} else row
 
 
 def rank_code(value):
@@ -526,9 +532,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None
-        old = s.TeamLead.model_validate(old).model_dump(mode='json') if old else None
+        old = s.TeamLead.model_validate(old) if old else None
+        old_json = old.model_dump(mode='json') if old else None
+        if old is not None and 'lead' not in payload.value.get('definition', {}):
+            # Historical leadership is frozen. Preserve it when a catalogue proposal omits the compatibility field.
+            value = value.model_copy(update={'definition': value.definition.model_copy(update={'lead': old})})
         new = value.definition.lead.model_dump(mode='json') if value.definition.lead else None
-        require(old == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
+        require(old_json == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     rotation_conflicts = validate_references(db, actor, kind, value, row.id if row else None) or []
     overlap_preview = None
     if kind == 'recurring_series':
@@ -691,7 +701,7 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
         undo = {'undo': {'kind': 'catalogue.update', 'target_id': row.id, 'expected_revision': row.revision,
                 'payload': {'catalogue': kind, 'value': previous or {**value.model_dump(mode='json'), 'active': False},
                             'reason': payload.reason}}}
-    current = {**record(row), **local_contacts}
+    current = with_code(kind, {**record(row), **local_contacts})
     if kind == 'people':
         current['is_test'] = test_flag
     return {"record": current, "previous_value": previous, "affected_count": affected,
@@ -1768,8 +1778,35 @@ def closure(db, actor, command):
     value = s.ClosureInput.model_validate(command.payload)
     scoped(db, m.Location, value.location_id, actor)
     require((value.end - value.start).days <= 366, "INTERVAL_TOO_LONG", "Closure intervals are bounded to one year")
-    row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
-    db.add(row)
+    previous = None
+    if command.kind == "closure.update":
+        row = scoped(db, m.LocationClosure, command.target_id, actor)
+        expected(row, command.expected_revision)
+        previous = _closure_value(row)
+        for key, v in value.model_dump().items():
+            setattr(row, key, v)
+        row.revision += 1
+    else:
+        row = m.LocationClosure(department_id=actor.department_id, **value.model_dump())
+        db.add(row)
     db.flush()
     bump_inputs(db, actor)
-    return {"record": record(row)}
+    return {"record": record(row), **({"previous_value": previous} if previous else {})}
+
+
+def _closure_value(row):
+    value = record(row)
+    return {key: value[key] for key in s.ClosureInput.model_fields}
+
+
+def remove_closure(db, actor, command):
+    """The location is open again. The row goes, as every evaluator reads all rows; the audit log keeps its values (_closure_detail)."""
+    require_role(actor, "admin", "coordinator")
+    s.Decision.model_validate(command.payload)
+    row = scoped(db, m.LocationClosure, command.target_id, actor)
+    expected(row, command.expected_revision)
+    previous = _closure_value(row)
+    db.delete(row)
+    db.flush()
+    bump_inputs(db, actor)
+    return {"removed": command.target_id, "previous_value": previous}

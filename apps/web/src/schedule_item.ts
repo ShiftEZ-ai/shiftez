@@ -8,6 +8,8 @@ import {dutyTime,personTags} from './schedule_dimensions.js';
 import {VIEW_PROPERTIES,VIEW_PROPERTY_DEFINITIONS,VIEW_ITEM_SHOWN_BY_DEFAULT,type ViewProperty} from './generated.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
+import {sessionPlace} from './session_place.js';
+export {dutyPlaceWords,sessionPlace} from './session_place.js';
 
 export type PropKey=ViewProperty['key'];
 export type PropForm=NonNullable<ViewProperty['form']>;
@@ -35,29 +37,6 @@ export const ITEM_DRAWS:Record<ItemSurface,ReadonlySet<PropKey>>={
 /** The department's default card properties (display settings, with person labels on; D75): a view without its own uses them. */
 let departmentProperties:ViewProperty[]|null=null;
 export const setDepartmentProperties=(list:ViewProperty[]|null)=>{departmentProperties=list;};
-const MISSING_PLACE_LABELS=new Set(['service not recorded','location not recorded']);
-/** Canonical place label for a session across Home agenda, Schedule views and ICS feeds: service and location
- *  together, deduplicated when identical, contained or missing. */
-export function sessionPlace(services:readonly (string|null|undefined)[],location?:string|null):string{
-  const seen=new Set<string>(),kept:string[]=[];
-  for(const raw of services||[]){
-    const name=String(raw||'').trim(),low=name.toLowerCase();
-    if(!name||MISSING_PLACE_LABELS.has(low)||seen.has(low))continue;
-    seen.add(low);kept.push(name);
-  }
-  const service=kept.join(' + ');
-  let loc=String(location||'').trim();
-  if(MISSING_PLACE_LABELS.has(loc.toLowerCase()))loc='';
-  if(!service)return loc;
-  if(!loc)return service;
-  const svcLow=service.toLowerCase(),locLow=loc.toLowerCase();
-  if(locLow===svcLow)return service;
-  const sep=' · ';
-  if(locLow.endsWith(sep+svcLow))loc=loc.slice(0,-(service.length+sep.length)).trim();
-  else if(locLow.startsWith(svcLow+sep))loc=loc.slice(service.length+sep.length).trim();
-  if(!loc||loc.toLowerCase()===svcLow)return service;
-  return `${service}${sep}${loc}`;
-}
 /** A session's canonical place from the loaded catalogues (service and location together, deduplicated). */
 export function shiftPlace(ctx:{catalogues:Record<string,Row[]>},s:Row):string{
   const services=((s.service_ids||[]) as string[]).map(id=>labelOf(byId(ctx.catalogues.services,id)));

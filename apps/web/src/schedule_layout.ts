@@ -2,17 +2,19 @@
  *  pieces they share. The page hands a layout its sessions, already filtered, and how the view names and colours things;
  *  a layout reads them, draws, and asks the page to open what is pressed. */
 import {el,icon,plural,formatDate,LEGEND_ORDER,type Legend} from './dom.js';
+import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
 import {wbIcon} from './wb_icons.js';
-import type {WeekHooks} from './planner_week.js';
+import {LOCKED_WORDS,waitMark,type WeekHooks} from './planner_week.js';
+import {findingsNow,waitSays,outsideWords} from './planner_logic.js';
 import type {PropKey} from './schedule_item.js';
 import type {Context} from './forms.js';
 import type {Row,WorkspaceData} from './types.js';
 
 export type OpenKind='session'|'person'|'day'|'clinic'|'duty'|'place';
 /** How the view shows one value of a dimension (a clinic, a duty type, a time of day …). */
-export interface Shown{key:string;name:string;hue:string;/** A new icon each time: a node has one place. */icon:()=>Element|null}
+export interface Shown{key:string;name:string;hue:string;/** A new icon each time: a node has one place. */icon:()=>Element|null;/** The person it stands for. */person?:string}
 /** For one session of a draft: the people it alone has, those the other alone has (`joined`, one over the other), and
  *  whether the session itself is only here or at another time or place there. */
 export interface Marked{people:ReadonlySet<string>;joined?:ReadonlySet<string>;only:boolean;moved:boolean}
@@ -35,17 +37,22 @@ export interface LayoutBoard{
   heads:{count:boolean;trouble:boolean;away:boolean;wish:boolean};density:'compact'|'cosy'|'roomy';shadeWeekends:boolean;
 }
 
+/** A heading that is a person shows their main facts, as their name does everywhere. */
+export const headed=<E extends HTMLElement>(b:Pick<LayoutBoard,'fullName'>,of:{person?:string},n:E):E=>of.person?describePerson(n,of.person,b.fullName(of.person)):n;
+
 /** The facts of a board's rota, read once however many layouts draw it. */
-const kept=new WeakMap<WorkspaceData,{zone:string;facts:ScheduleFacts}>();
+const kept=new WeakMap<WorkspaceData,{zone:string;/** What the check says now: another list once the new check ended. */said:unknown;facts:ScheduleFacts}>();
 export function factsOf(b:Pick<LayoutBoard,'data'|'zone'>):ScheduleFacts{
-  const held=kept.get(b.data);if(held?.zone===b.zone)return held.facts;
-  const facts=scheduleFacts(b.data,b.zone);kept.set(b.data,{zone:b.zone,facts});return facts;
+  const held=kept.get(b.data),said=findingsNow(b.data.workspace);if(held?.zone===b.zone&&held.said===said)return held.facts;
+  const facts=scheduleFacts(b.data,b.zone);kept.set(b.data,{zone:b.zone,said,facts});return facts;
 }
 /** The sessions a layout that cannot draw one rota over another shows: in the draft's own dates the draft's alone,
  *  outside them what is published. */
 export function planned(b:Pick<LayoutBoard,'data'|'zone'>,sessions:readonly Row[]):Row[]{
   const w=b.data.workspace,facts=factsOf(b);
   return sessions.filter(s=>{if(!s.context)return true;const day=facts.of(s).day;return !(day>=String(w.starts_on)&&day<String(w.ends_on));});}
+/** All of a session's trouble in words: its name, tip and card. A narrow line says the first (troubleOn) and counts the rest. */
+export const troublesOn=(b:LayoutBoard,f:SessionFacts)=>f.troubles.map(t=>troubleWords(t,b.name)).join(' · ');
 export const troubleOn=(b:LayoutBoard,f:SessionFacts)=>f.trouble?troubleWords(f.trouble,b.name):'';
 export const dayNumber=(day:string)=>String(Number(day.slice(8)));
 /** Monday 0 … Sunday 6. */
@@ -87,15 +94,27 @@ export function dayKeys(root:HTMLElement,buttons:ReadonlyMap<string,HTMLElement>
   });
 }
 /** A day at the top of a layout: its name, what is to fix, how full it is, who is away and who has a wish. */
-export interface DayNumbers{fix:number;have:number;need:number;short:boolean;over:boolean;pct:number;sessions:number}
+export interface DayNumbers{fix:number;have:number;need:number;short:boolean;over:boolean;pct:number;sessions:number;/** Sessions changed since their check. */old:number}
+/** Whether this reader is shown checks at all. */
+const checksShown=(b:LayoutBoard)=>!b.hooks?.hidePlanningBadges&&b.hooks?.checks!==false;
+/** The clock of sessions changed since their check, and its words, wherever a layout says how they stand. */
+export const waitOf=(b:LayoutBoard,sessions:readonly Row[]|number):HTMLElement|null=>{const n=typeof sessions==='number'?sessions:factsOf(b).tally(sessions).old;return n&&checksShown(b)?waitMark(b.data.workspace,b.legend,n):null;};
+export const waitWords=(b:LayoutBoard,sessions:readonly Row[]|number)=>{const n=typeof sessions==='number'?sessions:factsOf(b).tally(sessions).old;return n&&checksShown(b)?waitSays(b.data.workspace,n).toLowerCase():'';};
+/** Sessions auto-schedule keeps as they are: the Week's padlock and its words, wherever a layout draws a session. */
+export const lockWords=(b:LayoutBoard,sessions:readonly Row[])=>{const n=b.hooks?sessions.filter(s=>s.locked&&!s.context).length:0;return n?sessions.length>1?`${n} locked`:'locked':'';};
+export const lockOf=(b:LayoutBoard,sessions:readonly Row[]):HTMLElement|null=>{const words=lockWords(b,sessions);if(!words)return null;
+  const mark=el('span',{class:'wl-lock',role:'img','data-export-skip':'','aria-label':words,'data-tip':`${words[0].toUpperCase()+words.slice(1)}: auto-schedule keeps it as it is`},icon('lock'));
+  return b.legend.mark(mark,'locked',el('span',{class:'lg-mark lg-icon','aria-hidden':'true'},icon('lock')),LOCKED_WORDS);};
 export function dayNumbers(b:LayoutBoard,sessions:readonly Row[]):DayNumbers{
-  const facts=factsOf(b),t=facts.tally(sessions);return {fix:facts.toFix(sessions),have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,sessions:sessions.length};
+  const facts=factsOf(b),t=facts.tally(sessions);return {fix:facts.toFix(sessions),have:t.have,need:t.need,short:t.short,over:!t.short&&t.over,pct:t.pct,sessions:sessions.length,old:t.old};
 }
 export function dayHead(b:LayoutBoard,day:string,n:DayNumbers|null,o:{narrow?:boolean}={}):HTMLElement[]{
   const bar=n&&n.need&&b.heads.count?el('span',{class:'wl-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
   if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
-  return [el('span',{class:'wl-dh-top'},el('b',{},weekdayName(day)),el('span',{class:'wl-dh-no'},dayNumber(day)),n&&b.heads.trouble?fixCount(b.legend,n.fix):null),
-    el('span',{class:'wl-dh-row'},bar,n&&n.need&&b.heads.count?el('span',{class:'wl-dh-fill'},`${n.have}/${n.need}`):null,el('span',{class:'grow'}),
+  // A narrow column has no room for them beside the date: what is to fix and the clock stand before how full it is, in full.
+  const marks=[n&&b.heads.trouble?fixCount(b.legend,n.fix):null,n?waitOf(b,n.old):null];
+  return [el('span',{class:'wl-dh-top'},el('b',{},weekdayName(day)),el('span',{class:'wl-dh-no'},dayNumber(day)),...(o.narrow?[]:marks)),
+    el('span',{class:'wl-dh-row'},...(o.narrow?marks:[]),bar,n&&n.need&&b.heads.count?el('span',{class:'wl-dh-fill'},`${n.have}/${n.need}`):null,el('span',{class:'grow'}),
       o.narrow?null:dayCount(b.legend,'away',b.heads.away?b.away?.(day)||0:0),o.narrow?null:dayCount(b.legend,'wish',b.heads.wish?b.wishes?.(day)||0:0))];
 }
-export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:''].filter(Boolean).join(', ');
+export const dayHeadWords=(b:LayoutBoard,day:string,n:DayNumbers|null)=>[formatDate(day,b.zone),day===b.today?'today':'',outsideWords(b.data,day),n?plural(n.sessions,'session'):'',n?.need?`${n.have} of ${n.need} places filled`:'',n?.fix?`${n.fix} to fix`:'',n?waitWords(b,n.old):''].filter(Boolean).join(', ');

@@ -11,6 +11,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services import auth_configuration
 from packages.contracts.schemas import AuthSettings, LoginInput
+from .clock_support import freeze_clock
 from .conftest import TEST_PASSWORD
 from .test_bulk_pending_privacy import DATABASES
 from .test_password_login import PASSWORD, USERNAME, client_for, production, provision
@@ -186,7 +187,8 @@ def test_identify_known_and_unknown_names_share_query_and_store_work(h, tmp_path
     assert known_queries == queries and reads == [True, True]
 
 
-def test_identify_has_a_shared_address_limit_across_rotating_names(h):
+def test_identify_has_a_shared_address_limit_across_rotating_names(h, monkeypatch):
+    freeze_clock(monkeypatch)  # Both attempts count in one window.
     settings = replace(h.settings, password_login_address_limit=1)
     assert auth.identifier_method(h.app.state.engine, "unknown-one", "one-peer", settings) == {"method": "password"}
     with pytest.raises(Problem) as blocked:
@@ -288,7 +290,8 @@ def test_progressive_delay_is_canonical_per_connection_and_resets_after_success(
     assert attempt(h, settings).details["retry_after"] == 1
 
 
-def test_progressive_delay_keeps_address_spray_backstop(h):
+def test_progressive_delay_keeps_address_spray_backstop(h, monkeypatch):
+    freeze_clock(monkeypatch)  # Both attempts count in one window.
     settings = replace(h.settings, password_login_address_limit=1)
     assert attempt(h, settings, "unknown-one").status == 401
     assert attempt(h, settings, "unknown-two").status == 429

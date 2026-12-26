@@ -169,7 +169,8 @@ def test_a_blocked_run_shows_each_conflict_as_a_card_with_who_which_session_and_
         found.get_by_role('button', name=re.compile(r'^Show all \d+$')).click()
         assert kind.locator(':scope > .issue-card').count() > 5
         card.get_by_role('button', name='Remove Staff 01(test) from this session', exact=True).click()
-        expect(page.locator('.toast').last.get_by_role('button', name='Undo')).to_be_visible()
+        # Its own message: a notification may come in while it waits for the changed page.
+        expect(page.locator('.toast').filter(has_text='Session saved').get_by_role('button', name='Undo')).to_be_visible()
     finally:
         context.close()
 

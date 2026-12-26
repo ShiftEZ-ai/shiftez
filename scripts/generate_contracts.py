@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Generate public TypeScript contracts from the server's Pydantic JSON schemas."""
+from collections import Counter
 from pathlib import Path
 import json
 import subprocess
@@ -24,7 +25,7 @@ CLASSES = [s.DisplaySettingsRestore, s.PersonPropertiesInput, s.ContactTypeInput
            s.BaselineRefreshPreview, s.GenerationBaselineDependencyCounts, s.GenerationBaselineManifestSummary,
            s.GenerationManifestSummary, s.WorkspaceInputPreview,
            s.ReviewRouteInput, s.ReviewDelegationInput, s.ReviewDecisionInput, s.AuthorityRestoreInput,
-           s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
+           s.SwapEligibility, s.SwapOfferInput, s.SwapCounterofferInput, s.SwapPrepareInput, s.PersonInput, s.TagInput, s.TagMembersInput, s.TagMemberChange, s.TagMemberPreviewInput, s.ServiceInput, s.DepartmentContentInput, s.ClosureInput, s.EmailSettings, s.EmailSettingsStatus, s.EmailOptions, s.EmailPreview, s.DepartmentContentSeen, s.LeaveInput, s.StaffWishInput, s.RequestRotaLink, s.SelfApprovalInput,
            s.WishOverrideInput, s.AuthConfig, s.IdentifierInput, s.IdentifierResponse, s.AuthSettings, s.AuthConfigInput, s.AuthConfigChange, s.AuthConfigStatus, s.AuthConnectionTest, s.AuthConnectionResult, s.LoginInput, s.LoginResponse, s.OIDCContinuation, s.OIDCDepartmentChoice, s.OIDCDepartment, s.OIDCDepartmentChoices, s.OIDCDepartmentSession, s.AccountInvite, s.SessionSettingsInput, s.PasswordSet, s.PasswordChange, s.RuleProposalInput, s.RuleMapProposal, s.RuleMigrationInput, s.RuleMigrationBlocker, s.RuleAcknowledgementInput,
            s.RulesExplainedResponse, s.DepartmentRulesExplainedResponse, s.ExplainedRule, s.RuleExplainedSentence,
             s.SchedulingFactInput, s.FactDecisionInput, s.SchedulingFactApproval, s.CatalogueConversionDecision, s.CatalogueProofPreview, s.CatalogueUpdating, s.RuleGroupProblem, s.JobErrorDetail,
@@ -69,7 +70,7 @@ CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.S
 CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
-CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
+CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.RuleLeavers, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
             s.ScoreCheckUndoInput, s.ScoreCheckSaveInput, s.ScoreCheckBatch, s.ScoreCheckAutoInput,
             s.ScoreCheckBenchmarkInput, s.ScoreCheckBenchmarkResult, s.AiProviderProfileInput,
             s.AiProviderKeyInput, s.AiProviderProfileRecord, s.AiCallRecord]
@@ -86,12 +87,50 @@ CLASSES += [s.CalendarResponse, s.ScheduleWindow, s.ScheduleExportInput, s.Depar
 CLASSES += [s.AgentConsentDetails, s.AgentConsentDecision, s.AgentConsentResult, s.AgentGrantList, s.AgentCallRow, s.AgentCallList]
 CLASSES += [s.OrganisationSettings, s.OrganisationSettingsInput, s.OrganisationOverview, s.OrganisationMembers]
 CLASSES += [s.FeatureFlagUpdate, s.FeatureFlagEntry, s.FeatureFlagList]
+CLASSES += [s.BillingPlanInput, s.BillingPlan, s.BillingPlanList, s.PlanChoiceInput, s.BillingOverview]
 CLASSES += [s.PlatformOrganisationCreate, s.PlatformOrganisationList, s.PlatformOrganisationDetail,
             s.PlatformOrganisationChanged]
 for collection in s.BULK_COLLECTIONS.values():
     cls = getattr(s, collection['schema']) if collection['schema'] else None
     if cls is not None and cls not in CLASSES:
         CLASSES.append(cls)
+
+
+def shared_tables(tables):
+    """TypeScript for these JSON tables with every object or list that occurs more than once written once and named: the
+    collections repeat the same person, service and date fields, and spelled out they were most of the web client."""
+    text = lambda value: json.dumps(value, separators=(",", ":"))
+    seen, names, lines = Counter(), {}, []
+
+    def count(value):
+        if isinstance(value, (dict, list)):
+            seen[text(value)] += 1
+            if seen[text(value)] == 1:
+                for item in value.values() if isinstance(value, dict) else value:
+                    count(item)
+
+    def write(value):
+        if not isinstance(value, (dict, list)):
+            return json.dumps(value)
+        key = text(value)
+        if key in names:
+            return names[key]
+        body = ("{" + ", ".join(json.dumps(k) + ": " + write(v) for k, v in value.items()) + "}" if isinstance(value, dict)
+                else "[" + ", ".join(map(write, value)) + "]")
+        if seen[key] == 1 or len(key) <= 24:  # shorter than its own declaration
+            return body
+        names[key] = f"$s{len(names)}"
+        lines.append(f"const {names[key]} = {body} as const;\n")
+        return names[key]
+
+    tables = json.loads(json.dumps(tables))
+    for table in tables.values():
+        for value in table.values():
+            count(value)
+    for name, table in tables.items():
+        rows = "".join(f"  {json.dumps(key)}: {write(value)},\n" for key, value in table.items())
+        lines.append(f"export const {name} = {{\n{rows}}} as const;\n")
+    return "".join(lines)
 
 
 def ts(schema):
@@ -279,7 +318,6 @@ def render():
     content += "export const CONTENT_PAGE_SIZE = " + str(s.CONTENT_PAGE_SIZE) + ";\n"
     content += "export const CONDITION_FIELDS = " + json.dumps(list(s.CONDITION_FIELDS)) + " as const;\n"
     content += "export const CONDITION_FIELD_DEFINITIONS = " + json.dumps(s.CONDITION_FIELD_DEFINITIONS) + " as const;\n"
-    content += "export const TABLE_CONDITION_DEFINITIONS = " + json.dumps(s.table_condition_registry()) + " as const;\n"
     content += "export const CONDITION_OPERATORS = " + json.dumps(s.CONDITION_OPERATORS) + " as const;\n"
     content += "export const RELATIVE_TOKEN_CATALOGUE = " + json.dumps(s.RELATIVE_TOKEN_CATALOGUE) + " as const;\n"
     content += 'export type ConditionOperand = ConditionResolveInput["operand"];\n'
@@ -306,7 +344,7 @@ def render():
     for name, field in times.items():
         field['unit'] = 'minutes' if name.endswith('_minutes') else 'seconds'
     content += "export const GENERATION_TIME_FIELDS = " + json.dumps(times) + " as const;\n"
-    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS'):
+    for name in ('SEARCH_MODES', 'SEARCH_SCOPES', 'SEARCH_ENTITY_KINDS', 'PLANNER_LAYER_DEFAULTS', 'MEDIA_LIMITS', 'BRANDING_IMAGE_FORMATS', 'BRANDING_IMAGE_LIMITS', 'PLAN_LIMITS', 'PLAN_FIELD_LIMITS'):
         content += f"export const {name} = " + json.dumps(getattr(s, name)) + " as const;\n"
     content += "export const SEARCH_DEFAULTS = " + json.dumps(s.SearchOptions().model_dump(mode='json')) + " as const;\n"
     content += "export type SearchEntityKind = typeof SEARCH_ENTITY_KINDS[number];\n"
@@ -323,8 +361,11 @@ def render():
     from apps.api.services.search import registry as search_registry
     content += "export const SEARCH_COLLECTIONS = " + json.dumps(search_registry()) + " as const;\n"
     bulk_collections = s.bulk_collection_registry(command_roles, collection_readers)
-    content += "export const BULK_COLLECTIONS = " + json.dumps(bulk_collections) + " as const;\n"
-    content += "export type BulkCollection = keyof typeof BULK_COLLECTIONS;\n"
+    content += "export type BulkCollection = " + " | ".join(map(json.dumps, bulk_collections)) + ";\n"
+    # What every page needs of those collections (api.ts, dom.ts), so that only a page that reads the whole tables loads them.
+    content += "export const BULK_ACTION_KINDS: Readonly<Record<string, Readonly<Record<string, string>>>> = " + json.dumps(
+        {key: {name: action["kind"] for name, action in entry["actions"].items()} for key, entry in bulk_collections.items()}) + ";\n"
+    content += "export const PERSON_CODE_MAX = " + str(bulk_collections["people"]["fields"]["short_code"]["schema"]["maxLength"]) + " as const;\n"
     content += "export const EVENT_HORIZON_MAX_DAYS = " + str(s.EVENT_HORIZON_MAX_DAYS) + " as const;\n"
     # What each department setting starts as (the column's own default), so Configuration can show and put back a default.
     # Grouped settings carry their own field defaults, and the timezone is a fact about the place, never a default.
@@ -358,6 +399,11 @@ def render():
     # What a saved Schedule view can draw on a card and in a person's label, in their default order.
     content += "export const VIEW_PROPERTIES = " + json.dumps(list(s.VIEW_PROPERTIES)) + " as const;\n"
     content += "export const VIEW_PROPERTIES_HIDDEN_BY_DEFAULT = " + json.dumps(list(s.VIEW_PROPERTIES_HIDDEN_BY_DEFAULT)) + " as const;\n"
+    email = s.EmailSettings.model_json_schema()['properties']
+    content += "export const EMAIL_SETTINGS_DEFAULTS = " + json.dumps(s.EmailSettings().model_dump(mode='json')) + " as const;\n"
+    content += "export const EMAIL_SETTINGS_LIMITS = " + json.dumps({key: {
+        **({'min': field['minimum']} if 'minimum' in field else {}), **({'max': field['maximum']} if 'maximum' in field else {})}
+        for key, field in email.items() if field.get('type') == 'integer'}) + " as const;\n"
     content += "export const LABEL_PARTS = " + json.dumps(list(s.LABEL_PARTS)) + " as const;\n"
     for name in ('PLANNER_DIMENSIONS', 'PLANNER_TIME_AXES', 'VIEW_SORT_DIRECTIONS', 'PLANNER_SORT_LABELS',
                  'PLANNER_PEOPLE_SORT_LABELS', 'PLANNER_COLOUR_LABELS', 'PLANNER_PERSON_DISPLAYS',
@@ -365,7 +411,7 @@ def render():
                  'LABEL_PART_DEFINITIONS', 'LABEL_SEPARATORS', 'LABEL_HONORIFIC_MODES', 'HONORIFIC_DEFAULTS',
                  'NAME_PARTICLE_DEFAULTS', 'NAME_LABEL_DEFAULTS', 'PERSON_PROPERTY_DEFINITIONS', 'REFERENCE_ROTATION_FILE_LIMIT',
                  'PERSON_PROPERTY_ALIASES', 'FAIRNESS_METRIC_LABELS',
-                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT',
+                 'PLANNER_COLOUR_TAG_LIMIT', 'PLANNER_TOTAL_MEASURES', 'PLANNER_TOTALS_LIMIT', 'PRINT_IMAGE_DPI', 'PRINT_IMAGE_DPI_DEFAULT', 'PRINT_WRAP_DEFAULT', 'PRINT_SETS_LIMIT', 'PRINT_DIMENSIONS', 'PRINT_CALENDAR_AXES', 'PRINT_COLOUR_LABELS', 'PRINT_COVERAGE_KEYS', 'PRINT_TEAM_KEYS', 'PRINT_SORT_LABELS',
                  'PRINT_MIN_SCALE_DEFAULT', 'PRINT_MIN_SCALE_LIMITS',
                  'OFFLINE_DUTIES_TTL_HOURS_DEFAULT', 'OFFLINE_DUTIES_TTL_HOURS_LIMITS',
                  'WHEREABOUTS_DEFAULTS', 'WHEREABOUTS_LIMITS', 'TIMES_OF_DAY_DEFAULTS', 'TIMES_OF_DAY_LIMIT'):
@@ -385,10 +431,8 @@ def render():
                 + json.dumps(NUMBERS, sort_keys=True) + ";\n")
     # The rule catalogue: one entry per idea, its numbers' slots and settings.
     from packages.contracts.rule_catalogue import (CATALOGUE_MAPPING, CATALOGUE_VERSION, FAMILIES,
-                                                   QUESTION_GROUP_ORDER, RULE_CATALOGUE, RULE_CATALOGUE_V2)
+                                                   QUESTION_GROUP_ORDER)
     content += "export const RULE_FAMILIES: readonly (readonly [string, string])[] = " + json.dumps(FAMILIES) + ";\n"
-    content += "export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE) + ";\n"
-    content += "export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE_V2) + ";\n"
     content += "export const CATALOGUE_VERSION = " + str(CATALOGUE_VERSION) + " as const;\n"
     content += "export const CATALOGUE_MAPPING: Readonly<Record<string, string | null>> = " + json.dumps(CATALOGUE_MAPPING) + ";\n"
     content += "export const QUESTION_GROUP_ORDER: readonly string[] = " + json.dumps(QUESTION_GROUP_ORDER) + ";\n"
@@ -405,19 +449,35 @@ def render():
     return content, {cls.__name__: cls.model_json_schema() for cls in CLASSES}
 
 
+def render_tables():
+    """The large tables, a module of their own: a page that shows none of them never loads them."""
+    from apps.api.commands import command_roles
+    from apps.api.services.bulk_selection import collection_readers
+    from packages.contracts.rule_catalogue import RULE_CATALOGUE, RULE_CATALOGUE_V2
+    content = "// GENERATED by scripts/generate_contracts.py. Do not edit by hand.\n\nimport type { RuleCatalogueEntry } from './generated.js';\n\n"
+    content += shared_tables({"BULK_COLLECTIONS": s.bulk_collection_registry(command_roles, collection_readers),
+                              "TABLE_CONDITION_DEFINITIONS": s.table_condition_registry()})
+    content += "export const RULE_CATALOGUE: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE) + ";\n"
+    content += "export const RULE_CATALOGUE_V2: readonly RuleCatalogueEntry[] = " + json.dumps(RULE_CATALOGUE_V2) + ";\n"
+    return content
+
+
 def main():
-    content, schemas = render()
+    (content, schemas), tables = render(), render_tables()
     target = ROOT / "apps/web/src/generated.ts"
+    table_file = ROOT / "apps/web/src/generated_tables.ts"
     contract_file = ROOT / "packages/contracts/public-schemas.json"
     tool_file = ROOT / "packages/contracts/agent-tools.json"
     tools = json.loads(subprocess.check_output([sys.executable, "-B", "-m", "apps.api.main"], cwd=ROOT))
     if "--check" in sys.argv:
-        if (not target.exists() or target.read_text() != content or json.loads(contract_file.read_text()) != schemas
+        if (not target.exists() or target.read_text() != content
+                or not table_file.exists() or table_file.read_text() != tables or json.loads(contract_file.read_text()) != schemas
                 or not tool_file.exists() or json.loads(tool_file.read_text()) != tools):
             raise SystemExit("Generated contracts are out of date")
         print("Generated contracts match server schemas")
     else:
         target.write_text(content)
+        table_file.write_text(tables)
         contract_file.write_text(json.dumps(schemas, indent=2) + "\n")
         tool_file.write_text(json.dumps(tools, indent=2) + "\n")
         print("Generated TypeScript and JSON schemas")

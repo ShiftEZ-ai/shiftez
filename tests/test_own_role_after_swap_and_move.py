@@ -363,7 +363,7 @@ def test_a_supervisor_who_may_no_longer_is_replaced_without_asking_the_two_again
                                           ('rest, and the supervisor may no longer', 'MIN_REST')])
 def test_a_publication_refused_for_another_reason_leaves_the_approval_alone(rota, monkeypatch, reason, code):  # noqa: F811
     """A trainee comes by the swap and somebody else could supervise them, too: still the approver is asked again only when the
-    supervisor is what stops it, and not when something else stops it as well."""
+    supervisor is what stops it. Where something else stops it as well it cannot be sent again, however often it is tried."""
     department = Department(rota, further=LATER).publish()
     swap = department.between_colleagues()
     candidate = rota.lifecycle(swap['workspace'], 'submit')['workspace']
@@ -393,15 +393,17 @@ def test_a_publication_refused_for_another_reason_leaves_the_approval_alone(rota
         with transaction(rota.app.state.engine) as db:
             return {row.event_key.rsplit(':', 1)[-1] + ' ' + row.id for row in db.scalars(select(m.Outbox))}
     before, seats, outbox = kept(), department.stored(candidate), sent()
-    with transaction(rota.app.state.engine, write=True) as db:
-        assert swaps.automatically_publish(db, db.get(m.SwapRequest, swap['swap']['id'])) == {}
+    attempts = 2 if 'supervisor' in reason else 1
+    for _ in range(attempts):
+        with transaction(rota.app.state.engine, write=True) as db:
+            assert swaps.automatically_publish(db, db.get(m.SwapRequest, swap['swap']['id'])) == {}
     assert before[0] == 'approved' and kept() == before and department.stored(candidate) == seats
     after = rota.get('coordinator', '/api/swaps/' + swap['swap']['id'])
-    assert [e['action'] for e in after['events']].count('publish_refused') == 1 and after['events'][-1]['action'] == 'publish_refused'
+    assert [e['action'] for e in after['events']].count('publish_refused') == attempts and after['events'][-1]['action'] == 'publish_refused'
     assert after['swap']['publish_refusal']['code'] == ('VALIDATION_FAILED' if code else 'PUBLICATION_REFUSED')
     if code:
         assert code in {f['code'] for f in rota.lifecycle(candidate, 'publish', status=422)['error']['details']['findings']}
-    assert [key.split()[0] for key in sent() - outbox] == ['publish_refused'], 'one notice, and none about a new approval'
+    assert [key.split()[0] for key in sent() - outbox] == ['publish_refused'] * attempts, 'one notice each time, and none about a new approval'
 
 
 def test_a_swap_ends_with_the_reason_when_nobody_may_supervise_any_more(rota):  # noqa: F811

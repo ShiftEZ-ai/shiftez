@@ -12,7 +12,7 @@ from apps.api.errors import require
 from apps.api.serialization import record
 from apps.api.snapshots import domain_snapshot, inactive_series_shift_ids, project_series_shifts, workspace_shifts
 from packages.contracts.schemas import ConsecutiveWeekends, TIGHT_TURNAROUND_DEFAULT_HOURS
-from packages.domain.conditions import active_rules, change_points, scope_tree, selector_sources, with_tags, scope_matches_throughout
+from packages.domain.conditions import active_rules, change_points, read_once, replaced_people, scope_tree, selector_sources, with_tags, scope_matches_throughout
 from packages.domain.fairness import local_day, offered_amounts
 from packages.domain.overlap import overlap_dates
 from packages.domain.quotas import applicable_policies, evaluate_quotas, project_report, quota_context_bounds, quota_contribution
@@ -20,7 +20,7 @@ from packages.domain.reports import workload
 from packages.domain.time import aware, duration_hours, local_midnight, now, overlaps, union_hours
 from packages.domain.weekends import participant_weekends
 from packages.domain.validation import (
-    _policy_scope_key, ancestor_ids, evaluate, exception_for, index_person_rows, person_scope_ids,
+    _policy_scope_key, ancestor_ids, deciding, evaluate, exception_for, gives_number, index_person_rows, person_scope_ids,
     within_dates, workload_day_runs, workload_predecessors, workload_selected, workload_windows,
 )
 from .common import local_date_span, scoped
@@ -225,6 +225,10 @@ def _weekends(data, person_id, first, last):
 
 
 def _limit_usage(data, policy, person_id, entries, a, b):
+    decide = deciding(data, policy, person_id, entries)
+    if decide is not None:  # a period without work: only another rule for the person has it, never one for a clinic
+        definition = policy['definition']
+        policy = {**policy, 'definition': {**definition, 'scope': replaced_people(data, definition['scope'])}}
     if not _applies_during(data, policy, person_id, a, b):
         return
     rule = policy['definition']['rule']
@@ -234,7 +238,8 @@ def _limit_usage(data, policy, person_id, entries, a, b):
     windows = workload_windows(a, b, rule, zone, week_start) | {pair for _, _, c, d in selected
                for pair in workload_windows(c, d, rule, zone, week_start) if overlaps(a, b, *pair)}
     for start, end in sorted(windows):
-        if not _applies_during(data, policy, person_id, start, end):
+        if (not _applies_during(data, policy, person_id, start, end)
+                or not gives_number(rule, decide, start, end) and any(overlaps(start, end, c, d) for _, _, c, d in selected)):
             continue
         if rule['kind'] == 'max_hours':
             yield start, end, None, union_hours([(max(start, c), min(end, d)) for _, _, c, d in selected
@@ -282,7 +287,7 @@ def _limits(data, person_id, first, last):
                            'actual': round(actual, 4), 'maximum': rule.get('hours', rule.get('maximum')),
                            'group_by': rule.get('group_by', 'all'), 'group': group,
                            'line_id': (policy.get('template_line') or {}).get('id')})
-    return result
+    return read_once(data['policies'], result, lambda row: tuple(row[key] for key in ('policy_id', 'maximum', 'start', 'end', 'group')))
 
 
 def read(db, actor, person_id, on: date | None = None, workspace_id=None):

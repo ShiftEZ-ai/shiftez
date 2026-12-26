@@ -37,6 +37,7 @@ def blocking_unresolved(findings, selected_intervals):
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
                structural_shortfalls=None, candidates=None):
+    from .cp_sat import kept
     # Targets, rotation proration, overrides, subjects and context checks stay in
     # the reporting evaluator, including the canonical planning-population audience.
     # Empty work reveals targets without trial schedules.
@@ -119,7 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         context_terms = []
-        weekends = defaultdict(list)
+        weekends, kept_weekends = defaultdict(list), []
         context_hours = []
         # A restricted repair or round comparison cannot establish capacity for the full run.
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
@@ -127,6 +128,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                            and row['severity'] == 'mandatory'
                            and row['amount'] > 0
                            and any(overlaps(a, b, lo, hi) for lo, hi in selected_intervals))
+        own = [] if '_counted_scope' in policy else None  # its own duties, where this maximum and another replace each other
         potential_by_session = {}
         potential_hours = Fraction(0)
         potential_weekends = 0
@@ -159,6 +161,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if contribution is None:
                 continue
             definition, metric = shift['type_snapshot']['definition'], row['metric']
+            if own is not None and contribution['decides']:
+                own.append(x)
             can_add_credit = needs_staff and not isinstance(x, int) and x.domain.max() > x.domain.min()
             if metric != 'weekends' or contribution['weekends']:
                 session_ids.add(shift['id'])
@@ -203,6 +207,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                    for (sid, _), x in covered):
                 context_terms.append(Fraction(1))
+            if any(x.domain.min() == 1 for _, x in covered if hasattr(x, 'domain')):
+                kept_weekends.append(covered)
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
@@ -221,6 +227,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                     context_hours.append((lo, hi))
                 if target_group:
                     priority_terms.append((weight, present, [(key, x) for x, key in covering]))
+        if own is not None and not own:
+            if scored:
+                score_items.append((score_weight, 0, 1))
+                if score_strengths is not None:
+                    score_strengths.append(score_strength)
+            continue
+        holds = None
+        if own is not None:
+            holds = model.new_bool_var('quota_has_own_duty')
+            model.add_max_equality(holds, own)
         scale = math.lcm(target.denominator, *(weight.denominator for weight, _ in terms))
         maximum = sum(int(weight * scale) for weight, _ in terms)
         # Explicit numerical bounds, never silently round unsupported precision.
@@ -269,10 +285,19 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if hard:
             # Existing fixed context may already exceed a maximum.  Preserve
             # that fact for reporting, while keeping the maximum binding for
-            # any new contribution from the editable sessions.
-            bound = max(upper, context_actual) if row['comparison'] == 'maximum' else upper
-            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
-                policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
+            # any new contribution from the editable sessions, also where only
+            # a new duty makes this limit hold.
+            bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or kept(own)) else upper
+            name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
+            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
+            if holds is not None:
+                constraint.only_enforce_if(holds)
+            if row['comparison'] == 'maximum' and (own is None or kept(own)) and len(kept_weekends) * scale > upper:
+                # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
+                # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
+                for x in {id(x): x for covered in kept_weekends for _, x in covered
+                          if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
+                    model.add(x == 0).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
@@ -289,7 +314,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
                         overlaps(a, b, lo, hi) for lo, hi in selected_intervals):
                     strict_minima.add(constraint.index)
             if row['comparison'] in {'maximum', 'target'}:
-                model.add(actual - deviation <= upper)
+                limit = model.add(actual - deviation <= upper)
+                if holds is not None:
+                    limit.only_enforce_if(holds)
             units = {'unit': scale} if diagnostic_minimum else {}
             penalise(deviation, policy, max(int(target * scale), scale), deviation_bound, **units)
         if scored:
@@ -299,6 +326,11 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             quantity = sum((int(weight * scale) // divisor) * x for weight, x in terms)
             desired, bound = int(target * scale) // divisor, max(maximum, int(target * scale)) // divisor
             deviation = model.new_int_var(0, bound, 'quota_score_deviation')
+            if holds is not None:
+                counted = model.new_int_var(0, bound, 'quota_counted')
+                model.add(counted == quantity).only_enforce_if(holds)
+                model.add(counted == 0).only_enforce_if(holds.Not())
+                quantity = counted
             differences = quota_loss_terms(row['comparison'], quantity - desired)
             if len(differences) == 2:
                 model.add_abs_equality(deviation, differences[1])

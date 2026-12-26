@@ -855,7 +855,7 @@ def _goal_context_key(data, policy):
 
     def inputs(source):
         return ({key: source.get(key) for key in ('id', 'revision', 'name', 'definition', 'starts_on', 'ends_on',
-                 'template_line', 'count_bucket', '_count_scope')},
+                 'template_line', 'count_bucket', '_count_scope', '_counted_scope')},
                 [inputs(s) for s in source.get('_balance_sources', [])])
 
     options = data['_score_options'] if '_score_options' in data else data.get('generation_options') or {}

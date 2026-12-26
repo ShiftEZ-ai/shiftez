@@ -826,7 +826,7 @@ def _canonical_copy(c, copies, id_map):
                 lines.append({'field': '~replaced_by', 'op': 'none', 'values': [json.dumps(_who_wins(copies, line, id_map))]})
             elif line['field'] == OVERRIDDEN:
                 lines.append({**{key: value for key, value in line.items() if key != 'value'},
-                              'values': sorted(id_map.get(v, v) for v in absolute_values(line))})
+                              'values': sorted(id_map.get(v.partition('#')[0], v.partition('#')[0]) + ''.join(v.partition('#')[1:]) for v in absolute_values(line))})
             elif line['field'] == INHERITED_LEVEL:
                 lines.append({'field': '~inherited_level', 'op': line.get('op', 'any'),
                               'values': sorted(json.dumps(_level_meaning(copies, value), sort_keys=True)

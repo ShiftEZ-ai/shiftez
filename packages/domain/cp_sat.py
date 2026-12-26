@@ -399,6 +399,11 @@ def keep_no_worse(model, exempt, exempt_indexes=()):
     return loosened
 
 
+def kept(choices):
+    """Work that stays whatever the run decides already makes one of these true."""
+    return any(x == 1 if isinstance(x, int) else x.domain.min() == 1 for x in choices)
+
+
 def runs(rows, key):
     """Merge equivalent rows in each time slot into a choice equal to their sum.
 

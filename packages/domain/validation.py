@@ -22,9 +22,9 @@ from packages.contracts.schemas import (
 )
 from .input_manifest import digest
 from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
-                         has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
+                         has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, own_hours, replacing_rules, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
-                         scope_matches_throughout, without_level)
+                         scope_matches_throughout, unreplaced, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -1204,7 +1204,7 @@ def person_free(scope):
 def _policy_scope_key(policy):
     return (policy['status'], policy.get('active', True), policy['department_id'],
             policy.get('starts_on'), policy.get('ends_on'),
-            freeze_key(policy['definition']['scope']))
+            freeze_key(policy['definition']['scope']), *([freeze_key(policy['_counted_scope'])] if '_counted_scope' in policy else []))
 
 
 def policy_applies(data, policy, person_id, shift, a, b):
@@ -1734,12 +1734,61 @@ def counting_policy(policy):
     return policy  # A block_quota's dates still define its counting block.
 
 
+def counted_scope(policy):
+    """Which work a limit counts. Only where one limit replaces another is it more than the duties the limit applies to."""
+    return policy.get('_counted_scope', policy['definition']['scope'])
+
+
+def deciding(data, policy, pid, entries, *placed):
+    """Where one limit replaces another: the hours of duties at which this one gives the number (`own_hours`), as rows like
+    `entries`. Otherwise None. They can lie in another rota or department, and in work outside, of which no clinic, place
+    or duty type is known (`placed`: what follows the times in such a row)."""
+    if '_counted_scope' not in policy:
+        return None
+    rule, own = policy['definition']['rule'], []
+    whole = rule['kind'] == 'max_consecutive_days'  # the last day of a run is decided by its duties, not by its hours
+    for shift, participant, a, b, *rest in entries:
+        if rule.get('include_overtime', True) or not participant.get('overtime', False):
+            own.extend((shift, participant, lo, hi, *rest) for lo, hi in _hours_of(data, policy, pid, shift, a, b, whole))
+    for r in person_rows(data, 'availability', pid) if data.get('availability') else ():
+        if r['person_id'] == pid and r['kind'] == 'external_commitment':
+            known = {'id': 'external:' + r['id'], 'location_id': None, 'service_ids': [], 'assignment_type_id': None, 'start': r['start'], 'end': r['end']}
+            own.extend((known, {'person_id': pid, 'overtime': False, 'start': r['start']}, lo, hi, *placed)
+                       for lo, hi in own_hours(data, policy, pid, known, aware(r['start']), aware(r['end']), whole=whole))
+    return own
+
+
+def _hours_of(data, policy, pid, shift, a, b, whole):
+    """`own_hours`, kept where `policy_applies` keeps its answers: one for everybody when neither this limit nor one that
+    replaces it looks at the person."""
+    cache = data.get('_policy_applies_cache')
+    if cache is None:
+        return own_hours(data, policy, pid, shift, a, b, whole=whole)
+    entry = cache.get(('own_hours', id(policy)))
+    if entry is None or entry[0] is not policy:
+        def for_everybody(rule):
+            scope = rule['definition']['scope']
+            return person_free(unreplaced(scope)) and all(map(for_everybody, replacing_rules(data, scope)))
+        entry = cache['own_hours', id(policy)] = (policy, for_everybody(policy), {})
+    if not entry[1] and not data.get('_policy_applies_people'):
+        return own_hours(data, policy, pid, shift, a, b, whole=whole)
+    key = (shift['id'], a, b) if entry[1] else (shift['id'], a, b, pid)
+    if key not in entry[2]:
+        entry[2][key] = own_hours(data, policy, pid, shift, a, b, whole=whole)
+    return entry[2][key]
+
+
+def begins_in(row, a, b):
+    """Whether the duty of this row, or of its part, begins in the window."""
+    return a <= aware(row[1]['start']) < b
+
+
 def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
     cache = data.get('_workload_matches_cache')
     # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
-    scope = policy['definition']['scope']
+    scope = counted_scope(policy)
     if policy['definition'].get('severity') == 'mandatory':
         scope = without_level(scope)
     if cache is not None:
@@ -1789,7 +1838,16 @@ def workload_windows(a, b, rule, zone, week_start):
     return _workload_windows(aware(a), aware(b), rule['window'], rule.get('window_days'), zone, week_start)
 
 
-def _focal_workload_windows(data, rule, selected, focal, zone):
+def gives_number(rule, decide, a, b):
+    """Whether a limit holds in this period: where one limit replaces another, only with hours of its own there (`deciding`;
+    a number of duties: of one that begins there)."""
+    return decide is None or any(row[2] < b and a < row[3] and (rule['kind'] != 'max_duties' or begins_in(row, a, b)) for row in decide)
+
+
+def _focal_workload_windows(data, rule, selected, focal, zone, decide=None):
+    if decide is not None:
+        yield from (window for window in _focal_workload_windows(data, rule, selected, focal, zone) if gives_number(rule, decide, *window))
+        return
     week_start = data['organisation']['week_start']
     windows = {window for _, _, a, b in selected
                for window in workload_windows(a, b, rule, zone, week_start)}
@@ -1806,24 +1864,25 @@ def _focal_workload_windows(data, rule, selected, focal, zone):
             yield a, b
 
 
-def _max_hours_observations(data, rule, selected, focal, zone, cache):
+def _max_hours_observations(data, rule, selected, focal, zone, cache, decide=None):
     if cache is not None:
         # Applicability and the selected duties are resolved afresh before reusing this arithmetic.
         key = (zone, data['organisation']['week_start'], rule['window'], rule.get('window_days'),
-               tuple((a, b) for _, _, a, b in selected), tuple((a, b) for _, _, a, b in focal))
+               tuple((a, b) for _, _, a, b in selected), tuple((a, b) for _, _, a, b in focal),
+               None if decide is None else tuple((a, b) for _, _, a, b in decide))
         if key in cache:
             return cache[key]
     if len(selected) > 8:
         starts = [c for _, _, c, _ in selected]
         max_dur = max(d - c for _, _, c, d in selected)
         observations = []
-        for a, b in _focal_workload_windows(data, rule, selected, focal, zone):
+        for a, b in _focal_workload_windows(data, rule, selected, focal, zone, decide):
             lo = bisect_right(starts, a - max_dur)
             hi = bisect_left(starts, b)
             observations.append((a, b, workload_actual(rule, selected[lo:hi], a, b, zone)[0][1]))
     else:
         observations = [(a, b, workload_actual(rule, selected, a, b, zone)[0][1])
-                        for a, b in _focal_workload_windows(data, rule, selected, focal, zone)]
+                        for a, b in _focal_workload_windows(data, rule, selected, focal, zone, decide)]
     if cache is not None and len(cache) < 8192:
         cache[key] = observations
     return observations
@@ -2602,9 +2661,11 @@ def consecutive_day_count(rule, total, ordinary, *, max_of=max):
     return max_of(ordinary, total - extension) if extension else total
 
 
-def workload_day_observations(selected, zone):
-    """Every consecutive-day prefix and its ordinary-day count (a mixed day is ordinary)."""
+def workload_day_observations(selected, zone, decide=None):
+    """Every consecutive-day prefix and its ordinary-day count (a mixed day is ordinary). `decide`: only those that end
+    with a day on which this limit gives the number."""
     days = workload_day_groups(selected, zone)
+    last = days if decide is None else workload_day_groups(decide, zone)
     run = []
     ordinary = 0
     for day in sorted(days):
@@ -2612,7 +2673,8 @@ def workload_day_observations(selected, zone):
             run, ordinary = [], 0
         run.append(day)
         ordinary += any(not row[1].get('overtime', False) for row in days[day])
-        yield tuple(run), ordinary
+        if day in last:
+            yield tuple(run), ordinary
 
 
 def workload_day_runs(selected, zone):
@@ -2622,7 +2684,7 @@ def workload_day_runs(selected, zone):
 
 def workload_weekend_groups(data, policy, pid, selected):
     """One bucket per actual worked weekend, shared by validation and CP-SAT."""
-    rule, scope, zone = policy['definition']['rule'], policy['definition']['scope'], data['organisation']['timezone']
+    rule, scope, zone = policy['definition']['rule'], counted_scope(policy), data['organisation']['timezone']
     weekends = defaultdict(list)
     all_day = every_day_all_day(scope)
     for row in selected:
@@ -2633,21 +2695,24 @@ def workload_weekend_groups(data, policy, pid, selected):
     return weekends
 
 
-def workload_weekend_runs(data, policy, pid, selected, focus):
-    """Every weekly prefix as (weekend date, overtime, focused) observations."""
+def workload_weekend_runs(data, policy, pid, selected, focus, decide):
+    """Every weekly prefix as (weekend date, overtime, focused) observations. `decide` (`deciding`; None: not replaced):
+    only those that end with a weekend on which this limit gives the number."""
     weekends = workload_weekend_groups(data, policy, pid, selected)
+    last = weekends if decide is None else workload_weekend_groups(data, policy, pid, decide)
     run = []
     for first in sorted(weekends):
         rows = weekends[first]
         observation = (first, any(row[1].get('overtime', False) for row in rows), any(row[0]['id'] in focus for row in rows))
         run = run + [observation] if run and (first - run[-1][0]).days == 7 else [observation]
-        yield tuple(run)
+        if first in last:
+            yield tuple(run)
 
 
-def workload_weekend_violations(data, policy, pid, selected, focus):
+def workload_weekend_violations(data, policy, pid, selected, focus, decide):
     """Each excess weekend window, with the same overtime and focus gates as validation."""
     rule, zone = policy['definition']['rule'], data['organisation']['timezone']
-    for run in workload_weekend_runs(data, policy, pid, selected, focus):
+    for run in workload_weekend_runs(data, policy, pid, selected, focus, decide):
         window = run[-(rule['maximum'] + 1):]
         if (len(window) > rule['maximum'] and any(focused for _, _, focused in window)
                 and (not rule['overtime_only'] or any(overtime for _, overtime, _ in window))):
@@ -2778,7 +2843,7 @@ def supervision_counts(data, policy, shift, a, b, *, available=None):
 
 def workload_selected(data, policy, pid, entries):
     """The counted institutional duties and external duties lacking the classification this rule needs."""
-    rule, scope = policy['definition']['rule'], policy['definition']['scope']
+    rule, scope = policy['definition']['rule'], counted_scope(policy)
     kind = rule['kind']
     if kind == 'min_rest':
         selected = list(entries)
@@ -4239,10 +4304,15 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             # unscoped total/rest limit counts all their institutional commitments.
             # Moving a duty to another department cannot erase its hours or rest.
             observed = hours_by_person.get(pid) if hours_by_person is not None else None
+            decide = deciding(data, policy, pid, entries)
             if kind == 'min_rest':
                 focal = ()  # Its scope is read for each pair below.
             elif observed is not None:
                 focal = observed[0]
+            elif decide is not None:
+                # The counted work of this rota, as long as this limit gives the number anywhere.
+                focal = [(s, p, a, b) for s, p, a, b in entries if s['id'] in focus and decide
+                         and workload_matches(data, policy, pid, s, a, b) and (p_include_ot or not p['overtime'])]
             else:
                 focal = [
                     (s, p, a, b) for s, p, a, b in entries if s["id"] in focus
@@ -4289,7 +4359,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             if observed is None:
                 selected, unknown_external = workload_selected(data, policy, pid, entries)
                 if hours_by_person is not None:
-                    hour_windows = _max_hours_observations(data, rule, selected, focal, zone, workload_hours_cache)
+                    hour_windows = _max_hours_observations(data, rule, selected, focal, zone, workload_hours_cache, decide)
                     hours_by_person[pid] = focal, unknown_external, hour_windows, selected
             else:
                 _, unknown_external, hour_windows, selected = observed
@@ -4339,7 +4409,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     overridden = (count_wk - overridden_wks) <= rule['maximum']
                                 else:
                                     overridden = not any(overlaps(a, b, wa, wb)
-                                                         for wa, wb, _ in workload_weekend_violations(data, policy, pid, unoverridden, targets))
+                                                         for wa, wb, _ in workload_weekend_violations(data, policy, pid, unoverridden, targets, decide))
                             elif kind == 'max_consecutive_days':
                                 tz = ZoneInfo(zone)
                                 counted_days = (detail or {}).get('days')
@@ -4353,7 +4423,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     overridden = not any(
                                         consecutive_day_count(rule, len(run), ordinary) > rule['maximum']
                                         and overlaps(a, b, local_midnight(run[0], zone), local_midnight(run[-1] + timedelta(days=1), zone))
-                                        for run, ordinary in workload_day_observations(unoverridden, zone))
+                                        for run, ordinary in workload_day_observations(unoverridden, zone, decide))
                             elif kind == 'travel_buffer' and detail:
                                 pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
                                 overridden = any(s['id'] in pair_ids and excused(s['id'], p) for s, p, _, _ in selected)
@@ -4385,7 +4455,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 per_supervisor = rule.get('group_by') == 'supervisor'
                 starts = [c for _, _, c, _ in selected] if len(selected) > 8 else None
                 tz = zone_info(zone) if rule.get('group_by') == 'weekday' else None
-                for a, b in _focal_workload_windows(data, rule, selected, focal, zone):
+                for a, b in _focal_workload_windows(data, rule, selected, focal, zone, decide):
                     window_selected = (selected[bisect_left(starts, a):bisect_left(starts, b)]
                                        if starts is not None else selected)
                     if rule.get('group_by') == 'weekday':
@@ -4418,11 +4488,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                         violation("MAX_DUTIES", policy["name"], a, b,
                                   detail={"actual": round(actual, 4), "maximum": limit})
             elif kind == 'max_consecutive_weekends':
-                for a, b, count in workload_weekend_violations(data, policy, pid, selected, targets):
+                for a, b, count in workload_weekend_violations(data, policy, pid, selected, targets, decide):
                     violation('CONSECUTIVE_WEEKENDS', policy['name'], a, b,
                               detail={'weekends': count, 'maximum': rule['maximum']})
             elif kind == "max_consecutive_days":
-                for run, ordinary in workload_day_observations(selected, zone):
+                for run, ordinary in workload_day_observations(selected, zone, decide):
                     counted = consecutive_day_count(rule, len(run), ordinary)
                     if counted > rule["maximum"]:
                         a, b = local_midnight(run[0], zone), local_midnight(run[-1] + timedelta(days=1), zone)

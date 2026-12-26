@@ -940,6 +940,7 @@ def counting_views(data, policies):
             selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([own, key], sort_keys=True)]}
             bound = {**scope, 'conditions': {'match': 'all', 'conditions': [selector]}}
             out.append({**policy, 'count_bucket': key, '_count_scope': scope,
+                        **({'_counted_scope': without_level(bound, OVERRIDDEN)} if '_counted_scope' in policy else {}),
                         'definition': {**policy['definition'], 'scope': bound}})
     return out
 
@@ -1196,8 +1197,9 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
         if field == INHERITED_LEVEL:
             return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
         if field == OVERRIDDEN:
-            return {o['id'] for o in selector_policies(data, values) if valid_dates(o, a, b, zone)
-                    and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, a, b, rotation_at=rotation_at)}
+            lo, hi = held_a, held_b  # a maximum reads at the duty's start which of two limits has it
+            return {value for value, o in replacers(data, values) if valid_dates(o, lo, hi, zone)
+                    and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, lo, hi, rotation_at=rotation_at)}
         if field == 'tags':
             person = data.get('_safety_person_tags', data['people']).get(person_id, {})
             return {t.lower() for t in person.get('tags') or []}
@@ -1307,6 +1309,20 @@ def selector_policies(data, values, *, person_id=None):
             else entry[8].get((value, person_id), ())))
 
 
+def replacers(data, values):
+    """(value, copy) for each copy that replaces a limit: all of a rule, or after a '#' only some of its lines (-1: its
+    own number), where a clinic's number is looser for some people only."""
+    for value in values:
+        source, _, lines = value.partition('#')
+        for copy in selector_policies(data, [source]):
+            if not lines or str(_line_of(copy)) in lines.split(','):
+                yield value, copy
+
+
+def _line_of(copy):
+    return (copy.get('template_line') or {}).get('line', -1)
+
+
 def _winners(data, values):
     """Original source lines referenced by a selector, indexed by explicitly named people when possible."""
     from .validation import named_people
@@ -1368,8 +1384,30 @@ def bind_level_window(scope, start, end):
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
 
 
-def without_level(scope):
-    """The scope of a line whatever strength it takes at the moment: which work it counts, not when it is in force."""
+def replaced_people(data, scope):
+    """The scope of a replaced limit as asked of a person alone: a rule for a clinic, duty type or time takes only those
+    duties from it, never the person."""
+    from .rule_map import session_side
+
+    def tree(t):
+        kept = []
+        for c in t['conditions']:
+            if 'conditions' in c:
+                kept += [inner] if (inner := tree(c)) else []
+            elif c['field'] != OVERRIDDEN:
+                kept.append(c)
+            elif whole := [v for v in absolute_values(c) or []
+                           if not any(session_side(o['definition']) for _, o in replacers(data, [v]))]:
+                kept.append({**{key: value for key, value in c.items() if key != 'value'}, 'values': whole})
+        return {**t, 'conditions': kept} if kept else None
+    return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
+
+
+def without_level(scope, field=None):
+    """The scope of a line whatever strength it takes at the moment: which work it counts, not when it is in force.
+    `field`: leave out this internal condition instead."""
+    field = field or INHERITED_LEVEL
+
     def tree(t):
         kept = []
         for c in t['conditions']:
@@ -1380,13 +1418,13 @@ def without_level(scope):
                 kept.append({**{key: value for key, value in c.items() if key != 'value'},
                              'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
                                         for v in absolute_values(c) or []]})
-            elif c['field'] != INHERITED_LEVEL:
+            elif c['field'] != field:
                 kept.append(c)
         return {**t, 'conditions': kept}
 
     def follows(t):
-        return any(follows(c) if 'conditions' in c else c['field'] == INHERITED_LEVEL
-                   or c['field'] == COUNT_BUCKET and any(INHERITED_LEVEL in v for v in absolute_values(c) or ())
+        return any(follows(c) if 'conditions' in c else c['field'] == field
+                   or c['field'] == COUNT_BUCKET and any(field in v for v in absolute_values(c) or ())
                    for c in t['conditions'])
     conditions = scope.get('conditions')
     if not conditions or not follows(conditions):
@@ -1442,7 +1480,7 @@ def selector_dependencies(policies, tree, cache=None):
                     if guard:
                         inherited.append((key, level_selector(guard)[1]))
             elif c['field'] == OVERRIDDEN:
-                policy_refs.update(absolute_values(c) or [])
+                policy_refs.update(value.partition('#')[0] for value in absolute_values(c) or [])
             elif c['field'] == OWN_LINE:
                 owner_refs.update(absolute_values(c) or [])
             elif c['field'] == INHERITED_LEVEL:
@@ -2119,6 +2157,80 @@ def scope_segments(data, scope, person_id, shift, a, b, *, rotation_at=None, at_
     yield from ((lo, hi, matches(lo, hi)) for lo, hi in zip(points, points[1:] + [b]))
 
 
+def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=None, whole=False):
+    """The hours [(from, to)] of a duty at which a limit gives the number, where one rule replaces another: those it names,
+    without those of a rule that replaces it. Whose department or rota the duty belongs to makes no difference.
+
+    A date, a weekday, a time of day and what a person is begin and end at their own moment, also inside a night. Only the
+    limit that is replaced and replaces none (not `exact`) reads its own weekdays and times as anywhere else: a duty that
+    touches them. `whole`: some of these hours stand for the duty, on its side of a midnight at which a rule begins or ends."""
+    v, scope, zone = _val(), policy['definition']['scope'], data['organisation']['timezone']
+    cache = data.get('_line_index_cache')
+    known = cache.setdefault('own_hours', {}) if cache is not None else {}
+    entry = known.get(id(scope))
+    if entry is None or entry[0] is not scope:
+        rest = unreplaced(scope)
+        clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
+        entry = (scope, rest, {key: value for key, value in rest.items() if key not in _CLOCK_KEYS},
+                 None if v.every_day_all_day(clock) else clock)
+        if len(known) < _SCOPE_CACHE_LIMIT:
+            known[id(scope)] = entry
+    _, rest, any_time, clock = entry
+    by = replacing_rules(data, scope)
+    if exact is None:
+        exact = '_counted_scope' in policy and policy['_counted_scope'] != without_level(rest, OWN_LINE)
+    named = sorted(v.scope_intervals(data, clock, person_id, a, b)) if exact and clock else [(a, b)]
+    if not named:
+        return []
+    scope = any_time if exact else rest
+
+    def matches(lo, hi):
+        return v.within_dates(policy, lo, hi, zone) and (
+            scope_applies(data, scope, person_id, shift, lo, hi) if rotation_at is None
+            else scope_matches_throughout(data, scope, person_id, shift, lo, hi, rotation_at=rotation_at))
+    points = _own_points(data, policy, rest, person_id, a, b)
+    hours = [(max(lo, x), min(hi, y)) for lo, hi in zip(points, [*points[1:], b]) if matches(lo, hi)
+             for x, y in named if x < hi and lo < y]
+    for other in by:
+        if not hours:
+            break
+        for lo, hi in own_hours(data, other, person_id, shift, a, b, rotation_at=rotation_at, exact=True):
+            hours = [part for x, y in hours for part in ((x, min(y, lo)), (max(x, hi), y)) if part[0] < part[1]]
+    if whole and hours and hours != [(a, b)]:
+        points = sorted({*points, *(point for other in by for point in _own_points(
+            data, other, other['definition']['scope'], person_id, a, b, replaced=True))})
+        return [(lo, hi) for lo, hi in zip(points, [*points[1:], b]) if any(x < hi and lo < y for x, y in hours)]
+    return hours
+
+
+def unreplaced(scope):
+    """The scope without what names the rules that replace its limit (`replacing_rules`). A group of conditions stays whole."""
+    tree = scope.get('conditions')
+    if not tree or not any(line.get('field') in {OVERRIDDEN, COUNT_BUCKET} for line in tree['conditions']):
+        return scope
+    plain = without_level({'conditions': {**tree, 'conditions': [line for line in tree['conditions'] if 'conditions' not in line]}}, OVERRIDDEN)
+    lines = [line for line in tree['conditions'] if 'conditions' in line] + (plain['conditions'] or {'conditions': []})['conditions']
+    return {**scope, 'conditions': {**tree, 'conditions': lines} if lines else None}
+
+
+def replacing_rules(data, scope):
+    """The rules that replace the limit of this scope for a part of its work."""
+    by = {value for line in (scope.get('conditions') or {}).get('conditions', ()) if line.get('field') == OVERRIDDEN
+          for value in absolute_values(line) or ()}
+    return [copy for _, copy in replacers(data, sorted(by))] if by else []
+
+
+def _own_points(data, policy, scope, person_id, a, b, replaced=False):
+    """The start of a duty and each midnight inside it at which this limit or a fact of the person begins or ends
+    (`replaced`: also one that replaces it)."""
+    zone, tree = data['organisation']['timezone'], unreplaced(scope).get('conditions')
+    points = {*_condition_points(data, tree, person_id, a, b),
+              *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)}
+    for other in replacing_rules(data, scope) if replaced else ():
+        points.update(_own_points(data, other, other['definition']['scope'], person_id, a, b, replaced=True))
+    return sorted(points)
+
+
 def change_points(data, person_id, a, b):
     """Local midnights inside [a, b) where what this person holds can change.
 
@@ -2436,22 +2548,29 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
     if overrides:
         targets = {target for p in live for target in p['definition'].get('overrides') or []}
         protected = {p['id'] for p in live if p['id'] in targets and safety_rule(p['definition'])}
+        musts = {p['id'] for p in live if p['id'] in targets and _is_must(p)}
         for p in live:
             for target in p['definition'].get('overrides') or []:
-                if target in protected:
-                    continue  # Historical override records never waive a protected safety obligation.
+                if target in protected or target in musts and not _is_must(p):
+                    continue  # Historical override records never waive a protected safety obligation, nor an advice a must.
                 # once per bound a range is checked as (as when ranges were split before their lines)
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
-    out = []
+    out, made = [], []
     versioned = multiple_versions(live)
     for p in live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(catalogue_source_policy(p, versioned)))
+            made.append((p, None, expand(catalogue_source_policy(p, versioned))))
             continue
-        for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
+        made.append((p, True, list(source_edits(_copies(p, replaced_by, line_field, line_rule)))))
+    beside = _beside(live, made, replaced_by) if replaced_by else None
+    for p, limit, copies in made:
+        if limit is None:
+            out.extend(copies)
+            continue
+        for copy in copies if beside is None else (read for c in copies for read in beside(c)):
             definition = copy['definition']
             stored = definition.get('severity', 'mandatory')
             severity = effective_severity(definition['rule']['kind'], stored,
@@ -2480,6 +2599,183 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                 'rule': {**definition['rule'], '_current_safety_scope': True}}}
         resolved.append(policy)
     return resolved
+
+
+REPLACED_COUNTS = frozenset({'max_hours', 'max_duties', 'max_consecutive_days', 'max_consecutive_weekends'})
+
+
+def _counts_all(rule):
+    return rule['kind'] in REPLACED_COUNTS or rule['kind'] == 'block_quota' and rule.get('comparison') == 'maximum'
+
+
+def _number(rule):
+    field = {'block_quota': 'amount', 'max_hours': 'hours'}.get(rule['kind'], 'maximum')
+    return rule.get(field)
+
+
+def _measure(definition):
+    """What a maximum counts and over which period, without its number: only two with the same measure are looser or
+    stricter than each other. None: a count for each clinic, place or duty type of its own, which none can be compared with."""
+    from .rule_lines import resolved_settings
+    rule = definition['rule']
+    if has_each(scope_tree(definition['scope'])):
+        return None
+    number = {'kind', 'hours', 'maximum', 'amount', 'maximum_amount', 'target_amount', 'target_strength'}
+    measure = {key: value for key, value in resolved_settings(rule['kind'], rule).items() if key not in number and value is not None}
+    measure['kind'] = rule['kind']
+    if rule['kind'] == 'block_quota':  # the dates are part of the period only where they set its edges
+        first, last, repeat, anchor = (measure.pop(name, None) for name in ('starts_on', 'ends_on', 'repeat', 'window_anchor_on'))
+        if measure['window_alignment'] == 'fixed' and measure.get('window_days'):
+            measure['edge'] = date.fromisoformat(str(anchor or first)).toordinal() % measure['window_days']
+        elif measure['window_alignment'] in ('rolling', 'fixed') and not measure.get('window_days'):
+            measure['edge'] = str(first), str(last), repeat
+    return measure
+
+
+def _beside(live, made, replaced_by):
+    """What becomes of the copies of maximums that replace one another (#4930), as a reader of one copy.
+
+    A rule for people replaces the limit for all their work. A rule for a part of the work (a clinic, place, duty type,
+    weekdays, a time of day) replaces it only with a looser number of the same measure, and only where all the work is its
+    own. Then a copy of that rule stands in for the limit: its own hours give the number, all work the limit counts is
+    counted (`_counted_scope`). The limit steps back for a copy that stands in for it, and for no other. A stricter
+    number, or one that cannot be compared, stands beside the limit: both hold, each counting what it names. Where people
+    have numbers of their own, that is asked line by line: whose number it is decides which work a limit judges, never
+    which hours it counts."""
+    from .rule_map import session_side
+    maximums, rules = {}, {}
+    for p, limit, copies in made:
+        if limit and (p['id'] in replaced_by or p['definition'].get('overrides')):
+            maximums[p['id']], rules[p['id']] = [c for c in copies if _counts_all(c['definition']['rule'])], p
+    measures = {id(c): _measure(c['definition']) for copies in maximums.values() for c in copies}
+    above = {i: [t for t in dict.fromkeys(p['definition'].get('overrides') or []) if maximums.get(t) and i in replaced_by.get(t, ())]
+             for i, p in rules.items()}
+
+    def inside(ident, target):
+        return implies(rules[ident]['definition']['scope'], rules[target]['definition']['scope'])
+
+    def looser(own, limit):
+        a, b = _number(own['definition']['rule']), _number(limit['definition']['rule'])
+        return a is not None and b is not None and a > b and measures[id(own)] is not None and measures[id(own)] == measures[id(limit)]
+
+    def stands_in(own, limit):  # an advice only where that is all it says: with its own work beside it, it would weigh twice
+        return looser(own, limit) and (_is_must(own) or inside(own['id'], limit['id']))
+
+    def replaces(own, limit):
+        return not session_side(own['definition']) or stands_in(own, limit)
+
+    def replacing(limit, chosen):
+        """The rules that replace this limit, each with only its `chosen` lines ("id#lines") where that is not all of it."""
+        values = []
+        for source in replaced_by.get(limit['id'], ()):
+            copies = maximums.get(source) or ()
+            others = {_line_of(c) for c in copies if not chosen(c)}
+            lines = sorted({_line_of(c) for c in copies} - others)
+            if lines or not copies:
+                values.append(source + '#' + ','.join(map(str, lines)) if others else source)
+        return values
+
+    def people_with_as_much(own, limit):
+        """The rules that give people a number of their own in place of this limit, and one that is not below `own`."""
+        values = replacing(limit, lambda c: not session_side(c['definition']) and not looser(own, c))
+        return [value for value in values if maximums.get(value.partition('#')[0])]
+
+    def counts_for(ident, target):
+        """Whether the rule counts the work of a limit it replaces: a rule for people where it counts the same thing."""
+        mine, theirs = maximums[ident], maximums[target]
+        if any(session_side(c['definition']) for c in mine):
+            return any(stands_in(c, limit) for c in mine for limit in theirs)
+        return bool(mine) and _same_count(rules[ident], rules[target]) and inside(ident, target)
+
+    def work(ident, seen=()):
+        """The scopes of all work a limit counts: its own, or that of the first limit it stands in for, through a chain."""
+        found = {i: scope for t in above[ident] if t not in seen and counts_for(ident, t) for i, scope in work(t, (*seen, ident)).items()}
+        found = found or {ident: rules[ident]['definition']['scope']}
+        return {i: s for i, s in found.items() if not any(implies(s, t) and (not implies(t, s) or q < i) for q, t in found.items() if q != i)}
+
+    def read(source):
+        ident, copy = source['id'], source
+        if ident not in maximums or not _counts_all(copy['definition']['rule']):
+            return [copy]
+        own = work_of(copy['definition']['scope'])
+        if values := replacing(source, lambda c: replaces(c, source)):
+            copy = {**_replaced_by_only(copy, values), '_counted_scope': own}
+        elif ident in replaced_by:
+            copy = {**copy, 'definition': {**copy['definition'], 'scope': without_level(copy['definition']['scope'], OVERRIDDEN)}}
+        if not session_side(source['definition']):
+            scopes = [scope for t in above[ident] if counts_for(ident, t) for scope in work(t).values()]
+            return [{**copy, '_counted_scope': scope} for n, scope in enumerate(scopes) if scope not in scopes[:n]] or [copy]
+        standing, whole, others = [], False, []
+        for t in above[ident]:
+            limits = [(limit, people_with_as_much(source, limit)) for limit in maximums[t] if stands_in(source, limit)]
+            if not limits:
+                continue
+            within = inside(ident, t)
+            one = within and len(limits) == len(maximums[t]) and all(people == limits[0][1] for _, people in limits)
+            for limit, people in limits[:1] if one else limits:
+                lines = [] if one else _requirements(without_level(limit['definition']['scope'], OVERRIDDEN))
+                lines += [{'field': OVERRIDDEN, 'op': 'none', 'values': people}] if people else []
+                for scope in work(t).values():
+                    standing.append({**_required(copy, lines, {} if one else limit), '_counted_scope': scope})
+            whole = whole or one and not limits[0][1]
+            others.append(None if not within or values else [
+                *({'match': 'all', 'conditions': _requirements(without_level(limit['definition']['scope'], OVERRIDDEN))}
+                  for limit in maximums[t] if not stands_in(source, limit)),
+                *({'field': OVERRIDDEN, 'op': 'any', 'values': people} for _, people in limits if people)])
+        if whole:  # nobody and no work is left for it to stand beside
+            return standing
+        if others and all(others):  # beside its limit for the others only, or one finding would be told twice
+            copy = {**copy, '_counted_scope': own, 'definition': {**copy['definition'], 'scope': and_scope_conditions(
+                copy['definition']['scope'], [{'match': 'any', 'conditions': [line for lines in others for line in lines]}])}}
+        return [copy, *standing]
+    return read
+
+
+def work_of(scope):
+    """Which work the limit of this scope counts: all its own, also on the days another rule or a person's own number holds."""
+    return without_level(without_level(scope, OVERRIDDEN), OWN_LINE)
+
+
+def _required(copy, lines, limit):
+    """This copy only where all `lines` hold, and on the dates of `limit`."""
+    scope, tree = copy['definition']['scope'], copy['definition']['scope'].get('conditions')
+    if lines:
+        mine = [] if not tree else tree['conditions'] if tree.get('match', 'all') == 'all' and tree.get('count') != 'each' else [tree]
+        scope = {**scope, 'conditions': {'match': 'all', 'conditions': [*mine, *lines]}}
+    dates = {key: pick(str(day) for day in (copy.get(key), limit.get(key)) if day)
+             for key, pick in (('starts_on', max), ('ends_on', min)) if limit.get(key)}
+    return {**copy, **dates, 'definition': {**copy['definition'], 'scope': scope}}
+
+
+def _same_count(policy, other):
+    mine, theirs = policy['definition'], other['definition']
+    return (mine['rule']['kind'] == theirs['rule']['kind'] and mine['rule'].get('metric') == theirs['rule'].get('metric')
+            and not has_each(scope_tree(mine['scope'])) and not has_each(scope_tree(theirs['scope'])))
+
+
+def read_once(policies, rows, key, actual=lambda row: row['actual']):
+    """One row for a limit, person and period. Where `_beside` reads a looser number twice, by its own work and by all
+    counted work, the larger count stands."""
+    if not any('_counted_scope' in policy for policy in policies):
+        return rows
+    out = {}
+    for row in rows:
+        k = key(row)
+        if k not in out or (actual(row) or 0) > (actual(out[k]) or 0):
+            out[k] = row
+    return list(out.values())
+
+
+def _replaced_by_only(copy, values):
+    """The copy of a replaced limit, replaced by no others than these."""
+    scope = copy['definition']['scope']
+    lines = [{**line, 'values': values} if line.get('field') == OVERRIDDEN else line for line in scope['conditions']['conditions']]
+    return {**copy, 'definition': {**copy['definition'], 'scope': {**scope, 'conditions': {**scope['conditions'], 'conditions': lines}}}}
+
+
+def _is_must(policy):
+    d = policy['definition']
+    return effective_severity(d['rule']['kind'], d.get('severity', 'mandatory')) == 'mandatory'
 
 
 def _is_range(rule):

@@ -379,7 +379,9 @@ NOBODYS = {swaps.ONE_NOT_FREE, TOO_LITTLE_REST, swaps.ENDED_FOR_THE_OTHER}
 @pytest.mark.parametrize('why', ['one is away', 'both are away', 'one is away, a rule stops the other'])
 def test_a_reason_keeps_its_reader(both, monkeypatch, why, doubles):  # noqa: F811
     """Each person reads their own reason, and whoever decides reads the first one: in the Inbox and in the history alike.
-    An alert outside the app says none. The same when other findings before it are said only once."""
+    An alert outside the app says none. The same when other findings before it are said only once.
+
+    Two of the six are controls, right before this repair as well: 'one is away' without doubles, 'both are away' with them."""
     h = both  # noqa: F811
     publication, first, second, _ = _base_source_pair(h)
     row = agree(h, publication, first, second)
@@ -406,6 +408,7 @@ def test_a_reason_keeps_its_reader(both, monkeypatch, why, doubles):  # noqa: F8
         for said in (notice['message'], event['reason'], ' '.join(history)):
             assert {words for words in NOBODYS if words in said} == {reason}, (role, said)
         assert event['detail'] is None
+    monkeypatch.setattr(email_delivery.email_messages, 'address_for', lambda *_args: 'reader@example.org')
     with transaction(h.app.state.engine) as db:
         for note in db.scalars(select(m.Notification).where(m.Notification.title.like('% ended'))):
             source, identity_ = db.get(m.Outbox, note.outbox_id), db.get(m.Identity, note.identity_id)

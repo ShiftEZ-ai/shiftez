@@ -444,7 +444,10 @@ export function changedSessions(diff:ChangeDiff|null|undefined,h:{zone:string;na
       const what=!before?'Added session':!after||after.cancelled||after.closed&&!before.closed?'Closes the session':gone.length||came.length?`${gone.join(', ')||'Open place'} → ${came.join(', ')||'open place'}`:'Changed';
       // Why, as the coordinator gave it (Sick, Leave…), beside who left, as the change list says it.
       const why=[...new Set((changes||[]).map(c=>absenceWords(c.absence_reason)).filter(Boolean))].join(', ').toLowerCase();
-      return el('li',{},needText([what,why?el('span',{class:'muted'},` · ${why}`):''],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`));}),LIMIT,'home-needs-list pc-changes'));
+      // Whoever comes, or gets another supervisor, with the name: the approver decides about that person too.
+      const seats=(after&&!after.cancelled?after.participants||[]:[]) as Row[],named=before?seats.filter(p=>p.supervisor_person_id&&!((before.participants||[]) as Row[]).some(b=>
+        b.person_id===p.person_id&&b.supervisor_person_id===p.supervisor_person_id)).map(p=>`${h.name(String(p.person_id))} supervised by ${h.name(String(p.supervisor_person_id))}`):[];
+      return el('li',{},needText([what,named.length?` · ${named.join(', ')}`:'',why?el('span',{class:'muted'},` · ${why}`):''],`${sessionWhen(s,h.zone)} · ${String(s.type_snapshot?.name||'Session')} · ${h.place(s)}`));}),LIMIT,'home-needs-list pc-changes'));
 }
 /** One change's state: Not sent, Returned (SW-06), or Waiting / approved. */
 const changeBadge=(c:PublishedChange,waiting='Waiting for approval')=>c.status==='draft'?badge('Not sent','draft'):c.returned?badge('Returned','warn')

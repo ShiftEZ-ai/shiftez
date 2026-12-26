@@ -36,6 +36,7 @@ def blocking_unresolved(findings, selected_intervals):
 def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, leads=None, score_items=None, score_strengths=None, target_group=None,
                strict_minima=None, diagnostic_domains=None, staffing_targets=None, staffing_demand=None,
                structural_shortfalls=None, candidates=None):
+    from .cp_sat import kept
     # Targets, rotation proration, overrides, subjects and context checks stay in
     # the reporting evaluator, including the canonical planning-population audience.
     # Empty work reveals targets without trial schedules.
@@ -276,8 +277,9 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         if hard:
             # Existing fixed context may already exceed a maximum.  Preserve
             # that fact for reporting, while keeping the maximum binding for
-            # any new contribution from the editable sessions.
-            bound = max(upper, context_actual) if row['comparison'] == 'maximum' else upper
+            # any new contribution from the editable sessions, also where only
+            # a new duty makes this limit hold.
+            bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or kept(own)) else upper
             constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
                 policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
             if holds is not None:

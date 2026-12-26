@@ -411,6 +411,108 @@ def test_a_weekend_rule_has_no_hours_after_the_weekend():
     assert cited(rota([*duties[:1], (12, 'day', 'elsewhere')], limit)) == {'general'}
 
 
+# Work that stays whatever a run decides: mornings that are filled, and an afternoon that is still open.
+
+STAYS = ('locked here', 'another department', 'outside commitment')
+DAYS_IN_A_ROW, SATURDAYS_IN_A_ROW = [0, 1, 2, 3], [5, 12, 19]
+KEPT = {'days': ('days in a row', 5, 3, DAYS_IN_A_ROW), 'weekends': ('weekends in a row', 4, 2, SATURDAYS_IN_A_ROW)}
+
+
+def with_kept_mornings(limit, mornings, afternoons, stays, clinic='elsewhere', second=True):
+    """The first person's mornings are filled and stay, the afternoons (day, clinic) are open. `second`: another person is free."""
+    duties = [*((day, 'day', clinic) for day in mornings), *((day, 'day', where) for day, where in afternoons)]
+    data = rota(duties, limit, placed=False)
+    data['workspace']['ends_on'] = '2027-07-05'
+    if second:
+        data['eligibilities'] += [{**row, 'id': uid('second' + row['id']), 'person_id': uid('p1')} for row in data['eligibilities']]
+    kept = data['shifts'][:len(mornings)]
+    for n, shift in enumerate(data['shifts']):
+        hours = ('08:00', '12:00') if n < len(kept) else ('13:00', '17:00')
+        shift.update({key: f"{shift['start'][:10]}T{clock}:00+00:00" for key, clock in zip(('start', 'end'), hours)})
+    if stays == 'outside commitment':
+        data['availability'] += [{'id': 'outside' + shift['id'], 'person_id': uid('p0'), 'kind': 'external_commitment',
+                                  'start': shift['start'], 'end': shift['end']} for shift in kept]
+        data['shifts'], data['focus_ids'] = data['shifts'][len(kept):], data['focus_ids'][len(kept):]
+    elif stays == 'another department':
+        changed(data, duties, other_department=range(len(kept)))
+    else:
+        for shift in kept:
+            shift.update(locked=True, participants=[participant(shift['id'], uid('p0'), shift['start'], shift['end'])])
+    return data
+
+
+def given(shift, person):
+    return [*shift['participants'], participant(shift['id'], uid(person), shift['start'], shift['end'])]
+
+
+def filled(data):
+    """For each scheduler: who gets which open duty, {date: person}, and the limits that the check then finds broken."""
+    out = []
+    for engine in (basic, cp_sat):
+        result, done = engine(copy.deepcopy(data), 6, deterministic=True), copy.deepcopy(data)
+        people = {row['shift_id']: 'p0' if row['participant']['person_id'] == uid('p0') else 'p1' for row in result['additions']}
+        for shift in done['shifts']:
+            if shift['id'] in people:
+                shift['participants'] = given(shift, people[shift['id']])
+        out.append(({shift['start'][:10]: people[shift['id']] for shift in done['shifts'] if shift['id'] in people}, cited(done)))
+    return out
+
+
+def only_somebody_else(data, there, other):
+    """The open duty at the clinic (on the day `there`) would break its limit for the first person; the one on `other` is free."""
+    assert cited(data) == set()
+    wrong = copy.deepcopy(data)
+    duty = next(shift for shift in wrong['shifts'] if shift['start'][:10] == there and not shift['participants'])
+    duty['participants'] = given(duty, 'p0')
+    assert cited(wrong) == {'own'}
+    second = any(row['person_id'] == uid('p1') for row in data['eligibilities'])
+    for places, found in filled(data):
+        assert (places.get(there), other in places, found) == ('p1' if second else None, True, set())
+
+
+@pytest.mark.parametrize('second', [True, False], ids=['two people', 'one person'])
+@pytest.mark.parametrize('stays', STAYS)
+@pytest.mark.parametrize('kind', KEPT)
+def test_kept_work_does_not_open_the_clinics_limit_for_a_new_duty(kind, stays, second):
+    """The clinic's number holds only for a run that ends with a duty there. The kept work alone is under everyone's number,
+    and over the clinic's as soon as its last day has a duty at the clinic: the first person cannot have that one."""
+    name, general, own, mornings = KEPT[kind]
+    limit = written(KINDS[name][0], 'maximum', general, own, DUTIES['a clinic'])
+    data = with_kept_mornings(limit, mornings, [(mornings[-1], 'own'), (8, 'elsewhere')], stays, second=second)
+    only_somebody_else(data, {'days': '2027-06-17', 'weekends': '2027-07-03'}[kind], '2027-06-22')
+
+
+@pytest.mark.parametrize('clinic', ['own', 'elsewhere'])
+@pytest.mark.parametrize('kind', KEPT)
+def test_kept_work_that_is_over_a_limit_leaves_the_rest_of_the_rota_to_plan(kind, clinic):
+    """Nothing a run decides can repair the kept work: it is reported, and the open duties are still filled."""
+    name, _, _, mornings = KEPT[kind]
+    over, wide = len(mornings) - 1, len(mornings) + 1
+    limit = written(KINDS[name][0], 'maximum', *((wide, over) if clinic == 'own' else (over, wide)), DUTIES['a clinic'])
+    data = with_kept_mornings(limit, mornings, [(8, 'elsewhere'), (9, 'own')], 'locked here', clinic)
+    assert cited(data) == {'own' if clinic == 'own' else 'general'}
+    assert [len(places) for places, _ in filled(data)] == [2, 2]
+    # The question whether it can be planned at all has no second pass that makes room for a broken limit.
+    result = cp_sat(copy.deepcopy(data), 6, deterministic=True, feasibility_only=True)
+    assert (result['status'], len(result['additions'])) == ('candidate_feasible', 2)
+
+
+@pytest.mark.parametrize('second', [True, False], ids=['two people', 'one person'])
+def test_kept_weekends_do_not_open_the_clinics_number_of_weekends_a_month(second):
+    """The afternoon at the clinic is on a weekend that is worked already: it adds the clinic's number and no weekend."""
+    limit = written({'kind': 'block_quota', **SPAN, **PERIODS['weekends a month'][0]}, 'amount', 3, 1, DUTIES['a clinic'])
+    data = with_kept_mornings(limit, [5, 12], [(12, 'own'), (8, 'elsewhere')], 'locked here', second=second)
+    only_somebody_else(data, '2027-06-26', '2027-06-22')
+
+
+@pytest.mark.parametrize('second', [True, False], ids=['two people', 'one person'])
+def test_kept_mondays_do_not_open_the_clinics_number_for_each_weekday(second):
+    """Two kept Mondays are under everyone's number and over the clinic's, which a duty there on a Tuesday would bring in."""
+    rule = {'kind': 'max_duties', 'window': 'rolling', 'window_days': 14, 'group_by': 'weekday'}
+    data = with_kept_mornings(written(rule, 'maximum', 3, 1, DUTIES['a clinic']), [0, 7], [(8, 'own'), (9, 'elsewhere')], 'locked here', second=second)
+    only_somebody_else(data, '2027-06-22', '2027-06-23')
+
+
 # What the check says, the other pages say too.
 
 def everywhere(kind, duties, limit):

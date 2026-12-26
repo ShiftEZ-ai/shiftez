@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from ortools.sat.python import cp_model
 
-from .cp_sat import runs
+from .cp_sat import kept, runs
 
 from .conditions import counting_views, has_session_lines, scope_tree
 from .time import aware, local_midnight
@@ -207,7 +207,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                                             for day in window)
                         # A fixed context breach is report-only.  A new duty may
                         # not add another worked weekend to that same window.
-                        bound = max(rule['maximum'], context_count)
+                        # Where only a new duty gives this limit's number, the kept work has not broken it.
+                        bound = max(rule['maximum'], context_count) if ends is None or kept(row[4] for row in ends[last]) else rule['maximum']
                         model.add(expression <= bound).with_name(focal_name()).only_enforce_if(enabled)
                     else:
                         violation = soft_excess(expression, rule['maximum'], enabled, 1, 'weekend_preference')
@@ -241,7 +242,8 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                             window = days[first:last + 1]
                             focal_here = [x for day in window for x in focal_terms[day]]
                             if focal_here:
-                                context_count = sum(context_days.get(day, False) for day in window)
+                                context_count = (sum(context_days.get(day, False) for day in window)
+                                                 if decisive is None or kept(decisive[window[-1]]) else 0)
                                 constraint = model.add(sum(worked[day] for day in window) <= max(len(window) - 1, context_count)).with_name(focal_name())
                                 gates = [] if all(x.index in focal_index for day in window for x in day_terms[day]) else [either(focal_here)]
                                 if decisive is not None:
@@ -399,7 +401,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     if not implied and rule['kind'] == 'max_duties' and rule.get('group_by') in {'supervisor', 'weekday'}:
                         active = enabled() + [either(focused_groups[key])]
                     if policy['definition']['severity'] == 'mandatory':
-                        bound = max(maximum, context_totals.get(key, 0)) if rule['kind'] in {'max_hours', 'max_duties'} else maximum
+                        bound = max(maximum, context_totals.get(key, 0)) if decided is None or kept(decided) else maximum
                         if allowance is not None:
                             bound += allowance(ceiling)
                         model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)

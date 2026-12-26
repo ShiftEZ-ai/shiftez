@@ -413,14 +413,16 @@ def publication_facts(db, department_id, keys, start, end, people, snapshots=Non
     people, totals = set(people), defaultdict(float)
     for publication_id, snapshot in (snapshots if snapshots is not None else published_snapshots(db, department_id, start, end)):
         zone = snapshot.get('timezone') or data['organisation']['timezone']
-        shared_leads = (lead_turn_pairs(snapshot) if metric == 'lead_turns' else None)
         # Match old duties against their publication's frozen place ancestry, with publication-local caches.
         context = (prepared_context if prepared_context is not None else
                    {**data, 'locations': snapshot.get('locations', data.get('locations', {})),
                     '_policy_applies_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}) if policy is not None else data
         closure_policies = active_absence_closure_policies(context if context is not None else snapshot)
-        for shift in snapshot['shifts']:
-            if not counts_in_workload_targets(context if context is not None else snapshot, shift, policies=closure_policies) or (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
+        counted = [shift for shift in snapshot['shifts'] if counts_in_workload_targets(
+            context if context is not None else snapshot, shift, policies=closure_policies)]
+        shared_leads = lead_turn_pairs(snapshot, counted) if metric == 'lead_turns' else None
+        for shift in counted:
+            if (policy is None or not policy.get('_balance_sources')) and not f.counts(rule, shift):
                 continue
             for participant in f.metric_participants(metric, shift):
                 pid = participant.get('person_id')

@@ -27,8 +27,6 @@ from sqlalchemy.orm.attributes import set_committed_value
 from apps.api import models as m
 from apps.api.auth import Actor, current_roles, department_roles, roles_of
 from apps.api.services import duty_reminders, generation_sequence, published_cover_alerts
-from apps.api.services import last_word
-from apps.api.services.archive_effect import on_final, withheld
 from apps.api.services.common import may_name_swap
 from apps.api.services.hand_over import entry_of as handed_over_entry, handed_over_since, noted as with_hand_over
 from apps.api.services.organisation_pause import not_paused
@@ -160,7 +158,7 @@ def _get(db, model, ident):
     return db.get(model, ident) if ident is not None else None
 
 
-def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None):
+def describe(db, event, publication, identity, *, wishes=None, rota_label=None, cover_duty=None, workspace=None):
     """Plain notification text: what happened, to whom, and where to look. Never private reasons."""
     own = identity.person_id and identity.person_id == event.payload.get("person_id")
     if event.kind == "rule":
@@ -192,9 +190,10 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return "Your feedback was updated", message + ". Open My feedback for the details."
     if publication:
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
-        if changes:
+        if changes and (changes.get('removed') or not event.payload.get('replaces_publication_id')):
             zone = publication.snapshot.get('timezone', 'UTC')
-            was, now = duty_changes_text(changes, zone)
+            was = '; '.join(duty_text(d, zone) for d in changes['removed']) or 'No duty'
+            now = '; '.join(duty_text(d, zone) for d in changes['added']) or 'No duty'
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
@@ -225,38 +224,6 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         if event.payload['notice'] == 'audience_failed':
             from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
             return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
-        if event.payload['notice'] == 'ended':
-            from apps.api.services.swaps import ALREADY_DONE, can_offer, reason_for
-            row = db.get(m.SwapRequest, event.payload['swap_id'])
-            zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
-            own = identity.person_id is not None and identity.person_id in event.payload['person_ids']
-            done = event.payload['reason'] == ALREADY_DONE
-            return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} {'is already done' if done else 'ended'}",
-                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                        ended_words(event, reason_for(event.payload['reason'], event.payload.get('detail'), identity.person_id, not own))
-                        + (' The duty can be offered again.' if own and can_offer(db, row, identity.person_id) else '')))
-        if event.payload['notice'] in {'approval_due', 'still_waits'}:
-            row = db.get(m.SwapRequest, event.payload['swap_id'])
-            zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
-            if event.payload['notice'] == 'still_waits':
-                return (f"This agreed {'give-away' if row.kind == 'give' else 'swap'} still waits for approval",
-                        notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                            ' Both people agreed. It can be approved until the first duty begins. '
-                            'Until then either person can withdraw it in Requests.'))
-            step = db.info['swap_steps'][event.id]
-            return (f"{'Give-away' if row.kind == 'give' else 'Swap'} still waits for {'approval' if step == 'approve' else 'a coordinator'}",
-                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
-                        ' Both people agreed. If it is not published before the first duty begins, it ends and the published rota '
-                        'counts. ' + SWAP_STEP_WORDS[step]))
-        if event.payload['notice'] == 'ended_earlier':
-            zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
-            duties = [('', duty_text(duty, zone)) for duty in event.payload['duties'][:3]]
-            more = len(event.payload['duties']) - len(duties)
-            one = len(event.payload['duties']) == 1
-            return ('A swap ended when the rota changed' if one else f"{len(event.payload['duties'])} swaps ended when the rota changed",
-                    notification_summary('', duties, (f' And {more} more.' if more else '') + (
-                        ' This swap ended when another change was published. If you still want it, offer it again.' if one else
-                        ' These swaps ended when another change was published. If you still want one, offer it again.')))
         return 'Your swap offer needs a new duty', 'The offered duty changed in the published rota. Open Requests to choose a current duty.'
     if event.kind == "swap":
         from apps.api.services.notification_names import swap_step, swap_text
@@ -301,7 +268,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         return overtaken_changes(db, event)
     if event.kind == "review":
-        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        workspace = workspace or _get(db, m.Workspace, event.payload.get("workspace_id"))
         if event.payload.get("action") == "submitted":
             return f"{workspace.name if workspace else 'A rota'}: ready for review", "Open Schedule to review the pending step."
         return f"{workspace.name if workspace else 'A rota'}: review step done", "Open Schedule to see the next step."
@@ -342,22 +309,6 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
     return f"Weekly unavailability to approve for {_name(db, event.payload.get('person_id'))}", "Open Requests to approve or decline it."
 
 
-SWAP_STEP_WORDS = {
-    'approve': 'Open Requests to decide.', 'prepare': 'Prepare its rota change in Requests.',
-    'send': 'Its rota change is a draft. Send it for approval.', 'publish': 'It is approved. Publish it.',
-    'nobody': 'Nobody can approve it: whoever may has worked on it or is one of the two. Ask for another approver or decline it.'}
-
-
-def ended_words(event, said):
-    """The end of a swap as it reads when it is sent: a worker that comes back late speaks of a duty that has begun."""
-    if event.payload.get('rota_archived'):  # No word about the duties: the rota's own message says what became of them.
-        return f' {said} Nothing was swapped. Open Schedule for the current duties.'
-    moved, start = event.payload.get('moved'), event.payload.get('duty_start')
-    if start is not None and aware(start) <= m.now() and not moved:
-        return f' It ended before its first duty began. {said} Nothing was swapped, the published rota counted.'
-    return f" {said} The published rota counts{'' if moved else ', nothing was swapped'}. Open Schedule for the current duties."
-
-
 def notification_summary(prefix, parts, suffix):
     """Reserve labels and action within the existing inbox storage contract; full lists stay structured."""
     room = m.Notification.__table__.c.message.type.length - len(prefix + suffix) - sum(len(label) + 2 for label, _ in parts)
@@ -389,60 +340,6 @@ def duty_text(duty, zone):
     start, end = aware(duty['start']).astimezone(ZoneInfo(zone)), aware(duty['end']).astimezone(ZoneInfo(zone))
     place = f" · {duty['location']}" if duty.get('location') else ''
     return f"{duty['type']}{place} · {start:%a %d %b %Y %H:%M}–{end:%H:%M}"
-
-
-def earlier_duties(changes, zone):
-    """For each duty that is `added`, the `removed` one that is the same: same words (duty_text) and place, whatever the role,
-    overtime or clinics are now. None is taken twice: of several, the one that changed least goes first."""
-    from apps.api.services.published_changes import DUTY_ROLES
-    def words(row):
-        return duty_text(row, zone), row.get('location_id')
-    def people(row):
-        return words(row), [row.get(key) for key in DUTY_ROLES]
-    def rest(row):
-        return {key: value for key, value in row.items() if key not in DUTY_ROLES}
-    left, found = list(changes['removed']), [None] * len(changes['added'])
-    for same in (rest, people, words):
-        for at, duty in enumerate(changes['added']):
-            if found[at] is None:
-                found[at] = next((row for row in left if same(row) == same(duty)), None)
-                left = [row for row in left if row is not found[at]]
-    return found
-
-
-def duty_role(duty):
-    return duty.get('participation') or 'staff', bool(duty.get('overtime'))
-
-
-def roles_text(duty, was):
-    """What a publication changed in who leads this duty and who supervises whom, for everybody it is about; `was`: the same
-    duty before, if there was one. The stored text names nobody: the Inbox adds who it is now (notifications.with_pairs)."""
-    from apps.api.services.published_changes import DUTY_ROLES
-    lead, supervisor, trainees = (duty.get(key) for key in DUTY_ROLES)
-    said = []
-    if (was or {}).get('team_lead') != lead:
-        said.append('you lead this duty' if lead else 'you no longer lead this duty')
-    if was is not None and was.get('supervisor_person_id') != supervisor:
-        if supervisor:
-            said.append('new supervisor')
-        elif duty_role(duty)[0] in ('trainee', duty_role(was)[0]):  # whoever has another role now needs none
-            said.append('no supervisor yet')
-    if (was or {}).get('trainee_person_ids') != trainees:
-        said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
-                    else 'you no longer supervise a trainee')
-    return ''.join(' · ' + words for words in said)
-
-
-def duty_changes_text(changes, zone):
-    """(what was, what is now). Where the role or the overtime of a duty changed and nothing else in its words, that is said;
-    then who leads it and who supervises whom (roles_text)."""
-    def text(duty, other):
-        role, overtime = duty_role(duty)
-        return duty_text(duty, zone) + (f" · as {role}{', overtime' if overtime else ''}" if other and duty_role(other) != (role, overtime) else '')
-    before = earlier_duties(changes, zone)
-    now = [text(duty, was) + roles_text(duty, was) for duty, was in zip(changes['added'], before)]
-    later = [next((duty for duty, was in zip(changes['added'], before) if was is row), None) for row in changes['removed']]
-    return ('; '.join(map(text, changes['removed'], later)) or 'No duty', '; '.join(now) or 'No duty')
 
 
 def spans_text(db, event, limit=3):
@@ -492,15 +389,27 @@ def recipients_of(db, event, publication, roles, identities=None):
         if (access['visibility'] == 'private' or access['purpose'] == 'sandbox') and workspace.created_by != identity.id:
             return set()
         return {identity.id}
-    if event.kind == "feedback":
-        identity_id = event.payload.get("reporter_identity_id")
-        identity = db.get(m.Identity, identity_id) if identity_id in roles else None
-        return {identity_id} if identity is not None and not identity.disabled else set()
     if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
         # The author; the coordinators once the author no longer plans here.
         author = event.payload["recipient_id"]
         planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
         return {author} & planners or planners
+    if event.kind == "review":
+        workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
+        if workspace is None:
+            # Review rows written before the workspace binding was added used
+            # the ordinary role audience.  Keep those queued rows deliverable
+            # after an upgrade instead of silently dropping them.
+            return {iid for iid, held in roles.items()
+                    if held & {"coordinator", "approver", "programme_lead"}
+                    and (identities is None or iid in identities)}
+        from apps.api.services.reviews import next_review_audience
+        targets = next_review_audience(db, workspace)
+        return targets if identities is None else targets.intersection(identities)
+    if event.kind == "feedback":
+        identity_id = event.payload.get("reporter_identity_id")
+        identity = db.get(m.Identity, identity_id) if identity_id in roles else None
+        return {identity_id} if identity is not None and not identity.disabled else set()
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today
@@ -511,29 +420,17 @@ def recipients_of(db, event, publication, roles, identities=None):
             return set()
         return audiences.recipients(db, event.department_id, content.audience, day)
     if publication:
-        from apps.api.services.notification_audience import named_audience, publication_audience
-        only_named = event.payload.get('withdrawn') or event.payload.get('back')
+        from apps.api.services.notification_audience import publication_audience
         person_changes = (set(event.payload['person_changes'])
-                          if only_named or event.payload.get('supersedes_id') and 'person_changes' in event.payload else None)
-        if only_named:
-            return named_audience(db, publication, roles, person_changes, identities, event=event)
-        # Whoever published it knows, unless they were sent since that it is gone.
-        by = db.get(m.Identity, publication.published_by) if event.payload.get('from_told') else None
-        knows = by is None or by.person_id not in event.payload['person_changes']
-        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by if knows else None,
+                          if (event.payload.get('supersedes_id') or event.payload.get('replaces_publication_id'))
+                          and 'person_changes' in event.payload else None)
+        if person_changes is not None and event.payload.get('replaces_publication_id'):
+            # A replacement keeps the publication notice for every person on the new rota,
+            # while the change details remain limited to people whose duties changed.
+            person_changes |= set(db.scalars(select(m.PublicationPerson.person_id).where(
+                m.PublicationPerson.publication_id == publication.id)))
+        return publication_audience(db, publication, roles, identities, exclude_identity_id=publication.published_by,
                                     person_changes=person_changes, event=event).identities
-    elif event.kind == "swap" and event.payload.get("notice") == "approval_due":
-        # The one who has the next step now, by the rule of that step.
-        # Asked for one sign-in only (a push), it is still worked out for all: "nobody can" is about everybody.
-        from apps.api.services.swaps import whose_step
-        step, able = whose_step(db, db.get(m.SwapRequest, event.payload["swap_id"]))
-        db.info.setdefault('swap_steps', {})[event.id] = step
-        return able if identities is None else able & identities.keys()
-    elif event.kind == "swap" and event.payload.get("notice") == "ended_earlier":
-        # Only this person: planners were not waiting for it.
-        if identities is None:
-            identities = {i.id: i for i in db.scalars(select(m.Identity).where(m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
-        return {iid for iid, identity in identities.items() if "staff" in roles[iid] and identity.person_id in event.payload["person_ids"]}
     elif event.kind == "swap":
         people = set(event.payload.get("person_ids", []))
     else:
@@ -555,7 +452,7 @@ def recipients_of(db, event, publication, roles, identities=None):
                        "today": _local_today(db, department.id),
                        m.Person: {p.id: p for p in db.scalars(select(m.Person).where(m.Person.id.in_(people)))}}
     return {iid for iid, identity in identities.items() if roles[iid] & {"coordinator", "approver"}
-            or ((event.kind == "review" or event.payload.get("review_route")) and "programme_lead" in roles[iid])
+            or (event.kind == "review" and "programme_lead" in roles[iid])
             or (event.kind == "self_approval" and "auditor" in roles[iid])
             or ("staff" in roles[iid] and identity.person_id in people and (staff_cache is None or
                 staff_identity(db, iid, identity.person_id, event.department_id, staff_cache)))}
@@ -603,13 +500,18 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
     remaining = sorted(targets - done)
     wishes = publication_wishes(db, publication) if publication and publication.current and remaining else {}
     labels = publication_labels(db, publication) if publication and remaining else None
+    review_workspace = (_get(db, m.Workspace, event.payload.get("workspace_id"))
+                        if event.kind == "review" else None)
+    review_identities = ({identity.id: identity for identity in db.scalars(
+        select(m.Identity).where(m.Identity.id.in_(remaining)))} if event.kind == "review" and remaining else {})
     for identity_id in remaining:
-        identity = db.get(m.Identity, identity_id)
+        identity = review_identities.get(identity_id) if event.kind == "review" else db.get(m.Identity, identity_id)
         label = None
         if labels:
             swap_people, named, neutral = labels
             label = named if may_name_swap(roles.get(identity_id, ()), identity.person_id if identity else None, swap_people) else neutral
-        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label, cover_duty=cover_duty)
+        title, message = describe(db, event, publication, identity, wishes=wishes, rota_label=label,
+                                 cover_duty=cover_duty, workspace=review_workspace)
         db.add(m.Notification(outbox_id=event.id, identity_id=identity_id, title=title, message=message,
             **({"source_kind": "department_content", "source_id": content.id} if content is not None else {})))
     db.flush()
@@ -760,19 +662,6 @@ def dispatch_due(engine):
     return departments
 
 
-def swap_notice_outdated(db, event):
-    """A swap that can no longer be offered again or approved in time asks for nothing, and one that has moved on, or whose
-    change is made anew first, for nothing yet. That a swap ended is said however late it is (ended_words)."""
-    notice, start = event.payload.get('notice'), event.payload.get('duty_start')
-    if notice not in {'ended_earlier', 'approval_due', 'still_waits'} or start is None:
-        return False
-    if aware(start) <= m.now():
-        return True
-    from apps.api.services.swaps import AGREED_STATES, cannot_be_approved, effective_status
-    row = db.get(m.SwapRequest, event.payload['swap_id']) if notice != 'ended_earlier' else None
-    return row is not None and (effective_status(db, row) not in AGREED_STATES or cannot_be_approved(db, row))
-
-
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
     """One organisation's bounded transaction, retaining per-event savepoints and retry evidence.
 
@@ -814,14 +703,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
             if isinstance(cover_duty, Exception):
                 raise cover_duty
             if ((event.kind == published_cover_alerts.KIND and (cover_duty is None or aware(cover_duty.shift.start) <= m.now()))
-                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))
-                    or withheld(db, event)
-                    or (event.kind == 'swap' and swap_notice_outdated(db, event))):
+                    or (event.kind == duty_reminders.KIND and (cover_duty is None or aware(event.payload['duty_start']) <= m.now()))):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
-                continue
-            if last_word.waits(db, event):
-                event.next_attempt_at = m.now() + timedelta(seconds=1)
                 continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:
@@ -839,10 +723,7 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                             m.Identity.id.in_(list(roles) or [""]), m.Identity.disabled.is_(False)))}
                         recipients[event.department_id] = (roles, identities)
                     roles, identities = recipients[event.department_id]
-                    last_word.settle(db, event)
                     deliver_notifications(db, event, roles=roles, identities=identities, cover_duty=cover_duty)
-                    if event.payload.get('withdrawn'):
-                        on_final(db, event)
                 from apps.api.services import pwa
                 with db.begin_nested():
                     pwa.queue_for_event(db, event)
@@ -2812,80 +2693,6 @@ def resume_refused_offers(engine, limit=25):
     return resumed
 
 
-AGREED_SWAP_SECONDS = 60
-_agreed_swaps_watched = WeakKeyDictionary()
-
-
-def watch_agreed_swaps(engine):
-    """Once a minute: an agreed swap that nobody has decided gets one reminder, and ends when its first duty begins. The
-    first rounds after the update also look at the swaps agreed before it (swaps.renewable).
-
-    Which organisations have any is one read. Each is then asked in a transaction that names it, and each swap is written
-    in its own, so one that fails holds up no other."""
-    from apps.api.services import swaps
-
-    started = time.monotonic()
-    if started - _agreed_swaps_watched.get(engine, -3600.0) < AGREED_SWAP_SECONDS:
-        return 0
-    with transaction(engine) as db:
-        organisations = swaps.organisations_with_agreed(db)
-    changed = 0
-    for organisation_id in organisations:
-        with transaction(engine) as db:
-            bind_organisation(db, organisation_id)
-            waiting = swaps.agreed_to_watch(db, organisation_id)
-        for swap_id in waiting:
-            def watch(db):
-                require_current_schema(db)
-                bind_organisation(db, organisation_id)
-                step = swaps.watch_agreed(db, swap_id)
-                if step in {"end", "unavailable", "renew", "prepare_again"}:
-                    department_id = db.get(m.SwapRequest, swap_id).department_id
-                    live.signal(db, department_id, scope="swaps")
-                    live.signal(db, department_id, scope="requests")
-                return step is not None
-            try:
-                changed += retry_write(engine, watch)
-            except (DatabaseWriteDeferred, DatabaseWriteTimeout):
-                raise  # a busy writer is no fault of the swap: the next pass looks again
-            except Exception as exc:
-                if is_transient_database_error(exc):
-                    raise
-                log.warning("agreed_swap_watch_failed", extra={"error_code": failure_code(exc)})
-    _agreed_swaps_watched[engine] = started
-    return changed
-
-
-ENDED_EARLIER_SECONDS = 600  # after a worker starts: by then no process of the earlier release publishes beside it
-_ended_earlier_due = WeakKeyDictionary()  # when to look, or None once done
-
-
-def tell_swaps_ended_earlier(engine):
-    """Once per worker start: one notice for each person whose swaps an earlier release ended without a word. The outbox
-    keeps one for each person for good, so neither a second worker nor a restart sends another."""
-    from apps.api.services import published_changes
-
-    due = _ended_earlier_due.setdefault(engine, time.monotonic() + ENDED_EARLIER_SECONDS)
-    if due is None or time.monotonic() < due:
-        return 0
-    _ended_earlier_due[engine] = time.monotonic() + ENDED_EARLIER_SECONDS  # a look that fails is repeated
-    with transaction(engine) as db:
-        organisations = published_changes.organisations_with_ended_earlier(db)
-    told = 0
-    for organisation_id in organisations:
-        with transaction(engine) as db:
-            bind_organisation(db, organisation_id)
-            found = published_changes.ended_earlier(db, organisation_id)
-        for (department_id, person_id), entries in sorted(found.items()):
-            def tell(db):
-                require_current_schema(db)
-                bind_organisation(db, organisation_id)
-                return published_changes.tell_ended_earlier(db, department_id, person_id, entries)
-            told += retry_write(engine, tell)
-    _ended_earlier_due[engine] = None
-    return told
-
-
 _generation_pruned = WeakKeyDictionary()
 
 
@@ -3218,18 +3025,6 @@ def housekeeping(engine, settings):
         raise
     except Exception as exc:  # housekeeping must never stop the work itself
         log.warning("refused_offer_resume_failed", extra={"error_code": type(exc).__name__})
-    try:
-        watch_agreed_swaps(engine)
-    except DatabaseWriteDeferred:
-        raise
-    except Exception as exc:  # housekeeping must never stop the work itself
-        log.warning("agreed_swap_watch_failed", extra={"error_code": type(exc).__name__})
-    try:
-        tell_swaps_ended_earlier(engine)
-    except DatabaseWriteDeferred:
-        raise
-    except Exception as exc:  # housekeeping must never stop the work itself
-        log.warning("ended_swap_notice_failed", extra={"error_code": type(exc).__name__})
     try:
         fill_supersessions(engine, settings=settings)
     except Exception as exc:  # housekeeping must never stop the work itself

@@ -3,7 +3,7 @@
  *  reuse the planner renderers unchanged. */
 import {type Legend,grants,type Capability,announce,el,icon,legend,LEGEND_ORDER,legendMark,markOrder,markTag,button,note,badge,empty,unlinkedEmpty,withIcon,formatDate,formatTime,formatDay,timeZoneLabel,toLocal,labelOf,plural,hoverCard,typeColour,statusLabel,type IconName} from './dom.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
-import {get,keptRead,pageReadSignal,request,serverNow} from './api.js';
+import {get,keptRead,keptAnswers,pageReadSignal,request,serverNow} from './api.js';
 import {addDays,touchesDay,isWeekend,rangeWords} from './planner_logic.js';
 import {dateMarks,dateMarkWords} from './date_sets.js';
 import type {DateSetMarker} from './types.js';
@@ -245,15 +245,19 @@ export const chunkStarts=(days:string[],chunk:'week'|'month',weekStart:number)=>
 export const sessionPieces=(start:string,end:string,max:number)=>{const out:[string,string][]=[];
   for(let a=start;a<end;a=addDays(a,max))out.push([a,[addDays(a,max),end].sort()[0]]);return out;};
 
-const LEAVE_READS={cap:1,scopes:['availability','catalogue','access','settings']} as const;
+/** Leave is no part of a draft: an edit of one never reads it again. Four, so that going back a week, or opening a day,
+ *  finds what was read. */
+const LEAVE_READS={cap:4,scopes:['availability','catalogue','access','settings'],pastDraftEdits:true} as const;
 /** One shared leave read for the drawn days. Large export ranges use the same bounded pieces as session reads. Kept per
  *  reader and leave display setting: the server discloses a type as both allow (leave_disclosure.py), so an account
  *  whose setting changed reads again before any live change forgets the kept reply. */
 export function scheduleLeave(me:Me,start:string,end:string,source:DutyRevisions){
-  const key=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
+  const reader=JSON.stringify([me.identity_id,me.person_id,me.department.id,me.roles,me.department.leave_reason_display,me.organisation.timezone,
     Math.max(me.organisation.input_revision,source.current_input_revision),
-    Math.max(me.organisation.availability_revision,source.current_availability_revision),start,end]);
-  return keptRead(key,()=>{
+    Math.max(me.organisation.availability_revision,source.current_availability_revision)])+'|';
+  // What was read under another setting or revision goes at once: it is never asked for again.
+  const held=keptAnswers(LEAVE_READS);for(const k of [...held.keys()])if(!k.startsWith(reader))held.delete(k);
+  return keptRead(`${reader}${start}|${end}`,()=>{
     const reads=sessionPieces(start,end,AVAILABILITY_RANGE_MAX_DAYS).map(([start,end])=>
       request<AvailabilityList>('/api/availability?'+new URLSearchParams({start,end}),{signal:pageReadSignal()}));
     return reads.length===1?reads[0]:Promise.all(reads).then(parts=>({

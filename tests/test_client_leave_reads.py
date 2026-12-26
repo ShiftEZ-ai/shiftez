@@ -35,6 +35,36 @@ def test_a_changed_leave_display_setting_reads_leave_again(client_modules):
                    'sent': 3}
 
 
+def test_an_edit_of_a_draft_keeps_the_leave_read_and_every_other_save_drops_it(client_modules):
+    """Leave is no part of a draft: after an edit of one, its Undo or Redo, the same week is not read again. A leave
+    entry, a publication, a decision on a request, a bulk change, an import and a kind not known here drop it, and so
+    do newer inputs named by the draft's own reply and a live change of leave. Going back a week finds it too."""
+    schedule, api = ((client_modules/name).as_uri() for name in ('schedule.js', 'api.js'))
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let sent=0;globalThis.fetch=async()=>{sent++;return new Response(JSON.stringify({availability:[],availability_partial:false}),{status:200});};"
+        f"const s=await import({json.dumps(schedule)}),api=await import({json.dumps(api)});"
+        "const me={identity_id:'i1',person_id:'p1',roles:['coordinator'],department:{id:'d1',leave_reason_display:'type'},"
+        "organisation:{timezone:'UTC',input_revision:4,availability_revision:7}};"
+        "const read=async(availability=7,day='07')=>{const n=sent;await s.scheduleLeave(me,`2026-12-${day}`,'2026-12-21',"
+        "{current_input_revision:4,current_availability_revision:availability}).p;return sent-n;};"
+        "const after=async kind=>{dispatchEvent(new CustomEvent('rota-saved',{detail:{kind,payload:{}}}));return read();};"
+        "const out={first:await read(),kept:{},dropped:{}};"
+        "for(const k of ['shift.update','shift.action','shift.create','draft.move','draft.swap','workspace.undo','workspace.redo'])out.kept[k]=await after(k);"
+        "for(const k of ['availability.record','workspace.publish','request.decide','bulk.apply','import.apply','some.new_kind'])out.dropped[k]=await after(k);"
+        "out.newer=await read(8);api.forgetReads(new Set(['workspace']));out.otherChange=await read(8);"
+        "api.forgetReads(new Set(['availability']));out.leaveChange=await read(8);"
+        "out.nextWeek=await read(8,'14');out.back=await read(8);console.log(JSON.stringify(out));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got.pop('kept') == dict.fromkeys(('shift.update', 'shift.action', 'shift.create', 'draft.move', 'draft.swap',
+                                             'workspace.undo', 'workspace.redo'), 0)
+    assert got.pop('dropped') == dict.fromkeys(('availability.record', 'workspace.publish', 'request.decide', 'bulk.apply',
+                                                'import.apply', 'some.new_kind'), 1)
+    assert got == {'first': 1, 'newer': 1, 'otherChange': 0, 'leaveChange': 1, 'nextWeek': 1, 'back': 0}
+
+
 def test_the_people_timeline_reads_again_when_the_leave_display_setting_changes(client_modules):
     """People › Timeline keeps its window reads (person_timeline.ts) per leave display setting too: an account whose
     setting changed (app.ts setLeaveDisplay from /api/me) asks again; an unchanged one shares the kept answer, and a

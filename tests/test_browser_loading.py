@@ -300,15 +300,16 @@ def test_long_job_progress_reads_percent_steps_and_time_used(browser, live_serve
         context.close()
 
 
-@pytest.mark.parametrize('width,scheme', MODES, ids=['desktop-light', 'phone-dark'])
-def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme):
+@pytest.mark.parametrize('width,scheme,todays', [(1440, 'light', True), (390, 'dark', True), (1440, 'light', False)],
+                         ids=['desktop-light', 'phone-dark', 'new-look'])
+def test_schedule_forward_action_applies_in_place_with_two_requests(browser, live_server, h, width, scheme, todays):
     """Remove a person from a session (the footer's blocking list): the whole rota on the first session action (the draft
     opens on its window), then the command, whose delta patches the draft held — no session, lists in memory, rota list,
     published days or jobs; the grid is patched without a reload, scroll and selection kept."""
     from .test_leave_disclosure import rota
     from .test_browser_qa_planner_a2 import settled
     w, _ = rota(h)
-    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900})
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': width, 'height': 900}, todays_look=todays)
     scroll_states = []
 
     def record_scroll(stage):

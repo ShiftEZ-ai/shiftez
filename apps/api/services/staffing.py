@@ -1362,6 +1362,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 resolution_keys = {key for key, _, _, _ in evidence}
 
     named = sorted(set(candidates) - assigned, key=lambda pid: (source['people'][pid]['display_name'].casefold(), pid))
+    # A list response can use the cheap candidate trial and qualification rows. The opened
+    # candidate path has one person, so it can afford the covered pass that adds every
+    # independent leave, rest, limit, and skill finding.
+    collect_all_reasons = len(named) == 1
     # Qualification findings stay complete. A missing programme makes the rank and clinic checks
     # downstream of that programme meaningless, while independent capability or approval findings remain.
     def shown_qualification_failures(failures):
@@ -1808,7 +1812,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         # intentionally skip this expensive path but cannot certify lead/cover safety.
         can_offer_override = (status == 'blocked' and prohibits_override is not None
                               and not any(prohibits_override(pid, f) for f in new))
-        if exclusion_reasons or qualification_reasons or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover):
+        if ((collect_all_reasons and (exclusion_reasons or qualification_reasons))
+                or trainee or can_offer_override or status != 'blocked' and (not best or status == 'ok' or cover)):
             covered_baseline = with_person_baseline(safety_baseline(), pid, mine)
             full = {'policies': index['fast']['policies'], '_active_policies': index['fast']['policies'],
                     '_counted_policies': index['fast']['_counted_policies'], 'skip_coverage': False,

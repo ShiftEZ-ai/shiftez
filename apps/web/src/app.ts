@@ -28,7 +28,9 @@ import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRe
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import {exportDialog,awayMap,publishedExportSource,type ExportSource,type ExportGroups,type ServerExportContext,type ServerExportRota,type ServerExportShiftRef} from './schedule_export.js';
+import {checkWorth,PUBLICATION_CHECK} from './export_render.js';
 import {buildPrintData} from './schedule_print.js';
+import {layoutOfView} from './export_layout.js';
 import {samePrint} from './print_presets.js';
 import {scheduleGrid} from './schedule_grid.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
@@ -86,7 +88,7 @@ import {otherDays,sameOnOtherDays} from './session_tabs.js';
 import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
-import {dataTable,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
+import {dataTable,inTurn,newestView,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
 import {peopleView,refreshPeople,findsPerson,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
 import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
 import {recurringSessions,seriesGroups} from './recurring_sessions.js';
@@ -254,7 +256,8 @@ let plannerTargets:(()=>HTMLElement|null)|null=null;
 /** A render's page for export and the sessions it drew (whole, before search and filters): Each group reads its members
  *  from the same render as the page, never from module state a later render may have replaced. */
 type DrawnExport=ExportSource&DutyRevisions&{sessions:PlannerSession[]};
-let scheduleExport:(()=>DrawnExport)|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
+// Called only once a draw has ended: a draw still going has not everything it reads. `planner` is known from its start.
+let scheduleExport:((()=>DrawnExport)&{planner?:boolean})|null=null,scheduleSettings:((close:()=>void)=>ViewSettingsSpec)|null=null,exportRota:{starts_on:string;ends_on:string}|null=null;
 let exportServerState:{rota:ServerExportRota|null;unavailableReason?:string}={rota:null};
 // The auto-schedule panel's per-rota state: its step, what to fill and the run's priorities.
 const freshScheduling=(workspace='',open=false)=>({workspace,open,scope:'period',keep:undefined as boolean|undefined,supervisionSpreadTiebreak:undefined as boolean|undefined,leaveRoom:undefined as boolean|undefined,
@@ -5384,6 +5387,11 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   lastScheduleLayer=layer;
   // Staff have no catalogues: names come with the window (only what it shows).
   const sctx=():Context=>({...ctx(),catalogues:{...catalogues,people:merged(rows('people'),layer?.people) as PersonRow[],locations:merged(rows('locations'),layer?.locations),services:merged(rows('services'),layer?.services)}});
+  // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
+  // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
+  const readsLive=!draftData&&!staffBrowsing&&(permits(CAPABILITY.PUBLICATIONS_READ_TEAM)||!team&&permits(CAPABILITY.STAFF))&&!!layer&&!source;
+  // Paper is kept: it waits for today's cover, and says so where it has only the check from publication.
+  if(weekView.forPrint&&readsLive){await loadLiveCoverage(layer!);if(mySerial!==renderSerial)return;}
   // SX-04 (D38): the published grid counts the change list as staged (an absence's open place shows at once).
   const {evaluation:liveCheck,unavailable:liveUnavailable,rulesNote}=liveCoverageState(layer,!draftData&&!staffBrowsing&&!source);
   const shown=layered(draftData||null,layer,layerMode,period,zoneNow,liveCheck?stagedCoverage(liveCheck as unknown as {coverage:Row[]}) as unknown as Evaluation:null);
@@ -5403,16 +5411,16 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   showsDraft=!!draftData||!!meta;publishedOnScreen=source?source.publication.current?[String(source.publication.id)]:[]:(layer?.sources||[]).filter(x=>x.kind!=='draft').map(x=>String(x.id));
   const publishedChecks=source?may('publications.read_team'):team;
   if(!draftData&&!publishedChecks)shown.participantsFiltered=true;
+  /** Whether paper may count from the check it has: a draft's as it is now, published days' as of today. */
+  const paperFresh=draftData?fresh:!(readsLive&&publishedChecks&&layer!.sources.length&&!liveCheck);
   // What the details panel counts and lists (details.ts): the sessions of the days on screen.
   setDetailsSource(schedView==='year'?null:{ctx:sctx(),from:first,to:period.days.at(-1)!,shifts:shown.shifts.filter(s=>{const d=toLocal(s.start,zoneNow).slice(0,10);return d>=first&&d<=period.days.at(-1)!;}),
     checks:draftData?draftData.workspace.validation as Row|undefined:publishedChecks?(liveCheck||shown.workspace.validation) as Row|undefined:null,revisions:shown,
     draft:draftData?{id:String(draftData.workspace.id),wishes:(draftData.wishes||[]) as Row[]}:null,
     whole:draftData?()=>Promise.resolve(whole||readDraft(w!.id,false)).then(d=>({shifts:d.shifts,from:d.workspace.starts_on,to:addDays(d.workspace.ends_on,-1),checks:d.workspace.validation as Row|undefined})):null});
-  // Live coverage of the published days (open places from leave recorded since): planners, and staff for their own duties.
-  // SW-15: only roles the server lets read it (publications.read_team, else a staff member's own duties), never a 403.
   // A team reader without publications.read_team (a programme lead who is also staff) would get the staff answer, without
   // the findings: the stored check stays for every surface instead (issue 2091). An admin holds it by inheritance.
-  if(!draftData&&!staffBrowsing&&(permits(CAPABILITY.PUBLICATIONS_READ_TEAM)||!team&&permits(CAPABILITY.STAFF))&&layer&&!source)void loadLiveCoverage(layer);
+  if(readsLive)void loadLiveCoverage(layer!);
   // Changes to a published rota (B1, B2): a coordinator changes a current publication's sessions from their panel; the
   // top bar's chip opens its change list. Only publications still running are read.
   const changing=permits(CAPABILITY.COORDINATOR)&&!!layer&&(!source||!!source.publication.current);
@@ -5801,13 +5809,17 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // Print › Range › This rota: the draft in view, else the published rota on the day in view.
   exportRota=(w||work.find(r=>r.status==='published'&&r.starts_on<=planDay&&planDay<r.ends_on)||(exportServerState.rota?{starts_on:exportServerState.rota.starts_on,ends_on:exportServerState.rota.ends_on}:null)) as typeof exportRota;
   let leavePartial=false;
-  let exportPrintData:ExportSource['data'],buildExportPrintData:(()=>ExportSource['data'])|null=null,drawnSessions:PlannerSession[]=[];
+  let exportPrintData:ExportSource['data'],buildExportPrintData:(()=>ExportSource['data'])|null=null,exportSchedule:ExportSource['schedule'],drawnSessions:PlannerSession[]=[];
   /** The new look's own filters, which today's Filter cannot name. */let lookFilters=():string[]=>[];
+  /** The new look draws this view itself: as on screen, a file or page copies that drawing. */let ownPaper=false;
   scheduleExport=()=>({sessions:drawnSessions,leavePartial,current_input_revision:shown.current_input_revision,current_availability_revision:shown.current_availability_revision,
     // A tab that came with the product is named as it is, unless the export draws another layout.
     title:activeView()?.name||(tabs&&tabs.view.layout===tabs.store.view.layout?tabs.store.meta.name:'')||SCHED_VIEWS.find(v=>v.key===schedView)!.label,period:periodLabel(exportSpan?period.days.length===1?'day':'custom':rangeNow(),period),department:me!.department.name,
     status:w?`${w.name} · ${stageName(w.status)}`:source?`Published version ${source.publication.sequence}${source.publication.current?'':' · superseded'}`:'Published',draft:!!w,by:me!.display_name,
-    filters:[...(filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[]),...lookFilters()],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.())});
+    ...(w?{draft_name:String(w.name),check:draftData&&!scope.hidePlanningBadges?checkWorth(!!draftData.workspace.validation,fresh):''}:paperFresh?{}:{check:PUBLICATION_CHECK}),
+    filters:[...(filter?.active?.().map(f=>f.name?`${f.name}: ${f.value}`:f.value)||[]),...lookFilters()],view:document.getElementById('schedule-view')!,data:exportPrintData??=(buildExportPrintData?.()),schedule:exportSchedule,
+    viewLayout:exportSchedule&&!ownPaper?layoutOfView({...plannerDefinition().planner,range:rangeNow(),properties:weekView.props}):undefined});
+  scheduleExport.planner=planner;
   const toolbarSlot=el('div',{class:'planner-toolbar'});
   target.append(toolbarSlot);
   // B7: a check that stopped says why, under the toolbar, with Check again (the results shown are the previous check's).
@@ -5944,7 +5956,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         ...(s.cancelled?[]:[{label:'Prepare automatic cover',icon:'people' as IconName,run:()=>bulkImpactDialog(ctx(),draftData,[s.id],'release_unavailable',()=>{})},
           {label:'Find staffing or replacement options',icon:'search' as IconName,run:()=>staffingDialog(ctx(),draftData,s)}])]}:undefined,
     why:{policy:id=>referencePolicy(id),open:(id,person)=>{void openRuleSource(id,person).catch(e=>reportError(e));},allowOnce:(rule,person,iso)=>exceptionButton(rule,person,iso,'Allow once…')}}
-    :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:true,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
+    :{name:displayName,code:shortCode,details:readOnly,open:readOnly,view:readOnly,dnd:node=>node,proposal:null,editable:false,fresh:!weekView.forPrint||paperFresh,checks:publishedChecks,selected:new Set(),onSelect:()=>{},refresh,onTable:p=>{listParts=p;},tallies:planner,hidePlanningBadges:scope.hidePlanningBadges,
       create:planner&&permits(CAPABILITY.COORDINATOR)?'New rota':undefined,onCreate:planner&&permits(CAPABILITY.COORDINATOR)?()=>workspaceForm(ctx(),undefined,inView()):undefined,onShowAll:()=>showAllSessions(),unlinked:unlinkedCollectionBlocked(me!),...mine};
   let listParts:Parameters<NonNullable<WeekHooks['onTable']>>[0]={};
   // Motion: a new view fades in; paging slides the way you moved. Plain re-renders (live updates) do not animate.
@@ -6036,7 +6048,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
   // sessions are added, moved and copied. A Month on paper keeps its own pages (schedule_print.ts), which name everybody,
   // and a data file today's tables.
   const matrix=!!board&&!(weekView.forPrint&&exportTable)&&wb!.isMatrix(board.view);
-  const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'&&monthPaper==='names'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;
+  const newLayout=board&&(matrix||['hours','month','year','coverage','board'].includes(board.view.layout))&&!(weekView.forPrint&&(exportTable||board.view.layout==='month'&&monthPaper==='names'))&&!(board.view.layout==='month'&&board.view.monthShow==='rows')?board.view.layout as OtherLayout:undefined;ownPaper=!!newLayout;
   monthOnPaper=!!board&&board.view.layout==='month'&&board.view.monthShow!=='rows';
   const changeView=(edit:(v:ScheduleView)=>void,o?:{showing?:boolean})=>void tabs!.store.change(edit,o);
   if(sideBySide&&draftData){
@@ -6085,7 +6097,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
         if(!yearDays){openDetails({kind:'day',id:day},{siblings});return;}
         dockPanel({key:'day-summary',refresh,width:320,title:formatDay(day,'UTC',true),labelWithSub:true,mark:`[data-day="${day}"]`,
           build:({body,close})=>body.append(...yearMod!.daySummary(yearDays,day,{drafts:[w?.id].filter(Boolean) as string[],zone:zone(),checks:!scope.hidePlanningBadges&&team,open:to=>{close();goTo(day,to);}}))});};
-      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:visibleData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
+      const drawn=layouts.drawLayout(host,{ctx:sctx(),data:weekView.forPrint&&!paperFresh?{...visibleData,old_check:true}:visibleData,sessions:drawnNow,only:{open:weekView.onlyOpen,fix:weekView.onlyIssues},days:period.days,paper:weekView.forPrint,today,zone:zone(),weekStart:ws,view:board!.view,legend:key,name:displayName,change:changeView,fill:weekHooks.fill,hooks:weekHooks,
         dims:board!.dims,
         empty:()=>scheduleEmpty(period.unit||'week',{filtered:layouts.inDays(unfiltered,period.days,zone(),false).length>0,hooks:weekHooks,published:!draftData}),
         open:(kind,id,siblings)=>{const s=kind==='session'&&session(id),p=kind==='person'&&rows('people').find(x=>x.id===id);if(s)weekHooks.details(s);else if(p)personDetails(p);else if(kind==='person')openDetails({kind,id},{siblings});else if(kind==='day')openDay(id,siblings);},
@@ -6134,7 +6146,7 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // The renderer's own period strip is replaced by the one navigator (with Today).
     const own=[...viewPanel.querySelectorAll<HTMLElement>('.wk-nav')].at(-1);if(own)own.replaceWith(nav);else viewPanel.prepend(nav);
   }
-  if(liveUnavailable&&layer&&schedView!=='year'&&!(failed&&!draftData)&&(publishedChecks||!scope.hidePlanningBadges)){
+  if(liveUnavailable&&layer&&!weekView.forPrint&&schedView!=='year'&&!(failed&&!draftData)&&(publishedChecks||!scope.hidePlanningBadges)){
     const banner=liveCoverageBanner(layer,liveUnavailable,publishedChecks);
     if(nav.parentElement===viewPanel)nav.after(banner);else viewPanel.prepend(banner);
   }
@@ -6156,7 +6168,13 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
     // Compute print data lazily only when Print/Export is actually opened, not on every Week/Month render.
     buildExportPrintData=()=>buildPrintData(printCtx,{...printVisible,shifts:filterShifts(printVisible.shifts,printCtx.catalogues,printFilters)},{
       mode:printMode,days:printDays,weekStart:printWeekStart,label:printLabel,
-      proposal:printProposal,tallies:printTallies,checks:printChecks});
+      proposal:printProposal,tallies:printTallies,checks:printChecks,marks:!scope.hidePlanningBadges,fresh:paperFresh});
+  }
+  // Print or export › Layout and the HTML file draw these same sessions as their own table, whatever view is on screen.
+  if(weekView.forPrint&&schedView!=='year'&&!(failed&&!draftData)){
+    const printCtx=sctx();
+    exportSchedule=buildPrintData(printCtx,{...visibleData,shifts:filterShifts(visibleData.shifts,printCtx.catalogues,filters)},{
+      mode:'week',days:period.days,weekStart:viewDays.week_start??ws,label:labelNow(),proposal:draftData?proposal:null,tallies:planner&&weekHooks.tallies,checks:weekHooks.checks,marks:!scope.hidePlanningBadges,fresh:paperFresh});
   }
   const opt=(key:string,label:string)=>({key,label});
   // Each level's own order (group_sort) and Collapse all / Expand all over the heads drawn (the toolbar's Group).
@@ -6617,7 +6635,7 @@ async function academicBand(days:string[]):Promise<HTMLElement[]>{
 // Published days in view (planners): the stored check first, then the live coverage against today's availability.
 type PublishedLiveState={key:string;rulesNote?:string;outcome:ReadOutcome<Evaluation>};
 let publishedLive:PublishedLiveState|null=null;
-let liveInFlight:{key:string;token:number;signal:AbortSignal;retrying:boolean}|null=null;
+let liveInFlight:{key:string;token:number;signal:AbortSignal;retrying:boolean;done?:Promise<void>}|null=null;
 let liveToken=0;
 const checkVersion=(layer:ScheduleLayer)=>[me?.identity_id,Math.max(me?.organisation.input_revision??0,layer.current_input_revision??0),
   Math.max(me?.organisation.availability_revision??0,layer.current_availability_revision??0)].join('|');
@@ -6645,7 +6663,7 @@ function liveCoverageBanner(layer:ScheduleLayer,error:unknown,publishedChecks:bo
   const banner=unavailableNote('live coverage',error,{
     retry:()=>void loadLiveCoverage(layer,true),
     what:'live coverage',
-    after:publishedChecks?'Showing the check from publication.':'Showing duties as published.',
+    after:publishedChecks?PUBLICATION_CHECK+'.':'Showing duties as published.',
     compact:true,
     stale:true,
   });
@@ -6668,7 +6686,7 @@ function labelHistoricalHealth(pills:HTMLElement):HTMLElement{
 }
 function liveCoverageFooterPill(publishedChecks:boolean):HTMLElement{
   const text=publishedChecks?'At publication · live coverage unavailable':'Live coverage unavailable';
-  const tip=publishedChecks?'Showing the check from publication; live coverage is unavailable':'Live coverage is unavailable';
+  const tip=publishedChecks?PUBLICATION_CHECK+'; live coverage is unavailable':'Live coverage is unavailable';
   return el('span',{class:'health-pill warn live-coverage-status',role:'status','data-ctip':tip},
     icon('alert'),el('span',{class:'label'},text));
 }
@@ -6691,16 +6709,16 @@ function loadLiveCoverage(layer:ScheduleLayer,retry=false):Promise<void>{
   if(!layer.sources.length)return Promise.resolve();
   if(retry&&liveKey(lastScheduleLayer)!==key){if(view==='schedule'&&!workspaceId)void redraw();return Promise.resolve();}
   if(!retry&&publishedLive?.key===key)return Promise.resolve();
-  if(liveInFlight?.key===key&&!liveInFlight.signal.aborted&&(!retry||liveInFlight.retrying))return Promise.resolve();
+  if(liveInFlight?.key===key&&!liveInFlight.signal.aborted&&(!retry||liveInFlight.retrying))return liveInFlight.done||Promise.resolve();
   for(const id of [...liveChecks.keys()])if(!layer.sources.some(s=>s.id===id))liveChecks.delete(id);
   const ids=new Set(layer.shifts.map(s=>s.id));
   const version=checkVersion(layer);
   const session=sessionKey();
   const token=++liveToken;
   const signal=pageReadSignal();
-  liveInFlight={key,token,signal,retrying:retry};
+  const flight:NonNullable<typeof liveInFlight>=liveInFlight={key,token,signal,retrying:retry};
   const current=()=>session===sessionKey()&&token===liveToken&&liveKey(lastScheduleLayer)===key;
-  return readOutcome(
+  return flight.done=readOutcome(
     ()=>currentDutyReads(layer.sources.map(p=>String(p.id)),(id,fresh)=>liveOf(id,version,fresh||retry)),
     ()=>false,
   ).then(outcome=>{
@@ -6773,7 +6791,7 @@ function exportView(){
   const forget=()=>{over={...(over.people?{people:over.people}:{})};list();};
   const looks=()=>({props:weekView.props,totals:weekView.totals,colourBy:weekView.colourBy,colourTags:[...weekView.colourTags],compact:weekView.compact,teamRows:weekView.teamRows,staffing:weekView.staffing});
   // The saved view on screen keeps the print settings last used from it, when this person can change it.
-  const onScreen=plannerMemo?.views?.find(v=>v.id===before.id),own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
+  const onScreen=before.id?newestView(before.id,plannerMemo?.views?.find(v=>v.id===before.id)):undefined,own=onScreen&&onScreen.can_edit!==false?onScreen:undefined;
   const onScreenDays=asked();
   const deptMinScale=(()=>{const d=me!.department as Row,v=typeof d.print_min_scale==='number'?d.print_min_scale:d.display_settings?.print_min_scale;
     return typeof v==='number'&&Number.isFinite(v)?v:PRINT_MIN_SCALE_DEFAULT;})();
@@ -6799,13 +6817,15 @@ function exportView(){
   exportDialog({views:(plannerMemo?.views||[]).map(v=>({id:v.id,name:v.name,weekdays:v.definition.planner?.weekdays??null})),weekdays:viewDays.weekdays,
     days:[onScreenDays[0],onScreenDays.at(-1)!],rota:!!exportRota,canShare:permits(CAPABILITY.COORDINATOR,CAPABILITY.ADMIN),
     minScale:deptMinScale,weekStart:viewDays.week_start??ws,serverExport,
+    // Rows, columns and groups by rank, programme or tag, and places filled, as this role's Schedule offers them.
+    layouts:(p=>p===undefined?undefined:{people:p,coverage:p})(scheduleExport.planner),
     publishedSheet:printSheet,kept:onScreen?.definition.print,
-    keep:own&&(print=>{const now=plannerMemo?.views?.find(v=>v.id===own.id);
-      if(!now||(now.definition.print&&samePrint(now.definition.print,print)))return;
-      // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
-      void command<{view:SavedView<PlannerSaved>}>('table_view.update',{table_key:'planner',name:now.name,definition:{...now.definition,print}},now.id,now.revision)
-        // In place: the Schedule's menu and Update view hold this same object (its new revision and print).
-        .then(r=>{Object.assign(now,r.view);}).catch(()=>{});}),
+    // The print goes on either way: a refused write (a newer revision) leaves the view as it was.
+    keep:own&&(print=>{void inTurn(own.id,async()=>{const row=plannerMemo?.views?.find(v=>v.id===own.id),now=newestView(own.id,row||own)!;
+      if(now.definition.print&&samePrint(now.definition.print,print))return;
+      const r=await command<{view:SavedView<PlannerSaved>}>('table_view.update',{table_key:'planner',name:now.name,definition:{...now.definition,print}},now.id,now.revision);
+      // In place: the Schedule's menu and Update view hold this same object (its new revision and print).
+      if(row)Object.assign(row,r.view);}).catch(()=>{});}),
     adjust:scheduleSettings?(panel,close,changed)=>{
       // A choice shows at once in the popover (the state is the drawn one) and is kept in `over` for the next draws;
       // every choice (List columns too) ends in the popover's sync, which draws the preview again.
@@ -6856,6 +6876,8 @@ function exportView(){
       // The new look's people with codes are the same lines of people.
       const people=o.table&&tabs&&schedView==='timeline'?(tabs.settle(),tabs.people()):null;if(people)applyPlannerView(people.planner||undefined,people.conditions);
       if(o.table&&schedView!=='list'&&schedView!=='coverage'&&schedView!=='people')setLayoutRange('list',rangeNow());
+      // Year holds day summaries, not sessions: another layout of it draws the month of the day in view.
+      if(o.layout&&schedView==='year')setLayoutRange('calendar','month');
       const shown=schedView,layout=shown==='year'?'calendar':rendererOf(shown),rota=exportRota;
       // Chosen dates: a custom range from the first day's week start, clipped to the dates (periodNow).
       if(o.from&&o.to){exportSpan=[o.from,o.to];planDay=o.from;setLayoutRange(layout,'custom');viewDays.days=Math.round((Date.parse(o.to)-Date.parse(weekOf(planDay,viewDays.week_start??ws)))/864e5)+1;}

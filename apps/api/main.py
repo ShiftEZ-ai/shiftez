@@ -1698,6 +1698,9 @@ def create_app(settings: Settings | None = None, engine=None):
             return [{**record(row), 'person_name': person_name} for row, person_name in rows]
         out = ([{**record(person), 'is_test': marked} for person, marked in rows]
                if show_person_classification else [record(r) for r in rows])
+        if kind in {'services', 'locations'}:
+            from .services.catalogue import with_code
+            out = [with_code(kind, row) for row in out]
         if kind == "people":
             from .services.people import current_people, imported_aliases
             from packages.domain.people import person_aliases
@@ -1804,7 +1807,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 content_stamp, receipt_stamp = announcements.catalogue_stamp(
                     db, actor.department_id, catalogue_list_limit('department_content'))
             from .services.conditional_reads import conditional_response, revision_etag
-            cheap_tag = revision_etag("catalogues-v5", actor.department_id, actor.identity_id, actor.person_id,
+            cheap_tag = revision_etag("catalogues-v6", actor.department_id, actor.identity_id, actor.person_id,
                                       sorted(actor.roles), settings.publish_test_people_only, actor.display_name, actor.is_test,
                                       catalogue_access, reads_rules, boot, sorted(include), active_only, counts_only,
                                       people_scope, versions.get('people'),

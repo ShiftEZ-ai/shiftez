@@ -1483,9 +1483,94 @@ and a desktop window narrowed below it gets the same rule at once.
 
 ## Print and export
 
-- One *Print or export* dialog: paged preview left (the pages that print, white paper on `--sub`), settings right in
-  labelled groups (Content, Page, Appearance, Include) under the Preset button; summary ("N pages · A4 landscape")
-  and *Published sheet…* in the footer. Settings last for the session; closing never asks.
+- One *Print or export* dialog, a studio the size of the window: the sheets to choose from on the left, the page itself in the
+  middle (white paper on `--sub`, one whole page in sight), the settings in labelled groups (Content, Page, Appearance,
+  Include) under the Preset button on the right, and along the foot what to save it as, the summary ("2 pages · A4
+  landscape · 49 sessions") and the action. On a phone the page stays pinned above its controls and the foot below them.
+  Settings last for the session; closing never asks. A sheet for the wall is two clicks: a sheet, then Print or Save.
+- Formats: Print / PDF, Image (PNG), Web page (HTML), Data (CSV) and Excel. The preview is what is saved.
+- **What is off is nowhere in the file**: no text, tip, name for a screen reader, tab title, file name, ZIP or contents row, and
+  no column of the CSV, which has the page's own fields. A name made of nothing that is on is "Schedule". For a CSV
+  *Include* offers only what changes it: *Title* and *Period* name the file, *Status* is a layout's or a ZIP's; Excel has none. A view drawn as on
+  screen (Year) goes into a file without its tips. One mark cannot be switched off: *Draft, not published* is on every page,
+  picture and part of a draft, and in its file name (never a CSV row, so an import is not broken). Beside it, whatever is off,
+  a draft without a check says **Not checked** and one changed since its check **Check out of date**, and neither prints places
+  filled. Published paper waits for today's cover; where that read failed it says **Showing the check from publication**, as the screen
+  does, and prints none either. The draft's own name goes with *Status*, so two plans of the same days are told apart. What a switch leaves out
+  (closed sessions) is counted in the dialog, not in the file. With *Status* off nothing says published or closed, so closed
+  sessions, which would read as open ones, are left out. With *Open places* off *Places filled* keeps its figure and counts
+  none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
+  every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
+  again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
+  said, with **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
+  beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
+  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
+  picture of one page of several says so at its top. A switch that changes nothing for the sheet and
+  format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
+  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
+- *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
+  reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole
+  month), **People by day**, **Coverage bars**, **Totals** and **List**. Everything a layout can change sits
+  behind one step, *Customise*, drawn as the table's own shape (columns along the top, rows down the side, dragged or swapped): rows and columns (any Schedule dimension, time of day, or days, weeks, weekdays and
+  months; two time axes only as a calendar) with a swap, duties or counts, group, sort, colour, the fields shown in order
+  (the same order list as Properties), names, places filled, totals, closed sessions, compact cells and the title. A choice
+  that no longer fits is settled at once, so every choice offered draws. Rank, programme, tag and places filled are offered
+  only where this role's Schedule offers them. A built-in preset is a paper choice and keeps the layout; a saved preset
+  holds its own.
+- **The sheet is designed, not a printed screen.** A masthead says what it is and when, large, with the department, the
+  sessions, people and places filled, and Published or Draft at the right, over one 2px rule; a day's date is larger than
+  its name; hairlines, no boxes; a session is a tint of its own hue; the key and the page number share the foot. Rows and
+  type grow to fill the page or shrink a little to save one, never below the readable size. *Fit on one A3 page* appears
+  beside the summary when a layout runs to several pages; where even A3 is too small to read, the summary says so.
+- **Said once.** Neighbouring days that say the same are one cell across them with "×3" (a weekend starts anew); every place
+  filled is a tick, so only a short day has numbers; a time is in the key or the row's heading, not in each cell; the month is
+  on the page's first day and the first of a month; a weekday sheet of one week dates its headings, not its cards; a colour
+  its own card or heading names is not in the key again; a group of one is not counted. Whatever is grouped
+  is counted, every mark is in the key and has its words for a screen reader, and the CSV keeps one full value per cell.
+- *Compact cells* (on for Daily rota, Calendar and People by day, offered for every sheet of sessions) run each session on in one line by its
+  short code; the key gives its name and, where *Time* is on, its time; where one code has several times, or there is no key,
+  the cell says its own. While a large sheet is laid out the last one is dimmed and Save waits.
+- One plain model (`export_layout.ts`) and one renderer (`export_render.ts`) feed the preview, print, PNG, HTML and CSV, from
+  the sessions the Schedule already drew: an export never shows more than the screen. Every session in range is drawn, or
+  counted in the dialog ("2 closed sessions not shown"); open places and sessions with no one on them have rows of their own.
+- **Coverage bars**: one row per person, once, days across. Colour says the coverage chosen (duty type, service or location):
+  on this sheet no two share a colour while one is free, each has two letters, and the key names both. Rows may group by rank,
+  programme or tag, or by the coverage itself; not grouping is the default.
+  - *Up to 8 days* the bars go by hour or by day, as chosen. By hour a bar runs from its true start to its true end by the clock, on a day the clocks change too, and one night
+    is one bar across midnight; the last one ends on a day of its own.
+  - *By day*, and always on a longer sheet, a bar fills its day, whatever its hours, and neighbouring days join ("×3") only where duty, service, location, time and
+    marks are all the same, shown or not. A night is the dark shade of its coverage and runs half a day on
+    into the next when that is free, whenever it ends; *Overnight* off, it is a day like the others. Duties on one day share the row's height. The key says "Bars show days, not hours";
+    the web page's tip and a screen reader have the fields that are on, also those with no room in the bar.
+  - A bar says what fits inside it, clear of its edges, whole or not at all: letters, "×3", then the chosen fields. What does
+    not fit is taken out of the page (a bar too short for its letters has them beside it where that side is free), and each page's key explains only what is drawn on it, as it is drawn.
+  - **One short form** of a service or place everywhere: the stored code, else from its name, finished by the server
+    (`whereabouts.short_label`) and sent with the sessions. A sheet of bars writes it where every bar has room, inside or
+    beside it; else, and always past 8 days, the whole sheet goes by two letters: a stored code of two, else two of the name.
+    The key says only the form drawn and the name. The same code twice on a sheet is numbered.
+  - One kind of code on a sheet: the coverage's letters on every bar, published and closed ones too (or the duty's code where a
+    group's heading says the coverage). The duty's code is a field to switch on. Grey alone says published or closed.
+  - *Places filled* is a band over the days, from the check alone: a quiet line where all are, a number where some are open,
+    "+1" where there are more people than needed, "?" where the check does not say. Open places have the first row, dashed. No one assigned, closed and published read-only
+    duties are neutral. Greyscale adds a pattern to each colour.
+- A drawing that takes over 2 s says for how long over the preview, with Cancel: the choices stay, nothing can be saved, and
+  *Draw again* draws it.
+- Nothing is cut: words wrap or widen their column, a hyphenated name breaks at its hyphens, and only a run of more than 22
+  letters gets places to break at. Two people whose labels read alike get their codes, and a short code two duties share is
+  numbered (JTL-1, JTL-2). A page keeps footer room for its own key only. A layout wider than its paper at the
+  department's readable size takes several parts of whole columns (days by week), never a smaller size; long ones take pages,
+  so an image is always one page of paper. Rows are measured in batches, so the dialog answers at hundreds of people.
+- **The HTML file** is one self-contained page (`htmlFile`): the table with its headers, the rules it uses (`usedCss`), light
+  colours, no script, link, font file or request, and a policy of its own that refuses them; typed text is always escaped.
+  On a laptop a week or a month's calendar fits the window; on a phone a table of words becomes a list per row; bars and
+  counts scroll beside their names. As on screen, it is the
+  table that says what the view shows (`layoutOfView`).
+- **The CSV** of a layout holds the chosen rows, columns and fields (for bars *Time* is on by default, as the field list shows); bars and lists give one row per duty or session with ISO
+  dates and times in columns of their own. The rota download (By day, By person, By service, Excel) holds at most
+  `SCHEDULE_EXPORT_MAX_SHIFTS` sessions: past it the dialog says so before Save and offers the List layout, which has no limit.
 - Several views (*What*, in the order picked) times several date ranges (*Range › Choose dates*) are sets: with two or
   more, the set list (view, dates, days shown of asked and why, images, progress) sits above the preview, its selected
   row the one previewed, and Save writes one ZIP (department · first – last day) of numbered files with

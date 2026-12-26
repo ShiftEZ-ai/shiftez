@@ -139,7 +139,7 @@ def test_an_ordinary_excel_csv_keeps_its_names_and_unreadable_letters_are_asked_
 
         review_of = lambda name: page.get_by_role("row").filter(has_text=name).get_by_role("button", name=re.compile("^Review")).click()
         review_of("Sheet with a problem")
-        expect(review.locator(".import-parts")).to_contain_text("changes · nothing applied yet")
+        expect(review.locator(".import-parts")).to_contain_text("change · nothing applied yet")
         expect(review.locator(".import-parts")).not_to_contain_text("changes ready")
         review_of("Broken sheet")
         expect(review.locator(".text-reading")).to_contain_text("J\ufffdrg Example")

@@ -582,6 +582,43 @@ def until(page, check):
     raise AssertionError(page.locator('#main').inner_text())
 
 
+def test_a_phones_duty_keeps_its_actions_beside_the_clinic(browser, live_server, h):
+    """A long clinic wraps beside the ⋯, which stays 44 px and on the row's first line, also beside a tag; no row's ⋯ reaches the next."""
+    populated(h)
+
+    def long_clinic(route):
+        response = route_fetch(route)
+        body = response.json()
+        for event in body['events']:
+            for service in event.get('services') or []:
+                service['name'] = LONG_CLINIC
+        route.fulfill(response=response, body=json.dumps(body))
+    drawn = """rows => rows.map(li => {const at = s => {const r = li.querySelector(s).getBoundingClientRect(); return {x: r.left, y: r.top, right: r.right, bottom: r.bottom, w: r.width, h: r.height};};
+        return {day: at('.home-day'), time: at('.mono'), clinic: at('.home-clinic'), more: at('.home-duty-more'), tag: !!li.querySelector('.wk-tag')};})"""
+    middle = lambda r: r['y'] + r['h'] / 2
+    with home(browser, live_server, 'staff', PHONE, ('**/api/calendar?**', long_clinic)) as page:
+        rows = page.locator('#main .home-duties .home-duty-list li')
+        expect(rows).to_have_count(2)
+        expect(rows.first.locator('.home-clinic')).to_contain_text(LONG_CLINIC)
+        for width in (390, 360):
+            page.set_viewport_size({**PHONE, 'width': width})
+            found = rows.evaluate_all(drawn)
+            assert any(r['tag'] for r in found), found
+            for r in found:
+                assert r['more']['w'] >= 44 and r['more']['h'] >= 44, (width, r)
+                assert abs(middle(r['more']) - middle(r['day'])) <= 3 and r['more']['x'] >= r['time']['right'], (width, r)
+                if width == 390:  # beside the clinic, whose name takes several lines
+                    assert r['time']['right'] < r['clinic']['x'] and r['clinic']['right'] <= r['more']['x'] and r['clinic']['h'] > 2 * r['time']['h'], r
+            assert all(a['more']['bottom'] <= b['more']['y'] for a, b in zip(found, found[1:])), (width, found)
+            assert page.evaluate(CUT) == [], width
+        # My requests: its count and All stay on the heading's line.
+        page.set_viewport_size(PHONE)
+        head = page.locator('#main .home-requests .home-head')
+        parts = [head.get_by_role('heading'), head.get_by_text('1 waiting', exact=True), head.get_by_role('button', name=re.compile('^All'))]
+        at = [middle({'y': b['y'], 'h': b['height']}) for b in (part.bounding_box() for part in parts)]
+        assert max(at) - min(at) <= 4, at
+
+
 @pytest.mark.parametrize('role, size, wake', [('staff', DESKTOP, 'visibilitychange'), ('staff', PHONE, 'timer'),
                                               ('coordinator', DESKTOP, 'timer'), ('coordinator', PHONE, 'focus')],
                          ids=['staff-desktop', 'staff-phone', 'coordinator-desktop', 'coordinator-phone'])

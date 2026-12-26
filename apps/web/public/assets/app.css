@@ -4606,6 +4606,11 @@ button.rp.open{font:inherit;font-size:var(--text-xs);min-height:24px;cursor:poin
 .turnaround-meta svg{width:14px;height:14px;flex:none;align-self:center}
 .turnaround-meta.tight{color:var(--warn-text);font-weight:500}
 .home-duty-list .home-duty-more{margin-block:calc(-1 * var(--space-2));margin-left:auto}  /* the press area reaches into the row's own space */
+/* A phone's own duties: day, time, clinic and ⋯ on one line, a long clinic wrapping beside the ⋯; tags and short rest under it. */
+@media(max-width:720px){.home-duties .home-duty-list li:has(.home-duty-more){align-items:baseline}
+  .home-duties li:has(.home-duty-more)>:is(.home-day,.home-clinic){padding-block:calc(var(--space-1) + var(--space-px))}.home-duties li:has(.home-duty-more)>.home-clinic{flex:1 1 84px}
+  .home-duties .home-duty-more{align-self:flex-start}.home-duties li:has(.home-duty-more)>.wk-tag{order:1}.home-duties li:has(.home-duty-more)>.home-duty-turnaround{order:2}}
+@media(max-width:389px){.home-duties li:has(.home-duty-more)>.home-clinic{order:1;flex-basis:100%;padding-top:0}}
 .home-duty-list .home-duty-turnaround{flex:1 0 100%;margin-top:var(--space-0-5)}
 .home-duty-list .rested{margin-top:var(--space-2-5)}  /* a free day or more before this duty: the gap says so */
 .home-hero .home-hero-turnaround{display:flex;margin:0 0 var(--space-3)}

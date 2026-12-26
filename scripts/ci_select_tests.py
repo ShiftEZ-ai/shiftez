@@ -45,6 +45,7 @@ PRODUCT = ("apps/", "packages/", "migrations/")
 WEB = "apps/web/"
 WEB_WORKERS = 32  # Default of CI_PR_WEB_MAX_WORKERS.
 WEB_SOURCE, WEB_PUBLIC = f"{WEB}src/", f"{WEB}public/"
+WEB_APP = f"{WEB_SOURCE}app.ts"  # The page's script opens it with an import().
 # A changed web file that at least this share of the client depends on runs every browser test, on up to this many
 # workers. Defaults of CI_PR_WEB_BLAST_THRESHOLD and CI_PR_FULL_WEB_WORKERS.
 WEB_BLAST_THRESHOLD, FULL_WEB_WORKERS = 0.25, 60
@@ -199,7 +200,7 @@ def web_structure(root):
     def source(url):
         return f"{WEB_SOURCE}{url.removeprefix('/assets/').removesuffix('.js')}.ts"
 
-    shell = set()
+    shell = {WEB_APP} & modules.keys()
     for page in sorted((root / WEB_PUBLIC).glob("*.html")):
         assets = PageAssets(page.read_text(encoding="utf-8"))
         boot = {source(url) for url in assets.scripts}

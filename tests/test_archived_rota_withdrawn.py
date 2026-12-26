@@ -10,13 +10,15 @@ from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
-from apps.api.services import archive_effect
+from apps.api.services import archive_effect, pwa
 from apps.api.services.common import UNDO_GRACE_SECONDS
 from apps.worker.main import dispatch_batch
+from packages.contracts import schemas as s
 from packages.domain.time import aware
-from .test_archived_rota_counts import archive, archived_at, published_in_parts, rest, rota, rotas, short_rests  # noqa: F401
+from .test_archived_rota_counts import archive, archived_at, day, published_in_parts, rest, rota, rotas, short_rests  # noqa: F401
 from .governance_support import identity
 from .test_planning_groups_drafts import edit
+from .test_pwa_push import ready, subscribe  # noqa: F401
 
 
 def publication_of(h, workspace):
@@ -241,6 +243,126 @@ def test_the_dialog_counts_only_what_the_rota_still_holds(rotas):  # noqa: F811
     deliver(h)
     assert (len(inbox(h)), len(inbox(h, 'staff_b'))) == (known[0] + 1, known[1])
     assert '05 Oct' in inbox(h)[0][1] and '08 Oct' not in inbox(h)[0][1]
+
+
+ALL, LATER = '10-04', '10-05'  # The new rota begins with the archived one, or a day later.
+MORNING = '08:00', '12:00'
+HERS = {7: (7, MORNING), 8: (8, MORNING), 'later on 8': (8, ('14:00', '18:00'))}
+
+
+@pytest.mark.parametrize('first, hers, path', [
+    (ALL, None, 'straight'), (ALL, 7, 'straight'), (ALL, 8, 'straight'), (ALL, 'later on 8', 'straight'),
+    (LATER, None, 'straight'), (LATER, 7, 'straight'), (LATER, 8, 'straight'), (LATER, 'later on 8', 'straight'),
+    (ALL, None, 'archived twice'), (LATER, None, 'archived again after it'), (LATER, 7, 'also changed after it'),
+    (ALL, 7, 'new one archived'), (ALL, 8, 'new one archived'), (ALL, 'later on 8', 'new one archived'),
+    (ALL, 7, 'new one archived and back'),
+])
+def test_a_new_rota_on_the_days_does_not_swallow_that_a_duty_is_gone(rotas, first, hers, path):  # noqa: F811
+    """A was told of the 5th and the 8th, the rota is archived, and an independent new one has the days before the worker
+    comes. A hears once that they are gone, also when the new rota is announced to them. The very same duty in the new
+    rota (`hers` 8) is not gone, and at another time that day it is what A has now. B is only on the new rota and hears only of that."""
+    h = rotas
+    a = h.get('staff', '/api/me')['person_id']
+    b = next(p for p in h.seed['people'] if p != a)
+    identity(h, 'staff_b', ['staff'], person=b)
+
+    def planned(name, start, *duties):
+        w = h.workspace(name, '2026-' + start, '2026-10-10')
+        for when, hours, person in duties:
+            w = h.shift(w, *day(when, *hours), people=[person])['workspace']
+        return w
+    old = h.publish(planned('October rota', ALL, (5, MORNING, a), (8, MORNING, a)))['workspace']
+    deliver(h)
+    known = len(inbox(h))
+    archived = archive(h, old)
+    if path == 'archived twice':
+        archived = archive(h, h.lifecycle(archived, 'restore')['workspace'])
+    new = h.publish(planned('New rota', first, (9, ('14:00', '18:00'), b), *([(*HERS[hers], a)] if hers else [])))['workspace']
+    if path == 'archived again after it':
+        archive(h, h.lifecycle(h.detail(archived)['workspace'], 'restore')['workspace'])
+    if path == 'also changed after it':
+        rest_of_it = h.command('coordinator', 'workspace.create', {'name': 'October rota', 'starts_on': '2026-' + ALL, 'ends_on': '2026-' + first,
+                               'replaces_publication_id': publication_of(h, old)})['workspace']
+        c = next(p for p in h.seed['people'] if p not in (a, b))
+        h.publish(h.shift(rest_of_it, *day(4, *MORNING), people=[c])['workspace'])
+    if path.startswith('new one archived'):
+        new = archive(h, new)
+        if path.endswith('back'):
+            h.lifecycle(new, 'restore')
+    for _ in range(3):
+        deliver(h)
+    heard = inbox(h)[:len(inbox(h)) - known]
+    announced = path != 'new one archived'
+    [gone] = [message for title, message in heard if title == 'Your duties in October rota changed']
+    was, now = gone.split('Now: ')
+    assert '05 Oct' in was and ('08 Oct' in was) == (hers != 8 or not announced)
+    if announced and hers == 'later on 8':
+        assert '08 Oct 2026 14:00' in now and 'No duty' not in now
+    else:
+        assert now.startswith('No duty')
+    assert [title for title, _ in heard if 'October rota' not in title] == ['New rota published'] * bool(hers and announced)
+    assert [title for title, _ in inbox(h, 'staff_b')] == ['New rota published'] * announced
+    with transaction(h.app.state.engine) as db:  # on the phone and by e-mail too
+        note = db.scalar(select(m.Notification).where(m.Notification.message == gone))
+        assert pwa.notification_reaches(db, note)
+
+
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+@pytest.mark.parametrize('case', ['same duty', 'other time', 'other place', 'other type', 'other role', 'other day', 'no duty'])
+def test_what_a_person_has_that_day_in_a_new_rota_is_said_once_in_the_app_by_push_and_by_email(ready, case):  # noqa: F811
+    """A was told of 5 October, 08:00 to 12:00, before an independent rota took the days. Only the very same duty is not gone."""
+    h = ready
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).email_settings = s.EmailSettings(
+            smtp_enabled=True, sender_address='rota@example.org', smtp_host='relay.example.org').model_dump(mode='json')
+    h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+              'event_defaults': {'duty_changed': {'email': 'on'}}, 'reason': 'All channels'}, revision=2)
+    subscribe(h, 'staff')
+    kind = h.configure('assignment_types', {'name': 'Open clinic', 'starts_on': '2020-01-01',
+                       'definition': {'purpose': 'staffed', 'requirements': [{'from_minute': 0, 'minimum': 0}]}})['record']['id']
+    a = h.get('staff', '/api/me')['person_id']
+    b = next(p for p in h.seed['people'] if p != a)
+
+    def planned(name, when, hours, person, *, role='staff', **more):
+        start, end = day(when, *hours)
+        return h.shift(h.workspace(name, '2026-10-04', '2026-10-10'), start, end,
+                       people=[{'person_id': person, 'start': start, 'end': end, 'participation': role}], **more)['workspace']
+    old = h.publish(planned('October rota', 5, MORNING, a))['workspace']
+    deliver(h)
+    archive(h, old)
+    h.publish({'same duty': lambda: planned('New rota', 5, MORNING, a), 'other time': lambda: planned('New rota', 5, ('13:00', '17:00'), a),
+               'other place': lambda: planned('New rota', 5, MORNING, a, location=1), 'other type': lambda: planned('New rota', 5, MORNING, a, typ=kind),
+               'other role': lambda: planned('New rota', 5, MORNING, a, role='supervisor'), 'other day': lambda: planned('New rota', 6, MORNING, a),
+               'no duty': lambda: planned('New rota', 5, MORNING, b)}[case]())
+    for _ in range(3):
+        deliver(h)
+    with transaction(h.app.state.engine) as db:
+        notes = [note for note in db.scalars(select(m.Notification).where(m.Notification.title == 'Your duties in October rota changed'))]
+        reached = [(len(list(db.scalars(select(channel).where(channel.source_outbox_id == note.outbox_id, channel.identity_id == note.identity_id)))),
+                    pwa.notification_reaches(db, note)) for note in notes for channel in (m.PushDelivery, m.EmailDelivery)]
+        if case == 'same duty':
+            assert notes == []
+            return
+        place = db.get(m.Location, h.seed['locations'][1]).name
+    [note] = notes
+    assert note.identity_id == h.seed['identities']['staff'] and reached == [(1, True), (1, True)]
+    was, now = note.message.split('Now: ')
+    assert 'Mon 05 Oct 2026 08:00–12:00' in was
+    if case in ('other day', 'no duty'):
+        assert now.startswith('No duty')
+    else:
+        assert {'other time': 'Mon 05 Oct 2026 13:00–17:00', 'other place': f'{place} · Mon 05 Oct 2026 08:00–12:00',
+                'other type': 'Open clinic · ', 'other role': '08:00–12:00 · as supervisor'}[case] in now
+        assert ('as staff' in was) == (case == 'other role')
+
+
+def test_whoever_was_never_told_of_a_duty_hears_only_of_the_new_rota(rotas):  # noqa: F811
+    h = rotas
+    archive(h, h.publish(rota(h, 'October rota', '10-04', '10-10', (5, *MORNING)))['workspace'])
+    h.publish(rota(h, 'New rota', '10-04', '10-10', (7, *MORNING)))
+    for _ in range(2):
+        deliver(h)
+    assert [title for title, _ in inbox(h)] == ['New rota published']
 
 
 def test_where_a_notice_is_missing_people_count_as_told(rotas):  # noqa: F811

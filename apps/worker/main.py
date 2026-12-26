@@ -193,8 +193,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
         if changes:
             zone = publication.snapshot.get('timezone', 'UTC')
-            was = '; '.join(duty_text(d, zone) for d in changes['removed']) or 'No duty'
-            now = '; '.join(duty_text(d, zone) for d in changes['added']) or 'No duty'
+            was, now = duty_changes_text(changes, zone)
             suffix = ' A newer rota has since replaced this version.' if not publication.current else ''
             # SW3-B-08: the rota is named (a person can be on several).
             from apps.api.services.common import neutral_rota_name
@@ -325,6 +324,14 @@ def duty_text(duty, zone):
     start, end = aware(duty['start']).astimezone(ZoneInfo(zone)), aware(duty['end']).astimezone(ZoneInfo(zone))
     place = f" · {duty['location']}" if duty.get('location') else ''
     return f"{duty['type']}{place} · {start:%a %d %b %Y %H:%M}–{end:%H:%M}"
+
+
+def duty_changes_text(changes, zone):
+    """(what was, what is now). Where both read the same, the role or overtime is what changed, so it is said."""
+    was, now = ([(duty_text(d, zone), d) for d in changes[key]] for key in ('removed', 'added'))
+    same = {text for text, _ in was} & {text for text, _ in now}
+    return tuple('; '.join(text + (f" · as {d.get('participation') or 'staff'}{', overtime' if d.get('overtime') else ''}" if text in same else '')
+                           for text, d in rows) or 'No duty' for rows in (was, now))
 
 
 def spans_text(db, event, limit=3):
@@ -588,6 +595,9 @@ def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
                     or withheld(db, event)):
                 event.state, event.last_error = 'superseded', None
                 event.revision += 1
+                continue
+            if last_word.waits(db, event):
+                event.next_attempt_at = m.now() + timedelta(seconds=1)
                 continue
             with db.begin_nested():
                 if event.kind in {"announcement", "event"}:

@@ -2,9 +2,10 @@
 
 An archive, a Restore and a rota that takes an archived one's place all follow one rule: somebody whose last word no
 longer holds gets exactly one message, also when they are not on the newest version, and somebody whose last word still
-holds gets none. What was only written tells nobody: a notice can wait, fail, or be dropped because its rota was archived
-meanwhile. So these notices are written without their people (`from_told`), and the worker finds them when it sends
-(`settle`).
+holds gets none. A new rota on the days of an archived one was not made from it: its notice says that it is published, and
+nobody that a duty of the archived one is gone. What was only written tells nobody: a notice can wait, fail, or be
+dropped because its rota was archived meanwhile. So these notices are written without their people (`from_told`), and the
+worker finds them when it sends (`settle`).
 
 A word is a notice that stands in the Inbox: that a rota was published, changed, withdrawn or is back, and that a swap is
 in the published rota. No release deletes notices. Where one is missing all the same it counts as sent, so nobody is left
@@ -16,7 +17,7 @@ from functools import cache
 from sqlalchemy import literal, or_, select
 
 from apps.api import models as m
-from packages.domain.time import aware, local_midnight
+from packages.domain.time import aware, local_midnight, zone_info
 from . import schedule
 
 SENT = 'available_in_app'
@@ -70,8 +71,7 @@ def _told(db, publication):
         for event in rows:
             payload, sent = event.payload, event.state == SENT
             if payload.get('withdrawn'):
-                if ident == publication.id:
-                    last = date.fromisoformat(payload['until'])  # As it was then: a newer rota can have days of it since.
+                last = max(last, date.fromisoformat(payload['until']))  # As it was then: a newer rota can have days of it since.
                 if sent:
                     # Only whom it named: nobody, where another rota had taken its place before it was sent.
                     gone = datetime.fromisoformat(payload['archived_at'])
@@ -108,12 +108,25 @@ def _duties(db, publication_id):
     return result
 
 
-def differences(db, publication, *, first=None, gone=False):
+def _elsewhere(db, publication, last, duties, zone):
+    """The other rotas in force on this one's days: (id, their duties by person, from when, until when)."""
+    found = schedule.current_publications(db, [publication.department_id], publication.starts_on, last, light=True)
+    return [(pub.id, duties(pub.id), local_midnight(pub.starts_on, zone), local_midnight(schedule.until(pub), zone))
+            for pub in found if publication.id not in {ident for ident, _ in _versions(db, pub)}]
+
+
+def differences(db, publication, *, first=None, gone=False, holding=None):
     """({person: their duties that are `removed` and `added` against their last word}, whether anybody was ever told of
-    this rota). Only duties from the moment `first` on; `gone`: none of them is true any more."""
+    this rota). Only duties from the moment `first` on; `gone`: none of them is true any more.
+
+    Another rota can be in force on those days. The very same duty there is still true, so it is not gone; on a day of which
+    a duty is gone, what the person has there now is `added`. Those rotas are put into the set `holding`."""
     everybody, others, last = _told(db, publication)
     duties, zone = cache(lambda ident: _duties(db, ident)), schedule.zone_of(db, publication.department_id)
     end, still = local_midnight(last, zone), local_midnight(schedule.until(publication), zone)
+
+    def day(duty):
+        return aware(duty['start']).astimezone(zone_info(zone)).date()
 
     def of(pid, word, stop):
         if word is None:
@@ -122,29 +135,61 @@ def differences(db, publication, *, first=None, gone=False):
         return {key: duty for key, duty in duties(word[0]).get(pid, {}).items()
                 if (first is None or aware(duty['start']) >= first) and aware(duty['start']) < stop}
     people = {*others, *(duties(everybody[0]) if everybody else ()), *(() if gone else duties(publication.id))}
-    result = {}
+    result, elsewhere = {}, None
     for pid in sorted(people):
         said = of(pid, others.get(pid, everybody), end)
         true = {} if gone else of(pid, (publication.id, None), still)
+        now = {}
+        if said.keys() - true.keys():
+            if elsewhere is None:
+                elsewhere = _elsewhere(db, publication, last, duties, zone)
+            there = {ident: {key: duty for key, duty in theirs.get(pid, {}).items() if since <= aware(duty['start']) < until}
+                     for ident, theirs, since, until in elsewhere}
+            same = {key for held in there.values() for key in held} & said.keys() - true.keys()
+            said = {key: duty for key, duty in said.items() if key not in same}
+            days = {day(duty) for key, duty in said.items() if key not in true}
+            now = {key: duty for held in there.values() for key, duty in held.items() if day(duty) in days}
+            if holding is not None:
+                holding.update(ident for ident, held in there.items() if held.keys() & (same | now.keys()))
         if said.keys() != true.keys():
             result[pid] = {name: sorted((a[key] for key in a.keys() - b.keys()), key=lambda duty: aware(duty['start']))
-                           for name, a, b in (('removed', said, true), ('added', true, said))}
+                           for name, a, b in (('removed', said, true), ('added', {**now, **true}, said))}
     if everybody is None:  # The ordinary first notice tells the others.
         result = {pid: change for pid, change in result.items() if others.get(pid)}
     return result, everybody is not None
 
 
+def in_its_place(db, publication):
+    """Whether a rota was published in place of this one: made from it, so its notice compares both for everybody."""
+    P = m.Publication
+    return db.scalar(select(P.id).where(P.department_id == publication.department_id, P.supersedes_id == publication.id).limit(1)) is not None
+
+
+def _changes(db, event, publication, holding=None):
+    """`differences` as this notice is to name them."""
+    payload = event.payload
+    if not payload.get('withdrawn'):
+        return differences(db, publication, first=m.now() if payload.get('upcoming') else None, holding=holding)
+    if in_its_place(db, publication):
+        return {}, True  # That one's notice says what is true.
+    return differences(db, publication, first=datetime.fromisoformat(payload['archived_at']), gone=True, holding=holding)
+
+
+def waits(db, event):
+    """Whether this notice has to wait: it rests on what somebody has in another rota whose own notice is not sent yet.
+    If that rota is archived before it is sent, they have to be told here."""
+    if not event.payload.get('from_told'):
+        return False
+    holding = set()
+    _changes(db, event, db.get(m.Publication, event.payload['publication_id']), holding)
+    return any(word.state in ('queued', 'retry') for ident in sorted(holding) for other in [db.get(m.Publication, ident)]
+               for words in _notices(db, other, _versions(db, other)).values() for word in words)
+
+
 def settle(db, event):
-    """Name the people of this notice, now that it is sent."""
+    """Name the people of this notice, now that it is sent (never while it `waits`)."""
     payload = event.payload
     if not payload.get('from_told'):
         return
-    publication = db.get(m.Publication, payload['publication_id'])
-    if payload.get('withdrawn'):
-        # Another rota took its place already: that one's notice says what is true.
-        changes = differences(db, publication, first=datetime.fromisoformat(payload['archived_at']), gone=True)[0] \
-            if publication.current else {}
-        event.payload = {**payload, 'person_changes': changes}
-        return
-    changes, known = differences(db, publication, first=m.now() if payload.get('upcoming') else None)
-    event.payload = {**payload, 'person_changes': changes, **({} if known else {'supersedes_id': None})}
+    changes, known = _changes(db, event, db.get(m.Publication, payload['publication_id']))
+    event.payload = {**payload, 'person_changes': changes, **({} if known or payload.get('withdrawn') else {'supersedes_id': None})}

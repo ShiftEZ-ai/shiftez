@@ -45,8 +45,8 @@ def silence_watch(context, page):
     """This page went silent once in CI until the test's time ran out (#5074), cause unknown. The returned call, made when
     the test fails, prints what a page that does not answer is running. The debugger is on from the start: a busy page
     takes no new session's commands."""
-    cdp, paused = context.new_cdp_session(page), []
-    cdp.on('Debugger.paused', lambda event: paused.append(event))
+    cdp, paused, stopped = context.new_cdp_session(page), [], asyncio.Event()
+    cdp.on('Debugger.paused', lambda event: (paused.append(event), stopped.set()))
     cdp.send('Debugger.enable')
 
     async def ask(method, **params):
@@ -60,7 +60,7 @@ def silence_watch(context, page):
         if await ask('Runtime.evaluate', expression='1'):
             return
         await ask('Debugger.pause')
-        await asyncio.sleep(1)
+        await asyncio.wait({asyncio.ensure_future(stopped.wait())}, timeout=5)
         print('PAGE SILENT, running:' if paused else 'PAGE SILENT, and no script of it is running')
         for frame in paused[0]['callFrames'][:12] if paused else ():
             at = frame['location']

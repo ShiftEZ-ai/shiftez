@@ -691,9 +691,9 @@ def test_a_notification_names_the_organisation_of_its_department(h):
             notes.append(json.loads(note.payload))
             if notes[-1]['id'] == 'last':
                 break
-    assert notes.pop().keys() == {'department_id', 'scope', 'id', 'commit'}
-    named = {(note['department_id'], note['organisation_id']) for note in notes}
+    last, named = notes.pop(), {(note['department_id'], note['organisation_id']) for note in notes}
     assert named == {(here, own), (there, other), (live.job_topic(there, 'job'), other)}
+    assert last.keys() == {'department_id', 'scope', 'id', 'commit'}  # none where there is no such department
 
 
 def _api_process(url, topic, pipe):

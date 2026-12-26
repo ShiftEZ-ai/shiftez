@@ -1,8 +1,10 @@
 """#4621: a duty keeps its times on the wall when the clocks change. Hours, rest and limits per week count what is real."""
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from packages.domain import time as clocks
 from packages.domain.time import duration_hours, duration_refusal, local_stamp, within_duty_duration_limit
 
 DAY = timedelta(days=1)
@@ -20,6 +22,18 @@ def test_a_night_within_its_limit_by_the_wall_fits_on_every_date(zone, day, real
     # Longer by the wall and in real time: refused. In spring a real 12 hours still fits, as before.
     assert within_duty_duration_limit(start, local_stamp(day + DAY, '09:00', zone), 720, zone) is (real == 11)
     assert not within_duty_duration_limit(start, local_stamp(day + DAY, '09:01', zone), 720, zone)
+
+
+@pytest.mark.parametrize('order', [(0, 1), (1, 0)])
+def test_the_two_moments_of_a_time_that_comes_twice_keep_their_own_answer(order):
+    """Python calls them equal in one zone, so a remembered answer for one must never be given for the other."""
+    zone, clocks_back = ZoneInfo('Europe/London'), datetime(2027, 10, 31, 1, 30)
+    first, second = (clocks_back.replace(tzinfo=zone, fold=fold) for fold in (0, 1))
+    assert first == second
+    clocks._repeated_time.cache_clear()
+    end = datetime(2027, 10, 31, 8, tzinfo=zone)
+    said = {fold: clocks.repeated_time((first, second)[fold], end, 'Europe/London') for fold in order}
+    assert said == {0: timedelta(hours=1), 1: timedelta(0)}
 
 
 def test_the_refusal_names_the_limit_the_type_and_the_clock_change():

@@ -234,8 +234,14 @@ def configured_wall_duration(definition: dict) -> timedelta | None:
 def repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     """How much longer a duty really lasts than its times on the wall say: the hour that comes twice when the clocks go
     back during it, else nothing."""
+    # Two folds with the same ZoneInfo compare equal in Python. Key the cache by instant.
+    return _repeated_time(aware(start), aware(end), zone)
+
+
+@lru_cache(maxsize=16384)
+def _repeated_time(start: datetime, end: datetime, zone: str) -> timedelta:
     local = zone_info(zone)
-    return max(timedelta(0), aware(start).astimezone(local).utcoffset() - aware(end).astimezone(local).utcoffset())
+    return max(timedelta(0), start.astimezone(local).utcoffset() - end.astimezone(local).utcoffset())
 
 
 def duty_minutes(rows: list[dict], start: datetime, end: datetime, zone: str, maximum_minutes: int) -> list[dict]:

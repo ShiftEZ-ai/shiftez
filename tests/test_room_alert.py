@@ -1,14 +1,18 @@
 """The room of a published duty no longer suits it: the live coverage says so and the coordinators are told, once (#5102)."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
+import threading
 
 import pytest
 
 from apps.api import models as m
-from apps.api.db import transaction
-from apps.worker import main as worker
+from apps.api.db import make_engine, transaction
+from apps.api.settings import Settings
+from apps.worker import cover_alerts, main as worker
 from packages.domain.time import aware
 from .test_cover_lead_alerts import cover_notes, record_absence, reopen
 from .clock_support import freeze_clock
+from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
 from .test_duty_type_reads_today import DAYS, SEAT, alerted, entry_of, errors_everywhere
 from .test_todays_lists import room, rule_for
 from .test_todays_lists_published import LIMITS, publish
@@ -184,3 +188,42 @@ def test_a_limit_in_an_area_follows_every_area_above_the_room(h, early, moves):
     moved(h, *((h.seed['locations'][0], wing) if moves == 'the room' else (ward, wing)))
     after = errors_everywhere(h, h.detail(made)['workspace'])
     assert after[True] == after['coverage page'] == ['MAX_DUTIES'] and alerted(h, made) == set()
+
+
+@pytest.mark.postgres
+@pytest.mark.parametrize('lead_times', ['one is due', 'both are due'])
+def test_two_workers_at_once_name_a_closed_room_once(pg, runtime, early, monkeypatch, lead_times):  # noqa: F811
+    """Both lead times can be due together after a worker was down. Each worker takes one check at a time, so the two checks of
+    the duty fall to different workers."""
+    duty(pg, {})
+    pg.command('coordinator', 'closure.create', {'location_id': pg.seed['locations'][0], 'start': START, 'end': END, 'reason': 'Synthetic closure'})
+    freeze_clock(monkeypatch, lambda: aware(START) - timedelta(hours=1 if lead_times == 'both are due' else 20))
+    url, settings = runtime.worker_engine.url.render_as_string(hide_password=False), Settings(worker_batch_size=1)
+    engines, both, arrived = [make_engine(url, settings=settings) for _ in range(2)], threading.Barrier(2, timeout=30), threading.local()
+    look = cover_alerts.due_checks
+
+    def together(db, now, limit):
+        found = look(db, now, limit)
+        if not getattr(arrived, 'once', False):
+            arrived.once = bool(found)
+            both.wait()  # Each has found a check by now, and neither has written yet.
+        return found
+
+    def passes(engine):
+        for _ in range(4):
+            worker._cover_checked.pop(engine, None)
+            worker.dispatch_pending(engine)
+        return arrived.once
+    monkeypatch.setattr(cover_alerts, 'due_checks', together)
+    try:
+        with ThreadPoolExecutor(2) as pool:
+            assert list(pool.map(passes, engines)) == [True, True]
+    finally:
+        for engine in engines:
+            engine.dispose()
+    with transaction(pg.app.state.engine) as db:
+        checks = {row.id: row.state for row in db.query(m.Outbox).filter_by(kind=cover_alerts.cover.KIND)}
+        told_ = [(note.identity_id, note.title) for note in db.query(m.Notification).filter(m.Notification.outbox_id.in_(checks))]
+    assert sorted(checks.values()) == ['available_in_app'] + ['superseded'] * (lead_times == 'both are due')
+    people = {person for person, _ in told_}
+    assert pg.seed['identities']['coordinator'] in people and sorted(told_) == sorted((person, 'Synthetic clinic duty: its room is closed.') for person in people)

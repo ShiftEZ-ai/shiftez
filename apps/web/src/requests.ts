@@ -194,7 +194,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // shared not-linked empty state without collection controls.
   if(!person&&unlinkedCollectionBlocked(me)&&!readsOthers&&!canCreateRequest(ctx)&&!me.staff_swap_access){
     liveRefresh=null;
-    target.append(sectionHead('Requests',''),unlinkedEmpty(),footerStatus(''));
+    target.append(unlinkedEmpty(),footerStatus(''));
     hooks.onCount?.(0);
     return;
   }
@@ -238,7 +238,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A phone: the primary is one icon in the title row (as on Home), not a row of its own.
   const headerNew=!person&&kinds.length?(phoneQuery.matches?opensForm(iconButton(TERMS.newRequest,'plus',()=>open(),{class:'primary phone-primary'}))
     :withIcon(formButton(TERMS.newRequest,()=>open(),'primary'),'plus')):null;
-  const head=!person?sectionHead('Requests','',headerNew):null;
+  const head=!person&&headerNew?sectionHead('','',headerNew):null;
   if(head)target.append(head);
   if(!person&&!scope&&me.person_id)target.append(loadLeaveBalances('/api/my-leave-balances'));
   const wishes=!person&&page.wishes?wishControls(ctx,page.wishes):null;
@@ -254,7 +254,7 @@ export async function requestsPage(ctx:Context,target:HTMLElement,hooks:RequestH
   // A profile's count is on its views button; the page's total is the footer status.
   const total=person?el('div',{},el('span',{class:'dt-count'})):footerStatus(el('span',{class:'dt-count'}));
   if(!person)target.append(total);
-  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:'Show more',onMore:()=>reload(true)});
+  const showMore=()=>{renderMorePager(more,{show:!!page.has_more,status:`Showing ${page.items.length} of ${page.total}`,label:`Show ${Math.min(SIZE,page.total-page.items.length)} more`,onMore:()=>reload(true)});
     total.querySelector('.dt-count')?.replaceChildren(plural(page.total,'request'));
     if(!person)hooks.onCount?.(page.counts.to_decide);};  // "Showing n of N" ends the list (C14)
   const read=newest(load);

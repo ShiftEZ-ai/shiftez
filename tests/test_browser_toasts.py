@@ -1,5 +1,6 @@
 """Messages (toasts): placed above the bars of whatever they sit in, out of any side panel's way, each dismissible,
 Ctrl/⌘ Z runs the newest Undo (frontend audit X-16, X-17, G-22; owner decision OD-8) and Alt M reaches it (issue 1408)."""
+import json
 import re
 
 import pytest
@@ -23,24 +24,32 @@ def save_sessions(page, minutes):
     return page.locator('#toast-tray .toast').filter(has_text=MESSAGE)
 
 
+# Where the newest message stood, frame by frame, each change once: why one stood too high for a moment is not known yet.
+PLACES = """() => { const seen = window.__places = []; let last = ''; const t0 = performance.now(); const look = () => {
+  const tray = document.querySelector('#toast-tray'), toast = tray?.querySelector('.toast:not([hidden])'), at = n => n && Math.round(n.getBoundingClientRect().bottom);
+  const now = {message: at(toast), tray: tray && {in: tray.parentElement.localName, style: tray.getAttribute('style')},
+    dialogs: [...document.querySelectorAll('dialog')].map(d => [d.open, d.querySelector('h2')?.textContent, at(d)]),
+    footer: [...document.querySelectorAll('.app-footer')].map(f => [Math.round(f.getBoundingClientRect().top), f.offsetHeight]),
+    held: !!document.querySelector(':active')};
+  const said = JSON.stringify(now); if (said !== last && toast) { last = said; seen.push([Math.round(performance.now() - t0), now]); }
+  if (seen.length < 200) requestAnimationFrame(look); }; look(); }"""
+
+
 @pytest.mark.parametrize('viewport', [{'width': 1440, 'height': 1000}, {'width': 390, 'height': 844}])
 def test_a_message_after_a_dialog_sits_just_above_the_page_footer_and_ctrl_z_undoes_it(browser, live_server, h, viewport):
     before = h.get('admin', '/api/access')['sessions']['idle_minutes']
     context, page = sign_in(browser, live_server, 'admin', viewport)
     try:
         open_config(page, 'Sign-in sessions')
+        page.evaluate(PLACES)
         toast = save_sessions(page, 35)
         expect(toast).to_be_visible()
         # X-16: handed back from the closed dialog, the tray is restacked for the page: just above the status footer,
         # not floating where the dialog's footer was.
-        # The page places it in its next frame, so it can be seen a moment before that.
-        def places():
-            return toast.bounding_box(), page.locator('.app-footer').bounding_box()
-
         def above_the_footer():
-            box, footer = places()
+            box, footer = toast.bounding_box(), page.locator('.app-footer').bounding_box()
             return 0 <= footer['y'] - (box['y'] + box['height']) <= 80
-        wait_until(page, above_the_footer, places, 5)
+        wait_until(page, above_the_footer, lambda: json.dumps(page.evaluate('window.__places')), 5)
         expect(page.get_by_role('region', name='Messages')).to_contain_text(MESSAGE)
         assert h.get('admin', '/api/access')['sessions']['idle_minutes'] == 35
         # X-17 / OD-8: Ctrl Z outside a field runs the newest Undo.

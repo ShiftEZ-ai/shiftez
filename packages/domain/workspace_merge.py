@@ -59,7 +59,9 @@ def assignment(row):
     # explanation and attribution.
     if row is None:
         return None
-    return {**participant(row), **{key: row.get(key) for key in ('override_reason', 'source_actor_id', 'source_at')}}
+    reason = row.get('override_reason')
+    return {**participant(row), 'override_reason': reason,
+            **({key: row.get(key) for key in ('source_actor_id', 'source_at')} if reason else {})}
 
 
 def adjustment_key(row):

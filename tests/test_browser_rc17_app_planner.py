@@ -84,7 +84,7 @@ def test_draft_switcher_is_the_shared_picker_with_search_and_keyboard(browser, l
         search.fill('beta')
         expect(picker.get_by_role('option')).to_have_count(1)
         search.press('Enter')
-        expect(page.locator('.rota-switcher h1')).to_have_text('Beta draft')
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('Beta draft')
         expect(picker).to_have_count(0)
     finally:
         context.close()

@@ -266,3 +266,89 @@ def test_an_overlapping_booking_counts_exactly_where_the_check_counts_it(schedul
     _, added, after = solve(scheduler, data)
     assert added == [(short[0], P1)]
     assert not any('COVERAGE_GAP' in codes(after, sid) for sid in (D0, D1))
+
+
+# A proven shortage never stands where the kept rota is already a plan
+
+MORNING, AFTERNOON = ('08:00', '12:00'), ('12:00', '16:00')
+
+
+def hours(span):
+    return {key: f'2027-06-14T{clock}:00+00:00' for key, clock in zip(('start', 'end'), span)}
+
+
+def proven(result):
+    """The cover shortages the run calls proven: (code, required, the most people who could be there)."""
+    return [(row['code'], row['required'], row['available_upper_bound']) for row in result.get('diagnostics') or []
+            if row['proven'] and row['code'].startswith('INSUFFICIENT_')]
+
+
+def needed_in_the_morning(data):
+    for definition in (data['types'][uid('day')]['definition'], data['shifts'][0]['type_snapshot']['definition']):
+        definition['requirements'][0].update(from_minute=0, to_minute=240)
+
+
+def assert_a_plan_without_shortage(data):
+    assert codes(data) == set()
+    result, added, after = solve('cp-sat', data)
+    assert proven(result) == []
+    assert_complete(result, after)
+    assert added == []
+
+
+@pytest.mark.parametrize('leave_days', [(0,), ()], ids=['leave', 'no-leave'])
+def test_a_person_kept_outside_the_group_of_the_run_is_no_shortage(leave_days):
+    """The run may place P1 only, who is away, and keeps everybody else where they are."""
+    data = rota([(D0, P0, REASON)], cover=(1, 1), leave_days=leave_days)
+    data['availability'].append({'id': uid('leave-colleague'), 'person_id': P1, 'kind': 'approved_leave',
+                                 **hours(('08:00', '16:00'))})
+    data['generation_scope'] = {'conditions': {'conditions': [{'field': 'person_ids', 'values': [P1]}]},
+                                'protection': 'keep_existing'}
+    assert_a_plan_without_shortage(data)
+
+
+@pytest.mark.parametrize('leave_days', [(0,), ()], ids=['leave', 'no-leave'])
+def test_a_supervisor_kept_outside_the_group_of_the_run_is_there_for_its_trainee(leave_days):
+    data = rota([(D0, P0, REASON)], cover=(2, 2), leave_days=leave_days, trainees={P1}, supervisors={P0})
+    data['generation_scope'] = {'conditions': {'conditions': [{'field': 'person_ids', 'values': [P1]}]},
+                                'protection': 'keep_existing'}
+    result, added, after = solve('cp-sat', data)
+    assert proven(result) == []
+    assert_complete(result, after)
+    assert added == [(D0, P1)]
+
+
+@pytest.mark.parametrize('leave_days', [(0,), ()], ids=['leave', 'no-leave'])
+def test_a_break_outside_the_needed_hours_is_no_shortage(leave_days):
+    data = rota([(D0, P0, REASON)], cover=(1, 1), people=1, leave_days=leave_days)
+    needed_in_the_morning(data)
+    data['shifts'][0]['participants'][0]['segments'] = [hours(MORNING), hours(('13:00', '16:00'))]
+    assert_a_plan_without_shortage(data)
+
+
+def test_two_kept_people_who_each_cover_a_part_are_no_shortage():
+    data = rota([(D0, P0, REASON), (D0, P1, None)], cover=(1, 2), leave_days=())
+    away = {'kind': 'external_commitment'}
+    data['availability'] = [{'id': uid('morning'), 'person_id': P0, 'kind': 'approved_leave', **hours(MORNING)},
+                            {'id': uid('afternoon'), 'person_id': P0, **away, **hours(AFTERNOON)},
+                            {'id': uid('colleague'), 'person_id': P1, **away, **hours(MORNING)}]
+    assert 'COVERAGE_GAP' not in codes(data)
+    assert proven(solve('cp-sat', data)[0]) == []
+
+
+def test_a_booking_the_run_may_move_is_still_a_plan():
+    """This run would place P0 again without the reason, and cannot. The rota as it stands has no gap, so no shortage is proven."""
+    data = rota([(D0, P0, REASON)], cover=(1, 1), people=1)
+    data['generation_options'] = {'mode': 'rebalance'}
+    assert codes(data) == set()
+    assert proven(cp_sat.generate(copy.deepcopy(data), 5, deterministic=True)) == []
+
+
+@pytest.mark.parametrize('case', ['no reason', 'one part open'])
+def test_a_real_shortage_is_still_proven(case):
+    data = rota([(D0, P0, None if case == 'no reason' else REASON)], cover=(1, 1), people=1)
+    if case == 'one part open':
+        data['availability'].append({'id': uid('afternoon'), 'person_id': P0, 'kind': 'external_commitment', **hours(AFTERNOON)})
+    result = cp_sat.generate(copy.deepcopy(data), 5, deterministic=True)
+    assert result['additions'] == [] and result['status'] != 'candidate_feasible'
+    assert proven(result) == [('INSUFFICIENT_WHOLE_DUTY_CANDIDATES', 1, 0)]

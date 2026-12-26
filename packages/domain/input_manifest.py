@@ -403,6 +403,18 @@ def generation_input(value):
     return GenerationOptions.model_validate(value or {}).model_dump(mode='json', exclude=GENERATION_RUNTIME_OPTIONS)
 
 
+def duty_definitions(data, shifts):
+    """The effective definition behind each session, once for sessions that share their type."""
+    from .validation import _effective_type_definition_parts, effective_type_definition
+    found = {}  # Holds the sources, so their identities cannot be reused meanwhile.
+    for row in shifts:
+        issued, current, *how = _effective_type_definition_parts(data, row)
+        key = id(issued), id(current), *how
+        if key not in found:
+            found[key] = issued, current, effective_type_definition(data, row)
+    return [definition for _, _, definition in found.values()]
+
+
 def skill_dependencies(inputs, granted):
     """Skills used by duty requirements or condition selectors, including presence checks."""
     if not granted:
@@ -479,7 +491,7 @@ def selected_population(data):
 
 
 def manifest(data, *, content_revision=None, include_sources=True, include_review=False):
-    from .validation import effective_type_definition, inactive, location_authorities, place_capacity_inputs
+    from .validation import inactive, location_authorities, place_capacity_inputs
 
     period = data['workspace']
     focus = set(data['focus_ids'])
@@ -517,7 +529,7 @@ def manifest(data, *, content_revision=None, include_sources=True, include_revie
     if granted and all(isinstance(snapshot, dict) and isinstance(snapshot.get('definition'), dict)
                        for snapshot in issued_snapshots):
         mandatory_skill_ids = skill_dependencies(chain(
-            (effective_type_definition(data, row) for row in active_shifts),
+            duty_definitions(data, active_shifts),
             policy_skill_inputs(mandatory=True),
             (data.get('applied_planning_population'),),
         ), granted)

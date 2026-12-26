@@ -2955,6 +2955,7 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
                         '_restriction_index_cache': prepared['_restriction_index_cache'],
                         '_categories_cache': {},
                         '_capabilities_cache': {},
+                        '_session_answers_cache': {},
                     }
                 else:
                     shared_trial_caches = {
@@ -2968,13 +2969,21 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
             after_data, scope, explain_findings=False, draft_assignment_save=defer_limits)
         return compare_checks(before_check, after_check), after_check
 
+    reach = []
+
+    def edit_reach():
+        # How far the changed bookings reach through the rules: one answer for this comparison and the pending check after it.
+        if not reach:
+            changed_rows = [row for row in touched if row['id'] in old and row['participants'] != old[row['id']]['participants']]
+            reach.append(bounded_assignment_scope(
+                _with_mask_token_basis(data), [old[row['id']] for row in changed_rows], changed_rows,
+                masks=rule_masks(db, workspace) if db is not None else None))
+        return reach[0]
+
     def check_admission():
         has_reason = override_reason is not None and len(override_reason.strip()) >= 3
         if draft_assignment_save and not has_reason and assignment_check_scope(data, before):
-            changed_rows = [row for row in touched if row['participants'] != old[row['id']]['participants']]
-            settle_scope = bounded_assignment_scope(
-                _with_mask_token_basis(data), [old[row['id']] for row in changed_rows], changed_rows,
-                masks=rule_masks(db, workspace) if db is not None else None)
+            settle_scope = edit_reach()
             if settle_scope is not None:
                 comparison, result = compare(defer_limits=True)
                 if comparison['comparison_complete'] and not blocking_findings(comparison['new_or_worse_findings']):
@@ -2983,7 +2992,7 @@ def _admission_check(db, workspace, before, data, checked=None, *, override_reas
         return compare()
 
     return SimpleNamespace(touched=touched, prior=prior, open_places=open_places, scope=scope, baseline=baseline,
-                           blocking_findings=blocking_findings, compare=compare, check=check_admission)
+                           blocking_findings=blocking_findings, compare=compare, check=check_admission, edit_reach=edit_reach)
 
 
 def admit_assignment_change(db, actor, workspace, before, code=None, *, shared_inputs=None,
@@ -3117,11 +3126,14 @@ def prepare_assignment_edit(db, actor, command):
     if draft_inputs[0] is None:
         return None  # an older draft's first capture moves no revision
     stamp = snapshots.preparation_stamp(db, workspace)
-    shifts = workspace_content(db, workspace)['shifts']
+    shifts = snapshots.full_shifts(db, workspace.id, shared=True)
     prior = next((row for row in shifts if row['id'] == value.shift_id), None)
     if prior is None or prior['locked'] or not snapshots.currency_match(stamp, stamp):
         return None
-    require_compatible_formats(shifts)  # the save keeps them for Undo
+    # The save keeps these sessions for Undo. What many of them share is inspected once.
+    shared = {id(row[key]): row[key] for row in shifts for key in snapshots.SHARED_SESSION_JSON}
+    require_compatible_formats([*shared.values(), *({key: value for key, value in row.items()
+                                                     if key not in snapshots.SHARED_SESSION_JSON} for row in shifts)])
     previous = {p['person_id']: p for p in prior['participants']}
     cleared = {p.person_id for p in value.participants
                if 'supervisor_person_id' in p.model_fields_set and p.supervisor_person_id is None
@@ -3143,9 +3155,7 @@ def prepare_assignment_edit(db, actor, command):
         pending = None
         if '_assignment_settle_scope' not in computed[1] and not admission.blocking_findings(
                 computed[0]['new_or_worse_findings']):
-            from packages.domain.validation_scope import bounded_assignment_scope
-            before, after = ([prior], [edited]) if edited['participants'] != prior['participants'] else ([], [])
-            pending = bounded_assignment_scope(_with_mask_token_basis(data), before, after, masks=rule_masks(db, workspace))
+            pending = admission.edit_reach()
         sources['verdict'] = SimpleNamespace(computed=computed, pending=pending)
     rota_sources = {key: sources[key] for key in ('draft_refs', 'draft_inputs', 'verdict') if key in sources}
     return SimpleNamespace(rota=(workspace.id, workspace.revision), stamp=stamp, shifts=shifts, ids=ids, snapshot=snapshot,

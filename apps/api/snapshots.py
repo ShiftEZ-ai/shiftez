@@ -10,7 +10,7 @@ from datetime import date, timedelta
 from operator import itemgetter
 from typing import Literal, NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from sqlalchemy import Date, DateTime, and_, false, func, or_, select, true, tuple_
+from sqlalchemy import Date, DateTime, Text, and_, cast, false, func, or_, select, true, tuple_
 from sqlalchemy.engine import Row, RowMapping
 from sqlalchemy.orm import defer, object_session
 from . import models as m
@@ -326,6 +326,10 @@ def publication_score_baseline(db, workspace, rows=None, own_publication=None):
 
 
 _SHIFT_COLUMNS = tuple(getattr(m.Shift, key) for key in m.Shift.__mapper__.column_attrs.keys())
+# A rota has a few duty types and series behind hundreds of sessions. An edit's preparation reads their stored text.
+SHARED_SESSION_JSON = ('type_snapshot', 'series_snapshot')
+_SHARED_SHIFT_COLUMNS = tuple(cast(column, Text).label(column.key) if column.key in SHARED_SESSION_JSON else column
+                              for column in _SHIFT_COLUMNS)
 _SHIFT_DATE_KEYS = tuple(attr.key for attr in m.Shift.__mapper__.column_attrs
                          if isinstance(attr.columns[0].type, (Date, DateTime)))
 
@@ -349,10 +353,12 @@ def workspace_shifts(db, workspace_id: str, *, window=None, shift_ids=None) -> l
     return shift_records(db, rows)
 
 
-def full_shifts(db, workspace_id):
+def full_shifts(db, workspace_id, *, shared=False):
+    """Every session. ``shared``: sessions whose stored duty type or series is the same text hold one decoded object,
+    for a caller that writes to none of them; otherwise each session has its own."""
     shift = m.Shift
     # Mapped columns retain workspace visibility criteria without creating Shift instances.
-    rows = db.execute(select(*_SHIFT_COLUMNS).where(shift.workspace_id == workspace_id)
+    rows = db.execute(select(*(_SHARED_SHIFT_COLUMNS if shared else _SHIFT_COLUMNS)).where(shift.workspace_id == workspace_id)
                       .order_by(shift.start, shift.id)).mappings()
     return shift_records(db, rows)
 
@@ -375,11 +381,16 @@ def shift_records(db, rows, *, include_participants=True) -> list[dict]:
     by_person = itemgetter('person_id')
     for assignments in people.values():
         assignments.sort(key=by_person)
-    result = []
+    result, decoded = [], {}
     for row, sid in zip(rows, ids):
         if isinstance(row, (Row, RowMapping)):
             # Selected columns already own their decoded JSON. Format only the typed dates.
             shift = dict(row._mapping if isinstance(row, Row) else row)
+            for key in SHARED_SESSION_JSON:  # text only from full_shifts(shared=True)
+                if isinstance(stored := shift.get(key), str):
+                    if stored not in decoded:
+                        decoded[stored] = json.loads(stored)
+                    shift[key] = decoded[stored]
             for key in _SHIFT_DATE_KEYS:
                 if (value := shift.get(key)) is not None and isinstance(value, date):
                     shift[key] = json_default(value)

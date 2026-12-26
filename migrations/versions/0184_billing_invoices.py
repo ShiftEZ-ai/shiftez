@@ -8,8 +8,8 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision = '0185_billing_invoices'
-down_revision = '0182_billing_plans'
+revision = '0184_billing_invoices'
+down_revision = '0183_releases_and_rollouts'
 branch_labels = depends_on = None
 SAFETY_CLASS = 'destructive'
 

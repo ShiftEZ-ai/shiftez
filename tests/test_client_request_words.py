@@ -105,5 +105,5 @@ availabilityFields(ctx,main,true,{day:'2026-10-08',kinds:['meeting']});await tic
 const clash=main.querySelector('.request-clash'),more=clash.querySelector('button');
 assert.equal(more.textContent,'Show all 5');more.click();
 assert.equal(clash.querySelectorAll('.request-duty-list>li').length,5);
-assert.equal(document.activeElement.textContent,'2026-10-08 08:00–16:00 · Duty 3 · Room A');
+assert.equal(document.activeElement.textContent,'8 Oct 2026 08:00–16:00 · Duty 3 · Room A');
 """)

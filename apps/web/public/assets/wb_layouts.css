@@ -164,6 +164,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 :is(.wl-yc,.wl-yswatch).better{background:color-mix(in srgb,var(--amber) 22%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).short{background:color-mix(in srgb,var(--amber) 16%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).short:is(.l3,.l4){background:color-mix(in srgb,var(--amber) 38%,var(--surface))}
+:is(.wl-yc,.wl-yswatch).published{background:color-mix(in srgb,var(--slate) 10%,var(--surface));color:var(--ink)}
 :is(.wl-yc,.wl-yswatch).unchecked{border:1px dashed var(--control-line);color:var(--ink-2)}
 :is(.wl-yc,.wl-yswatch).count{background:color-mix(in srgb,var(--slate) 14%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).count.l2{background:color-mix(in srgb,var(--slate) 24%,var(--surface))}

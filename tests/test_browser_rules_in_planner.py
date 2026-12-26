@@ -816,8 +816,11 @@ def test_department_sized_rule_map_stays_fast_in_the_browser(department_sized_ru
 
 
 @pytest.mark.wall_benchmark
-def test_department_sized_rule_map_cpu_budget(department_sized_rule_map):
+@pytest.mark.both_looks
+def test_department_sized_rule_map_cpu_budget(department_sized_rule_map, record_property):
     _, timings = department_sized_rule_map
+    for step in ('pin', 'highlight'):
+        record_property(step + '_ms', round(timings[step]))
     # Budgets far above a developer machine (tens of milliseconds) so slow shared runners still pass.
     assert timings['pin'] < 2500 and timings['highlight'] < 1500
 

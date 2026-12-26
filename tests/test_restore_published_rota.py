@@ -49,9 +49,10 @@ def notices(h, publication_id):
 
 
 def archived_long_ago(h, archived):
+    """Two hours ago, and the worker has sent everything since."""
+    deliver(h)
     with transaction(h.app.state.engine, write=True) as db:
         db.get(m.Workspace, archived['id']).archived_at = m.now() - timedelta(hours=2)
-        db.execute(m.Outbox.__table__.update().values(state='available_in_app'))
 
 
 def test_undoing_an_archive_at_once_is_one_press_and_tells_nobody(rotas):  # noqa: F811
@@ -67,6 +68,7 @@ def test_undoing_an_archive_at_once_is_one_press_and_tells_nobody(rotas):  # noq
 def test_restored_later_whoever_was_told_of_the_withdrawal_is_told_once(rotas):  # noqa: F811
     h = rotas
     publication = with_night(h)
+    deliver(h)
     archived = archive(h, publication)
     archived_long_ago(h, archived)
     assert effect(h, archived)['conflicts'] == []
@@ -183,10 +185,12 @@ def test_leave_approved_meanwhile_needs_a_second_person_through_the_draft(rotas)
         refused = restore(h, archived, status=409, reasons=reasons)['error']
         assert refused['code'] == 'RESTORE_CONFLICTS' and 'A second person has to approve this' in refused['message']
     assert excused(h) == [] and h.detail(archived)['workspace']['archived_at']
-    # The draft: the same person with a reason, then somebody else's approval.
+    # The draft: the same person with a reason, then somebody else's approval. As in every draft, a reason is taken when
+    # somebody is put on a duty, so they are taken off it first.
     draft = create(h, found['starts_on'], found['ends_on'], replaces_publication_id=found['publication_id'])['workspace']
     [duty] = h.detail(draft)['shifts']
-    draft = edit(h, draft, duty, duty['participants'], override_reason='Agreed with the person')['workspace']
+    off = edit(h, draft, duty, [])['workspace']
+    draft = edit(h, off, h.detail(off)['shifts'][0], duty['participants'], override_reason='Agreed with the person')['workspace']
     done = accepted(h, draft, 'Agreed with the person')
     rows = {p['id']: p for p in h.get('coordinator', '/api/publications')['publications']}
     assert rows[done['publication_id']]['current'] and not rows[found['publication_id']]['current']
@@ -542,7 +546,6 @@ def test_a_stricter_safety_rule_beside_the_old_one_stops_restore(rotas):  # noqa
 
 @pytest.mark.parametrize('later_one', [False, True], ids=['earlier rota restored', 'later rota restored'])
 def test_a_safety_rule_newer_than_both_rotas_is_checked_between_them(rotas, later_one):  # noqa: F811
-    from apps.api.services import restore_check
     h = rotas
     earlier, later = with_night(h), next_rota(h)
     archived, other = archive(h, later if later_one else earlier), (earlier if later_one else later)['workspace']
@@ -554,12 +557,7 @@ def test_a_safety_rule_newer_than_both_rotas_is_checked_between_them(rotas, late
     assert starts == [(datetime.fromisoformat(NIGHT[0]), 'October rota'), (datetime.fromisoformat(DAY[0]), 'Next rota')]
     assert restore(h, archived, status=409)['error']['details']['conflicts'] == [row]
     # Each side finds it by itself: the rota that comes back, and the one that stayed in force.
-    with transaction(h.app.state.engine) as db:
-        mine, theirs = (db.get(m.Workspace, w['id']) for w in (archived, other))
-        publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == archived['id']))
-        own = restore_check.own_findings(db, mine, publication)[0]
-        near = restore_check.neighbour_findings(db, mine, theirs)[0]
-        assert [[f['code'] for f in found] for found in (own, near)] == [['MIN_REST'], ['MIN_REST']]
+    assert on_each_side(h, archived, other) == [{'MIN_REST'}, {'MIN_REST'}]
 
 
 def safety_case(h, kind):
@@ -668,23 +666,47 @@ def test_every_safety_rule_of_today_and_no_older_one_is_checked_at_restore(rotas
     healthy()
 
 
+def on_each_side(h, archived, other):
+    """What Restore finds from the rota that comes back, and from its published neighbour, each by itself."""
+    from apps.api.services import restore_check
+    with transaction(h.app.state.engine) as db:
+        mine, theirs = (db.get(m.Workspace, w['id']) for w in (archived, other))
+        publication = db.scalar(select(m.Publication).where(m.Publication.workspace_id == archived['id']))
+        found = restore_check.own_findings(db, mine, publication)[0], restore_check.neighbour_findings(db, mine, theirs)[0]
+    return [{f['code'] for f in side} for side in found]
+
+
+@pytest.mark.parametrize('later_one', [False, True], ids=['earlier rota restored', 'later rota restored'])
 @pytest.mark.parametrize('kind', ['min_rest', 'forbidden_transition', 'max_consecutive_duty_days', 'rest_after_duty_run'])
-def test_a_new_safety_rule_between_two_rotas_is_checked_for_both(rotas, kind):  # noqa: F811
-    """The kinds that look from one duty to the next, with the rota that comes back on one side and a published one on the
-    other: neither was published with the rule."""
+def test_between_two_rotas_both_sides_follow_the_safety_rule_of_today(rotas, kind, later_one):  # noqa: F811
+    """The kinds that look from one duty to the next. Both rotas were published with the strict rule, each clean by itself,
+    before it ended, came anew and was made milder. Each time Restore says what an ordinary draft with the same duties says."""
     h = rotas
     strict, mild, rows, code = safety_case(h, kind)
-    early, last = rows[:-1], rows[-1]
-    shift = 10 - early[-1][0]  # The first rota ends with its last duty on 10 October.
-    archived = archive(h, h.publish(safety_rota(h, 'October rota', '2026-10-04', early, later=shift)))
-    h.publish(safety_rota(h, 'Next rota', '2026-10-11', [last], later=shift))
-    rule = safety_rule(h, kind, mild)
-    assert (effect(h, archived)['conflicts'], effect(h, archived)['advice']) == ([], [])
-    safety_rule(h, kind, strict, rule)
-    found = effect(h, archived)['conflicts']
-    assert {(c['code'], c['kind']) for c in found} == {(code, 'solve')}
-    assert {d['rota'] for c in found for d in c['duties']} == {'October rota', 'Next rota'}
+    shift = 10 - rows[-2][0]  # The earlier rota ends with its last duty on 10 October; the other one begins after it.
+    sides = [('October rota', '2026-10-04', rows[:-1]), ('Next rota', '2026-10-11', rows[-1:])]
+    mine, theirs = reversed(sides) if later_one else sides
+    rule = safety_rule(h, kind, strict)
+    archived = archive(h, h.publish(safety_rota(h, *mine, later=shift)))
+    other = h.publish(safety_rota(h, *theirs, later=shift))['workspace']
+    draft = safety_rota(h, 'The same as a draft', *mine[1:], later=shift)
+
+    def says(expected):
+        found = effect(h, archived)
+        assert found['unchanged'] is False and [(c['code'], c['kind']) for c in found['conflicts']] == [(code, 'solve') for code in expected]
+        assert (errors_of(h, draft), on_each_side(h, archived, other)) == (expected, [expected, expected])
+        for conflict in found['conflicts']:
+            assert {d['rota'] for d in conflict['duties']} == {'October rota', 'Next rota'}
+        assert found['advice'] == []
+    says({code})
+    retire_rule(h, rule, 'No longer needed')
+    says(set())
+    rule = safety_rule(h, kind, strict)
+    says({code})
     assert restore(h, archived, status=409)['error']['code'] == 'RESTORE_CONFLICTS'
+    safety_rule(h, kind, mild, rule)
+    says(set())
+    assert restore(h, archived)['workspace']['archived_at'] is None
 
 
 @pytest.mark.parametrize('kind', sorted(ALWAYS_MANDATORY_KINDS))

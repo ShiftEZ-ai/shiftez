@@ -112,39 +112,31 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=(), overlap
                   S.cancelled.is_(False), ~S.id.in_(closed), S.workspace_id.in_(set(selected.values()) | set(overlap_workspaces)),
                   S.end > boundary, S.start < local_midnight(end, zone)).cte('work')
     clinic = select(base.c.person, base.c.day, base.c.workspace, literal('clinic').label('kind'),
-                    base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
+                    base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
+                    literal(None, type_=base.c.shift_end.type).label('active_until')).group_by(
                     base.c.person, base.c.day, base.c.workspace, base.c.clinic)
     area_id = func.coalesce(T.tag_id, base.c.clinic)
     area = select(base.c.person, base.c.day, base.c.workspace, literal('area').label('kind'), area_id.label('identifier'),
-                  func.count(func.distinct(base.c.assignment)).label('count')).select_from(base.outerjoin(T,
+                  func.count(func.distinct(base.c.assignment)).label('count'),
+                  literal(None, type_=base.c.shift_end.type).label('active_until')).select_from(base.outerjoin(T,
                   and_(T.member_id == base.c.clinic, T.kind == 'services', T.tag_id.in_(tag_ids)))).group_by(
                   base.c.person, base.c.day, base.c.workspace, area_id)
     duties = select(base.c.person, base.c.day, base.c.workspace, literal('duty').label('kind'),
-                    literal('').label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
+                    literal('').label('identifier'), func.count(func.distinct(base.c.assignment)).label('count'),
+                    func.max(case((base.c.shift_start < boundary, base.c.shift_end))).label('active_until')).group_by(
                     base.c.person, base.c.day, base.c.workspace)
     work = defaultdict(lambda: defaultdict(lambda: {'areas': Counter(), 'clinics': Counter(), 'duties': 0,
                                                     'active_until': set()}))
-    active = defaultdict(set)
     for row in db.execute(union_all(clinic, area, duties)):
         day = row.day if isinstance(row.day, date) else date.fromisoformat(row.day)
         visible_workspace = selected.get(day) if row.workspace in overlap_workspaces else row.workspace
         if selected.get(day) == visible_workspace:
             if row.kind == 'duty':
                 work[row.person][day]['duties'] += row.count
+                if row.active_until is not None:
+                    work[row.person][day]['active_until'].add(row.active_until)
             else:
                 work[row.person][day]['clinics' if row.kind == 'clinic' else 'areas'][row.identifier] += row.count
-    # Read the overlapping boundary assignments once from the CTE. The union above intentionally carries
-    # only aggregates, so a small second statement is avoided by using the same CTE's rows through a set
-    # of assignment/end pairs from the clinic branch's source query.
-    for assignment, person, day, shift_start, shift_end, workspace, _ in db.execute(
-            select(base.c.assignment, base.c.person, base.c.day, base.c.shift_start, base.c.shift_end,
-                   base.c.workspace, base.c.clinic).where(base.c.shift_start < boundary)):
-        day = day if isinstance(day, date) else date.fromisoformat(day)
-        visible_workspace = selected.get(day) if workspace in overlap_workspaces else workspace
-        if selected.get(day) == visible_workspace:
-            active[person, day].add((assignment, shift_end))
-    for (person, day), rows in active.items():
-        work[person][day]['active_until'].update(end for _, end in rows)
     return work
 
 

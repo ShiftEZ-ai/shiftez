@@ -1098,14 +1098,6 @@ def create_session(db, actor, workspace, value):
     row = planning.write_shift(db, actor, workspace, value, batch=group,
                                override_refusal=planning.BULK_OVERRIDE_REFUSAL,
                                override_blockers=planning.BULK_PLACEMENT_BLOCKERS)
-    if value.participants and row.type_snapshot['definition'].get('supervision'):
-        # Automatic pair selection must still see exactly the sessions preceding this row.
-        planning.flush_shift_batch(db, group)
-        saved = db.get(m.Shift, row.id)
-        if named := planning.name_attached_supervisors(db, workspace, saved):
-            # Automatically named pairs are new too: strict authority on the session's local start day.
-            planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
-                                               {saved.id: named})
     workspace.revision += 1
     workspace.content_revision += 1
     reply = {'workspace': record(workspace, exclude=('validation',)), 'shift_id': row.id,
@@ -1145,6 +1137,18 @@ def _finish_session_creation(db, actor, groups):
     # A check reads its context draft's sessions: every rota's new rows are written before the first check.
     for group in groups.values():
         planning.flush_shift_batch(db, group)
+    # Automatic pairing must see the complete linked-rota batch. Naming while each row is still held would let
+    # a supervisor be selected before sessions in its context draft are visible, exceeding its limit later.
+    for group in _context_first(groups):
+        workspace = group['workspace']
+        for reply in group['replies']:
+            saved = db.get(m.Shift, reply['shift_id'])
+            if saved is None or not saved.type_snapshot['definition'].get('supervision'):
+                continue
+            if named := planning.name_attached_supervisors(db, workspace, saved):
+                # Automatically named pairs are new too: strict authority on the session's local start day.
+                planning.require_pairing_authority(db, actor, workspace, [shift_record(db, saved)], lambda _: None,
+                                                   {saved.id: named})
     for group in _context_first(groups):
         workspace = group['workspace']
         # changed supplies the last revision increment and the one ChangeSet/Undo for the whole draft.

@@ -451,14 +451,14 @@ def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_ser
         response = route_fetch(route)
         body = response.json()
         goal = next((g for g in body.get('goals') or [] if g.get('people') and not g.get('pairs')), None)
-        if goal is None:  # no rota in this month yet: the page asks again for the one it finds
+        if goal is None:  # no rota to answer for yet: the page asks again for the one it finds
             return route.fulfill(response=response, body=json.dumps(body))
         states, share = answers[now['text']]
         goal.update(people=people(goal['people'], *states, share=share), **({'aim': 'equal_share', 'share_by': 'available_days'} if share else {}))
         body['goals'] = [goal]
         used.add(now['text'])
         route.fulfill(response=response, body=json.dumps(body))
-    origin, _, _ = adversarial_server
+    origin, w, _ = adversarial_server
     context, page = sign_in(browser, origin, 'coordinator', route='inbox')
     try:
         page.route('**/api/fairness/goals?**', answered)
@@ -469,6 +469,9 @@ def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_ser
             expect_loaded(page, 'inbox')
             page.reload()
             expect_loaded(page, 'inbox')
+            # Nothing is published here: Insights is about the draft last open on the Schedule.
+            navigate(page, f'schedule/week?draft={w["id"]}')
+            wait_for_checks(page)
             navigate(page, 'insights')
             wait_for_checks(page)
             row = page.locator('#main .fx-verdict-words')

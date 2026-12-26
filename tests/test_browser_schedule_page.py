@@ -151,7 +151,7 @@ WRITE = """const {page} = pageData({...input.src, name: pageNames(input.src.sche
 
 
 def made(client_modules, tmp_path, data, **more):
-    src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': [], 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
+    src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'left': {'line': 'Clinic A · 12 of 31 people', 'full': 'Location: Clinic A · 12 of 31 people'}, 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
     out = run(client_modules, WRITE, {'src': src, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
               pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
     path = tmp_path / 'page.html'
@@ -186,15 +186,16 @@ def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, clien
             view_as(page, view, span)
             held = page.locator('main').inner_html()
             with pypdfium2.PdfDocument(page.pdf(prefer_css_page_size=True, print_background=True)) as document:
-                sheets = [' '.join(document[i].get_textpage().get_text_range().split()) for i in range(len(document))]
+                # The text of a PDF has its spaces where the reader puts them, so everything is compared without any.
+                sheets = [re.sub(r'\s', '', document[i].get_textpage().get_text_range()) for i in range(len(document))]
             assert len(sheets) > 1 or view == 'Coverage', (view, span)
             # The last sheet may hold little but the foot, with the key; it is of the same draft all the same.
             for n, text in enumerate(sheets):
-                assert text.count('Draft, not published') == 1 and 'Own title' in text, (view, span, n, text[:200])
+                assert text.count('Draft,notpublished') == 1 and 'Owntitle' in text and text.count('Filtered:Location:ClinicA·12of31people') == 1, (view, span, n, text[:300])
                 if span == 'Week':
                     assert all(day in text for day in ('Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')), (view, n, text[:300])
             if view == 'Grid':
-                assert not [n for n in range(48) if sum(text.count(f'Duty number {n:02}') for text in sheets) != 1], span
+                assert not [n for n in range(48) if sum(text.count(f'Dutynumber{n:02}') for text in sheets) != 1], span
             expect(page.locator('.sheet')).to_have_count(0)
             expect(page.locator('main + footer.foot')).to_have_count(1)
             assert page.locator('main').inner_html() == held
@@ -215,7 +216,7 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         expect(page.locator('.s .gone bdi')).to_have_text('Person 018 Sample')
         expect(page.locator('.s', has_text='People not shown')).to_have_count(1)
         # Nobody works with someone who is absent.
-        page.locator('.s', has_text='Missed duty').first.click()
+        page.locator('.s[data-tip^="Missed duty"]').click()
         expect(page.get_by_role('dialog')).to_contain_text('with Person 018 Sample (absent)')
         page.keyboard.press('Escape')
         view_as(page, 'Grid', 'Month')

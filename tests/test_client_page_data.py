@@ -28,7 +28,7 @@ def source(**more):
             {'person_id': 'p019', 'participation': 'trainee', 'supervisor_person_id': 'p018', 'dims': dims}]
     said = {'start': '03:17', 'hours': 8.4, 'type_name': 'Dutyname', 'type_code': 'CODEX', 'service_name': 'Servicename', 'location_name': 'Placename', 'notes': 'SECRET-note'}
     sessions = [session(0, period[0], team, cover='short', **said), session(1, period[1], team, closed=True, closed_reason='SECRET-reason', **said), session(2, period[2], team, context=True, publication_id='SECRET-publication', **said)]
-    return {'src': {'schedule': schedule(sessions, who, period), 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': ['Own filter'],
+    return {'src': {'schedule': schedule(sessions, who, period), 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'left': {'line': '', 'full': 'Own filter'},
                     'made': '7 Dec 2026, 03:00', 'revision': 14, 'rotations': [{'person_id': p, 'first': period[3], 'last': '2027-02-01', 'name': 'Rotationname', 'hue': 'sky'} for p in ('p018', 'p001')],
                     'targets': [{'person_id': p, 'have': 40, 'amount': 38, 'period': 'Goalperiod'} for p in ('p018', 'p001')], **more},
             'away': [['p019', [period[2], period[3], '2027-01-01']], ['p001', [period[0]]]]}
@@ -142,7 +142,7 @@ def test_the_window_says_what_the_file_holds_and_no_more(client_modules):
     assert every['counts'] == ['2 people', '3 sessions', '5 days'] and few['counts'] == every['counts'][:1] + ['2 sessions', '5 days']
     assert every['holds'] == ['names', 'times', 'hours', 'duties', 'short codes', 'services', 'locations', 'ranks', 'programmes', 'tags', 'team leads', 'overtime', 'supervision', 'open places', 'places filled',
                               'closed sessions', 'what is published', 'leave days', 'rotations', 'hours targets', 'title', 'department', 'dates', 'status', 'your name', 'when it was made', 'revision']
-    assert few['holds'] == ['names', 'duties', 'when it was made', 'revision'] and few['says'] == [] and every['says'] == ['Filters name: Own filter']
+    assert few['holds'] == ['names', 'duties', 'when it was made', 'revision'] and few['says'] == [] and every['says'] == ['Says what is left out: Own filter']
     # A place to fill and a location are two things, and never share a word.
     assert {'locations', 'open places', 'places filled'} <= set(every['holds']) and 'places' not in every['holds']
 
@@ -169,13 +169,15 @@ def test_the_window_says_what_goes_in_though_no_box_would_lead_one_to_expect_it(
     """Someone away on a duty is marked with Leave days off, or the file would say they work; a filter names a location with
     Location off. Both are said, and neither where it is not in the file."""
     data = schedule([session(0, '2026-12-07', [{'person_id': 'p018', 'absent': True}, 'p019'], location_name='Placename')], people(20), ['2026-12-07'])
-    src = {**source()['src'], 'schedule': data, 'filters': ['Location: Placename', 'Rank: Rankname'], 'rotations': [], 'targets': []}
+    src = {**source()['src'], 'schedule': data, 'left': {'line': '1 of 2 people', 'full': 'Location: Placename · Rank: Rankname · 1 of 2 people'}, 'rotations': [], 'targets': []}
     code = "return input.cases.map(on => { const {page} = pageData({...input.src, name: String}, on, input.team); return [page, pageHolds(page)]; });"
     (both, said), (marked, one), (neither, none) = run(client_modules, code, {'src': src, 'team': team, 'cases': [['people', 'filters'], ['people', 'location'], ['time', 'location']]}, pageData='page_data', pageHolds='page_data')
     away = 'Marks who is absent on a duty, never why'
-    assert said['says'] == [away, 'Filters name: Location: Placename · Rank: Rankname'] and both['places'] == [] and 'away' not in both
+    assert said['says'] == [away, 'Says what is left out: Location: Placename · Rank: Rankname · 1 of 2 people'] and both['places'] == [] and 'away' not in both
     assert [w.get('m') for w in both['sessions'][0]['w']] == ['A', None]
-    assert one['says'] == [away] and 'filters' not in marked and none['says'] == [] and 'w' not in neither['sessions'][0]
+    # Without *Active filters* the page still says that something is left out, by the short line.
+    short = 'Says what is left out: 1 of 2 people'
+    assert one['says'] == [away, short] and marked['left'] == '1 of 2 people' and none['says'] == [short] and 'w' not in neither['sessions'][0]
 
 
 def test_a_suggestion_no_one_accepted_is_not_in_the_file(client_modules):
@@ -216,7 +218,7 @@ def test_a_trainee_without_a_supervisor_is_in_the_file_as_the_sheets_say_it(clie
     alone = {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor', 'open': True}}
     pair = [{'person_id': 'p018', 'participation': 'supervisor'}, {'person_id': 'p020', 'participation': 'trainee', 'supervisor_person_id': 'p018'}]
     data = schedule([session(1, period[0], [alone], cover='short'), session(2, period[1], pair)], people(21), period)
-    code = """const src = {schedule: input, name: id => input.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now'};
+    code = """const src = {schedule: input, name: id => input.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', made: 'now'};
         return [['people', 'supervisor', 'open'], ['people', 'open']].map(on => pageData(src, on, true).page.sessions);"""
     on, off = run(client_modules, code, data, pageData='page_data')
     assert [[w.get('n') for w in s['w']] for s in on] == [['Needs supervisor'], [None, None]] and on[0]['o'] == 2
@@ -227,7 +229,7 @@ def test_who_fills_no_place_is_marked_on_a_draft_and_only_counted_on_published_p
     """As on the sheets: a mark at the name where places are counted from a check that holds; from a published rota a number."""
     period = days('2026-12-07', 1)
     on = [{'person_id': 'p018', 'uncounted': True}, 'p019', {'person_id': 'p020', 'participation': 'trainee', 'uncounted': True, 'team_problem': {'words': 'Needs supervisor', 'open': True}}]
-    code = """const src = ([extra, more]) => ({schedule: {...input.data, ...extra}, name: id => input.data.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now', ...more});
+    code = """const src = ([extra, more]) => ({schedule: {...input.data, ...extra}, name: id => input.data.people[id].display_name, title: '', department: '', period: '', draft: true, status: '', by: '', made: 'now', ...more});
         return input.cases.map(([on, ...rest]) => { const {page} = pageData(src(rest), on, true), s = page.sessions[0]; return [s.w.map(w => [w.m || '', w.n || '']), s.u || 0, [page.check || '', page.plan || ''], pageHolds(page).says]; });"""
     draft = schedule([session(1, period[0], on, cover='short')], people(21), period)
     seen = run(client_modules, code, {'data': draft, 'cases': [[['people', 'open'], {}, {}], [['people', 'supervisor', 'places'], {}, {'check': 'Not checked', 'plan': 'Plan B'}], [['people'], {}, {}],
@@ -252,7 +254,7 @@ def test_a_published_file_points_at_nobody_either(client_modules):
     page = run(client_modules, """
         const ctx = {me: {organisation: {timezone: 'UTC', week_start: 0}, department: {}}, catalogues: {people: ['a', 'b', 'c'].map(id => ({id, display_name: 'Person ' + id})), services: [], locations: [], assignment_types: [], categories: [], memberships: [], tags: [], tag_members: []}};
         const schedule = buildPrintData(ctx, {workspace: {id: 'w', status: 'published', validation: input.check, validation_current: true}, shifts: input.shifts}, {mode: 'week', days: ['2026-10-05'], weekStart: 0, label: {parts: ['full'], honorific: 'none'}, checks: true, tallies: true});
-        return pageData({schedule, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', filters: [], made: 'now', revision: null}, ['people', 'open', 'places'], true).page.sessions;""",
+        return pageData({schedule, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', made: 'now', revision: null}, ['people', 'open', 'places'], true).page.sessions;""",
         {'shifts': shifts, 'check': check}, pageData='page_data', buildPrintData='schedule_print')
     assert [s.get('u', 0) for s in page] == [0, 1] and not any('N' in w.get('m', '') for s in page for w in s['w'])
 
@@ -264,7 +266,7 @@ def test_a_missing_team_lead_or_skill_is_in_the_file_wherever_places_are_said(cl
     alone = {'person_id': 'p019', 'participation': 'trainee', 'team_problem': {'words': 'Needs supervisor'}}
     data = schedule([session(1, period[0], ['p018'], role_known='lead'), session(2, period[1], [alone], role_known='role', role_said=True),
                      session(3, period[2], ['p018'], cover='short', role_known='lead'), session(4, period[3], ['p018'], closed=True, role_known='lead')], people(20), period)
-    code = """const src = {schedule: input.data, name: id => id, title: '', department: '', period: '', draft: true, status: '', by: '', filters: [], made: 'now'};
+    code = """const src = {schedule: input.data, name: id => id, title: '', department: '', period: '', draft: true, status: '', by: '', made: 'now'};
         return input.cases.map(([on, team]) => { const {page} = pageData(src, on, team); return [page.sessions.map(s => [s.g || '', s.gs || 0]), pageHolds(page).holds.includes('missing team leads and skills')]; });"""
     lead, skill, none = ['Needs a team lead', 0], 'Needs a skill or supervisor', ['', 0]
     every = ['people', 'supervisor', 'open', 'places', 'status']
@@ -280,6 +282,6 @@ def test_a_published_file_says_that_its_cover_is_not_of_today(client_modules):
     """Whatever is off, and with no figure of places filled from it."""
     period = days('2026-12-07', 1)
     data = schedule([session(1, period[0], ['p018'], cover='short')], people(20), period)
-    code = """const src = check => ({schedule: {...input, checked: !check}, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', filters: [], made: 'now', check});
+    code = """const src = check => ({schedule: {...input, checked: !check}, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', made: 'now', check});
         return [PUBLICATION_CHECK, ''].map(c => { const {page} = pageData(src(c), ['open', 'places'], true); return [page.check || '', !!page.sessions[0].q, page.sessions[0].o]; });"""
     assert run(client_modules, code, data, pageData='page_data', PUBLICATION_CHECK='export_render') == [['Showing the check from publication', False, 2], ['', True, 2]]

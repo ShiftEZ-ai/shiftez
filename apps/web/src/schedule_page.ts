@@ -252,7 +252,7 @@ function csv(list:PageSession[],what:string):void{
     ['People',has.who,s=>whoWords(s,w=>D.people[w.p].n+(w.m||w.n?` (${[...[...w.m||''].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(', ')})`:''),'; ')],['Open places',has.open,s=>s.o?String(s.o):''],['Also needed',has.gap,s=>s.g||''],
     // A closed session has no one on it, and would else read as one nobody works.
     ['Status',D.sessions.some(s=>s.x==='closed'||s.x==='published'),s=>s.x==='closed'?'Closed':s.x==='published'||!D.draft?'Published':'Draft']],on=cols.filter(c=>c[1]);
-  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(s=>on.map(c=>c[2](s)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}.csv`}) as HTMLAnchorElement;
+  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(s=>on.map(c=>c[2](s)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}${D.left?' filtered':''}.csv`}) as HTMLAnchorElement;
   a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 // ---- Tips: one, on hover, on focus and on a tap that opens nothing ----
@@ -271,13 +271,15 @@ input.addEventListener('input',()=>{clearTimeout(typing);typing=window.setTimeou
 const seg=(k:'view'|'span',o:[string,string][],c='')=>el('div',{class:'seg '+c,role:'radiogroup','aria-label':k==='view'?'View':'Days'},o.map(([v,t])=>el('button',{type:'button',role:'radio',['data-'+k]:v,on:{click:()=>set({[k]:v} as Partial<State>)}},t)));
 const move=(by:number)=>{const n=steps()[step()+by];if(n){at=n[0];picked=at;draw();}};
 const state=()=>D.draft?el('span',{class:'draft'},[D.plan,'Draft, not published',D.check].filter(Boolean).join(' · ')):D.status||D.check?el('span',{},D.status,D.status&&D.check?' · ':'',D.check?el('strong',{class:'draft'},D.check):null):null,whose=()=>el('bdi',{},[D.title,D.dept].filter(Boolean).join(' · ')||'Schedule');
-const foot=el('footer',{class:'foot'},el('b',{},[`Made ${D.made}`,D.by].filter(Boolean).join(' by ')),D.rev!==undefined?el('b',{},`Revision ${D.rev}`):null,D.note?el('b',{class:'lack'},D.note):null,D.filters?el('b',{},'Filtered: ',el('bdi',{},D.filters.join(' · '))):null,keyRow);
+const foot=el('footer',{class:'foot'},el('b',{},[`Made ${D.made}`,D.by].filter(Boolean).join(' by ')),D.rev!==undefined?el('b',{},`Revision ${D.rev}`):null,D.note?el('b',{class:'lack'},D.note):null,keyRow);
+// Whoever is sent the page must see that it is not everything: above the schedule here, and on every printed page.
+const left=()=>D.left?el('p',{class:'left'},'Filtered: ',el('bdi',{},D.left)):null;
 document.body.replaceChildren(el('div',{class:'bar'},el('div',{class:'who'},el('b',{},whose()),state()||(D.period?el('span',{},D.period):null)),
     views.length>1?seg('view',views.map(v=>[v,{grid:'Grid',staff:'Staff',cover:'Coverage'}[v]] as [string,string])):null,D.days.length>7?seg('span',[['week','Week'],['month','Month']],'period'):null,
     el('div',{class:'step'},el('button',{type:'button',class:'ib','aria-label':'Earlier',on:{click:()=>move(-1)}},icon('left')),title,el('button',{type:'button',class:'ib','aria-label':'Later',on:{click:()=>move(1)}},icon('right'))),el('span',{class:'grow'}),
     el('label',{class:'find'},icon('find'),input,el('kbd',{},'/')),FACETS.length?el('button',{type:'button',class:'btn','aria-label':'Filter','aria-haspopup':'dialog',on:{click:filterMenu}},icon('filter'),el('span',{class:'w'},'Filter'),el('span',{class:'count',hidden:true})):el('span',{class:'count',hidden:true}),
     el('button',{type:'button',class:'btn','aria-label':'View','aria-haspopup':'dialog',on:{click:viewMenu}},icon('view'),el('span',{class:'w'},'View'))),
-  quickRow,strip,main,foot,dialog,tip);
+  left()||'',quickRow,strip,main,foot,dialog,tip);
 root.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip();if(dialog.open||e.ctrlKey||e.metaKey||e.altKey)return;const typed=e.target===input;
   if(e.key==='/'&&!typed){e.preventDefault();input.focus();input.select();}else if(e.key==='Escape'&&typed){if(input.value){input.value='';set({q:''});}else input.blur();}
   else if(!typed&&!(e.target as Element).closest?.('[role=radiogroup],.wrap')&&e.key==='ArrowRight')move(1);else if(!typed&&!(e.target as Element).closest?.('[role=radiogroup],.wrap')&&e.key==='ArrowLeft')move(-1);});
@@ -287,6 +289,6 @@ root.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip();if(dialog.open
 addEventListener('beforeprint',()=>{hideTip();if(main.querySelector('.sheet'))return;
   const was=[...main.childNodes],drawn=phone.matches?U.view==='staff'?staff():U.view==='cover'?cover():grid():main.firstElementChild!;if(!drawn.classList.contains('g'))return;
   const body=drawn.cloneNode(true) as HTMLElement,head=body.cloneNode(false) as HTMLElement;head.append(...[...body.children].filter(x=>x.classList.contains('h')));
-  main.replaceChildren(el('table',{class:'sheet',role:'presentation'},el('thead',{},el('tr',{},el('td',{},el('div',{class:'top'},el('b',{},whose()),el('span',{},title.textContent),state()),head))),el('tbody',{},el('tr',{},el('td',{},body)),el('tr',{},el('td',{},foot)))));
+  main.replaceChildren(el('table',{class:'sheet',role:'presentation'},el('thead',{},el('tr',{},el('td',{},el('div',{class:'top'},el('b',{},whose()),el('span',{},title.textContent),state()),left(),head))),el('tbody',{},el('tr',{},el('td',{},body)),el('tr',{},el('td',{},foot)))));
   addEventListener('afterprint',()=>{main.replaceChildren(...was);main.after(foot);},{once:true});});
 phone.addEventListener('change',draw);draw();

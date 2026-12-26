@@ -17,7 +17,9 @@ export const TEAM:ReadonlySet<PagePart>=new Set(['rank','programme','tags','away
 const OF_PEOPLE:ReadonlySet<PagePart>=new Set(['rank','programme','tags','lead','overtime','supervisor','away','rotations','targets']);
 
 export interface PageSource{
-  schedule:PrintData;title:string;department:string;period:string;draft:boolean;status:string;/** With a draft: its name, and its check where that is missing or old. */plan?:string;check?:string;by:string;filters:readonly string[];
+  schedule:PrintData;title:string;department:string;period:string;draft:boolean;status:string;/** With a draft: its name, and its check where that is missing or old. */plan?:string;check?:string;by:string;
+  /** What the view leaves out (export_filtered.ts), as every file says it whatever is off, and with the filters written out. */
+  left?:{line:string;full:string};
   /** When it was made, in the department's words, and the revision it was made from. */
   made:string;revision:number|null;
   /** People's names as chosen for the sheet, told apart where two would read the same. */
@@ -34,7 +36,7 @@ export interface PageKind{n?:string;c?:string;h:string;night?:1}
 export interface PageSeat{p:number;m?:string;s?:number;n?:string}
 export interface PageSession{d:number;k?:number;s?:number;l?:number;a?:string;b?:string;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;/** Everyone needed is there, but not a team lead or a skill; `gs`: its people's own words say so. */g?:string;gs?:1;/** On published paper: how many fill no place, for no name says it. */u?:number;q?:[number,number];x?:'closed'|'published'|'none'}
 /** `zone`: whose clock says which day is today. `store`: a one-way mark of the department, so a view saved in one department's page never shows in another's. */
-export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;filters?:string[];note?:string;
+export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;/** What is left out, in one line. */left?:string;note?:string;
   /** The draft's own name, and what the check of a draft or of published cover is worth where that is not current. */plan?:string;check?:string;
   zone:string;days:string[];weekend:number[];week:number;kinds:PageKind[];services:{n:string;h:string}[];places:string[];people:PagePerson[];sessions:PageSession[];
   away?:[number,number,number][];rot?:[number,number,number,string,string][];goal?:[number,number,number,string][]}
@@ -97,7 +99,7 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
   if(has('rotations'))for(const r of src.rotations||[]){const n=people.at.get(r.person_id),days=data.days.flatMap((d,i)=>d>=r.first&&d<=r.last?[i]:[]);if(n!==undefined&&days.length)rot.push([n,days[0],days.at(-1)!,r.name,r.hue]);}
   if(has('targets'))for(const t of src.targets||[]){const n=people.at.get(t.person_id);if(n!==undefined)goal.push([n,t.have,t.amount,t.period]);}
   const page:PageData={v:1,draft:src.draft,...(src.check?{check:src.check}:{}),...(src.draft&&src.plan&&has('status')?{plan:src.plan}:{}),made:src.made,...(src.revision===null?{}:{rev:src.revision}),
-    ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...(has('filters')&&src.filters.length?{filters:[...src.filters]}:{}),...(src.note?{note:src.note}:{}),
+    ...(has('title')?{title:src.title,dept:src.department}:{}),...(has('period')?{period:src.period}:{}),...(has('status')?{status:src.status}:{}),...(has('printed_by')?{by:src.by}:{}),...((left=>left?{left}:{})(src.left?.[has('filters')?'full':'line'])),...(src.note?{note:src.note}:{}),
     zone,days:[...data.days],weekend:[...data.weekend_days],week:data.week_start,kinds:kinds.rows,services:services.rows,places:places.rows,people:people.rows,sessions,
     ...(away.length?{away}:{}),...(rot.length?{rot}:{}),...(goal.length?{goal}:{})};
   return {page,leftOut:{closed}};
@@ -110,7 +112,7 @@ export function pageNames(data:PrintData):(id:string)=>string{
   return id=>out.get(id)||fullNameOf(undefined);}
 /** What the file holds, for the window before it is saved: how much, and which kinds of things about whom. `says`: what no
  *  box beside it would lead one to expect, in plain words. The mark of someone absent on a duty stays with *Leave days* off:
- *  without it the file would say that they work. A filter names what it filters by, also where that part is off. */
+ *  without it the file would say that they work. What is left out is said by its filters' names, also where that part is off. */
 export function pageHolds(p:PageData):{counts:string[];holds:string[];says:string[]}{
   const seats=p.sessions.flatMap(s=>s.w||[]),marked=(...m:string[])=>seats.some(w=>m.some(k=>w.m?.includes(k))),any=(f:(s:PageSession)=>unknown)=>p.sessions.some(f);
   const words:[unknown,string][]=[[p.people.length,'names'],[any(s=>s.a),'times'],[any(s=>s.h),'hours'],[p.kinds.some(k=>k.n),'duties'],[p.kinds.some(k=>k.c),'short codes'],[p.services.length,'services'],[p.places.length,'locations'],
@@ -118,6 +120,6 @@ export function pageHolds(p:PageData):{counts:string[];holds:string[];says:strin
     [any(s=>s.o),'open places'],[any(s=>s.q),'places filled'],[any(s=>s.g),'missing team leads and skills'],[any(s=>s.x==='closed'),'closed sessions'],[any(s=>s.x==='published'),'what is published'],[p.away,'leave days'],[p.rot,'rotations'],[p.goal,'hours targets'],
     [p.title,'title'],[p.dept,'department'],[p.period,'dates'],[p.status,'status'],[p.plan,'name of the draft'],[p.by,'your name'],[true,'when it was made'],[p.rev!==undefined,'revision']];
   return {counts:[...(p.people.length?[plural(p.people.length,'person','people')]:[]),plural(p.sessions.length,'session'),plural(p.days.length,'day')],holds:words.filter(x=>x[0]).map(x=>x[1]),
-    says:[marked('A')?'Marks who is absent on a duty, never why':'',marked('N')?'Marks who fills no place, never why':'',any(s=>s.u)?'Counts who fills no place, never who':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.filters?'Filters name: '+p.filters.join(' · '):''].filter(Boolean)};}
+    says:[marked('A')?'Marks who is absent on a duty, never why':'',marked('N')?'Marks who fills no place, never why':'',any(s=>s.u)?'Counts who fills no place, never who':'',any(s=>s.more)?'Counts the others on a session, never who':'',any(s=>s.kept)?'Says where people are not shown to you':'',p.left?'Says what is left out: '+p.left:''].filter(Boolean)};}
 /** The object as text inside a script element of the file: no character of it can end that element or a line of script. */
 export const embedded=(page:PageData):string=>JSON.stringify(page).replace(/[<>&\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'));

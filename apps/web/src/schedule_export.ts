@@ -1410,10 +1410,12 @@ export function exportDialog(host:ExportHost){
   /** The web page a reader can search, filter and turn: every HTML file without a layout of its own. */
   const interactive=(p:Print)=>p.format==='html'&&!p.layout&&!!host.page;
   const partsOf=(p:Print)=>new Set<PagePart>([...(['title','period','status','printed_by','filters'] as const).filter(k=>p.include.includes(k)),...pagePartsOf(p).filter(k=>host.page!.offers.includes(k))]);
+  // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
+  const leftOfPage=(src:ExportSource)=>{const z=[{...src,layout:{kind:'grid',rows:'person',columns:'day'}}];return {line:filteredWords(z),full:filteredWords(z,true)};};
   // What the window said the file holds is what is saved: the same object, until a choice or the drawing changes.
   let made:{key:string;src:ExportSource;page:PageData;closed:number}|null=null;
   const pageOf=async(src:ExportSource,p:Print)=>{const on=partsOf(p),key=JSON.stringify([...on].sort());if(made?.src===src&&made.key===key)return made;
-    const {page,leftOut}=pageData({schedule:src.schedule!,title:src.title,department:src.department,period:sheetPeriod(src),draft:src.draft,status:src.status,plan:src.draft_name,check:src.check,by:src.by,filters:src.filters,made:stamp(),revision:src.revision??null,name:pageNames(src.schedule!),...await host.page!.read(on,src)},on,host.layouts?.people===true);
+    const {page,leftOut}=pageData({schedule:src.schedule!,title:src.title,department:src.department,period:sheetPeriod(src),draft:src.draft,status:src.status,plan:src.draft_name,check:src.check,by:src.by,left:leftOfPage(src),made:stamp(),revision:src.revision??null,name:pageNames(src.schedule!),...await host.page!.read(on,src)},on,host.layouts?.people===true);
     return made={key,src,page,closed:leftOut.closed};};
   const webFile=async(srcs:ExportSource[],p:Print,stop:()=>boolean):Promise<string|null>=>{if(!interactive(p)||!srcs[0]?.schedule)return htmlOf(srcs,p,stop);
     const {page}=await pageOf(srcs[0],p);if(stop())return null;const assets=await pageAssets();return stop()?null:pageFile(page,fileTitle(srcs[0],p,' · '),assets,host.page!.scope);};

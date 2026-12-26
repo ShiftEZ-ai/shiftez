@@ -1607,7 +1607,8 @@ and a desktop window narrowed below it gets the same rule at once.
   - An auto-schedule suggestion no one has accepted is not in the file: it holds the draft as it is, with the places open.
   - Someone absent on a duty is marked wherever they stand (Grid, a month's square, Staff, their window, the CSV) and those
     hours are not counted. *No one*, *People not shown* and *+N* are three things. *Today* is the department's day.
-  - On paper every page repeats the title, the dates, *Draft, not published* and the days.
+  - On paper every page repeats the title, the dates, *Draft, not published*, what is left out and the days.
+  - What the view leaves out stands above the schedule as on every file, whatever *Active filters* says; its CSV's name ends in "filtered".
   - Letters and marks always have their key at the foot; everything named (services, places, duties, ranks, weekend, week
     start, quick views) comes from the data. A block stands under its own day, which a test measures.
   - Year has no sessions of its own and goes in as drawn.

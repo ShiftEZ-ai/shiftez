@@ -31,8 +31,9 @@ function mountDock(shell:HTMLElement,aside:HTMLElement){
 
 /**
  * A docked side panel (the session panel, Why, Auto-schedule, rules, a line editor…): it sits beside the content, which
- * reflows (never floats over it), has no coloured edge, and is resizable from a grip on its left edge — drag, double-click
- * to reset, ArrowLeft/ArrowRight (Shift: bigger steps) when the grip has focus. The width is kept per panel `key` in this
+ * reflows (never floats over it), has no coloured edge, and is resizable from a grip on its content-facing edge — drag, double-click
+ * to reset, ArrowLeft/ArrowRight (Shift: bigger steps) when the grip has focus. The grip follows the panel's
+ * content-facing inline edge in either direction. The width is kept per panel `key` in this
  * browser. Phones and narrow screens stack it in the flow at full width (no grip). `close` makes Esc close it.
  */
 export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:number;close?:()=>void;
@@ -49,6 +50,16 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
   const kept=remembered(o.key);let width=kept?clampWidth(kept,min,max()):base;
   const grip=el('div',{class:'panel-grip',role:'separator',tabindex:0,'aria-orientation':'vertical','aria-label':'Resize panel',
     'aria-valuemin':String(min),'data-tip':'Drag to resize · double-click to reset'});
+  // The panel is often built before it is connected to the shell. A logical inset resolves against the connected
+  // container's direction when it is laid out, so the initial grip placement is correct in RTL as well as LTR.
+  grip.style.setProperty('inset-inline-start','0');
+  grip.style.setProperty('inset-inline-end','auto');
+  const isRtl=()=>{
+    const direction=aside.isConnected&&typeof getComputedStyle==='function'
+      ?getComputedStyle(aside).direction
+      :aside.getAttribute('dir')||document.documentElement.getAttribute('dir')||'';
+    return direction.toLowerCase()==='rtl';
+  };
   // A person's resize stays within 360px … 60% of the window; the default (and a reset) is the panel's own width. The
   // page beside keeps its 360px either way (the shell caps the dock track).
   const set=(w:number,keep=true)=>{width=w===base?defaultWidth():clampWidth(w,min,max());setPanelWidth(aside,width+'px');grip.setAttribute('aria-valuemax',String(max()));
@@ -60,14 +71,15 @@ export function sidePanel<T extends HTMLElement>(aside:T,o:{key:string;width?:nu
   setPanelWidth(aside,width+'px');grip.setAttribute('aria-valuenow',String(width));grip.setAttribute('aria-valuemax',String(max()));
   grip.addEventListener('pointerdown',e=>{
     if(e.button!==0)return;e.preventDefault();grip.setPointerCapture(e.pointerId);
-    const x=e.clientX,start=aside.getBoundingClientRect().width;aside.classList.add('resizing');
-    // The grip is on the left edge: dragging left widens the panel.
-    const move=(m:PointerEvent)=>set(start+(x-m.clientX),false);
+    const x=e.clientX,start=aside.getBoundingClientRect().width,rtl=isRtl();aside.classList.add('resizing');
+    // Widening always follows the content-facing edge, which is physical left in LTR and physical right in RTL.
+    const move=(m:PointerEvent)=>set(start+(rtl?m.clientX-x:x-m.clientX),false);
     const up=()=>{grip.removeEventListener('pointermove',move);grip.removeEventListener('pointerup',up);grip.removeEventListener('pointercancel',up);aside.classList.remove('resizing');set(width);};
     grip.addEventListener('pointermove',move);grip.addEventListener('pointerup',up);grip.addEventListener('pointercancel',up);});
   grip.addEventListener('dblclick',()=>reset());
   grip.addEventListener('keydown',e=>{const d=e.shiftKey?STEP*4:STEP;width=Math.round(aside.getBoundingClientRect().width)||width;
-    if(e.key==='ArrowLeft'){e.preventDefault();set(width+d);}else if(e.key==='ArrowRight'){e.preventDefault();set(width-d);}
+    const rtl=isRtl();
+    if(e.key===(rtl?'ArrowRight':'ArrowLeft')){e.preventDefault();set(width+d);}else if(e.key===(rtl?'ArrowLeft':'ArrowRight')){e.preventDefault();set(width-d);}
     else if(e.key==='Home'){e.preventDefault();set(min);}else if(e.key==='End'){e.preventDefault();set(max());}});
   aside.prepend(grip);
   if(o.leave)leaves.set(aside,o.leave);

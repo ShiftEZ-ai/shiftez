@@ -258,7 +258,8 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             inactive_ids = inactive_series_shift_ids(db, select(S.id).where(S.workspace_id.in_([w.id for w in drafts]), S.end > now))
             if inactive_ids:
                 conflicts = conflicts.where(S.id.not_in(inactive_ids))
-            n = db.scalar(conflicts.with_only_columns(func.count(A.id.distinct()))) or 0
+            n, archived = db.execute(conflicts.with_only_columns(func.count(A.id.distinct()), schedule.any_archived(dept))).one()
+            schedule.know_archived(db, dept, archived)
             add(15, "leave_conflicts", n, classification=DUTIES_DURING_APPROVED_LEAVE, sample=[{
                 "person": person, "person_id": person_id, "assignment_id": assignment_id,
                 "start": aware(start).isoformat(), "end": aware(end).isoformat(),
@@ -270,7 +271,7 @@ def _home_uncached(db, actor, *, max_days, now, has_pending_acknowledgements):
             stale = [w for w in live if w.id in outdated]
             add(30, "resubmit", len(stale), **first(stale))
             flags = schedule.flags(db, dept, live)
-            overlapping = [w for w in live if (flags.get(w.id) or {}).get("drafts") or (flags.get(w.id) or {}).get("publications")]
+            overlapping = [w for w in live if any((flags.get(w.id) or {}).get(kind) for kind in ("drafts", "publications", "archived"))]
             add(35, "overlap", len(overlapping), **first(overlapping))
             from .archive_effect import unanswered
             archived = unanswered(db, actor)

@@ -2575,7 +2575,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 query = query.where(m.Workspace.ends_on > start)
             if end:
                 query = query.where(m.Workspace.starts_on < end)
-            total = db.scalar(select(func.count()).select_from(query.subquery()))
+            total, archived = db.execute(select(func.count(), schedule.any_archived(actor.department_id)).select_from(query.subquery())).one()
+            schedule.know_archived(db, actor.department_id, archived)
             rows = list(db.scalars(query.order_by(
                 case((and_(m.Workspace.starts_on <= today, m.Workspace.ends_on > today), 0),
                      (and_(m.Workspace.starts_on >= today, m.Workspace.starts_on < near_until), 1),
@@ -2942,7 +2943,7 @@ def create_app(settings: Settings | None = None, engine=None):
             require_role(actor, "coordinator", "admin")
             workspace = scoped(db, m.Workspace, workspace_id, actor, options=(
                 defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
-            return {**effect.extent(db, workspace), **effect.readers(db, actor, workspace)}
+            return {**effect.extent(db, actor, workspace), **effect.readers(db, actor, workspace)}
 
     @app.get("/api/workspaces/{workspace_id}/restore-effect")
     def restore_effect(workspace_id: str, request: Request):

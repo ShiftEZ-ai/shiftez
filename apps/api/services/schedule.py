@@ -7,11 +7,12 @@ swaps) goes through `current_publications` and `in_force_shifts`. What counts fo
 reads archived rotas as far as they were worked: `counted_publications`.
 """
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, timedelta
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 from sqlalchemy import and_, func, not_, or_, select
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import aliased, defer
 from apps.api import models as m
 from apps.api.errors import Problem, require
 from packages.domain.overlap import MAX_DUTY_DURATION
@@ -106,27 +107,32 @@ def in_force_snapshot(db, pub):
     return result
 
 
+_counted_archived = ContextVar('counted_archived', default=None)  # The archived rota `counting` reads as if restored.
+
+
 @contextmanager
 def counting(db, workspace):
     """Read the schedule as if this archived rota were restored; nothing is written (`restore_check`)."""
-    db.info['_counted_archived'] = workspace.id
-    db.info.pop('_worked_publications', None)
+    token = _counted_archived.set(workspace.id)
+    forget_archived(db)
     try:
         yield
     finally:
-        db.info.pop('_counted_archived', None)
-        db.info.pop('_worked_publications', None)
+        _counted_archived.reset(token)
+        forget_archived(db)
 
 
-def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False):
-    """`archived`: False leaves archived rotas out, True takes only them, None both."""
+def _publications(db, department_ids, start, end, light, workspace_ids=None, *, archived=False, also=()):
+    """`archived`: False leaves archived rotas out, except the publications in `also`; True takes only them, None both."""
     P, W = m.Publication, m.Workspace
     query = select(P).join(W, W.id == P.workspace_id).where(
         P.department_id.in_(list(department_ids)), P.current.is_(True))
     if archived is not None:
-        shown, counted = W.archived_at.is_(None), db.info.get('_counted_archived')
-        if counted:
+        shown = W.archived_at.is_(None)
+        if counted := _counted_archived.get():
             shown = or_(shown, W.id == counted)
+        if also:
+            shown = or_(shown, P.id.in_(list(also)))
         query = query.where(not_(shown) if archived else shown)
     if workspace_ids is not None:
         query = query.where(P.workspace_id.in_(workspace_ids))
@@ -139,10 +145,10 @@ def _publications(db, department_ids, start, end, light, workspace_ids=None, *, 
     return query.order_by(P.starts_on, P.sequence)
 
 
-def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False):
+def current_publications(db, department_ids, start=None, end=None, light=False, workspace_ids=None, *, as_query=False, also=()):
     """In-force publications meeting [start, end), oldest first. `light` defers snapshots and validation.
     What people see and planners work with. What counts for a person's rest, hours and fairness: `counted_publications`."""
-    query = _publications(db, department_ids, start, end, light, workspace_ids)
+    query = _publications(db, department_ids, start, end, light, workspace_ids, also=also)
     return query if as_query else list(db.scalars(query))
 
 
@@ -158,20 +164,27 @@ class Worked:
         return getattr(self._publication, name)
 
 
-def _counted(db, department_ids, start, end, light, *, archived, options=(), stream=False):
-    """(publication as far as it counts, whether it is archived), oldest first: one query for both kinds."""
+def _with_kept(db, department_ids, start, end, light, *, archived=None):
+    """(publication, `kept_until` where its rota is archived, else None), oldest first: one query for both kinds."""
     D, O, W = m.Department, m.Organisation, m.Workspace
     query = (_publications(db, department_ids, start, end, light, archived=archived).join(D, D.id == m.Publication.department_id)
-             .join(O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean())
-             .options(*options))
-    restored = db.info.get('_counted_archived')
-    for pub, archived_at, zone, worked in db.execute(query.execution_options(yield_per=1) if stream else query):
-        if archived_at is None or pub.workspace_id == restored:
+             .join(O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean()))
+    restored = _counted_archived.get()
+    for pub, archived_at, *rest in db.execute(query):
+        yield pub, None if archived_at is None or pub.workspace_id == restored else kept_until(pub, archived_at, *rest)
+
+
+def _counted(db, department_ids, start, end, light):
+    """(publication as far as it counts, whether it is archived), oldest first."""
+    for pub, kept in _with_kept(db, department_ids, start, end, light):
+        if kept is None:
             yield pub, False
-            continue
-        stop = kept_until(pub, archived_at, zone, worked)
-        if stop > max(pub.starts_on, start or pub.starts_on):
-            yield (pub if stop == until(pub) else Worked(pub, stop)), True
+        elif kept > max(pub.starts_on, start or pub.starts_on):
+            yield as_worked(pub, kept), True
+
+
+def as_worked(pub, kept):
+    return pub if kept == until(pub) else Worked(pub, kept)
 
 
 def kept_until(pub, archived_at, zone, worked):
@@ -183,12 +196,31 @@ def kept_until(pub, archived_at, zone, worked):
     return max(pub.starts_on, min(until(pub), aware(archived_at).astimezone(ZoneInfo(zone)).date() + DAY))
 
 
+def any_archived(department_id):
+    """Whether the department has an archived published rota at all: a column for a statement that is sent anyway. Most have
+    none, and with its answer (`know_archived`) nothing more is read for them."""
+    P, W = aliased(m.Publication), aliased(m.Workspace)
+    return select(P.id).join(W, W.id == P.workspace_id).where(
+        P.department_id == department_id, P.current.is_(True), W.archived_at.is_not(None)).exists()
+
+
+def know_archived(db, department_id, some):
+    if not some:
+        db.info.setdefault('_archived_publications', {}).setdefault(department_id, [])
+
+
+def forget_archived(db):
+    """After a rota was archived, restored or published, and before a decision that must not rest on an earlier read."""
+    db.info.pop('_archived_publications', None)
+
+
 def _kept(db, department_id, start=None, end=None):
-    """(archived publication, `kept_until`) of those whose days meet [start, end), oldest first."""
-    D, O, W = m.Department, m.Organisation, m.Workspace
-    query = _publications(db, [department_id], start, end, True, archived=True).join(D, D.id == m.Publication.department_id).join(
-        O, O.id == D.organisation_id).add_columns(W.archived_at, O.timezone, W.archive_state['worked'].as_boolean())
-    return [(pub, kept_until(pub, *rest)) for pub, *rest in db.execute(query)]
+    """(archived publication, `kept_until`) of those whose days meet [start, end), oldest first. Read once per session."""
+    known = db.info.setdefault('_archived_publications', {})
+    if department_id not in known:
+        known[department_id] = list(_with_kept(db, [department_id], None, None, True, archived=True))
+    return [(pub, kept) for pub, kept in known[department_id]
+            if (end is None or pub.starts_on < end) and (start is None or until(pub) > start)]
 
 
 def counted_publications(db, department_ids, start=None, end=None, light=False):
@@ -199,22 +231,24 @@ def counted_publications(db, department_ids, start=None, end=None, light=False):
     limits and fairness, up to and including the department's day it was archived (a night that began that day counts
     whole). Its later days are withdrawn and count nowhere, as does a rota archived before its first day, and
     one a coordinator said was not worked (issue 2146)."""
-    return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=None)]
+    return [pub for pub, _ in _counted(db, department_ids, start, end, light)]
 
 
 def counted_with_archived(db, department_ids, start=None, end=None):
     """`counted_publications` as (publication, whether its rota is archived)."""
-    return list(_counted(db, department_ids, start, end, False, archived=None))
+    return list(_counted(db, department_ids, start, end, False))
 
 
-def stream_counted_publications(db, department_ids, start, end, *options):
-    """`counted_publications` one large snapshot at a time."""
-    return (pub for pub, _ in _counted(db, department_ids, start, end, False, archived=None, options=options, stream=True))
+def worked_publications(db, department_id):
+    """Of `counted_publications`, only those of archived rotas; without their snapshots."""
+    return [as_worked(pub, kept) for pub, kept in _kept(db, department_id) if kept > pub.starts_on]
 
 
-def worked_publications(db, department_ids, start=None, end=None, light=False):
-    """Of `counted_publications`, only those of archived rotas."""
-    return [pub for pub, _ in _counted(db, department_ids, start, end, light, archived=True)]
+def worked_days(db, department_id):
+    """`worked_publications` as plain values: {publication id: its first day, the first day it no longer counts, and whether
+    that leaves it `whole`}. A check carries them, so its readers need not ask again."""
+    return {pub.id: {'starts_on': pub.starts_on.isoformat(), 'until': until(pub).isoformat(), 'whole': not isinstance(pub, Worked)}
+            for pub in worked_publications(db, department_id)}
 
 
 def running_publications(db, department_id, start, end=None, *, zone, light=False, person_id=None):
@@ -393,6 +427,7 @@ def free_archived_days(db, workspace):
     from .common import neutral_rota_name
     start, end = window(db, workspace)
     freed = []
+    forget_archived(db)
     for pub, kept in _kept(db, workspace.department_id, start, end):
         if takes_over(db, workspace, pub):
             continue  # make_room supersedes it
@@ -408,7 +443,7 @@ def free_archived_days(db, workspace):
         held.archive_state, held.revision = state, held.revision + 1
         freed.append(pub)
     if freed:
-        db.info.pop('_worked_publications', None)
+        forget_archived(db)
         db.flush()  # before the new row: the database refuses two current rotas on one day
     return freed
 
@@ -491,7 +526,7 @@ def make_room(db, workspace):
         from .common import neutral_rota_name
         held.archive_state = {**(held.archive_state or {}), 'status': 'superseded',
                               'taken': {'name': neutral_rota_name(workspace.name), 'from': archived.starts_on.isoformat()}}
-        db.info.pop('_worked_publications', None)
+        forget_archived(db)
         db.flush()
         return archived, None, None
     if workspace.replaces_publication_id:
@@ -518,8 +553,9 @@ def flags(db, department_id, rows):
     W = m.Workspace
     drafts = list(db.execute(select(W.id, W.starts_on, W.ends_on).where(
         _competing_draft_clause(department_id, lo, hi))))
-    pubs = current_publications(db, [department_id], lo, hi, light=True)
-    archived = [(pub, kept) for pub, kept in _kept(db, department_id, lo, hi) if kept > pub.starts_on]
+    found = list(_with_kept(db, [department_id], lo, hi, True))
+    pubs = [pub for pub, kept in found if kept is None]
+    archived = [(pub, kept) for pub, kept in found if kept is not None and kept > pub.starts_on]
     result = {}
     for r in live:
         start, end = window(db, r)

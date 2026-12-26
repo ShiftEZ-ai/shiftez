@@ -39,8 +39,8 @@ from apps.api.snapshots import (FAIRNESS_QUALIFICATION_KEYS, POLICY_ORDER, SCHED
 from .common import scoped
 from .date_sets import data as date_set_data
 from .people import period_records
-from .schedule import (Worked, counted_publications, current_publications, in_force_snapshot, stream_counted_publications,
-                       worked_publications)
+from .schedule import (any_archived, as_worked, counted_publications, current_publications, in_force_snapshot, know_archived,
+                       worked_days)
 from apps.api.services.common import neutral_rota_name, rota_names
 
 ALL_ROLES = ("coordinator", "approver", "admin")
@@ -355,33 +355,24 @@ def ledger_measure(keys):
     return keys, m.FairnessLedger.person_id
 
 
-def in_force(db, department_id, column):
+def in_force(db, department_id, column, archived=None):
     """`column` names a publication whose rows count (schedule.counted_publications): those in force, and an archived
-    rota's rows of the days it was worked. Its other rows, and its wishes, stay out until Restore. A Boolean test keeps
-    the (department, key, day) index."""
+    rota's rows of the days it was worked (`archived`: schedule.worked_days). Its other rows, and its wishes, stay out
+    until Restore. A Boolean test keeps the (department, key, day) index."""
     ids = current_publications(db, [department_id], as_query=True).with_only_columns(m.Publication.id).order_by(None)
     current = column.in_(ids).is_(True)
     L = m.FairnessLedger
     if column.class_ is not L:
         return current
-    worked = _worked(db, department_id)
-    if not worked:
+    archived = worked_days(db, department_id) if archived is None else archived
+    if not archived:
         return current
-    whole = [p.id for p in worked if not isinstance(p, Worked)]
     # A goal's stored score is one number for the whole rota, so a partly worked one has none that is true.
     # shortcut: rows are kept by the duty's first day, except a day worked: the morning after the last night is left out,
     # because its row could as well be a withdrawn duty's. Checks and goals read the duties themselves, not these rows.
-    return or_(current, column.in_(whole).is_(True), *(
-        and_(column == p.id, L.bucket < p.effective_until, L.metric_key.not_like('goal:%'))
-        for p in worked if isinstance(p, Worked)))
-
-
-def _worked(db, department_id):
-    """The archived rotas that count, read once per session; archiving or restoring one in it clears them."""
-    known = db.info.setdefault('_worked_publications', {})
-    if department_id not in known:
-        known[department_id] = worked_publications(db, [department_id], light=True)
-    return known[department_id]
+    return or_(current, column.in_([ident for ident, row in archived.items() if row['whole']]).is_(True), *(
+        and_(column == ident, L.bucket < date.fromisoformat(row['until']), L.metric_key.not_like('goal:%'))
+        for ident, row in archived.items() if not row['whole']))
 
 
 def sums(db, department_id, keys, start, end, people, pairs=False):
@@ -484,17 +475,28 @@ def weekends(db, department_id, keys, start, end, people, rule, windows=None):
     return {pid: float(len(days)) for pid, days in seen.items()}
 
 
-def prepare_history_window(db, data):
-    """One indexed lower-bound read; do this before availability and goal-window preparation."""
-    if f.legacy_semantics(data) or 'fairness_history_start' in data:
+def prepare_history_window(db, data, *, archived=False):
+    """One indexed lower-bound read; do this before availability and goal-window preparation. `archived`: archived rotas
+    count too, as far as they were worked. The check carries them for `history` (schedule.worked_days)."""
+    department = data['workspace']['department_id']
+    if f.legacy_semantics(data):
+        if archived and (worked := worked_days(db, department)):
+            data['fairness_history_archived'] = worked
+        return
+    if 'fairness_history_start' in data:
         return
     P = m.Publication
     first, _ = f.rota_dates(data)
-    department = data['workspace']['department_id']
-    earliest = db.scalar(current_publications(db, [department], end=first, as_query=True)
-                         .with_only_columns(func.min(P.starts_on)).order_by(None))
-    worked = [p.starts_on for p in _worked(db, department) if p.starts_on < first]
-    data['fairness_history_start'] = str(min([day for day in (earliest, *worked) if day], default=first))
+    query, worked = current_publications(db, [department], end=first, as_query=True).order_by(None), {}
+    if archived:
+        earliest, some = db.execute(query.with_only_columns(func.min(P.starts_on), any_archived(department))).one()
+        know_archived(db, department, some)
+        worked = worked_days(db, department)
+    else:
+        earliest = db.scalar(query.with_only_columns(func.min(P.starts_on)))
+    data['fairness_history_start'] = min(str(earliest or first), str(first), *(row['starts_on'] for row in worked.values()))
+    if worked:
+        data['fairness_history_archived'] = worked
 
 
 def history_start(data, policies, alternations):
@@ -569,8 +571,16 @@ def history(db, data, policies, alternations=None):
         return {}
     start, end = min(a for a, _ in bounds), max(b for _, b in bounds)
     P = m.Publication
+    archived = data.get('fairness_history_archived') or {}  # As the start of the history was found (prepare_history_window).
+    query = current_publications(db, [department], start, end, as_query=True, also=archived)
+    query = query.options(defer(P.validation)).execution_options(yield_per=1)
     spans = []
-    for publication in stream_counted_publications(db, [department], start, end, defer(P.validation)):
+    for publication in db.scalars(query):
+        if row := archived.get(publication.id):
+            last = date.fromisoformat(row['until'])
+            if last <= max(publication.starts_on, start):
+                continue
+            publication = as_worked(publication, last)
         spans.append((publication.starts_on, publication.effective_until or publication.ends_on))
         snapshot = in_force_snapshot(db, publication)
         qualifications = snapshot.get('fairness_qualification') or {}
@@ -650,7 +660,7 @@ def history(db, data, policies, alternations=None):
         # once for the streamed ledger scan.
         query = select(L.metric_key, L.person_id, L.bucket, func.sum(L.value)).where(
             L.department_id == department, L.metric_key.in_(ledger_keys), L.bucket >= start, L.bucket < end,
-            L.person_id.in_(audience), in_force(db, department, L.publication_id),
+            L.person_id.in_(audience), in_force(db, department, L.publication_id, archived),
         ).group_by(L.metric_key, L.person_id, L.bucket).execution_options(yield_per=1000)
         for key, pid, day, value in db.execute(query):
             for request, intervals, keys in audience[pid]:
@@ -743,7 +753,7 @@ def _legacy_history(db, data, policies):
             for key, pid, other, day, value in db.execute(select(L.metric_key, L.person_id, L.other_person_id, L.bucket, func.sum(L.value))
                     .where(L.department_id == department, L.metric_key.in_(ledger_keys), L.person_id.in_(ledger_people),
                            L.bucket >= min(start for start, _ in ledger_windows), L.bucket < max(end for _, end in ledger_windows),
-                           in_force(db, department, L.publication_id))
+                           in_force(db, department, L.publication_id, data.get('fairness_history_archived') or {}))
                     .group_by(L.metric_key, L.person_id, L.other_person_id, L.bucket)):
                 indexed[key, pid].append((day, other, float(value)))
     cache = {}

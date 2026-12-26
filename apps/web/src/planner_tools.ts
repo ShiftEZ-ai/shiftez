@@ -8,10 +8,11 @@ import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {Command,PlannerViewDefinition} from './generated.js';
+import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
 import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
-import {dataTable} from './table_view.js';
+import {dataTable,type Column} from './table_view.js';
+import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
 import {teamView,teamProblem,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
@@ -20,7 +21,7 @@ import {peopleTimeline} from './planner_people.js';
 import {scoreChange} from './score.js';
 import {compareDetail} from './fairness.js';
 import {tag,dayTitle} from './planner_rules.js';
-import {clashesOf} from './double_booking.js';
+import {clashesOf,sessionNow} from './double_booking.js';
 import {scheduleEmpty,scheduleEmptyWords} from './schedule.js';
 import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 
@@ -232,10 +233,11 @@ export function bulkImpactDialog(ctx:Context,data:WorkspaceData,ids:string[],act
 
 /** Two rotas side by side: scores, score parts and the sessions that differ. Neither rota changes. The Schedule's
  *  Side by side mode draws it in place; `other` is the rota compared with (picked here too). */
-export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void){
+export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,other='',picked?:(id:string)=>void,
+  /** Drawn between the picker and the differences: the two rotas themselves, told which one is compared. */drawn?:{host:HTMLElement;show:(id:string)=>unknown}){
   {
     let workspaceOffset=0,differenceOffset=0;
-    const directory=el('div',{}),result=el('div',{});body.append(directory,result);
+    const directory=el('div',{}),result=el('div',{});body.append(directory,drawn?.host||'',result);
     const choose=async()=>{
       const page=await get<{workspaces:Row[];total:number;has_more:boolean}>(`/api/workspaces?limit=50&offset=${workspaceOffset}`);
       const others=page.workspaces.filter(w=>w.id!==data.workspace.id);
@@ -244,7 +246,7 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
       const before=others.find(w=>w.id===other)||others.filter(w=>w.starts_on<=data.workspace.starts_on).sort((a,b)=>String(b.starts_on).localeCompare(String(a.starts_on)))[0]||others[0];
       const picker=select('Compare with',others.map(w=>({value:w.id,label:`${w.name} · ${w.status}`})),before?.id||'');
       const compare=async(reset=false)=>{
-        if(reset)differenceOffset=0;if(!picker.input.value)return;
+        if(reset)differenceOffset=0;if(!picker.input.value)return;if(reset)drawn?.show(picker.input.value);
         const value=await get<Row>(`/api/workspaces/${data.workspace.id}/compare?other_id=${picker.input.value}&limit=50&offset=${differenceOffset}`);
         const paged=value.has_more||differenceOffset>0;
         result.replaceChildren(sectionHead(`${value.before.name} → ${value.after.name}`,`${value.counts.added} added · ${value.counts.removed} removed · ${value.counts.changed} changed · ${value.unchanged} unchanged`),
@@ -269,6 +271,15 @@ export function comparePanel(ctx:Context,data:WorkspaceData,body:HTMLElement,oth
     };
     void choose().catch(error=>directory.replaceChildren(note((error as Error).message,'error',error)));
   }
+}
+
+/** The new look's List (`?look=new`) also says how full each session is and how long it lasts, in columns like any other. */
+function listNumbers(data:WorkspaceData):Column<Row>[]{
+  const cover=coverOf(data),checked=!!data.workspace.validation,tally=(s:Row)=>staffingTally([cover.get(s.id)],1);
+  const filled=(s:Row)=>{const t=tally(s);return isClosed(s)||!checked||!t.need?'':`${t.have}/${t.need}`;};
+  const hours=(s:Row)=>Math.round((new Date(s.end).getTime()-new Date(s.start).getTime())/36e3)/100;
+  return [{key:'filled',label:'Filled',num:true,text:filled,sort:s=>{const t=tally(s);return t.need?t.have/t.need:-1;},cell:s=>filled(s)||'—'},
+    {key:'hours',label:'Hours',num:true,text:s=>String(hours(s)),sort:hours,cell:s=>String(hours(s))}];
 }
 
 /** One view engine: a layout (calendar grid, people, coverage or list) over one range of days. Month and week are the same grid. */
@@ -312,7 +323,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    const state=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
@@ -327,7 +338,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const hue=<T extends Element>(n:T,s:Row)=>mark(n,'c:t:'+s.assignment_type_id,'duty-'+dutyColour(s),s.type_snapshot.name,0);
     const leadMark=legendMark('lead');
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
-    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
+    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?` (${ABSENT_WORD})`:'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
     const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
@@ -346,24 +357,26 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
+    const columns:Column<Row>[]=[
+      {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
+      {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
+      {key:'place',label:'Place',text:place,facet:place,cell:place},
+      {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
+      {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
+      {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
+      ...(workbenchOn('schedule')?listNumbers(data):[]),
+    ];
     const list=dataTable<Row>({id:'planner-list',noun:['session','sessions'],rows:visible,rowId:s=>s.id,toolbar:false,pageSize:weekView.forPrint?Math.max(visible.length,1):undefined,print:weekView.forPrint,
       // The same words as every Schedule view (schedule.ts scheduleEmpty, S-01); the table's card has no button.
       empty:(e=>[e.title,e.kind==='create'?e.line||`Use ${week!.create} to add one.`:e.line] as [string,string])(scheduleEmptyWords(period.unit,{filtered:listFiltered,hooks:week,published:data.workspace.status==='published'})),defaults:{sort:['when','asc']},
       selection:week?.editable?{set:week.selected,changed:week.onSelect}:undefined,
-      columns:[
-        {key:'when',label:'When',sort:s=>String(s.start),facet:s=>formatDate(s.start,zone),text:s=>formatDate(s.start,zone),cell:s=>el('div',{class:'swap-duty'},el('strong',{},formatDate(s.start,zone)),el('small',{class:'muted mono'},`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`))},
-        {key:'duty',label:'Duty',text:s=>s.type_snapshot.name,facet:s=>s.type_snapshot.name,cell:s=>el('span',{class:'lane-name'},hue(el('span',{class:`lane-dot duty-${dutyColour(s)}`,'aria-hidden':'true'}),s),el('span',{class:'truncate'},s.type_snapshot.name))},
-        {key:'place',label:'Place',text:place,facet:place,cell:place},
-        {key:'service',label:'Service',text:s=>services(s).join(' '),facet:services,cell:s=>services(s).join(', ')},
-        {key:'people',label:'People',text:s=>who(s).filter(Boolean).join(' '),sort:s=>s.participants.length,cell:s=>el('div',{},s.participants.length?pillList(pills(s),{label:['person','people'],shown:3,rest:{count:drawnPeople(s).hidden.length,open:()=>week?.details(s)},counts:pillCounts(s)}):el('span',{class:'muted'},'No one yet'),usualAbsenceWords(s)?el('small',{class:'muted'},usualAbsenceWords(s)):'')},
-        {key:'status',label:'Status',text:state,facet:state,cell:s=>s.locked?el('span',{class:'tag-row'},badge(state(s),toneOf(state(s))),badge('Locked')):badge(state(s),toneOf(state(s)))},
-      ],
+      columns,...weekView.look?.list?.(columns,visible),
       onOpen:s=>week?.details(s),
       // Each row is a session for the rule highlight; exception markers sit in its first cell.
       decorate:(s,n)=>{n.dataset.session=s.id;n.dataset.person=(s.participants as Row[]).map(p=>p.person_id).join(' ');n.querySelector('td:not(.dt-check)')?.classList.add('rk-mark-slot');tag(n,{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});},
       rowActions:s=>[{label:'Open session',icon:'rules',run:()=>week?.details(s)},...(gaps.has(s.id)&&week?.fill?[{label:'Fill open place',icon:'people' as const,run:()=>week.fill!(s)}]:[])]});
     key.follow([hostLegend(list.root,key)]);  // and the rule map's exception marks in its rows are this key's
-    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view});
+    week?.onTable?.({group:list.parts.group,sort:list.parts.sort,view:list.parts.view,columns:columns.slice(1).map(({key,label})=>({key,label}))});
     target.append(withPanels(el('section',{class:'panel'},list.root,key.root)));
 }
 const dutyClass=dutyColour;

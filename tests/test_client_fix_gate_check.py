@@ -1364,7 +1364,7 @@ const draft = (id, revision) => ({workspace:{id, status:'draft', revision, valid
 const summary = {must:0, could:0, checking:false, check_status:'succeeded', checked_at:'2026-10-03T07:00:00Z'};
 const gate = d => {const s = rotaFixGateCheck(d.workspace.id, d, summary);
   return {kind:s.kind, running:!!s.running, checkAgain:typeof s.checkAgain === 'function'};};
-""" + cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n') + '\n'
+""" + cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n') + '\n'
             + cut(source, r'\n(function workerConflict\(.*?\nfunction workerEvidenceFor\(.*?\n\})\n') + '\n'
             + cut(source, r'\n(function rotaFixGateCheck\(.*?\n\})\n') + '\n')
 
@@ -1787,7 +1787,7 @@ def test_a_stopped_checks_retry_is_taken_once_by_the_fix_list_page(client_module
         cut(source, r'\n(function manualAllowed\(.*?\n\})\n'),
         cut(source, r'\n(const checkAgain = .*?\n\};)\n'),
         cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n'),
-        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n'),
+        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n'),
     ])
     got = node(r"""
 const CAPABILITY = {COORDINATOR:'coordinator'}, me = {identity_id:'u1'}, permits = () => true, editableDraft = () => true;
@@ -2595,7 +2595,7 @@ def test_a_withdrawn_access_owes_no_retry_and_a_regrant_never_revives_one(client
     parts = '\n'.join([
         cut(source, r'\n(const checkAgain = .*?\n\};)\n'),
         cut(source, r'\n(function followCheck\(id, data\) \{.*?\n\})\n'),
-        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\n/\*\*.*?\*/\nconst heldCheckJob = .*?;)\n'),
+        cut(source, r'\n(const jobsOf = .*?;\nconst confirmedJobs = .*?;\nconst heldCheckJob = .*?;)\n'),
     ])
     got = node(manual_check_harness(client_modules) + r"""
 let lastJobs = null, checkGone = '';

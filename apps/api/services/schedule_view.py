@@ -210,13 +210,17 @@ def can_read_duties(actor, *, team):
     return team or actor.person_id is not None
 
 
-def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False):
-    """Light sources in [start, end): in-force publications and, for planners, rotas still being planned."""
+def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleagues=False, running=False):
+    """Light sources in [start, end): in-force publications and, for planners, rotas still being planned. `running`: also
+    a publication whose days are over while a duty of it still runs (day summaries count a duty on its first day only)."""
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     zone = schedule.zone_of(db, actor.department_id)
     if not can_read_duties(actor, team=planner):
         return zone, []
-    pubs = [p for p in schedule.current_publications(db, [actor.department_id], start, end, light=True)
+    found = (schedule.running_publications(db, actor.department_id, start, end, zone=zone, light=True,
+             person_id=None if planner or include_colleagues else actor.person_id) if running
+             else schedule.current_publications(db, [actor.department_id], start, end, light=True))
+    pubs = [p for p in found
             if p.id not in exclude and p.workspace_id not in exclude]
     if not planner and not include_colleagues:
         PP = m.PublicationPerson
@@ -245,7 +249,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
-                               .where(W.department_id == actor.department_id, W.archived_at.is_(None),
+                               .where(W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
                                       W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
                                .order_by(W.starts_on, W.name)))
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
@@ -813,9 +817,11 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
-def publication_session_flags(db, actor, publication, shifts, zone):
-    """Enrich a publication response without changing its issued snapshot or check."""
-    team = actor.permits(*PERMISSIONS['publications.read_team'])
+def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):
+    """Enrich a publication response without changing its issued snapshot or check. `partial`: `shifts` are some of the
+    publication's sessions, so a double booking may be with another of its own. `hydrated`: raw records from this read."""
+    if team is None:
+        team = actor.permits(*PERMISSIONS['publications.read_team'])
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -826,12 +832,15 @@ def publication_session_flags(db, actor, publication, shifts, zone):
         definitions = dict(db.execute(select(m.Shift.id, m.Shift.series_snapshot).where(m.Shift.id.in_(ids))).all())
         shifts = [{**row, 'series_snapshot': definitions.get(row['id'])} for row in shifts]
     peers = []
-    if publication.current:
+    if publication.current or partial:
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         start, end = overlap_dates(lo, hi, zone)
         publications = [row for row in schedule.current_publications(db, [actor.department_id], start, end, light=True)
-                        if row.workspace_id != publication.workspace_id]
-        peers = viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team)
+                        if row.workspace_id != publication.workspace_id] if publication.current else []
+        if partial:
+            publications.append(publication)
+        peers = [row for row in viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team, hydrated=hydrated)
+                 if row['id'] not in ids]
     projected = session_overlap_flags(db, actor, shifts + peers, zone, team=team)
     return [row for row in projected if row['id'] in ids]
 
@@ -1016,7 +1025,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
     from packages.domain.validation import materialize_finding_keys
     planner = actor.permits(*PERMISSIONS['schedule.read_team'])
     include_colleagues = include_colleagues and not planner and actor.permits('staff') and actor.person_id is not None
-    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues)
+    zone, rows = sources(db, actor, start, end, drafts=False, exclude=exclude, include_colleagues=include_colleagues,
+                         running=True)
     markers = date_markers(db, actor.department_id, start, end)
     events = schedule_occurrences(db, actor, start, end)
     # Published duties are frozen, while names, pager numbers and places are read from current catalogues.

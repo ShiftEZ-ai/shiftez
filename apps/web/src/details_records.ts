@@ -3,7 +3,7 @@
  *  (setDetailsSource), the lists this reader has, and the rule catalogue where they may look rules up. Nothing here
  *  decides who matches a rule or whether a session is covered: a rule line is listed because it names the record, and a
  *  session's places and problems come from the rota's last check. */
-import {bidi,button,colourOf,departmentToday,el,emptyLine,formatDay,formatTime,icon,labelOf,plural,rankColour,toLocal,typeColour,weekOrder,WEEKDAYS,type Child} from './dom.js';
+import {CAPABILITY,bidi,button,colourOf,departmentToday,el,emptyLine,formatDay,formatTime,icon,labelOf,plural,rankColour,toLocal,typeColour,weekOrder,WEEKDAYS,type Child} from './dom.js';
 import {readFailed,alive} from './dom.js';
 import {activeOn,type Context} from './forms.js';
 import {skeleton} from './loading.js';
@@ -16,6 +16,8 @@ import {sessionCode,shiftPlace} from './schedule_item.js';
 import {findingMessage,findingNumbers,leaveText} from './findings.js';
 import {teamOrder} from './planner_teams.js';
 import {detailsChip,detailsChips,detailsSource,openDetails,provideDetails,DETAILS_KINDS,type DetailsBody,type DetailsKind,type DetailsSource,type DetailsTab,type DetailsView} from './details.js';
+import {dayChanges} from './session_tabs.js';
+import {wishWords} from './wishes.js';
 import type {Row,WorkspaceData} from './types.js';
 
 export type DetailsHost={
@@ -288,11 +290,19 @@ function dayBody(host:DetailsHost,src:DetailsSource,day:string):DetailsBody{
     const people=unique(rows.map(a=>a.person_id));
     return el('div',{class:'det'},el('ul',{class:'det-list'},...rows.map(a=>el('li',{class:'det-person'},detailsChip({kind:'person',id:a.person_id},personName(a.person_id),{icon:null,siblings:people,class:'plain'}),
       el('small',{},`until ${formatDay(new Date(Date.parse(a.end)-1).toISOString(),zone)}`)))));});
+  const draft=src.draft,planner=ctx.permits(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.AUDITOR);
+  const wished=(draft?.wishes||[]).filter(w=>w.first_day<=day&&day<=w.last_day),wishers=unique(wished.map(w=>String(w.person_id)));
+  // A session still in the rota opens; one that was removed is named by its duty and time.
+  const changedSession=(s:Row)=>{const now=src.shifts.find(x=>x.id===s.id),name=`${now?String(now.type_snapshot?.name||''):labelOf(rowsOf(ctx,'assignment_types').find(t=>t.id===s.assignment_type_id))||'Session'} ${formatTime(s.start,zone)}`;
+    return now?detailsChip({kind:'session',id:String(s.id)},name,{icon:null}):el('b',{},bidi(name));};
   const people=[...on].map(([id,ss])=>({id,n:Math.round(hours(id,ss)*10)/10,sub:ss.map(s=>`${String(s.type_snapshot?.name||'')} ${formatTime(s.start,zone)}`).join(', ')}));
   return {tabs:[
     {key:'overview',label:'Clinics',build:clinics},
     {key:'people',label:'On duty',count:on.size,build:()=>el('div',{class:'det'},peopleList(people,['hour','hours'],'Nobody is on duty',true,'h'))},
     ...(src.revisions?[{key:'away',label:'Away',count:leave().then(rows=>unique(rows.map(a=>a.person_id)).length),build:away}]:[]),
+    ...(draft&&planner?[{key:'wishes',label:'Wishes',count:wished.length,build:()=>el('div',{class:'det'},wished.length?el('ul',{class:'det-list'},...wished.map(w=>el('li',{class:'det-person'},
+        detailsChip({kind:'person',id:String(w.person_id)},personName(String(w.person_id)),{icon:null,siblings:wishers,class:'plain'}),el('small',{},wishWords(w,rowsOf(ctx,'assignment_types')))))):emptyLine('No wishes on this day'))},
+      {key:'changes',label:'Changes',build:()=>dayChanges(ctx,draft.id,day,changedSession)}]:[]),
   ],foot:[button('Open the day',()=>host.day(day),'secondary small')]};
 }
 const DAY=/^\d{4}-\d{2}-\d{2}$/;

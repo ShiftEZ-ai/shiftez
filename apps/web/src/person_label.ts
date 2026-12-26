@@ -34,8 +34,8 @@ export const forgetNames=()=>{codeCache=null;levelCache=null;narrowCache=null;};
 /** The facts a label part reads: the person's current rank and their unique code. */
 export function labelFacts(person:Row|undefined):Facts{return {level:person?levelNow(person.id):'',code:person?shortCode(person):''};}
 /** Every person name opens the one person hub (app.ts registers it); without it, People opens on them. */
-let opener:((personId:string,label:string)=>void)|null=null;
-export const onPersonOpen=(open:(personId:string,label:string)=>void)=>{opener=open;};
+let opener:((personId:string,label:string,from:HTMLElement)=>void)|null=null;
+export const onPersonOpen=(open:(personId:string,label:string,from:HTMLElement)=>void)=>{opener=open;};
 /** What a person's name shows on hover and keyboard focus (person_summary.ts registers it): their main facts. Without it,
  *  the full name. One card for a name wherever it is drawn; a phone has no hover and a tap opens the full card. */
 let summary:((target:HTMLElement,personId:string,full:string)=>Node[])|null=null;
@@ -52,7 +52,7 @@ export const shownName=(shown:unknown[],more:string)=>`${shown.map(x=>String(x??
 /** A person's name as a link to their hub; a label that is not the full name carries it in its accessible name and tip. */
 export function personLink(personId:string,label:string,navigate:(path:string)=>unknown,known=''){
   // `known`: the full name the reply carried, for a reader whose lists do not hold this person.
-  const full=fullNameOf(source.person(personId)||{id:'',revision:0,display_name:known||label}),b=button(label,()=>opener?opener(personId,full):navigate('people?open='+encodeURIComponent(personId)),'',{class:'link-button person-link'});
+  const full=fullNameOf(source.person(personId)||{id:'',revision:0,display_name:known||label}),b:HTMLButtonElement=button(label,()=>opener?opener(personId,full,b):navigate('people?open='+encodeURIComponent(personId)),'',{class:'link-button person-link'});
   b.replaceChildren(bidi(label));
   if(spokenName(label,full)!==label){b.setAttribute('aria-label',spokenName(label,full));b.dataset.tip=full;}
   return describePerson(b,personId,full);

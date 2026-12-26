@@ -1063,6 +1063,41 @@ def test_an_escalated_pull_request_gets_the_plan_of_a_labelled_one(
     assert labelled == plan  # The label needs no reason, so its plan names no files.
 
 
+def test_availability_service_change_selects_availability_regressions_in_ready_pr_only(
+        planned, repository, tmp_path, api_calls):
+    target = "apps/api/services/availability.py"
+    affected = {
+        "tests/test_bulk_availability_inverse_chain.py",
+        "tests/test_published_operational.py",
+        "tests/test_person_availability.py",
+        "tests/test_snapshot_availability_writers.py",
+        "tests/test_absence_closure_automation.py",
+    }
+    assert affected <= set(repository.tests)
+
+    ready_out = tmp_path / "ready-output"
+    _, _, ready_plan = planned(tmp_path, [target], given=False, **UNLABELLED, GITHUB_OUTPUT=str(ready_out))
+    ready_files = {path for path, depth in files_of(ready_plan["tests"]) | files_of(ready_plan["browser"]) if depth == "full"}
+    assert affected <= ready_files
+    assert ready_plan["full_ci_escalation"]["triggered"] is True
+    assert ready_plan["full_ci_escalation"]["files"] == [target]
+    assert outputs(ready_out)["full_ci"] == "true"
+
+    draft_out = tmp_path / "draft-output"
+    _, _, draft_plan = planned(tmp_path, [target], given=False, **UNLABELLED, PR_DRAFT="true", GITHUB_OUTPUT=str(draft_out))
+    assert 0 < len(draft_plan["tests"]) + len(draft_plan["browser"]) <= 16
+    assert "full_ci_escalation" not in draft_plan
+    assert outputs(draft_out)["full_ci"] == "false"
+
+    unrelated_out = tmp_path / "unrelated-output"
+    _, _, unrelated_plan = planned(tmp_path, ["apps/api/services/home.py"], given=False, **UNLABELLED,
+                                   GITHUB_OUTPUT=str(unrelated_out))
+    assert len(unrelated_plan["tests"]) + len(unrelated_plan["browser"]) <= 16
+    assert "full_ci_escalation" not in unrelated_plan
+    assert outputs(unrelated_out)["full_ci"] == "false"
+    assert api_calls == []
+
+
 @pytest.mark.parametrize("variables,workers,target", [
     ({}, 120, 90), ({"CI_MAIN_MAX_WORKERS": "", "CI_MAIN_TARGET_SHARD_SECONDS": ""}, 120, 90),
     ({"CI_MAIN_MAX_WORKERS": "99", "CI_MAIN_TARGET_SHARD_SECONDS": "70"}, 99, 70),

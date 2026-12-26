@@ -62,8 +62,9 @@ WEB_REQUIRED = re.compile(r"client_modules|compiled_client|web_assets|build_web|
 WEB_POSSIBLE = re.compile(r"\bh\b|\bpg\b|harness|TestClient|create_app|\bclient\b", re.I)
 FULL_RUNS = ("push", "schedule", "workflow_dispatch")
 # A pull request that changes one of these runs every test file, as with the full-ci label: the paths that need a
-# review, and the parts of the worker, the data model, the job queue and the rules whose faults show far from the change.
-# A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path exists.
+# review, and the parts of the worker, the data model, availability, the job queue and the rules whose faults show far
+# from the change. A name ending in "/" covers the whole directory. tests/test_ci_select_tests.py checks that every path
+# exists.
 FULL_CI_EXTRA_PATHS = (
     "apps/worker/",
     "tests/conftest.py",
@@ -72,6 +73,7 @@ FULL_CI_EXTRA_PATHS = (
     "apps/api/schema.py",
     "apps/api/snapshots.py",
     "apps/api/services/approved_rules.py",
+    "apps/api/services/availability.py",
     "apps/api/services/bulk_rule_lines.py",
     "apps/api/services/job_recovery.py",
     "apps/api/services/job_slots.py",

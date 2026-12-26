@@ -118,9 +118,9 @@ def checked_lists(snapshot):
 
 
 def bind_present_places(result, places):
-    """An operational check asks where a booked room lies today, up to the last area around it, and whether each of these is
-    in use. The rows of the areas keep all else as the draft had it."""
-    rows, fields = result.get('locations') or {}, ('parent_id', 'active', 'starts_on', 'ends_on')
+    """An operational check asks where a booked room lies today, up to the last area around it, whether each of these is in
+    use and by which hours it opens. The rows of the areas keep all else as the draft had it."""
+    rows, fields = result.get('locations') or {}, ('parent_id', 'calendar_id', 'active', 'starts_on', 'ends_on')
     result['locations'] = json_value({
         **{ident: row for ident, row in places.items() if ident not in rows},
         **{ident: {**row, **{key: places[ident].get(key) for key in fields}} if ident in places else row for ident, row in rows.items()}})

@@ -354,6 +354,7 @@ def test_what_other_organisations_write_keeps_nobody_from_going_on(h, monkeypatc
 
 def test_a_position_holds_in_its_own_department_only(h, monkeypatch):
     """The same person with the same role in both. A staff page follows no rota: nothing but the department differs."""
+    h.client('staff')  # signed in while there is no department to choose
     elsewhere, who = second_department(h), h.seed['identities']['staff']
     with transaction(h.app.state.engine, write=True) as db:
         db.add(m.RoleBinding(identity_id=who, department_id=elsewhere, role='staff', starts_on=date(2020, 1, 1)))
@@ -395,6 +396,7 @@ def test_a_change_heard_while_an_open_stream_reads_is_left_for_the_next(h, monke
 def test_rights_changed_from_another_department_are_told_where_the_person_sits(h, monkeypatch, what):
     here, elsewhere = h.seed['department_id'], second_department(h)
     reader = identity(h, 'reader', ['staff'])
+    h.client('reader'), h.client('separate-admin')  # signed in while there is no department to choose
     with transaction(h.app.state.engine, write=True) as db:
         bind = lambda who, role: m.RoleBinding(identity_id=who, department_id=elsewhere, role=role, starts_on=date(2020, 1, 1))
         right = bind(reader, 'installation_admin')
@@ -571,7 +573,7 @@ def test_another_api_process_never_goes_on_from_a_commit_it_holds_in_part():
     before = [_commit(7, 'a')]
     assert asyncio.run(continued([], 1)) == ['b', 'c', 'd', 'later 0']  # full, and nothing dropped yet
     assert asyncio.run(continued(before, 0)) == ['b', 'c', 'd']
-    for later in (1, 2, 3, 4):
+    for later in (3, 1, 2, 4):  # the first misses `c`, the others only have to be refused
         assert asyncio.run(continued(before, later)) is None, later
         assert asyncio.run(continued([], later + 1)) is None, later
 

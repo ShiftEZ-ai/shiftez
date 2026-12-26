@@ -3544,8 +3544,9 @@ def replace_participants(db, shift_ids, replacements):
 def refusal_details(findings):
     """The planner needs the clash, never the whole score, coverage or diagnostic graph."""
     return {'findings': [{key: row[key] for key in (
-        'code', 'message', 'severity', 'person_id', 'shift_id', 'start', 'end',
+        'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
         'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
+        | {'message': s.FINDING_MESSAGES.get(row.get('code'), row.get('message', ''))}
         for row in findings if row.get('severity') == 'error']}
 
 

@@ -513,6 +513,29 @@ def wish_days(wish, data):
     return [lo + i * ONE for i in range((hi - lo).days + 1)]
 
 
+def wish_shape_days(wish, data):
+    """Days eligible for evaluating a personal shape wish.
+
+    A whole-weekend wish is only meaningful for weekends fully contained by
+    both the wish range and the rota. Keeping partial spans out prevents a
+    rota edge from turning an otherwise unjudged weekend into a declined wish.
+    """
+    days = wish_days(wish, data)
+    if wish.get('kind') != 'whole_weekends':
+        return days
+    shape = wish_shape(wish)
+    available = set(days)
+    complete = set()
+    for day in days:
+        first = weekend_of(day, shape)
+        if first is None:
+            continue
+        span = {first + i * ONE for i in range(shape['weekend_days'])}
+        if span <= available:
+            complete.update(span)
+    return sorted(complete)
+
+
 def wish_shape(wish):
     """A personal pattern uses the same shape definition and evaluator as department patterns, without a rule copy."""
     kind = wish['kind']
@@ -569,8 +592,9 @@ def wish_evaluations(data, worked=None):
         mine = worked.get(wish['person_id'], {})
         shape = wish_shape(wish)
         if shape is not None:
-            broken = bool(breaches(shape, {day: mine[day] for day in days if mine.get(day)}))
-            out[wish['id']] = (float(not broken), len(days), days if broken else [])
+            shape_days = wish_shape_days(wish, data)
+            broken = bool(breaches(shape, {day: mine[day] for day in shape_days if mine.get(day)}))
+            out[wish['id']] = (float(not broken), len(days), shape_days if broken else [])
         else:
             missed = [day for day in days if wish_day_effect(wish, mine.get(day, ())) == 'against']
             out[wish['id']] = (1 - len(missed) / len(days), len(days), missed)

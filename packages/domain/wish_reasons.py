@@ -7,14 +7,14 @@ proposal; it is not proof that every alternative fails.
 import copy
 from collections import defaultdict
 
-from .patterns import breaches, day_of, wish_days, wish_evaluations, wish_shape
+from .patterns import breaches, day_of, wish_days, wish_evaluations, wish_shape, wish_shape_days
 from .recurrence import inactive
 from .time import aware
 
 
 def pattern_reasons(wish, data, worked):
     """Observed personal shape breaches, not a counterfactual placement or cover explanation."""
-    days = wish_days(wish, data)
+    days = wish_shape_days(wish, data)
     if not days:
         return []
     mine = worked.get(wish['person_id'], {})

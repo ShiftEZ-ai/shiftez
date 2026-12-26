@@ -9,7 +9,7 @@ from .conditions import counting_views
 from .allocation_score import allocation_score_items
 from .cp_sat_patterns import add_patterns
 from .cp_sat_score import SCORE_SCALE, ScoreModel, ScorePrecisionError, fractional_scale
-from .patterns import SHAPE_KINDS, day_of, wish_days, wish_shape
+from .patterns import SHAPE_KINDS, day_of, wish_days, wish_shape, wish_shape_days
 from .score import rule_copy_key
 from .time import aware
 from .validation import policy_applies
@@ -58,7 +58,7 @@ def add_score_preferences(model, data, choices, participants, pairings, overtime
                      check=check, wish_breaches=wish_breaches)
     for wish in wishes:
         check()
-        period = wish_days(wish, data)
+        period = wish_shape_days(wish, data) if wish_shape(wish) is not None else wish_days(wish, data)
         if not period or not wish.get('weight'):
             continue
         pid, kind, missed = wish['person_id'], wish['kind'], []

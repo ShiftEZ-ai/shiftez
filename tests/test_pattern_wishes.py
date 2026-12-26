@@ -236,6 +236,16 @@ def test_pattern_dates_use_local_duty_start_and_clip_to_wish_and_rota(h):
     assert wish_penalty(data, pid)[0] == 0
 
 
+def test_whole_weekends_ignores_a_weekend_cut_by_the_rota_end(h):
+    data, pid = month(h, [30])
+    data['workspace']['ends_on'] = '2026-10-31'
+    data['wishes'] = [pattern_wish(pid, 'whole_weekends', first_day='2026-10-01', last_day='2026-10-31')]
+
+    assert wish_outcomes(data)['pattern-wish'] == (1.0, 30)
+    assert wish_penalty(data, pid)[0] == 0
+    assert not [finding for finding in evaluate(data)['findings'] if finding['code'] == 'WISH_UNMET']
+
+
 def test_whole_weekends_uses_the_personal_weekend_definition(h):
     data, pid = month(h, [4, 9, 10])
     data['wishes'] = [pattern_wish(pid, 'whole_weekends', weekend_start=6, weekend_days=2)]

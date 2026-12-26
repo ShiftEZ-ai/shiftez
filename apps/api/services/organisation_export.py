@@ -315,7 +315,10 @@ def _validate_foreign_keys(db, bundle: Mapping[str, Any], metadata: MetaData,
                 if any(value is None for value in values):
                     continue
                 predicate = and_(*[column == value for column, value in zip(parent_table.primary_key, values)])
-                if db.scalar(select(parent_table.c[tuple(parent_table.primary_key)[0]]).where(predicate).limit(1)) is None:
+                primary_key = next(iter(parent_table.primary_key), None)
+                if primary_key is None:
+                    raise OrganisationExportError(f"Platform parent {parent} has no primary key")
+                if db.scalar(select(primary_key).where(predicate).limit(1)) is None:
                     raise OrganisationExportError(f"Restore target is missing platform parent for {name}")
 
 
@@ -336,6 +339,16 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
             row["organisation_id"] = target_id
         return row
 
+    # A nullable FK is normally a dependency, even when the database permits
+    # NULL.  Inserting it as NULL and repairing it later would mutate
+    # append-only evidence rows and can trip immutable-history triggers.  The
+    # handful of known schema cycles have an explicitly mutable break point.
+    safe_cycle_columns = {
+        "departments": {"operating_calendar_id"},
+        "workspaces": {"access_version_id", "base_publication_id", "context_draft_id", "replaces_publication_id"},
+    }
+    deferred_workspace_status: list[tuple[Table, dict[str, Any], str]] = []
+
     while pending:
         progressed = False
         for name in list(pending):
@@ -353,8 +366,13 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
                                for parent_row in parent_rows):
                         missing.append(local_names)
                 if missing:
-                    nullable = all(table.c[column].nullable for group in missing for column in group)
-                    if not nullable:
+                    # Wait for a parent whenever possible.  Only break a
+                    # confirmed cycle at an explicitly mutable nullable FK.
+                    can_break_cycle = all(
+                        table.c[column].nullable and column in safe_cycle_columns.get(name, set())
+                        for group in missing for column in group
+                    )
+                    if not can_break_cycle:
                         remaining.append(original)
                         continue
                     saved = dict(row)
@@ -362,6 +380,14 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
                         for column in group:
                             row[column] = None
                     deferred.append((table, row, saved))
+                if name == "workspaces" and row.get("status") in {"published", "superseded"}:
+                    # Published duties are immutable.  Load the workspace as a
+                    # draft, insert its shifts and evidence, then transition to
+                    # the captured lifecycle state through the normal guarded
+                    # UPDATE path.
+                    saved_status = row["status"]
+                    row["status"] = "draft"
+                    deferred_workspace_status.append((table, row, saved_status))
                 db.execute(table.insert().values(row))
                 inserted_rows[name].append(row)
                 counts[name] += 1
@@ -377,6 +403,9 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
         values = {column: value for column, value in original.items() if column in table.c}
         pk = {column.name: inserted[column.name] for column in table.primary_key}
         db.execute(table.update().where(and_(*[table.c[key] == value for key, value in pk.items()])).values(values))
+    for table, inserted, status in deferred_workspace_status:
+        pk = {column.name: inserted[column.name] for column in table.primary_key}
+        db.execute(table.update().where(and_(*[table.c[key] == value for key, value in pk.items()])).values(status=status))
     return counts
 
 

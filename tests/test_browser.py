@@ -773,6 +773,39 @@ def whole_list_if_waiting(page):
         whole_list(page)
 
 
+def drawn_people(scope, name):
+    """The people of this name drawn on the Schedule. A card may say a short form ("S. 01"); its accessible name says it whole."""
+    return scope.locator(f':is(.pchip,.wl-line)[aria-label*="{name}"]')
+
+
+def drawn_duty(scope, shift, person):
+    """This person's place on this session. The new Month draws a session with several people as one line for them all."""
+    return scope.locator(f':is(.pchip,.wl-line)[data-shift="{shift}"][data-person="{person}"], .wl-line[data-shift="{shift}"]:not([data-person])')
+
+
+def month_day(scope, day):
+    """A day of Month ("2026-10-04"): a cell of today's grid, a card of the new page."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.get_by_role("gridcell", name=re.compile(rf"^{said} · ")).or_(scope.locator(f'.wl-day:has(.wl-day-head[data-day="{day}"])'))
+
+
+def year_day(scope, day):
+    """A day of Year ("2026-10-04"), by the date its name begins with."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.locator(f':is(.sd-yday[aria-label^="{said}"],.wl-yc[data-day="{day}"])')
+
+
+def day_bars(scope):
+    """The sessions of Day, each a bar on the hours."""
+    return scope.locator('button.sd-bar:not(.key),.wl-session')
+
+
+def cover_cells(scope, state=""):
+    """The cells of Coverage, all or in one state: "short", "over", "issue" (something must be fixed), "full"."""
+    new = {"": "", "short": ".short", "over": ".over", "issue": ".bad", "full": ".ok"}[state]
+    return scope.locator(f"button.cov-cell{'.' + state if state else ''},button.wl-cell{new}")
+
+
 # A draft session's person chip (planner_week.ts). The published chips around a draft (.sd-greychip) carry data-person
 # too, so a person reads the same everywhere (highlight, leaving marks): a check of a draft chip uses this, and a check
 # of a published one says .sd-greychip.
@@ -948,6 +981,8 @@ def view_settings(scope, row=None):
 
 def choose_radio(panel, group, name):
     """A single choice in View settings: a row of radio buttons, or (Rows, Columns) the shared dropdown."""
+    if new_look(panel):
+        group, name = NEW_LOOK_GROUPS.get(group, group), NEW_LOOK_CHOICES.get(name, name)
     if group in ("Rows", "Columns"):
         box = panel.get_by_label(group, exact=True)
         box.select_option(label=name)
@@ -969,8 +1004,11 @@ def choose_layout(panel, name):
         choose_radio(panel, "Layout", name)
         return
     rows, cells = GRID_LAYOUTS[name]
-    choose_radio(panel, "Layout", "Calendar")
-    choose_radio(panel, "Rows", rows)
+    if new_look(panel) and rows == "People":  # a layout of its own there
+        choose_radio(panel, "Layout", "People")
+    else:
+        choose_radio(panel, "Layout", "Calendar")
+        choose_radio(panel, "Rows", rows)
     if cells:
         choose_radio(panel, "Cells show", cells)
 
@@ -1202,6 +1240,18 @@ def choose(scope, tool, menu, item):
     """Pick one entry of a toolbar menu, e.g. choose(page, "Group", "Group by", "Duty"). A list's Sort with keys already is
     a sort list (Sort › property, direction, + Add sort): its first key changes, and "No sorting" deletes the list."""
     panel = toolbar(scope, tool)
+    if new_look(panel):
+        if tool == "Sort":
+            used = panel.get_by_role("button", name=re.compile("^Remove "))
+            while used.count():
+                used.first.click()
+            if item != "No sorting":
+                panel.get_by_role("button", name=item, exact=True).click()
+        else:
+            field = panel.get_by_label(menu, exact=True)
+            field.select_option(label="None" if item in ("No grouping", "No subgroup") else item)
+        close_popover(getattr(scope, "page", scope))
+        return
     rows = panel.locator(".dt-sort-row")
     if tool == "Sort" and rows.count():
         if item == "No sorting":
@@ -1228,7 +1278,11 @@ def choose(scope, tool, menu, item):
 
 def sort_direction(scope, direction, row=0):
     """Set a sort key's direction ("Ascending" / "Descending") in the open or reopened Sort popover."""
-    toolbar(scope, "Sort").locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
+    panel = toolbar(scope, "Sort")
+    if new_look(panel):  # each key in its own words: A–Z and Z–A, Fewest and Most
+        panel.get_by_role("radiogroup", name=re.compile(": direction$")).nth(row).get_by_role("radio").nth(1 if direction == "Descending" else 0).click()
+        return
+    panel.locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
 
 
 def filter_by(scope, label, names):
@@ -1290,8 +1344,8 @@ def planner_tool(page, item):
     """Run an entry of the schedule's "Rota tools" menu (Rules & targets, recurring series…). Side by side lives in
     View settings › Layers (SR-05); Export… is the Print or export dialog, Print sheet… its Published sheet… (SR-11)."""
     if item in ("Compare rotas", "Compare side by side"):
-        view_settings(page.locator(".planner-toolbar"), "Layers").get_by_role("radiogroup", name="Show drafts").get_by_role("radio", name="Side by side", exact=True).click()
-        page.keyboard.press("Escape")
+        choose_radio(view_settings(page.locator(".planner-toolbar"), "Layers"), "Show drafts", "Side by side")
+        close_popover(page)
         return
     if item in ("Export…", "Print sheet…"):
         planner_tool(page, "Print or export…")
@@ -1309,9 +1363,13 @@ def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
     name = {"full": "Full name", "short": "F. Lastname", "code": "Short code", "number": "No name"}[value]
-    panel = view_settings(page.locator(".planner-toolbar"), "Properties")
-    panel.locator(".vs-row", has_text="Person label").click()
-    expect(panel.locator(".vs-back strong")).to_have_text("Person label")
+    panel = view_settings(page.locator(".planner-toolbar"))
+    if new_look(panel):
+        panel = view_settings(page.locator(".planner-toolbar"), "Person label")
+    else:
+        panel = view_settings(page.locator(".planner-toolbar"), "Properties")
+        panel.locator(".vs-row", has_text="Person label").click()
+        expect(panel.locator(".vs-back strong")).to_have_text("Person label")
     keep = {"title", "number"} if value == "number" else {"title"}
     if value == "number" and not panel.locator('.vs-prop[data-part="number"]').count():
         panel.get_by_label("Add to the name", exact=True).select_option("number")
@@ -1413,6 +1471,8 @@ def row_action(row,item):
 
 def condition(scope,field,names,op="any"):
     """Add "Where <field> is any of / none of <names>" in the shared condition builder (an empty line is reused)."""
+    if scope.locator(".wb-filter").count() and not scope.locator(".cond-line").count():
+        add_filter(scope)  # the new Schedule's Filter starts without an empty line
     line=scope.locator(".cond-line").last
     if "Choose" not in line.locator(".pick-button").inner_text():
         add_filter(scope)

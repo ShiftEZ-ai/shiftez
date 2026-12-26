@@ -89,7 +89,7 @@ def deliver(db, event, *, recipient_context=None):
         sync_receipts(db, occurrence, context, identity_ids=recipients)
         current_targets = targets(db, occurrence, context, current_only=True) & recipients
         title = (("Cancelled: " if occurrence.cancelled else "") + occurrence.data.get("heading", ""))[:160]
-        message = occurrence.data.get("description") or "Open Requests for the details."
+        message = occurrence.data.get("description") or "Open Home for the details."
         pending = recipients - already
         in_audience = receipt.identity_id.in_(current_targets)
         result = _insert(db, m.Notification.__table__,

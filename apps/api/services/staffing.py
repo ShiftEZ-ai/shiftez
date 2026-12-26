@@ -1656,6 +1656,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if not session_full_checked:
                 maximums = [r.get('maximum') for r in definition.get('requirements', ())
                             if r.get('maximum') is not None]
+                maximums.extend(policy['definition']['rule'].get('maximum')
+                                for policy in index['fast']['policies']
+                                if policy['definition']['rule'].get('kind') == 'maximum_participants'
+                                and policy['definition']['rule'].get('maximum') is not None
+                                and policy_applies(index['fast'], policy, pid, shift, start, end))
                 if not maximums:
                     session_full_checked = True
                     return None

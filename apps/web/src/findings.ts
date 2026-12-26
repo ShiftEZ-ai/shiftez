@@ -296,6 +296,8 @@ const CAUSES:Record<string,{head:(what:string)=>string;why:(c:FindingCause,what:
   capacity_short:{head:w=>`too few ${w||'matching'} places for everyone`,why:(c,w,d)=>`Needs ${needs(c)}; at most ${num(c.possible??0)} possible from ${sessionsOf(c.sessions_found,w)} ${d}`.trim()},
   person_unavailable:{head:w=>`on leave or away when the ${w||'matching'} sessions run`,why:(c,w,d)=>`${sessionsOf(c.sessions_found,w)} exist ${d}, but they are on leave or away for them`},
   partial_window:{head:()=>'only part of the rule period is in this rota',why:c=>`In this rota ${num(c.days_available??0)} of ${num(c.days_in_window)} days; needs ${needs(c)}, has ${num(c.actual??0)}`},
+  // The server names the maximum and says both sides in one sentence.
+  maximum_below_minimum:{head:()=>'a maximum stands against this minimum',why:c=>c.maximum?.text||`Needs ${needs(c)}; at most ${num(c.possible??0)} possible`},
   // The counts only: whether a run fills them is its fix (the Run auto-schedule hint), never claimed here.
   unfilled:{head:w=>`${w||'matching'} places are free but not assigned`,why:c=>`Needs ${needs(c)}; ${num(c.possible??0)} possible, ${num(c.actual??0)} assigned`},
   allocation_order_skipped:{head:()=>'a later place is used while an earlier place is open',why:c=>`${num(c.actual??0)} of ${num(c.required)} filled in the earlier session`},

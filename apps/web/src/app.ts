@@ -7441,6 +7441,8 @@ function fixActions(data:WorkspaceData,hints:FindingFixHint[]=[],done:()=>void,r
       // The rota's own rules dock beside its schedule: from the Fix list, the schedule opens first.
       // The rota's rules panel beside its schedule (at the finding's rule): from the Fix list, the schedule opens first.
       case 'open_rota':go('Open rota rules',()=>openRotaPanel(data.workspace.id,p.rule_id||''));break;
+      // Each side of a minimum above a maximum, at its line.
+      case 'open_rule':if(p.rule_id)go(`Open ${find('policies',p.rule_id)?.name||'rule'}${p.line!=null?` · line ${p.line+1}`:''}`,()=>void openRuleSource(p.rule_id!,{personId:p.person_id||undefined,lineId:p.line_id,line:p.line}).catch(reportError));break;
       case 'raise_capacity':if(p.rule_id)go('Raise the limit',()=>void openRuleSource(p.rule_id!,p.person_id||undefined).catch(reportError));break;
       // A proposal waiting is reviewed from its one footer pill and the Auto-schedule button, never replaced unseen by
       // running again (G-13): no card repeats it.
@@ -8412,9 +8414,9 @@ const PRECHECK_GROUPS:[string,string,Tone][]=[['blocking',LEVEL_WORDS.must,'err'
 /** What a run's checks found before its search: one line per code with its count and up to three sample sessions/rules. */
 function precheckIssues(data:WorkspaceData,issues:Row[]):HTMLElement{
   const byId=new Map(data.shifts.map(s=>[s.id,s])),total=issues.reduce((n,i)=>n+(Number(i.count)||0),0);
-  const sample=(x:Row)=>{const s=x.shift_id?byId.get(x.shift_id):undefined,who=x.person_id&&find('people',x.person_id)?name('people',x.person_id):'',rule=x.rule_id?find('policies',x.rule_id):undefined;
+  const sample=(x:Row)=>{const s=x.shift_id?byId.get(x.shift_id):undefined,who=x.person_id&&find('people',x.person_id)?name('people',x.person_id):'',rules=[x.rule_id,x.maximum_rule_id].filter((id,n,all)=>id&&all.indexOf(id)===n).map(id=>find('policies',id)).filter((r):r is Row=>!!r);
     return [s?button(`${formatDate(s.start,zone())} · ${s.type_snapshot?.name||'Session'}${who?` · ${who}`:''}`,()=>showOnSchedule(s),'link-button'):who?el('span',{},who):'',
-      rule?button(String(rule.name),()=>{void openRuleSource(rule.id,x.person_id||undefined).catch(e=>reportError(e));},'link-button'):''].filter(Boolean);};
+      ...rules.map(rule=>button(String(rule.name),()=>{void openRuleSource(rule.id,x.person_id||undefined).catch(e=>reportError(e));},'link-button'))].filter(Boolean);};
   // The server names only the people of the reader's own list (someone without a rank is not in it): the others are
   // said, with who can help, never an "Unavailable record". The samples are examples: they give a number only when they
   // are the whole finding. Nothing is claimed before that list has been read.

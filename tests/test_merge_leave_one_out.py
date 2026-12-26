@@ -88,7 +88,7 @@ await mergePanel({id: 'd', name: 'Mine', visibility: 'private', revision: 1}, {r
   day: x => x.slice(0, 10), ring() {}, done() {}, person: id => ({a: 'Alex', b: 'Blair'})[id] || id});
 const panel = () => document.querySelector('.merge-panel'), go = () => panel()?.querySelector('footer')?.querySelectorAll('button')[0];
 const until = async test => { for (let i = 0; i < 80 && !test(); i++) { await settle(); await new Promise(r => setTimeout(r, 50)); } };
-const look = () => ({go: go().textContent, off: Boolean(go().disabled), rows: panel().querySelectorAll('.merge-fits li').map(n => n.textContent)});
+const look = () => ({go: go().textContent, off: Boolean(go().disabled), rows: panel().querySelector('.merge-fits').querySelectorAll('li').map(n => n.textContent)});
 await until(go); const first = look();
 panel().querySelectorAll('button').find(b => b.getAttribute('aria-label')?.startsWith('Leave out: Blair')).click();
 const left = look(); go().click(); await until(() => sent.length === 2 && go()); const second = look();

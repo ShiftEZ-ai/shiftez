@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from apps.api.services.workspace_merge import copy_omitted_people, first_copy_content
+from apps.api.services.workspace_merge import copy_omitted_people, first_copy_content, reasoned_blockers
 
 
 def test_final_copy_sessions_are_renamed_to_the_first_copy_ids():
@@ -28,3 +28,16 @@ def test_a_copy_without_people_cannot_be_merged_through_a_chain():
     })()
 
     assert copy_omitted_people(fork)
+
+
+def test_reasoned_rule_blocker_uses_all_sessions_it_covers():
+    rows = [{'shift_id': 'new', 'person_id': 'p', 'override_reason': 'Agreed'}]
+    findings = [
+        {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old',
+         'detail': {'override_applied': True, 'affected_shift_ids': ['old', 'new']}},
+        {'code': 'MAX_HOURS', 'person_id': 'p', 'shift_id': 'old',
+         'detail': {'override_applied': True, 'affected_shift_ids': ['old']}},
+    ]
+
+    assert reasoned_blockers(findings, rows) == [
+        {'code': 'MAX_DUTIES', 'person_id': 'p', 'shift_id': 'old'}]

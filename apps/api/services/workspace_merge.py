@@ -80,10 +80,10 @@ def merge_chain(db, source, target):
                 'This draft has no mergeable base for this rota', 409)
         # A copy without people cannot safely be merged through a later copy.
         # Its empty participants are indistinguishable from an intentional removal.
-        require(not copy_omitted_people(fork), 'FORK_BASE_REQUIRED',
-                'This copy did not include people and cannot be merged', 409)
         if fork.source_workspace_id == target.id:
             return fork, chain
+        require(not copy_omitted_people(fork), 'FORK_BASE_REQUIRED',
+                'This copy did not include people and cannot be merged', 409)
         chain.append(fork)
         current = db.get(m.Workspace, fork.source_workspace_id)
         require(current is not None and current.department_id == source.department_id,
@@ -238,12 +238,21 @@ def checked(db, data, content, bundles, choices, binding, *, for_apply=False):
 def reasoned_blockers(findings, rows):
     """What the merged reasons admit into the rota, for its audit event: codes and ids, never the reason itself."""
     reasoned = {(row['shift_id'], row['person_id']) for row in rows if row['override_reason']}
-    people = {person_id for _, person_id in reasoned}
-    # A rule finding may name another session of the same person; an absence names the assignment itself.
+    # Rule findings can cover several sessions. Match their evidence set so an
+    # admitted reason is recorded without importing older exceptions elsewhere.
+    def matched(finding):
+        person_id = finding.get('person_id')
+        if not person_id:
+            return False
+        detail = finding.get('detail') or {}
+        sessions = set(detail.get('affected_shift_ids') or ())
+        if finding.get('shift_id'):
+            sessions.add(finding['shift_id'])
+        return any((shift_id, person_id) in reasoned for shift_id in sessions)
+
     found = [{key: f[key] for key in ('code', 'person_id', 'shift_id', 'rule_id') if f.get(key)} for f in findings
              if (f.get('detail') or {}).get('override_applied')
-             and ((f.get('shift_id'), f.get('person_id')) in reasoned
-                  if f.get('shift_id') else f.get('person_id') in people)]
+             and matched(f)]
     return [row for index, row in enumerate(found) if row not in found[:index]]
 
 

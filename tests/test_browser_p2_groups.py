@@ -406,6 +406,7 @@ def test_a_merge_whose_rota_changed_while_it_waited_fails_closed_and_keeps_the_d
         h.shift(rota, start=shift['start'], end=shift['end'], people=[], role='admin')  # the target moves on meanwhile
         run_jobs(h)
         # Refused, it reads the new state by itself and keeps the choice.
+        expect(panel.locator('.merge-foot')).to_be_hidden()
         worked(panel, h)
         expect(panel.locator('.notice.warning')).to_have_text('The draft or the rota changed meanwhile. Nothing was merged. This is how it stands now.')
         shot(page, 'g3-merge-failed-desktop-light')

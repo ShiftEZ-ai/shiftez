@@ -3559,12 +3559,14 @@ def refusal_details(findings):
     for row in errors:
         codes = (row.get('detail') or {}).get('qualification_failures') or ()
         expanded = codes if row.get('code') == 'NOT_ELIGIBLE' else ()
+        qualification_words = ' · '.join(s.FINDING_MESSAGES.get(code, 'Not eligible for this duty.')
+                                         for code in expanded)
         for code in expanded or (row.get('code'),):
             item = {key: row[key] for key in (
                 'code', 'severity', 'person_id', 'shift_id', 'start', 'end',
                 'record_id', 'availability_id', 'rotation_id', 'rule_id') if key in row}
             item['code'] = code
-            item['message'] = s.FINDING_MESSAGES.get(code, row.get('message', ''))
+            item['message'] = qualification_words or s.FINDING_MESSAGES.get(code, row.get('message', ''))
             result.append(item)
     return {'findings': result}
 

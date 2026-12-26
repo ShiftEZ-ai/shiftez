@@ -22,10 +22,12 @@ export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
 export function findingMessage(f:Finding):string{
   const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
   const q=(f as Row).detail as Row|undefined;
+  const qualificationWords=Array.isArray(q?.qualification_failures)
+    ?q.qualification_failures.map((code:string)=>PLAIN[code]||'').filter(Boolean).join(' · '):'';
   const programme=f.code==='NOT_ELIGIBLE'&&(
     String(f.message||'')===PLAIN.PROGRAMME_MISSING ||
     Array.isArray(q?.qualification_failures)&&q.qualification_failures.includes('PROGRAMME_MISSING'));
-  return (closure?String(f.message||''):'')||(programme?PLAIN.PROGRAMME_MISSING:'')||plainCode(f.code)||String(f.message||f.code||'');
+  return (closure?String(f.message||''):'')||(qualificationWords||'')||(programme?PLAIN.PROGRAMME_MISSING:'')||plainCode(f.code)||String(f.message||f.code||'');
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
 export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.',PROGRAMME_MISSING:PLAIN.PROGRAMME_MISSING,SESSION_FULL:PLAIN.SESSION_FULL};

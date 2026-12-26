@@ -1708,11 +1708,13 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         if failures:
             from packages.domain.validation import remediation_type_for
             failures = shown_qualification_failures(failures)
+            qualification_words = ' · '.join(
+                s.FINDING_MESSAGES.get(f.get('code'), 'Not eligible for this duty.')
+                for f in failures)
             qualification_reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
                         'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'start': shift['start'], 'end': shift['end'],
-                        'message': QUALIFICATION_TEXT.get(f['code'])
-                        or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
+                        'message': qualification_words}
                        for f in failures]
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]

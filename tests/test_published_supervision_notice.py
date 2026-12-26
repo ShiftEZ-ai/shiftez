@@ -1,4 +1,10 @@
 """Who supervises whom on a published duty changed: who is told, and what. Taken from #4833 (f6ed09505), where swaps use it."""
+import pytest
+
+from .governance_support import identity
+from .test_own_role_after_swap_and_move import LATER, Department
+from .test_published_replace_hands_over import told
+from .test_reason_stays_with_its_person import rota, send  # noqa: F401
 
 
 def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_duty_that_is_over(monkeypatch):
@@ -28,3 +34,17 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
         assert [d["start"][:10] for d in changes[person]["added"]] == ["2026-10-05", "2026-10-06"]
     said = {person: supervision_text(changes[person]["added"][0], changes[person]["removed"]) for person in "ABT"}
     assert said == {"A": " · you no longer supervise a trainee", "B": " · you supervise 1 trainee", "T": " · new supervisor"}
+
+
+@pytest.mark.parametrize('way', ['in_the_list', 'between_colleagues'])
+def test_a_trainee_hears_once_that_their_supervisor_was_swapped(rota, way):  # noqa: F811
+    """They took no part in the swap and their own duty stays as it is; at the publication they get one notice with the name."""
+    department = Department(rota, further=LATER, there=('R', 'P')).publish()
+    identity(rota, 'staff_T', ['staff'], department.ids['T'])
+    reply = getattr(department, way)('S', 'R')
+    sent = send(rota, department.publication, reply) if way == 'in_the_list' else rota.lifecycle(reply['workspace'], 'submit')
+    approved = rota.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    notices = told(rota, rota.lifecycle(approved, 'publish')['publication_id'], 'staff_T')
+    assert ['new supervisor' in notice['message'] for notice in notices] == [True]
+    assert [duty['supervisor'] for duty in notices[0]['duty_changes']['added']] == ['Fictional further supervisor']
+    assert rota.get('staff_T', '/api/notifications')['notifications'] == notices

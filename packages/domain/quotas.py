@@ -1992,7 +1992,8 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     report["rows"].sort(key=lambda row: (row["display_name"].casefold(), row["person_id"], row["policy_id"], counting_key(row)))
     if quality_measurements:
         report['_allocation_quality_measurements'] = list(quality_measurements.values())
-    report['rows'] = read_once(policies, report['rows'], lambda row: (quota_identity(row), row['person_id']))
+    if not include_evaluation_policy:  # Auto-schedule limits each reading of a rule: which one binds depends on its choices
+        report['rows'] = read_once(policies, report['rows'], lambda row: (quota_identity(row), row['person_id']))
     return report
 
 

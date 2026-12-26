@@ -194,11 +194,11 @@ def test_a_rank_decides_which_work_is_judged_and_never_which_hours_count(form, c
 
 
 def test_somebodys_own_number_from_a_thursday_leaves_the_days_before_it_their_whole_week():
-    """Everyone 40, this person 60 from Thursday, the clinic 48: 36 hours elsewhere before it and 16 at the clinic after it."""
+    """Everyone 40, this person 60 from Thursday, the clinic 48: 24 hours elsewhere before it and 24 at the clinic after it."""
     limits = rules(HOURS[0], 40, [own('A', 48)])
     limits[0]['definition']['per_person'] = [{'person_id': uid('p0'), 'amount': 60, 'starts_on': THURSDAY}]
-    work = [*((day, 'night', 'E') for day in range(3)), (3, 'day', 'A'), (4, 'day', 'A')]
-    assert cited(week(work, limits)) == {'general'} and placed(week(work, limits, put=False)) == 4
+    work = [*((day, 'day', 'E') for day in range(3)), *((day, 'day', 'A') for day in (3, 4, 5))]
+    assert cited(week(work, limits)) == {'general'} and placed(week(work, limits, put=False)) == 5
 
 
 @pytest.mark.parametrize('measure', [{'overtime': 'exclude'}, {'window_alignment': 'rolling', 'window_days': 7},

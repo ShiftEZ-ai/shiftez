@@ -380,3 +380,39 @@ def test_two_significant_areas_majority_source_and_segment_spanning_periods():
     'bucket=month&hide_leave_types=invalid', 'source=published'])
 def test_projection_request_validation(h, query):
     h.get('coordinator', '/api/timeline?start=2026-10-01&end=2026-11-01&' + query, status=422)
+
+
+def test_whereabouts_keeps_a_running_overnight_duty_from_replaced_rota(h):
+    """The visible day keeps one duty that started before a replacement, including the London clock change."""
+    ids = fixture(h, people=h.seed['people'][:1], starts=date(2026, 10, 25), ends=date(2026, 11, 2))
+    zone = 'Europe/London'
+    person = ids['people'][0]
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Organisation, h.seed['organisation_id']).timezone = zone
+        old_pub = db.scalar(select(m.Publication).where(m.Publication.workspace_id == ids['workspace']))
+        old_pub.effective_until = date(2026, 10, 26)
+        old = db.get(m.Workspace, ids['workspace'])
+        typ = db.get(m.AssignmentType, h.seed['type'])
+        start = local_midnight(date(2026, 10, 25), zone) + timedelta(hours=20)
+        end = local_midnight(date(2026, 10, 26), zone) + timedelta(hours=8)
+        shift = m.Shift(workspace_id=old.id, assignment_type_id=typ.id, type_revision=typ.revision,
+            type_snapshot={'name': typ.name, 'definition': typ.definition}, location_id=h.seed['locations'][0],
+            start=start, end=end)
+        db.add(shift); db.flush()
+        db.add(m.ShiftService(shift_id=shift.id, service_id=h.seed['services'][0]))
+        db.add(m.Assignment(shift_id=shift.id, person_id=person, start=start, end=end))
+        new = m.Workspace(department_id=h.seed['department_id'], name='Synthetic replacement rota',
+            starts_on=date(2026, 10, 26), ends_on=date(2026, 11, 2), status='published',
+            created_by=h.seed['identities']['coordinator'], last_edited_by=h.seed['identities']['coordinator'])
+        db.add(new); db.flush()
+        db.add(m.Publication(department_id=h.seed['department_id'], workspace_id=new.id, sequence=2,
+            starts_on=new.starts_on, ends_on=new.ends_on, published_by=h.seed['identities']['coordinator'],
+            snapshot={}, validation={'contracts': {'block_quota': METRIC_VERSION, 'programmes': 'programmes-v1'}},
+            fingerprint='1' * 64))
+    body = h.get('coordinator', '/api/timeline?start=2026-10-26&end=2026-10-27&bucket=day&layers=none&source=published&person_ids=' + person)
+    row = body['people'][0]
+    segments = [segment for segment in row['segments'] if segment['kind'] == 'work']
+    assert len(segments) == 1
+    assert segments[0]['starts_on'] == '2026-10-26'
+    assert segments[0]['status'] == 'On duty until 08:00'
+    assert sum(clinic['count'] for clinic in segments[0]['clinics']) == 1

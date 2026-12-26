@@ -13958,7 +13958,7 @@ FINDING_MESSAGES = {
     'NOT_ELIGIBLE': 'This person is not eligible for this clinic on this date — check their rank, membership and clinic eligibility under People',
     'MEMBERSHIP_MISSING': 'This person has no current rank in the department — add one under People',
     'ELIGIBILITY_MISSING': 'This person is not eligible for this clinic — add clinic eligibility under People',
-    'PROGRAMME_MISSING': 'This person has no active required programme membership on this date — update programme membership under People',
+    'PROGRAMME_MISSING': 'Not in a programme this duty is for',
     'SESSION_FULL': 'This session is already full',
     'PERSON_INACTIVE': 'This person is marked inactive',
     'RANK_NOT_ALLOWED': "This person's rank is not allowed for this duty",

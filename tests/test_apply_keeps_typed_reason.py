@@ -16,6 +16,7 @@ from packages.domain.proposal_reconciliation import overlay
 from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
 from tests.test_generation_apply_scale import completed_proposal
+from tests.test_series_reconciliation import amend_template, edit, materialise, reconcile, template
 
 REASON = 'Synthetic assignment for independent validation'  # the reason `h.shift` types when a place needs one
 BOTH = pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
@@ -255,6 +256,31 @@ def test_half_of_a_replacement_carries_nothing_over(h):
     again = completed_proposal(h, w, [addition(monday, one)])
     w = apply(h, w, again['id'])['workspace']
     assert place(h, w, KEPT, one)['override_reason'] is None
+
+
+@BOTH
+def test_a_changed_recurring_pattern_keeps_a_reason_only_on_the_duty_it_does_not_move(h):
+    """One change of the pattern: Monday starts an hour later, Wednesday stays. Both keep their person."""
+    person = h.seed['people'][0]
+    monday, moved, wednesday = (('2026-10-05', '08:00'), ('2026-10-05', '09:00'), ('2026-10-07', '08:00'))
+    series = template(h, days=(0, 2))
+    w = materialise(h, series)
+    for when in (monday, wednesday):
+        row = next(r for r in h.detail(w)['shifts'] if aware(r['start']) == aware(f'{when[0]}T{when[1]}:00+02:00'))
+        w = edit(h, w, row, participants=[{'person_id': person, 'start': row['start'], 'end': row['end']}])
+        w = store_reason(h, w, when, person)
+    before = {when: place(h, w, when, person) for when in (monday, wednesday)}
+    assert [row['override_reason'] for row in before.values()] == [REASON, REASON]
+
+    days = [{**day, **({'start_time': '09:00', 'end_time': '13:00'} if day['weekday'] == 0 else {})}
+            for day in series['definition']['days']]
+    result = reconcile(h, w, amend_template(h, series, days=days), replace_modified=True)
+    assert result['updated_count'] == 2
+    after = place(h, w, moved, person)
+    assert after['override_reason'] is None, 'The reason was typed for the old times'
+    assert {key: after[key] for key in ('source', 'source_actor_id', 'source_at')} == {
+        key: before[monday][key] for key in ('source', 'source_actor_id', 'source_at')}
+    assert place(h, w, wednesday, person) == before[wednesday]
 
 
 def test_the_shared_rule_for_an_edit_that_keeps_a_reason(h):

@@ -2680,6 +2680,42 @@ _supersessions_failures = WeakKeyDictionary()
 _SUPERSESSION_CURSOR_KEY = m.SUPERSESSION_CURSOR_KEY
 _SUPERSESSION_DONE = m.SUPERSESSION_DONE
 
+# Email passes rotate the due-department list so a department at the head of a
+# persistent backlog cannot consume every global pass slot indefinitely.
+_EMAIL_DEPARTMENT_CURSOR: WeakKeyDictionary[object, int] = WeakKeyDictionary()
+_EMAIL_DEPARTMENT_CURSOR_LOCK = threading.Lock()
+
+
+def _rotate_email_departments(engine, department_ids):
+    """Start this pass after the department reached by the preceding pass."""
+    if not department_ids:
+        return []
+    rows = list(department_ids)
+    ids = []
+    for row in rows:
+        try:
+            ids.append(row[0])
+        except (IndexError, TypeError):
+            ids.append(row)
+    with _EMAIL_DEPARTMENT_CURSOR_LOCK:
+        previous = _EMAIL_DEPARTMENT_CURSOR.get(engine)
+    if previous is None:
+        offset = 0
+    else:
+        try:
+            offset = (ids.index(previous) + 1) % len(ids)
+        except ValueError:
+            # If the last department drained, continue at the next surviving
+            # id instead of restarting at the head of the persistent backlog.
+            offset = next((index for index, department_id in enumerate(ids)
+                           if department_id > previous), 0)
+    return rows[offset:] + rows[:offset]
+
+
+def _remember_email_department(engine, department_id):
+    with _EMAIL_DEPARTMENT_CURSOR_LOCK:
+        _EMAIL_DEPARTMENT_CURSOR[engine] = department_id
+
 
 def _supersessions_done(engine):
     with transaction(engine) as db:
@@ -3939,20 +3975,35 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     with transaction(engine) as db:
         pending = list(db.execute(select(m.Department.id, m.Department.email_settings).where(not_paused(m.Department.id),
             select(m.Outbox.id).where(m.Outbox.department_id == m.Department.id, m.Outbox.kind == 'email',
-                m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())))
-    for department_id, values in pending:
-        if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass or time.monotonic() - started >= settings.worker_email_budget_seconds:
-            break
-        for _ in range(min(EmailSettings.model_validate(values).batch_size, settings.worker_email_max_per_pass - dispatched)):
-            if stop.asked.is_set() or time.monotonic() - started >= settings.worker_email_budget_seconds:
+                m.Outbox.state.in_(['queued', 'retry']), m.Outbox.next_attempt_at <= m.now()).exists())
+            .order_by(m.Department.id)))
+    pending = _rotate_email_departments(engine, pending)
+    batch_sizes = {department_id: EmailSettings.model_validate(values).batch_size
+                   for department_id, values in pending}
+    # Visit each due department once per round, then begin another round only if
+    # both the global cap and each department's own batch cap still allow it.
+    remaining = [department_id for department_id, _ in pending]
+    sent_by_department = {department_id: 0 for department_id in remaining}
+    while (remaining and not stop.asked.is_set()
+           and dispatched < settings.worker_email_max_per_pass
+           and time.monotonic() - started < settings.worker_email_budget_seconds):
+        next_round = []
+        for department_id in remaining:
+            if stop.asked.is_set() or dispatched >= settings.worker_email_max_per_pass \
+                    or time.monotonic() - started >= settings.worker_email_budget_seconds:
                 break
+            if sent_by_department[department_id] >= batch_sizes[department_id]:
+                continue
             # External I/O locks only this recipient/sender; another job is considered before the next bounded pass.
             changed = email_delivery.dispatch_one(engine, settings, department_id)
             dispatched += 1
+            sent_by_department[department_id] += 1
+            _remember_email_department(engine, department_id)
             email_departments |= changed
             heartbeat(engine)
-            if not changed:
-                break
+            if changed and sent_by_department[department_id] < batch_sizes[department_id]:
+                next_round.append(department_id)
+        remaining = next_round
     departments |= email_departments
     # Projection warming is maintenance, not a claimed job. Callers use this
     # result to assert that cancellation left no runnable work.

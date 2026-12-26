@@ -82,17 +82,22 @@ def archive_state(path: Path):
         size = before[0].st_size
         if not size:
             return INVALID_ARCHIVE
-        digest = recorded_checksum(path)
-        if digest is None:
+        marker_data = marker.read_bytes()
+        manifest_data = manifest.read_bytes()
+        if not marker_data or not manifest_data:
             return UNKNOWN_ARCHIVE
+        digest = recorded_checksum(path)
         actual = sha256(path)
-        metadata = json.loads(manifest.read_text())
+        try:
+            metadata = json.loads(manifest_data)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            metadata = None
         after = tuple(stable_stat(item) for item in (path, manifest, marker))
         if before != after:
             return UNKNOWN_ARCHIVE
     except (OSError, TypeError, ValueError, json.JSONDecodeError):
         return UNKNOWN_ARCHIVE
-    if actual != digest or not isinstance(metadata, dict):
+    if actual != digest or digest is None or not isinstance(metadata, dict):
         return INVALID_ARCHIVE
     if metadata.get('sha256') != digest or metadata.get('bytes') != size:
         return INVALID_ARCHIVE

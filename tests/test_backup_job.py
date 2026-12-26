@@ -74,6 +74,19 @@ def test_retention_preserves_incomplete_archive_in_safety_window(tmp_path):
     assert valid.exists() and incomplete.exists()
     assert incomplete.name not in removed
 
+def test_retention_prunes_stable_malformed_companions(tmp_path):
+    older=datetime(2026,9,20,2,tzinfo=timezone.utc)
+    valid=touch_archive(tmp_path,older)
+    malformed=touch_archive(tmp_path,older+timedelta(days=1))
+    backup_job.checksum_path(malformed).write_text('placeholder checksum')
+    malformed.with_name(malformed.name+'.manifest.json').write_text('placeholder manifest')
+
+    removed=backup_job.prune(tmp_path,1,1)
+
+    assert valid.exists()
+    assert malformed.name in removed
+    assert all(not item.exists() for item in backup_job.companions(malformed))
+
 def fake_utilities(listing='1; 2 TABLE public identities rota\n',fail=None):
     def run(argv,**kw):
         if argv[0]==fail:raise subprocess.CalledProcessError(1,argv)

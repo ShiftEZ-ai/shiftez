@@ -711,6 +711,7 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const reveal=(k:Section)=>{if(open.has(k))return;open.add(k);root.querySelector<HTMLButtonElement>(`[data-section=${k}].folded .fx-fold`)?.dispatchEvent(new Event('unfold'));};
   // The collection toolbar (redrawn with the page); the Distribution list repaints on Sort without a reload.
   let bar:ReturnType<typeof collectionToolbar>|null=null,repaint=()=>{},paintScope=()=>{},findQueued=false,invalidDates=false,bring=false;
+  let filteredEmptySections=new Set<Section>();
   const activeFilters=()=>(view.who?.conditions?.length||0)+WORK.filter(k=>view[k].length).length;
   // One deduplicated list of visible Balance goal cards, shared by the section and the footer count.
   const visibleGoals=(goals:Row[])=>{
@@ -733,7 +734,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
   const draw=(keepToolbar=false)=>{
     if(!keepToolbar)invalidDates=false;
     else if(invalidDates){bar?.sync();paintScope();return;}
-    wanted=new Set();
+    root.querySelector('.fx-filtered-empty')?.remove();
+    wanted=new Set();filteredEmptySections=new Set();
     footStatus.textContent='';
     root.className='fx-page'+(view.density==='compact'?' compact':'');
     const [first,last]=periodDates(view,today);
@@ -777,7 +779,9 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     /** What a part without figures says instead of its answer: its own empty line. */
     const none=(k:Section)=>slots[k].querySelector('.empty-state h2')?.textContent||'None';
     /** `answer` gives false when the page says it already, above this part: then the row is its heading alone. */
-    const done=(k:Section,build:()=>Child[],answer?:()=>Child|false)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer){const said=answer();fold(k,said===false?null:said||none(k));}else slots[k].classList.remove('folded');renderMs+=performance.now()-t;settle();};
+    const done=(k:Section,build:()=>Child[],answer?:()=>Child|false)=>{if(!live())return;const t=performance.now();slots[k].removeAttribute('aria-busy');slots[k].replaceChildren(...build().filter(Boolean) as Node[]);if(answer){const said=answer();fold(k,said===false?null:said||none(k));}else slots[k].classList.remove('folded');renderMs+=performance.now()-t;
+      if(filteredEmptySections.has('distribution')&&filteredEmptySections.has('people')&&!root.querySelector('.fx-filtered-empty'))root.append(el('div',{class:'fx-filtered-empty'},empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')));
+      settle();};
     if(kinds.length>1&&!WISH(view.metric)){for(const k of (['distribution','people','trends','exposure'] as Section[]).filter(show))done(k,()=>[note('Count one kind of session: duty types, clinics or locations. Change it under Filter.','warning')]);}
     const need=(k:Section)=>show(k)&&!slots[k].querySelector('.notice');
     // This report uses publications, including when its score and goals sections are hidden.
@@ -1095,8 +1099,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const h=el('div',{class:'fx-head'},titled(own(d.metric),'How this is shared',basisWords(d),'fx-basis'),when,pick.wrap);
     const key=legend();
     if(!rows.length){bar?.shown(0,undefined,['person','people']);
-      return [h,activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
-        :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
+      if(activeFilters()){filteredEmptySections.add('distribution');return [h];}
+      return [h,empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     // No days available anywhere: nothing is published in the period (the ledger counts published rotas only).
     if(rows.every(r=>r.expected==null))return [h,empty('Nothing published in this period','Choose another period.',links.publication?button('Open Schedule',()=>{location.hash='schedule';},'secondary small'):null,'chart')];
     // Everyone at 0 of an expected 0 is not "within range": nothing was counted (the same answer as the months below, I-29).
@@ -1189,8 +1193,8 @@ export async function fairnessPage(ctx:Context,target:HTMLElement,links:Fairness
     const hasMonths=all.some(r=>Object.keys(r.months||{}).length>0);
     const h=el('div',{class:'fx-head'},el('h2',{},title),chosen&&hasMonths&&all.length>rows.length?el('small',{class:'muted'},`Highest ${rows.length} of ${all.length}`):'',planner?el('div',{class:'fx-head-tools'},who):'');
     if(!all.length){bar?.shown(0,undefined,['person','people']);
+      if(!chosen&&activeFilters()){filteredEmptySections.add('people');return [h];}
       return [h,chosen?empty('Nobody to show','',null,'people')
-        :activeFilters()?empty('Nobody to show','No one in the department matches these filters in this period.',null,'people')
         :empty('Nothing published in this period',`No published ${measureLabel(d.metric).toLowerCase()} in this period.`,null,'chart')];}
     if(!hasMonths)return [h,empty('Nothing counted in this period','',null,'chart')];
     return [h,personLines(rows,monthsOf(first,last),d.unit,measureLabel(d.metric),r=>void drillFor(r)),

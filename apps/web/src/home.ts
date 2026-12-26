@@ -717,7 +717,7 @@ function todayCard(ctx:Context,hooks:HomeHooks){
     do{today=departmentToday();data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));}while(today!==departmentToday());
     return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
       all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
-  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
+  },hooks.phone?'':link('Open in Schedule',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----

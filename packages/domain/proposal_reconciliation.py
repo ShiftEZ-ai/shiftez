@@ -6,6 +6,7 @@ from time import monotonic
 from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, ParticipantInput
 from . import leadership
+from .assignment_override import retained_override_reason
 from .conditions import resolved_rule_context
 from .generation import (allocation_overtime_allowed, assignment_fixed, can_promote_usual_assignee,
                          overtime_role_depends_on_lead)
@@ -103,6 +104,11 @@ def keeps_overtime_booking(old, proposed):
     return all(before[key] == after[key] for key in before if key not in {'team_lead', 'fixed'})
 
 
+def replaced_bookings(shift, removed):
+    """The bookings of this session that a proposal takes out, by person."""
+    return {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
+
+
 def overlay(data, result, additions, removals, *, transient=False):
     value = copy.deepcopy(data)
     removed = {result['removals'][i]['assignment_id'] for i in removals}
@@ -116,6 +122,10 @@ def overlay(data, result, additions, removals, *, transient=False):
         if row['id'] not in touched:
             continue
         previous = {p['id']: p for p in row['participants']}
+        replaced = replaced_bookings(row, removed)
+        for p in changes[row['id']]:
+            # Apply stores this too: a replaced booking keeps its reason only for the same person and times.
+            p['override_reason'] = retained_override_reason(replaced, p['person_id'], p['start'], p['end'])
         proposed = [{**previous[p['id']], **p, 'revision': previous[p['id']]['revision'] + int(not transient)}
                     if p['id'] in removed and p['id'] in previous else p for p in changes[row['id']]]
         row['participants'] = [p for p in row['participants'] if p['id'] not in removed] + proposed
@@ -179,7 +189,7 @@ def reconcile(current, frozen, result, addition_indexes, removal_indexes, *, sub
             code = 'RECURRING_POOL_CHANGED'
         else:
             removed = {result['removals'][i]['assignment_id'] for i in bundle['removal_indexes']}
-            replaced = {p['person_id']: p for p in shift['participants'] if p['id'] in removed}
+            replaced = replaced_bookings(shift, removed)
             for i in bundle['addition_indexes']:
                 proposed = result['additions'][i]['participant']
                 pid = proposed['person_id']

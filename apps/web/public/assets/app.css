@@ -1729,6 +1729,7 @@ button.iss-go:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .wk-cand-top{display:flex;align-items:center;gap:calc(var(--space-2-5) - var(--space-px))}
 .wk-cand-top strong{flex:1;font-size:var(--text-sm);min-width:0}
 .wk-pick{margin:0;flex-basis:100%}
+.wk-handover{display:flex;flex-direction:column;gap:var(--space-2)}
 tr.dt-linked>td{background:var(--accent-soft)}
 /* The one avatar's variants (dom.ts avatar): a duty's tint, or muted for someone who cannot take the place. */
 .avatar.duty{width:28px;height:28px;font-size:var(--text-2xs);background:var(--duty-bg,var(--accent-soft));color:var(--duty-ink,var(--accent-text))}

@@ -39,7 +39,7 @@ import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridC
 import {type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
 import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,overlapChoice,scheduleLeave} from './schedule_data.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
-import {hasCheck,paperCounts,neverChecked,calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
+import {hasCheck,paperCounts,neverChecked,calendarPeriod,addDays,copyDays,startDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
 /** The Schedule's session search options (search.ts), saved with the planner view (search_options). */
 let schedSearch:SearchOptions|undefined;
@@ -8621,10 +8621,7 @@ let readOnlySession:(s:Row)=>void=()=>{};
  *  markFields' cue says it is optional: no placeholder says it again. */
 const routineNote=()=>{const r=area('Change reason','',2);r.input.maxLength=500;return r;};
 function copySelected(data:WorkspaceData){
-  const ids=[...selected],chosen=data.shifts.filter(s=>selected.has(s.id)),dayOf=(at:string)=>toLocal(at,zone()).slice(0,10);
-  const first=chosen.map(s=>dayOf(s.start)).sort()[0]||departmentToday();
-  // The last day a session takes: one that ends at midnight ends on the day before.
-  const last=chosen.map(s=>dayOf(new Date(Date.parse(String(s.end))-1).toISOString())).sort().at(-1)||first;
+  const ids=[...selected],[first=departmentToday(),last=first]=startDays(data.shifts.filter(s=>selected.has(s.id)),zone());
   const may=copyDays(data.workspace as Row&{starts_on:string;ends_on:string},first,last,shiftMonth(first,1));  // clamped: 31 Jan → 28/29 Feb
   const days=(a:string,b:string)=>Math.round((Date.parse(b+'T12:00:00Z')-Date.parse(a+'T12:00:00Z'))/864e5);
   // S-12: the first target day (the shared date picker) with presets, not a day-offset number. OD-17: an undoable draft
@@ -13437,7 +13434,7 @@ function noteItem(n:Row,after:(saved:Row)=>void,tag:'li'|'div'='li'){
   more.addEventListener('click',()=>{const open=item.classList.toggle('open');more.setAttribute('aria-expanded',String(open));more.textContent=open?'Show less':'More';more.setAttribute('aria-label',`${more.textContent}: ${title}`);});
   // maintenance: a published change says which of your own duties went and came (the message is only a short summary).
   const dc=n.duty_changes as {removed?:Row[];added?:Row[]}|undefined,line=(x:Row,word:string)=>el('li',{},el('span',{class:'muted'},word+' '),
-    [formatDay(String(x.start),zone()),`${formatTime(String(x.start),zone())}–${formatTime(String(x.end),zone())}`,x.type,(x.services as string[]|undefined)?.join(', ')||x.location].filter(Boolean).join(' · '));
+    [formatDay(String(x.start),zone()),`${formatTime(String(x.start),zone())}–${formatTime(String(x.end),zone())}`,x.type,(x.services as string[]|undefined)?.join(', ')||x.location,x.team_lead?'you lead this duty':'',x.supervisor?`supervised by ${x.supervisor}`:'',(x.trainees as string[]|undefined)?.length?`you supervise ${(x.trainees as string[]).join(', ')}`:''].filter(Boolean).join(' · '));
   if(dc&&(dc.removed?.length||dc.added?.length))item.querySelector('.note-main')!.append(el('ul',{class:'note-duties'},...(dc.removed||[]).map(x=>line(x,'No longer')),...(dc.added||[]).map(x=>line(x,'Now'))));
   // A coordinator's notice about an absence on a published duty: Replace opens on that duty.
   const ra=n.replace_action as {shift_id?:string;assignment_id?:string;start?:string}|undefined;

@@ -17,6 +17,8 @@ from packages.contracts.schemas import PublicationChangeInput
 
 from . import test_added_person_has_own_role as own_role
 from .governance_support import identity
+from .test_governed_leadership import activate, line, proposal
+from .test_published_replace_hands_over import FIRST, colleague, duty_type, published, replace, roles
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
@@ -773,6 +775,64 @@ def test_the_only_one_who_may_supervise_by_now_is_named_when_nobody_was_chosen(h
     change(h, pub, values(pub))
     waits = only(pending(h, publish_with('bea'))['changes'])
     assert waits['status'] == 'draft' and came(waits, who['ann']) == ('trainee', who['bea'], False)
+
+
+def led_duty(h):
+    """Old leads a duty and supervises Ann there; Bea is on it, too, and New is not. Returns who is who, the publication, its
+    duty and what publishes the duty with other people."""
+    who = {'old': h.seed['people'][0], 'new': colleague(h, 'Synthetic New'), 'bea': colleague(h, 'Synthetic Bea'),
+           **{name: colleague(h, 'Synthetic ' + name, supervises=False, trainee=name in {'ann', 'cy'}) for name in ('ann', 'cy', 'dee')}}
+    typ = duty_type(h, per_supervisor=2)
+    activate(h, proposal(h, [line(typ, [who['old'], who['new'], who['bea']])]))
+
+    def people(*names, **under):
+        return [{'person_id': who[name], 'start': FIRST[0], 'end': FIRST[1], 'team_lead': name == 'old',
+                 **({'participation': 'trainee', 'supervisor_person_id': who[under[name]]} if name in under else {})} for name in (*names, *under)]
+    pub, duty = published(h, typ, *people('old', 'bea', ann='old'))
+
+    def publish_with(*names, **under):
+        draft = h.workspace('Another change', base=pub)
+        kept = {key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes', 'start', 'end')}
+        return h.publish(h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': only(h.detail(draft)['shifts'])['id'],
+            **kept, 'participants': people(*names, **under)}, revision=h.detail(draft)['workspace']['revision'])['workspace'])['publication_id']
+    return who, pub, duty, publish_with
+
+
+@both_databases
+@pytest.mark.parametrize('names, under, ends', [
+    (['old', 'bea', 'dee'], {'ann': 'old'}, None),
+    (['old', 'dee'], {'ann': 'old'}, 'handover_changed'),
+    (['old', 'bea'], {}, 'handover_changed'),
+    (['old', 'bea'], {'ann': 'bea'}, 'handover_changed'),
+    (['old', 'bea'], {'ann': 'old', 'cy': 'old'}, 'handover_changed'),
+], ids=['somebody-else-joined', 'who-was-to-lead-left', 'the-trainee-left', 'the-trainee-has-another', 'one-more-trainee'])
+def test_a_carried_replacement_hands_over_as_planned_or_ends(h, names, under, ends):
+    who, pub, duty, publish_with = led_duty(h)
+    list_ = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=pub)['workspace']
+    made = replace(h, pub, duty, who['old'], who['new'], list_, lead=who['bea'], pairs={who['ann']: who['new']})
+    assert roles(h, made['workspace']) == {who['new']: (False, None), who['bea']: (True, None), who['ann']: (False, who['new'])}
+    new = publish_with(*names, **under)
+    waits = only(pending(h, new)['changes'])
+    assert (waits['status'], waits['ended']['code']) == ('withdrawn' if ends else 'draft', ends)
+    if ends:
+        assert waits['ended']['message'] == ENDINGS[ends]
+        return
+    assert waits['handover'] == made['change']['handover']
+    held = in_list(h, new)
+    assert roles(h, pending(h, new)['workspace']) == {**roles(h, made['workspace']), who['dee']: (False, None)}
+    h.command('coordinator', 'publication.change.undo', {'change_id': waits['id'], 'reason': 'Make it again'}, target=new,
+              revision=pending(h, new)['workspace']['revision'])
+    replace(h, new, only(sessions(h, new)), who['old'], who['new'], pending(h, new)['workspace'], lead=who['bea'], pairs={who['ann']: who['new']})
+    assert in_list(h, new) == held, 'the same as one made fresh'
+
+
+@both_databases
+def test_a_replacement_that_says_nothing_about_a_trainee_who_came_meanwhile_ends(h):
+    who, pub, duty, publish_with = led_duty(h)
+    list_ = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=pub)['workspace']
+    replace(h, pub, duty, who['bea'], who['new'], list_)
+    waits = only(pending(h, publish_with('old', 'bea', ann='bea'))['changes'])
+    assert (waits['status'], waits['ended']) == ('withdrawn', {**waits['ended'], 'code': 'handover_open', 'message': ENDINGS['handover_open']})
 
 
 @both_databases

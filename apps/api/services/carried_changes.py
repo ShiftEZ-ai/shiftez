@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from apps.api import models as m
 from apps.api.errors import Problem
+from packages.contracts import schemas as s
 from packages.domain.time import aware
 
 from . import schedule, swaps
@@ -27,6 +28,8 @@ ENDINGS = {
     'supervisor_left': 'Who was to supervise the person it adds is no longer on this session',
     'supervisor_unable': 'Who was to supervise the person it adds can no longer do that there',
     'role_changed': 'The person it adds is no trainee there now, so nobody can be named to supervise them',
+    'handover_changed': 'Who leads this session, whom somebody supervises there or who was to take over is different now',
+    'handover_open': 'It does not say who takes over the lead or the trainees. Make the change again to name them',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
@@ -209,7 +212,8 @@ def _apply(db, change, matched, current, facts, name):
         seats.append(seat['id'])
     supervisor = _named_supervisor(change, matched)
     made = SimpleNamespace(kind=change['kind'], person_id=change.get('person_id'), reason=change.get('reason'),
-                           supervisor_person_id=supervisor)
+                           supervisor_person_id=supervisor, handover=s.DutyHandover.model_validate(change['handover'])
+                           if change.get('handover') else None)
     # Placed by who made the change, when they made it.
     origin = {'source': 'swap' if change['kind'] == 'swap' else 'manual', 'source_run_id': None,
               'source_actor_id': change['actor_id'], 'source_at': change.get('created_at'), 'override_reason': None}
@@ -219,6 +223,8 @@ def _apply(db, change, matched, current, facts, name):
     except Problem as problem:
         if problem.code == 'DUPLICATE_PARTICIPATION':
             return 'person_joined'
+        if problem.code in {'HANDOVER_REQUIRED', 'HANDOVER_INVALID'}:
+            return 'handover_changed' if made.handover else 'handover_open'
         if problem.code != 'SUPERVISOR_SELECTION_INVALID':
             raise
         there = {p['person_id'] for p in before[0]['participants'] if p['id'] not in seats}

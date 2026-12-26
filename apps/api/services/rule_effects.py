@@ -810,11 +810,9 @@ def review(db, actor, policy_id, *, decision=None):
         m.Job.workspace_id.in_([workspace.id for workspace in workspaces]),
         or_(matches(frozen, (m.Job.read_metadata, 'input_snapshot')),
             matches(m.Job.result_summary['result'], (m.Job.result_summary, 'result')))]
-    safety_selectors = {}
-    if s.safety_rule(policy.definition):
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors[policy.id] = selector_currency
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {policy.id: policy.definition})
+    if selector_currency := safety_selectors.get(policy.id):
         candidate.append(or_(frozen['bindings'][0]['safety_selector_currency'].as_string() == selector_currency,
             m.Job.result_summary['result']['bindings'][0]['safety_selector_currency'].as_string() == selector_currency))
     # Read the latest matching job and just its baseline manifest, leaving both large job columns deferred.

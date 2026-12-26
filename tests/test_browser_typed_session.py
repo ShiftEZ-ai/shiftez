@@ -7,7 +7,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, holding, live_server, reads_settled, route_fetch, wait_held, wait_until  # noqa: F401
+from .test_browser import browser, expect_loaded, holding, live_server, reads_settled, route_fetch, wait_held, wait_until  # noqa: F401
 from .test_browser_live_scopes import command
 from .test_browser_session_address import desk, rota  # noqa: F401
 
@@ -29,6 +29,7 @@ def edit_second(desk, rota, **change):
 
 def edit_first(desk, rota):
     desk.go(rota['link'])
+    expect_loaded(desk.page, 'schedule')  # on a busy machine this alone can take the time the panel is given
     desk.opened(rota['first'])
     desk.panel.get_by_role('button', name='Edit session', exact=True).click()
     form = desk.page.locator('.dock-panel form')
@@ -61,6 +62,7 @@ def test_a_colleagues_save_elsewhere_keeps_the_form_and_both_changes_are_saved(d
     assert shifts[rota['second']]['participants'] == []
 
 
+@pytest.mark.both_looks
 def test_a_colleagues_save_of_the_same_session_asks_line_by_line(desk, rota):
     """Both changed the one person on it, one the role and one the overtime; the colleague also moved the end. Each keeps what the planner chose."""
     page, form = desk.page, edit_first(desk, rota)
@@ -96,8 +98,8 @@ def test_a_save_that_lands_during_the_forms_own_check_is_not_missed(desk, rota):
             route.continue_()
         else:
             held.append((route, route_fetch(route)))
-    page.route('**/api/planner/preview', hold)
     form = edit_first(desk, rota)
+    page.route('**/api/planner/preview', hold)  # only now: held while the form opens, its opening check would never settle
     role = form.get_by_label('Participation role', exact=True).first
     role.select_option('supervisor')
     wait_held(page, held)
@@ -110,6 +112,7 @@ def test_a_save_that_lands_during_the_forms_own_check_is_not_missed(desk, rota):
     expect(role).to_have_value('supervisor')
 
 
+@pytest.mark.both_looks
 def test_without_any_news_the_server_refuses_the_save_and_nothing_is_overwritten(desk, rota):
     page = desk.page
     form = edit_first(desk, rota)
@@ -132,6 +135,7 @@ def test_taking_someone_off_and_locking_go_through_after_an_unheard_save(desk, r
     """The page has not heard of the colleague's save yet: the first sending is refused, the second carries the new version."""
     page = desk.page
     desk.go(rota['link'])
+    expect_loaded(page, 'schedule')
     desk.opened(rota['first'])
     reads_settled(page)
     page.evaluate('() => {frames_.deaf = true}')

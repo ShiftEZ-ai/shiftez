@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock  # noqa: F401
+from .test_browser import config_section, browser, live_server, sign_in, navigate, condition, pick, wait_held, open_rota, open_scheduling, save_dialog, open_config, restart_app, pause_clock, reads_settled  # noqa: F401
 from .test_browser_p2_groups import display, person, group
 
 pytestmark = pytest.mark.browser
@@ -183,28 +183,9 @@ def test_submit_says_when_its_checks_could_not_be_read(browser, live_server, h):
         context.close()
 
 
-def test_an_approval_shows_approved_even_when_the_rota_list_is_slow_to_read(browser, live_server, h):
-    """SW3-B-03: after Approve the page shows the approved rota (Publish…, no Approve) and says so at once; it no longer
-    waits on (or falls back to the pre-approval state over) a failed read of the whole rota list."""
-    w = h.lifecycle(h.shift(h.workspace('Approval reply'))['workspace'], 'submit')['workspace']
-    context, page = sign_in(browser, live_server, 'approver', DESKTOP, route='planner/' + w['id'])
-    try:
-        page.get_by_role('button', name='Approve rota', exact=True).click()
-        form = page.get_by_role('dialog', name='Approve rota', exact=True)
-        form.get_by_label('Note', exact=True).fill('Independent review')
-        page.route('**/api/workspaces?*', lambda route: route.fulfill(status=502, body='Bad gateway'))
-        save_dialog(form, 'Approve rota')
-        expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
-        expect(page.get_by_role('button', name='Publish…').first).to_be_visible()
-        expect(page.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
-    finally:
-        page.unroute_all(behavior='ignoreErrors')
-        context.close()
-
-
 def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_server, h):
     """Issue 1389: the top bar shows the approved rota (Approved, Publish…, no Approve rota) from the approval's own
-    reply, together with the confirmation; it never waits for the rota to be read again (held unanswered here)."""
+    reply, together with the confirmation: it asks for no rota and no rota list again, and none would be answered here."""
     w = h.lifecycle(h.shift(h.workspace('Approval top bar (test)'))['workspace'], 'submit')['workspace']
     context, page = sign_in(browser, live_server, 'approver', DESKTOP)
     try:
@@ -214,14 +195,16 @@ def test_an_approval_shows_approved_in_the_top_bar_from_its_reply(browser, live_
         bar.get_by_role('button', name='Approve rota', exact=True).click()
         form = page.get_by_role('dialog', name='Approve rota', exact=True)
         form.get_by_label('Note', exact=True).fill('Independent review')
-        # From here no read of this rota is answered: what the page shows comes from the approval's reply alone.
-        page.route(lambda url: f"/api/workspaces/{w['id']}?" in url or f"/api/workspaces/{w['id']}/parts" in url, lambda route: None)
+        # From here no rota read is answered: what the page shows comes from the approval's reply alone.
+        held = []
+        page.route('**/api/workspaces**', lambda route: held.append(route.request.url))
         form.get_by_role('button', name='Approve rota', exact=True).click()
         expect(page.locator('.toast').filter(has_text='Approved · ready to publish')).to_be_visible()
         expect(form).to_have_count(0)
         expect(bar.locator('.rota-status').first).to_contain_text('Approved')
         expect(bar.get_by_role('button', name='Publish…')).to_be_visible()
         expect(bar.get_by_role('button', name='Approve rota', exact=True)).to_have_count(0)
+        assert held == []
     finally:
         page.unroute_all(behavior='ignoreErrors')
         context.close()
@@ -239,13 +222,18 @@ def test_a_line_for_one_person_names_them_whatever_its_reach_count(browser, live
     rule = catalogue_rule(h, 'duties_per_week', [line({'max': {'value': 5, 'level': 'mandatory'}}, note='Department default'), mine])
     line_id = next(l['id'] for l in rule['definition']['rule']['lines'] if l.get('note') == 'One person')
 
+    asked = []
+
     def nobody(route):
+        asked.append(route)
         rule = parse_qs(urlparse(route.request.url).query).get('policy_id', [''])[0]
         route.fulfill(json={'details': {rule: {'lines': [{'line_id': line_id, 'people': [], 'clinics': []}]}}})
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
         page.route(lambda url: '/api/policies/reach' in url and 'line_id=' in url, nobody)
         panel = open_line(page, 'duties_per_week', line_id)
+        wait_held(page, asked)
+        reads_settled(page)  # drawn from the count of 0
         says = panel.locator('.rc-says')
         expect(says).to_contain_text(person(h) + ': ')
         expect(says).not_to_contain_text('No one')
@@ -510,9 +498,9 @@ def test_withdrawing_an_upcoming_eligibility_previews_duties_before_saving(brows
         context.close()
 
 
-def test_configuration_histories_share_one_view_with_by_and_restore(browser, live_server, h):
-    """SW3-D-07: Notifications › History reads like every configuration history (Version · Saved · By · … · Reason),
-    names who saved each version and restores an earlier one as a new version."""
+def test_the_settings_history_says_who_changed_what_and_restores_it(browser, live_server, h):
+    """SW3-D-07: History on a settings page is the one settings history at that page: from → to, the reason and who saved
+    it. An earlier save comes back as a new one, and an opened row shows its reason."""
     from .test_browser_pwa import policy
     policy(h)
     policy(h, revision=2, push_enabled=False, reason='Quiet for the pilot')
@@ -520,23 +508,26 @@ def test_configuration_histories_share_one_view_with_by_and_restore(browser, liv
     context, page = sign_in(browser, live_server, 'admin', DESKTOP, route='configuration/notifications')
     try:
         page.locator('#main').get_by_role('button', name='History', exact=True).click()
-        history = page.get_by_role('dialog', name='Notifications history')
-        expect(history.locator('thead')).to_contain_text('VersionSavedBySettingsReason')
-        latest = history.locator('tbody tr').first
+        history = page.get_by_role('region', name='Settings history')
+        latest = history.locator('.sh-item').first
         expect(latest).to_contain_text(admin)
-        expect(latest).to_contain_text('Alerts off')
-        on = history.locator('tbody tr').filter(has_text='Department alerts for the test')
-        expect(on).to_contain_text('Alerts on')
-        on.get_by_role('button', name=re.compile('^Restore version ')).click()
-        confirm = page.get_by_role('dialog', name=re.compile('^Restore version '))
+        expect(latest.get_by_role('button', name=re.compile('^Alerts on phones and computers from On to Off .*Quiet for the pilot'))).to_be_visible()
+        expect(latest.get_by_role('button', name='Undo this change', exact=True)).to_be_visible()
+        on = history.locator('.sh-item').filter(has_text='Department alerts for the test')
+        on.locator('.sh-row').click()
+        expect(on.locator('.sh-why')).to_have_text('Department alerts for the test')
+        on.get_by_role('button', name='Restore to this save', exact=True).click()
+        confirm = page.get_by_role('dialog', name='Restore to this save')
+        expect(confirm).to_contain_text('All notification settings go back together.')
         confirm.get_by_label('Reason').fill('Back to alerts on')
         confirm.get_by_role('button', name='Restore', exact=True).click()
-        expect(page.locator('.toast').filter(has_text='Earlier notifications restored.')).to_be_visible()
+        expect(page.locator('.toast').filter(has_text='Earlier settings restored.')).to_be_visible()
         assert h.get('admin', '/api/admin/notifications/policy')['policy']['push_enabled'] is not False
     finally:
         context.close()
 
 
+@pytest.mark.both_looks
 def test_publishing_says_published_before_the_page_reads_again(browser, live_server, h):
     """SW3-B-07: "Published" is said as soon as the server confirms, not after the reads that redraw the page (which
     took minutes under load and left "Approved · Publish…" with no message)."""
@@ -561,9 +552,9 @@ def test_leaving_unsaved_settings_for_another_section_names_that_section(browser
     "…to Configuration" (the page you are already on)."""
     context, page = sign_in(browser, live_server, 'admin', DESKTOP)
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         page.get_by_label('Department name', exact=True).fill('Fictional unsaved department')
-        page.get_by_role('navigation', name='Configuration sections').get_by_role('button', name='Tags', exact=True).click()
+        config_section(page, 'Tags').click()
         expect(page.get_by_role('dialog', name='Leave this page?')).to_contain_text('Your changes on this page are lost if you go to Tags.')
     finally:
         context.close()

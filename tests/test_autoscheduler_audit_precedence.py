@@ -12,6 +12,7 @@ from packages.contracts.schemas import PolicyDefinition
 from packages.domain import cp_sat, generation, rule_lines
 from packages.domain.conditions import active_rules, conditions_match, scope_tree, with_tags
 from packages.domain.validation import evaluate, named_people
+from .engine_runs import COMPLETE, LEFT_OPEN, finished_run
 from .test_rule_catalogue_guard import catalogue, line
 
 
@@ -33,10 +34,8 @@ def rule(data, entry, *lines):
     return policy
 
 
-def solve(data, engine):
-    if engine == "cp_sat":
-        return cp_sat.generate(data, 3, 1, deterministic=True)
-    return generation.generate(data, 3)
+def solve(data, engine, ends):
+    return finished_run(cp_sat.generate if engine == "cp_sat" else generation.generate, data, ends=ends)
 
 
 def outcome(result):
@@ -76,7 +75,7 @@ def test_nested_person_line_has_person_precedence(h, engine):
     rule(data, "duties_per_week",
          line(who=tree("tags", "audit_group"), numbers={"max": {"value": 1}}),
          line(who=tree("person_ids", person, nested=True), numbers={"max": {"value": 2}}))
-    result = solve(data, engine)
+    result = solve(data, engine, COMPLETE)
     candidate = proposal(data, result)
     # The person line permits both duties; each session independently needs one person.
     assigned = [p for s in candidate["shifts"] for p in s["participants"]]
@@ -207,8 +206,8 @@ def test_person_quota_flat_and_nested_block_precedence_is_equivalent(nested, com
     for day in (5, 15):
         a = datetime.fromisoformat(f"2026-10-{day:02}T08:00:00+00:00")
         b = datetime.fromisoformat(f"2026-10-{day:02}T12:00:00+00:00")
-        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (
-            compound and day == 5)
+        # The person's line begins on the tenth: until then the line for everyone holds, however the person is named (#4887).
+        assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b) is (day == 5)
     if compound:
         data["people"][person]["tags"] = []
         assert conditions_match(data, scope_tree(broad["definition"]["scope"]), person, None, a, b)
@@ -275,7 +274,7 @@ def test_optional_or_negated_person_cannot_override_group_cap(h, engine, selecto
     assert any(f["code"] == "MAX_DUTIES" and f["severity"] == "error" for f in findings), findings
     for shift in data["shifts"]:
         shift["participants"] = []
-    result = solve(data, engine)
+    result = solve(data, engine, LEFT_OPEN)
     candidate = proposal(data, result)
     assert sum(len(s["participants"]) for s in candidate["shifts"]) < 2, outcome(result)
 
@@ -298,7 +297,7 @@ def test_nested_person_safety_line_cannot_relax_broader_rest(h, engine):
                and f["detail"]["required_hours"] == 4 for f in findings), findings
     later["participants"] = []
     data["generation_options"] = {"mode": "fill_gaps", "shortlist_width": 0}
-    result = solve(data, engine)
+    result = solve(data, engine, LEFT_OPEN)
     candidate = proposal(data, result)
     shifts = {s["id"]: s for s in candidate["shifts"]}
     assert [p["person_id"] for p in shifts[earlier["id"]]["participants"]] == [person]

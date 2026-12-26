@@ -9,10 +9,7 @@ import pytest
 
 
 EXPECTED_SIGNIN_MESSAGE = 'Can\u2019t reach the server. Check your connection and try again.'
-EXPECTED_WRITE_MESSAGE = (
-    'Connection lost. A save may have committed. '
-    'Retry the same operation; do not re-enter it as a new action.'
-)
+EXPECTED_WRITE_MESSAGE = 'Connection lost. It may have been saved. Check before you try again.'
 EXPECTED_READ_MESSAGE = 'Connection lost. The server could not be reached.'
 
 
@@ -142,6 +139,7 @@ class MockNode {
       this.childNodes.push(node);
     }
   }
+  prepend(node) { this.insertBefore(node, this.childNodes[0]); }
   insertBefore(node, ref) {
     node.parentNode = this;
     const idx = ref ? this.childNodes.indexOf(ref) : -1;
@@ -286,13 +284,13 @@ const dom = await import({json.dumps(dom_url)});
 const loading = await import({json.dumps(loading_url)});
 const {{ApiError, get, identify, login, oidcDepartments, oidcChoose, oidcCancel, sessionKey}} = api;
 const {{el, field, check, select, button, iconButton, note, avatar, announce, readFailed, signedOutCard}} = dom;
-const {{busy}} = loading;
+const {{busy, working}} = loading;
 
 let offline = false;
 let remembered = null;
 let booted = 0;
 let signinChoice = '';
-const takeSigninError = () => '';
+const takeSigninError = () => '', takePasswordSet = () => false;
 const setTableAccount = () => {{}};
 const forgetSession = () => {{}};
 const documentTitle = () => {{}};

@@ -365,6 +365,7 @@ def test_coordinator_withdraws_own_request_and_undo_brings_it_back(browser, live
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_line_opened_by_link_uses_one_combined_read(browser, live_server, h):
     """#rules/<rule>/<line>: the rule, its check and the line's reach come from one detail read, not the whole
     catalogue, a check and a reach read in turn."""

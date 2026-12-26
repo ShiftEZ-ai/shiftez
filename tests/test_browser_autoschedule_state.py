@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import pytest
 from playwright.sync_api import expect
 
+from apps.api import models as m
+from apps.api.db import transaction
 from apps.worker.main import process_one
 from packages.contracts import schemas as s
 from .browser_seed import seeded
@@ -394,10 +396,12 @@ def test_redo_of_an_applied_proposal_refreshes_the_footer(browser, cp_server, h)
 
         # Let each check settle through its status response before a live update can refresh the rota separately.
         with holding(page) as held:
-            held.hold(re.compile(r'/api/events(?:\?|$)'))
+            live = re.compile(r'/api/events(?:\?|$)')
+            held.hold(live)
             joined = _joins(page)
             panel.get_by_role('button', name='Apply 1 change', exact=True).click()
             expect(page.locator('.toast').filter(has_text='Suggestions applied')).to_be_visible()
+            wait_held(page, held[live])  # the live stream the page opened to follow this check
             _finish_rota_check(page, h, w['id'], joined)
             expect(ready).to_be_visible()
 
@@ -874,7 +878,8 @@ def test_run_is_disabled_with_reason_for_empty_scope(browser, cp_server, h):
 def test_failed_auto_check_is_said_once(browser, cp_server, h):
     """SR-19: a refused automatic rota check says so once, instead of leaving a silent "Needs a check". B7 (FE-B): it is
     one line under the toolbar naming why, with Check again, never a toast that goes away; the footer reads Check stopped · Check again (DL-018: the pill follows the line).
-    The automatic check is the one the person's own Reopen asks for (an opening alone starts none, #432)."""
+    The automatic check is the one the person's own Reopen starts on the server while a worker runs (an opening alone
+    starts none, #432): the worker's failure is written on that job. Check again is then refused in the page's own request."""
     w = h.shift(h.workspace('Check refused'))['workspace']  # staffed: nothing must be fixed, so it can be submitted
     # A Monday restriction leaves the Sunday session feasible; the checked draft is submitted, then reopened in the page.
     h.policy({'kind': 'restriction', 'weekdays': [0]}, checked=[w])
@@ -889,10 +894,20 @@ def test_failed_auto_check_is_said_once(browser, cp_server, h):
     page.route('**/api/commands', refuse)
     try:
         open_rota(page, w['id'])
-        decide(page, 'Reopen as draft')
-        line = page.locator('#main .check-stopped')
+        with page.expect_response(lambda r: re.search(r'/api/jobs/[^/]+/status$', r.url)):  # the page follows the server's job
+            decide(page, 'Reopen as draft')
+        job, = [j for j in h.get('coordinator', '/api/jobs?workspace_id=' + w['id'])['jobs'] if j['status'] == 'queued']
+        with transaction(h.app.state.engine, write=True) as db:
+            row = db.get(m.Job, job['id'])
+            row.status, row.error_code, row.completed_at = 'failed', 'DATABASE_UNAVAILABLE', m.now()
+            row.revision += 1
+        line, why = page.locator('#main .check-stopped'), s.JOB_STOPS['validation']['DATABASE_UNAVAILABLE']
         expect(line).to_have_count(1)
-        expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. Check unavailable\.'))
+        expect(line).to_contain_text(re.compile(r'^The check stopped( after \d+:\d\d)?\. ' + re.escape(why['what'])))
+        line.get_by_role('button', name='Check again', exact=True).click()
+        expect(line).to_contain_text(re.compile(r'^The check stopped after \d+:\d\d\. (Check unavailable|No clear answer came back\. A check does not change the rota)\.'))
+        expect(line).not_to_contain_text('saved')  # a check saves nothing on the rota
+        expect(line).to_have_count(1)
         expect(line.get_by_role('button', name='Check again', exact=True)).to_be_visible()
         # DL-018: one state, one verb: the pill says what the line says
         expect(page.locator('.app-footer').get_by_role('button', name='Check stopped · Check again')).to_be_visible()
@@ -909,12 +924,15 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
     claim about the rota: its progress shows, never "Rota changed" or "Older run"."""
     w, job = _queued_generation_rota(h)
 
+    preparing = []
+
     def unprepared(route):
         reply = route_fetch(route)
         body = reply.json()
         for j in body.get('jobs') or [body.get('job') or {}]:
             if j.get('id') == job['id']:
                 j.update(input_fingerprint=None, currency='preparing')
+                preparing.append(route)
         route.fulfill(response=reply, json=body)
 
     context, page = sign_in(browser, cp_server, 'coordinator', viewport={'width': 1440, 'height': 900})
@@ -923,6 +941,8 @@ def test_a_queued_run_not_compared_yet_never_says_the_rota_changed(browser, cp_s
         open_rota(page, w['id'])
         panel = page.locator('#auto-panel')
         expect(panel.get_by_role('progressbar', name='Auto-schedule progress')).to_be_visible()
+        wait_held(page, preparing)
+        reads_settled(page)  # the page has read the run as not compared yet
         expect(panel).not_to_contain_text('Rota changed')
         expect(panel).not_to_contain_text('Older run')
     finally:

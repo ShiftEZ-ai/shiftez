@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, open_rota, navigate  # noqa: F401
+from .test_browser import wait_held, browser, live_server, sign_in, open_rota, navigate  # noqa: F401
 from .test_browser_schedule import show
 from .test_browser_published_changes import published
 from .test_published_changes import change, issued
@@ -124,8 +124,10 @@ def test_publish_confirms_on_the_published_rota_not_inside_a_closing_dialog(brow
         dialog.get_by_role('button', name='Publish', exact=True).click()
         held = []
         page.route('**/api/workspaces?*', lambda route: held.append(route))  # the refresh after publishing waits
-        with page.expect_request(lambda r: '/api/workspaces?' in r.url):
+        with page.expect_request(lambda r: '/api/workspaces?' in r.url) as asked:
             dialog.locator('button.armed').click()
+        wait_held(page, held)
+        assert held[0].request == asked.value  # no list read was answered first
         expect(dialog).to_have_count(0)  # closed once published, while the page is read again
         for route in held:
             route.continue_()
@@ -167,6 +169,7 @@ def test_a_phone_sheet_is_not_covered_by_a_message_about_the_page_behind_it(brow
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_the_rule_lines_table_keeps_valid_and_reach_on_screen_at_1440(browser, live_server, h):
     from .test_browser_rule_catalogue import flag
     from .test_browser_rule_catalogue_conflicts import crafted

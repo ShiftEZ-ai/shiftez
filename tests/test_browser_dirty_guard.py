@@ -13,7 +13,7 @@ pytestmark = pytest.mark.browser
 def test_leaving_unsaved_settings_asks_keep_editing_or_discard(browser, live_server, h, how):
     context, page = sign_in(browser, live_server, 'admin')
     try:
-        open_config(page, 'Department settings')
+        open_config(page, 'Department details')
         name = page.get_by_label('Department name', exact=True)
         saved = name.input_value()
         name.fill('Fictional unsaved department')

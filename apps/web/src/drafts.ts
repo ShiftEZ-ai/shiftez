@@ -7,11 +7,12 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
-import {CAPABILITIES} from './generated.js';
+import {issueList} from './issue_marker.js';
+import {CAPABILITIES,type LiveChange,type WorkerSummary} from './generated.js';
 import type {Row} from './types.js';
 import type {PlanningSettingsRead} from './scheduling_groups.js';
 
@@ -62,10 +63,13 @@ export function designateDraft(w:Row,done:()=>unknown){
     'Make it the rota',el('p',{class:'span-2'},'Every scheduling group edits its own people in it. Other drafts stay as they are.'));
 }
 let coordinators:Promise<string[]>|null=null;
-/** The configured Rota Coordinators (planning settings), read once per page load; the reply's one type is the contract's. */
+/** The configured Rota Coordinators (planning settings), kept until the settings change or the session ends; the reply's
+ *  one type is the contract's. A failed read rejects and is asked again next time: it never answers "none". */
 export const rotaCoordinators=()=>coordinators||=get<PlanningSettingsRead>('/api/planning-settings')
-  .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;if(sessionChanged(e))throw e;return [];});
+  .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;throw e;});
 window.addEventListener('rota-saved',e=>{if(String((e as CustomEvent).detail?.kind||'').startsWith('planning.settings'))coordinators=null;});
+window.addEventListener('live-changes',e=>{const changes=(e as CustomEvent<LiveChange[]|null>).detail;if(!changes||changes.some(c=>c.scope==='settings'))coordinators=null;});
+onSessionReset(()=>{coordinators=null;});
 
 // ---- maintenance · Merge into rota (P2-BE `workspace.merge.preview` / `.apply`) ----
 type Choice='rota'|'yours'|'left_out'|'not_merged';
@@ -137,7 +141,8 @@ export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=
 /** Merge into rota… (maintenance): the docked panel, the same as the auto-schedule result (a merge applies a proposal). */
 export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>()){
   // A new preview reads the rota as it is now: a failed merge may mean the rota moved on since this page read it.
-  const again=async(choices:Map<string,Choice>)=>{const now=await get<{revision:number}>(`/api/workspaces/${h.rota.id}/summary`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
+  // Only its revision is asked for, so the summary's small view is enough.
+  const again=async(choices:Map<string,Choice>)=>{const now=await get<WorkerSummary>(`/api/workspaces/${h.rota.id}/summary?view=worker`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
   dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${w.name} → ${h.rota.name}`,width:480,build:({body,close})=>{
     body.append(working('Checking your changes against the rota…'));
     mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota'},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)
@@ -176,9 +181,9 @@ export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>(
         p.after.places_open!=null?tile('Open places',String(p.after.places_open),change(p.after.places_open,before?.places_open),''):'',
         p.after.could!=null?tile('Could improve',String(p.after.could),'',''):''));
       // A merge may never add a must-fix or make one worse (D20): said, and Merge stays off.
-      const worse=blocked?outcome('err','Merging would add or worsen a must-fix cause',...(p.new_or_worse_findings||[]).slice(0,3).map(f=>String(f.message||''))):'';
+      const worse=blocked?[outcome('err','Merging would add or worsen a must-fix cause'),issueList((p.new_or_worse_findings||[]).map(f=>({severity:'error' as const,words:String(f.message||'')})),{limit:3,expand:true})]:null;
       const disclose=w.visibility==='private'?el('p',{class:'g-held'},icon('eye'),'Merging shares this draft and its history with department planners'):'';
-      body.replaceChildren(worse||head,changed,
+      body.replaceChildren(...(worse||[head]),changed,
         look.length?el('section',{'aria-label':'Need a look'},el('div',{class:'decide-head'},el('h3',{},'Need a look'),badge(String(look.length),'warn')),el('ul',{class:'fix-list merge-look'},...look.map(row))):'',
         after,
         fits.length?el('section',{'aria-label':'Changes that fit'},el('h3',{},`${plural(fit,'change')} that fit${fit===1?'s':''}`),el('ul',{class:'fix-list merge-fits'},...fits.map(row))):'',

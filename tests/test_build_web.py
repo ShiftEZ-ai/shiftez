@@ -15,7 +15,7 @@ def stand_in_build(tmp_path, cycles=()):
     scripts.mkdir()
     shutil.copy2(ROOT / "scripts/build_web.py", scripts)
     (scripts / "check_web_import_cycles.py").write_text(
-        f"def findings(assets):\n    assert assets.name == 'assets'\n    return {list(cycles)!r}\n", encoding="utf-8")
+        f"def findings(assets):\n    assert assets.name == 'modules'\n    return {list(cycles)!r}\n", encoding="utf-8")
     (scripts / "preload_web.py").write_text(
         "def add_preloads(dist):\n    (dist / 'preloaded').write_text('yes')\n", encoding="utf-8")
     (scripts / "generate_contracts.py").write_text(
@@ -28,12 +28,13 @@ def stand_in_build(tmp_path, cycles=()):
     compiler.write_text("", encoding="utf-8")
     (tmp_path / "apps/web/public").mkdir(parents=True)
     (tmp_path / "apps/web/public/index.html").write_text("<!doctype html>\n", encoding="utf-8")
+    (tmp_path / "apps/web/tsconfig.json").write_text("{}", encoding="utf-8")
     stubs = tmp_path / "bin"
     stubs.mkdir()
     node = stubs / "node"
-    # A stand-in compiler: report the pinned version, then emit apps/web/dist for -p.
-    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; else mkdir -p apps/web/dist/assets; fi\n',
-                    encoding="utf-8")
+    # A stand-in compiler: report the pinned version, then create the output folder, the last argument.
+    node.write_text('#!/bin/sh\nif [ "$2" = --version ]; then echo "Version 9.9.9"; exit; fi\n'
+                    'for out; do :; done\nmkdir -p "$out"\n', encoding="utf-8")
     node.chmod(0o755)
     return {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}"}
 
@@ -55,6 +56,15 @@ def test_build_web_fails_on_a_new_import_cycle_before_preloading(tmp_path):
                             cwd=tmp_path, env=env, capture_output=True, text=True, timeout=60)
     assert result.returncode == 1 and "new import cycle: a, b" in result.stderr
     assert not (tmp_path / "apps/web/dist/preloaded").exists()
+
+
+def test_the_compiled_client_carries_no_comments_but_the_icons_attribution(client_modules):
+    """Comments were a quarter of the compressed client; every build (local, CI, image) reads this one file.
+    tsc keeps a "/*!" comment only at the top of a module and with an empty line after it."""
+    settings = json.loads((ROOT / "apps/web/tsconfig.json").read_text(encoding="utf-8"))
+    assert settings["compilerOptions"]["removeComments"] is True
+    first = (client_modules / "wb_icons.js").read_text(encoding="utf-8").splitlines()[0]
+    assert first.startswith("/*!") and "Lucide (LICENSE-lucide)" in first
 
 
 def test_build_web_refuses_unknown_options(tmp_path):

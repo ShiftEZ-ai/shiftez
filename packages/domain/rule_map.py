@@ -425,25 +425,42 @@ def _clinic_grants(data, department_id):
     return by_clinic
 
 
-def _skill_context(data, scope, pool, by_clinic):
-    if not by_clinic:
-        return frozenset(), frozenset()
-    scopes, seen, skills, presence, negative = [scope], set(), set(), False, False
+def scope_and_sources(data, scope, pool):
+    """A scope, then the scope of every line it gives way to: whom it reaches can turn on any of them."""
+    scopes, seen = [scope], set()
     while scopes:
         item = scopes.pop()
         if id(item) in seen:
             continue
         seen.add(id(item))
+        yield item
+        scopes.extend(source['definition']['scope'] for source in
+                      selector_sources(pool, item.get('conditions'), data.get('_line_index_cache')))
+
+
+def _skill_context(data, scope, pool, by_clinic):
+    if not by_clinic:
+        return frozenset(), frozenset()
+    skills, presence, negative = set(), False, False
+    for item in scope_and_sources(data, scope, pool):
         skills.update(item.get('capability_ids') or ())
         for line in _lines(item.get('conditions'), {'capability_ids'}):
             skills.update(absolute_values(line) or ())
             presence |= line.get('op') in {'empty', 'not_empty'}
             negative |= line.get('op') in {'none', 'is_not'}
-        scopes.extend(source['definition']['scope'] for source in
-                      selector_sources(pool, item.get('conditions'), data['_line_index_cache']))
     people = frozenset().union(*(by_clinic.values() if presence else
                                  (by_clinic.get(skill, ()) for skill in skills)))
     return people, people if presence or negative else frozenset()
+
+
+def _duty_dated(data, scope, pool):
+    """Whether a scope, or a line it gives way to, depends on the duty's date: nobody is reached on another day."""
+    return any(has_session_lines(scope_tree(item), {'date', 'date_set_ids'}) for item in scope_and_sources(data, scope, pool))
+
+
+def _day_can_match(data, scope, a, b, department_id):
+    """Whether a dated scope's session side can hold in [a, b) for anyone: asked once, before each person is."""
+    return scope_has_duty_witness(data, session_scope(scope), None, a, b, department_id)
 
 
 def line_check_scope(before, after, previous, policy_id):
@@ -1076,6 +1093,7 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     reads them (their lines, and the rules that replace them for some people); a proposed rule as if it were active.
     Each distinct scope is asked once per person (a quota's minimum, maximum and target share it), and a scope
     limited to listed people asks only them."""
+    from .rule_lines import unlimited_copies
     zone = data['organisation']['timezone']
     live = [p for p in policies if p['status'] == 'active' and p.get('active', True)]
     known = {p['id'] for p in live}
@@ -1087,7 +1105,11 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
     selected = [p for p in policies if (policy_id is None or p['id'] == policy_id)
                 and (line_id is None or any(line.get('id') == line_id for line in p['definition']['rule'].get('lines') or []))]
     ids = {p['id'] for p in selected}
-    chosen = [c for c in copies if c['id'] in ids and (line_id is None or (c.get('template_line') or {}).get('id') == line_id)]
+    chosen = [c for c in copies if c['id'] in ids]
+    written = {(c['id'], (c.get('template_line') or {}).get('id')) for c in chosen}
+    chosen += [c for p in selected if p['definition']['rule']['kind'] == 'catalogue' and p['definition']['rule'].get('on', True)
+               for c in unlimited_copies(p, {line for rule, line in written if rule == p['id']})]
+    chosen = [c for c in chosen if line_id is None or (c.get('template_line') or {}).get('id') == line_id]
     if details:
         sources = {(p['id'], line['id']): line for p in selected for line in p['definition']['rule'].get('lines') or []}
         found = reach_details(data, chosen, a, b, sources=sources, line_id=line_id)
@@ -1107,10 +1129,12 @@ def reach(data, policies, a, b, *, details=False, policy_id=None, line_id=None):
         if key not in seen:
             listed = _listed(scope)
             clinic_people, _ = _skill_context(data, scope, copies, clinic_grants[c['department_id']])
+            dated = _duty_dated(data, scope, copies)
+            possible = not dated or lo < hi and _day_can_match(data, scope, lo, hi, c['department_id'])
             seen[key] = {pid for pid in (people if listed is None else [p for p in people if p in listed])
-                          if lo < (end := min(hi, active_ends[pid]))
+                          if possible and lo < (end := min(hi, active_ends[pid]))
                           and (scope_has_duty_witness(data, scope, pid, lo, end, c['department_id'])
-                               if pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
+                               if dated or pid in clinic_people else scope_applies(data, scope, pid, None, lo, end))}
         out[c['id']] |= seen[key]
     return {rid: len(found) for rid, found in out.items()}
 
@@ -1121,14 +1145,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
     Condition matching and bucket ownership remain in conditions.py; the map only projects those answers onto
     records and asks the existing workload/quota calculators for their numbers.
     """
-    from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, matched_paths, rule_holds
+    from .conditions import SESSION_FIELDS, _requirements, _scope_duty_contexts, bucket_keys, counting_key, counting_views, path_reader, rule_holds
     from .quotas import evaluate_quotas
     from .validation import exception_for, workload_actual, workload_selected, workload_windows
     from .time import overlaps
     zone = data['organisation']['timezone']
     loaded = 'workspace' in data and 'shifts' in data
     counted = counting_views(data, copies)
-    view = {**data, '_person_rows': index_person_rows(data), '_staffing_selection_cache': {}, '_scope_interval_cache': {}}
+    view = {**data, '_person_rows': index_person_rows(data), '_staffing_selection_cache': {}, '_scope_interval_cache': {}, '_bucket_keys_cache': {}}
     active_ends = {pid: end for pid, person in data['people'].items()
                    if (end := person_active_end(person, b, zone)) is not None and a < end}
     memberships = {}
@@ -1153,12 +1177,47 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                                  ancestor_ids, exception_for, policy_ids={c['id'] for c in copies}, line_id=line_id)
     scope_people, session_cache, path_cache, count_cache, goal_cache, out = {}, {}, {}, {}, {}, {}
     clinic_grants = {department_id: _clinic_grants(view, department_id) for department_id in {copy['department_id'] for copy in counted}}
-    comparison_groups, area_cache = None, {}
+    comparison_groups, area_cache, area_index = None, {}, {}
+    # A line "for each" of many clinics is as many copies. What a person, session or place matches of the whole line is
+    # worked out once; a copy looks up its own part. `sessions` keeps one object for each session, also for the virtual ones.
+    trees, readers, sessions = {}, {}, {id(shift): shift for shift in data.get('shifts') or []}
+
+    def one_session(duty):
+        return duty if duty is None or id(duty) in sessions else sessions.setdefault(json.dumps(duty, sort_keys=True, default=str), duty)
+
+    def paths_of(display_key, bucket, *context, holds):
+        if (display_key, *context) not in readers:
+            readers[display_key, *context] = path_reader(trees[display_key], holds())
+        return readers[display_key, *context](bucket)
 
     def copy_span(copy):
         first = max(a, local_midnight(date.fromisoformat(str(copy['starts_on'])), zone)) if copy.get('starts_on') else a
         last = min(b, local_midnight(date.fromisoformat(str(copy['ends_on'])), zone)) if copy.get('ends_on') else b
         return first, last
+
+    def areas_of(tree, tree_key, shown, field, records):
+        """{bucket: [(clinic or place, what holds there)]} of a whole line, for the rule editor without a loaded rota."""
+        unfiltered = not next(_lines(tree, {field}), None) and not next(_lines(shown, {field}), None)
+        if (tree_key, field, unfiltered) not in area_index:
+            found = area_index[tree_key, field, unfiltered] = {}
+
+            def held_at(rid):
+                held = None if unfiltered else set(ancestor_ids(data, rid)) if field == 'location_ids' else {rid}
+                holds = lambda f, values=(): held if held is not None and f == field else None  # noqa: E731
+                holds.locations, holds.place = data.get('locations', {}), rid  # None: the same everywhere
+                return holds
+            everywhere = held_at(None) if unfiltered else None
+            shared = bucket_keys(tree, everywhere) if unfiltered else ()
+            for rid in sorted(records):
+                holds = everywhere or held_at(rid)
+                for bucket in shared or bucket_keys(tree, holds):
+                    chosen = bucket_atoms(bucket, 'location_ids')
+                    if field != 'location_ids' or not chosen or rid in chosen:
+                        found.setdefault(bucket, []).append((rid, holds))
+        return area_index[tree_key, field, unfiltered]
+
+    # A line may give way to another rule's line, so its context is every rule in force, not only the ones asked about.
+    pool = view.get('policies') or copies
     segment_cuts, segment_people = {}, {}
     if not loaded:
         for copy in counted:
@@ -1181,15 +1240,19 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
         display_tree, display_bucket, sides = _reach_filters(source, tree, bucket) if source else (tree, bucket, None)
         display_nodes = _reach_nodes(display_tree)
         display_key = json.dumps(display_tree, sort_keys=True)
+        display_tree = trees.setdefault(display_key, display_tree)
         key = (json.dumps(scope, sort_keys=True), copy.get('starts_on'), copy.get('ends_on'), copy['department_id'], display_key)
         if key not in scope_people:
             listed = _listed(scope)
-            clinic_people, _ = _skill_context(view, scope, copies, clinic_grants[copy['department_id']])
+            clinic_people, _ = _skill_context(view, scope, pool, clinic_grants[copy['department_id']])
+            dated = _duty_dated(view, scope, pool)
             present = memberships.get(copy['department_id'], {})
             candidates = present.keys() if listed is None else present.keys() & listed
 
             def people_between(first, last):
                 found = {}
+                if dated and first < last and not _day_can_match(view, scope, first, last, copy['department_id']):
+                    return found
                 for pid in candidates:
                     if workspace_members is not None and pid not in workspace_members:
                         continue
@@ -1203,11 +1266,13 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     for lo, hi in zip(cuts, cuts[1:]):
                         if any(within_dates(member, lo, hi, zone) for member in present[pid]):
                             contexts = (_scope_duty_contexts(view, [scope], pid, lo, hi, copy['department_id'])
-                                        if pid in clinic_people else [(lo, hi, None)])
+                                        if dated or pid in clinic_people else [(lo, hi, None)])
                             for start, end, duty in contexts:
+                                duty = one_session(duty)
                                 if scope_matches_throughout(view, scope, pid, duty, start, end):
                                     if display_tree:
-                                        paths.update(matched_paths(display_tree, rule_holds(view, pid, duty, start, end), display_bucket))
+                                        paths.update(paths_of(display_key, display_bucket, pid, id(duty), start, end,
+                                                              holds=lambda: rule_holds(view, pid, duty, start, end)))
                                     found.setdefault(pid, set()).update(paths)
                 return found
             first, last = copy_span(copy)
@@ -1228,14 +1293,14 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                         found.setdefault(pid, set()).update(paths)
                 scope_people[key] = found
         row = {'line_id': line.get('id'), 'line': line.get('line'), 'slot': line.get('slot'), 'kind': rule['kind'],
-               'bucket': [list(atom) for atom in bucket], 'number': rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
+               'bucket': [list(atom) for atom in bucket], 'number': None if copy.get('_unlimited') else rule_number(rule), 'people': [], 'clinics': [], 'places': [], 'sessions': []}
         if source:
             from .rule_lines import tier
             row['specificity'] = tier(source)
-        unobserved = _reach_unobserved(rule, a, b) if not loaded else []
+        unobserved = _reach_unobserved(rule, a, b) if not loaded and not copy.get('_unlimited') else []
         for pid, paths in sorted(scope_people[key].items()):
             counts = []
-            if not loaded:
+            if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
                 metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))
@@ -1323,7 +1388,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             for shift in session_cache[session_key]:
                 lo, hi = max(a, aware(shift['start'])), min(b, aware(shift['end']))
                 if session_paths or shared_paths is None:
-                    paths = matched_paths(display_tree, rule_holds(view, None, shift, lo, hi), display_bucket)
+                    paths = paths_of(display_key, display_bucket, None, id(shift), lo, hi, holds=lambda: rule_holds(view, None, shift, lo, hi))
                     if not session_paths:
                         shared_paths = paths
                 else:
@@ -1342,26 +1407,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             if not loaded:
                 key = (area_key, field)
                 if key not in area_cache:
-                    areas = area_cache[key] = {}
-                    unfiltered = not next(_lines(projected_tree, {field}), None) and not next(_lines(display_tree, {field}), None)
-                    if unfiltered:
-                        def unknown(field, values=()):
-                            return None
-                        unknown.locations = data.get('locations', {})
-                        matches = bucket in bucket_keys(projected_tree, unknown)
-                        paths = set(matched_paths(display_tree, unknown, display_bucket)) if matches else set()
-                    for rid in sorted(records):
-                        selected_places = bucket_atoms(bucket, 'location_ids')
-                        if field == 'location_ids' and selected_places and rid not in selected_places:
-                            continue
-                        held = set(ancestor_ids(data, rid)) if field == 'location_ids' else {rid}
-                        holds = lambda f, values=(), held=held, field=field: held if f == field else None
-                        holds.locations = data.get('locations', {})
-                        if unfiltered:
-                            if matches:
-                                areas[rid] = paths
-                        elif bucket in bucket_keys(projected_tree, holds):
-                            areas[rid] = set(matched_paths(display_tree, holds, display_bucket))
+                    area_cache[key] = {rid: set(paths_of(display_key, display_bucket, field, holds.place, holds=lambda: holds))
+                                       for rid, holds in areas_of(projected_tree, area_key[0], display_tree, field, records).get(bucket, ())}
                 target.update(area_cache[key])
             destination = row['clinics'] if field == 'service_ids' else row['places']
             for rid, paths in sorted(target.items()):
@@ -1372,7 +1419,8 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     destination.append({identifier: rid, **matched})
         if loaded and rule['kind'] == 'team_lead_requirement':
             row['sessions'] = _reach_leadership(view, copy, a, b)
-        if loaded and rule['kind'] in COVERAGE | {'supervision_limit'}:
+        # A line that sets no limit has no number to hold a session against.
+        if loaded and rule['kind'] in COVERAGE | {'supervision_limit'} and not copy.get('_unlimited'):
             row['sessions'] = _reach_coverage(view, copy, a, b)
             if rule['kind'] == 'supervision_limit':
                 for person in row['people']:
@@ -1439,7 +1487,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1451,10 +1499,9 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        targets = ({s['id'] for s, _, lo, hi in entries if s['id'] in focus and policy_applies(data, policy, pid, s, lo, hi)}
-                   if rule['kind'] == 'min_rest' else focus)
+        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, targets):
+        for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',
@@ -1574,13 +1621,16 @@ def _reach_coverage(data, policy, a, b):
 def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
+    from .generation_scope import selected_session_ids
     from .validation import coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
+    focus = set(data['focus_ids'])
+    selected = focus.intersection(selected_session_ids(data))
     rows = []
     for shift in data.get('shifts', []):
-        if shift['id'] not in data['focus_ids'] or inactive(shift):
+        if shift['id'] not in focus or inactive(shift):
             continue
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
         if start >= end:
@@ -1597,7 +1647,7 @@ def _reach_leadership(data, policy, a, b):
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
-                    if not groups or not leadership.is_group_anchor(data, shift, r, lo, hi):
+                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, focus):
                         continue
                     actual_available, actual_scheduled = groups[0]['available'], groups[0]['scheduled']
                     affected = [duty['id'] for duty, _ in groups[0]['duties']]

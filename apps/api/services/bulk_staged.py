@@ -291,8 +291,7 @@ def _history(db, actor, rows, reason):
             batch_id=db.info.get("receipt_id")))
 
 
-def expire(db, department_id=None, actor_id=None, *, staged_id=None):
-    """Worker housekeeping purges due payloads across owners/departments, in bounded batches."""
+def _expiry_query(department_id=None, staged_id=None):
     query = select(m.BulkStaged).where(or_(
         and_(m.BulkStaged.status.in_(("active", "waiting")), m.BulkStaged.expires_at <= m.now()),
         and_(m.BulkStaged.status.in_(("applied", "expired", "dropped")), cast(m.BulkStaged.payload, String) != "{}")))
@@ -300,7 +299,15 @@ def expire(db, department_id=None, actor_id=None, *, staged_id=None):
         query = query.where(m.BulkStaged.department_id == department_id)
     if staged_id is not None:
         query = query.where(m.BulkStaged.id == staged_id)
-    rows = [row for row in db.scalars(query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(EXPIRE_BATCH_SIZE))
+    # Multiple housekeeping workers can share an engine. Claim each bounded slice so only one worker
+    # emits expiry history and clears its payload, while PostgreSQL skips rows another worker owns.
+    return query.order_by(m.BulkStaged.expires_at, m.BulkStaged.seq).limit(EXPIRE_BATCH_SIZE).with_for_update(
+        skip_locked=True)
+
+
+def expire(db, department_id=None, actor_id=None, *, staged_id=None):
+    """Worker housekeeping purges due payloads across owners/departments, in bounded batches."""
+    rows = [row for row in db.scalars(_expiry_query(department_id, staged_id))
             if row.payload or row.status in {"active", "waiting"}]
     expired_rows, closed_rows = [], []
     for row in rows:

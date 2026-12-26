@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import event, select
+from sqlalchemy.dialects import postgresql, sqlite
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -59,6 +60,15 @@ def absence(h, person=None):
 def keep(h, payload=None, owner="coordinator", review_role="coordinator"):
     with transaction(h.app.state.engine, write=True) as db:
         return bulk_staged.keep(db, actor(db, h, owner), payload or absence(h), h.settings, review_role)
+
+
+def test_expiry_query_is_bounded_and_claims_rows_per_worker():
+    statement = bulk_staged._expiry_query()
+    postgres_sql = str(statement.compile(dialect=postgresql.dialect()))
+    sqlite_sql = str(statement.compile(dialect=sqlite.dialect()))
+
+    assert "LIMIT" in postgres_sql and "FOR UPDATE" in postgres_sql and "SKIP LOCKED" in postgres_sql
+    assert "LIMIT" in sqlite_sql and "FOR UPDATE" not in sqlite_sql
 
 
 @pytest.mark.parametrize("mode", ["none", "type", "details"])

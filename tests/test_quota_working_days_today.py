@@ -215,6 +215,14 @@ def test_a_publication_without_the_kept_days_reads_as_before(h, monkeypatch):
     assert publication(h, made) == before
 
 
+def keys_of(value):
+    """Every key of an answer, at every depth."""
+    if isinstance(value, dict):
+        yield from value
+    for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else ():
+        yield from keys_of(item)
+
+
 @both
 def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
     """No page, stream or file shows it, to nobody; it names only the rooms and pools the rota itself uses."""
@@ -262,7 +270,9 @@ def test_what_is_kept_of_places_and_working_days_stays_on_the_server(h):
         for method, path, body in asked:
             reply = h.client(role).request(method, path, json=body)
             answered[role] += reply.status_code == 200
-            assert not [sign for sign in signs if sign in reply.text], (role, path)
+            assert not [sign for sign in signs if sign in reply.text] and '_current_safety_scope' not in reply.text, (role, path)
+            if reply.status_code == 200 and 'json' in reply.headers.get('content-type', ''):
+                assert not [key for key in keys_of(reply.json()) if key.startswith('_')], (role, path)
     assert all(count > 20 for count in answered.values()), answered
 
 

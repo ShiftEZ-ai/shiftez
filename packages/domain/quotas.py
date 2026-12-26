@@ -1692,7 +1692,9 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
                    "balance_between_people": policy["definition"].get("balance_between_people", True),
                    "overtime": rule["overtime"],
                    "assignment_type_ids": list(rule["assignment_type_ids"]), "participation": list(rule["participation"]),
-                   "scope": dict(policy.get('_count_scope', scope)), "exception_id": exc["id"] if exc else None,
+                   # Which lists it was read with is no part of a report.
+                   "scope": {key: value for key, value in policy.get('_count_scope', scope).items() if key != '_current_safety_scope'},
+                   "exception_id": exc["id"] if exc else None,
                    "line": (policy.get("template_line") or {}).get("line"), "line_id": (policy.get("template_line") or {}).get("id"),
                    "slot": (policy.get("template_line") or {}).get("slot"),
                    **({'count_bucket': policy['count_bucket']} if 'count_bucket' in policy else {})}

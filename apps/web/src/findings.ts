@@ -33,7 +33,7 @@ const linesOf=new WeakMap<object,ReasonLine[]>();  // a list draws them again on
 export function reasonLines(c:Row):ReasonLine[]{
   const held=linesOf.get(c.findings);if(held)return held;
   const by=new Map<string,Row[]>();
-  for(const f of c.findings as Row[]){const words=sayFinding(f);by.set(words,[...(by.get(words)||[]),f]);}
+  for(const f of c.findings as Row[]){const words=sayFinding(f),same=by.get(words);if(same)same.push(f);else by.set(words,[f]);}
   const lines=[...by].map(([words,same])=>({finding:same[0],text:same.length>1?`${words.replace(/\.$/,'')} · ${same.length} times`:words}));
   linesOf.set(c.findings,lines);return lines;
 }

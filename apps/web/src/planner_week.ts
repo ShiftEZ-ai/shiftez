@@ -27,7 +27,7 @@ import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
 import {listFacts,tagChips,whoChips} from './person_chips.js';
-import {PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
+import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
 import {clashMark,clashNote,clashTag,clashesOf} from './double_booking.js';
@@ -1608,7 +1608,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       const issues=pending?[]:personIssues(s,p,boxed);
       // Wishes this assignment grants or goes against (the server's per-day evaluator; "against" wins when both).
       const wishFx=(p.wish_effects||[]) as Row[],wish:''|'grants'|'against'=wishFx.some(x=>x.effect==='against')?'against':wishFx.length?'grants':'';
-      const absenceWords=p.person_id===ctx.me.person_id&&notice?notice:away?'absent':'';
+      const absenceWords=p.person_id===ctx.me.person_id&&notice?notice:away?ABSENT_WORD:'';
       const chip=el('button',{type:'button','data-person':p.person_id,'data-shift':s.id,'data-assignment':p.id,
         'aria-label':`${fullNameOf(person)}, ${sessionWords(s)}${tags.length?', '+tags.map(t=>legendMark(t).label.toLowerCase()).join(', '):''}${pairs?', '+pairs:''}${missingWords}${absenceWords?', '+absenceWords:''}${issue?', breaks a rule: '+errs[0].message:''}${wish==='against'?', goes against their wish':wish?', grants their wish':''}`});
       chip.className=`duty-${seenChip(s,p.person_id,chip)}${away?' absent':''}${removed.has(p.id)?' proposed-remove':''}${fresh?' is-new':''}`;

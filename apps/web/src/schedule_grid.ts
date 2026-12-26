@@ -112,10 +112,10 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const drawTotals=(cell:HTMLElement,pid:string,n:Record<string,number>)=>{
     let most=-1,anyOver=false;const said:string[]=[];
     cell.replaceChildren(...totals!.flatMap((t,i)=>{
-      const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
+      const match=group&&!personDim(group)?undefined:quotaOf!(pid,t.key),q=match?.row,over=!!match?.over||quotaOver(q,match?.period?undefined:n[t.key]),own=q&&!match!.period?q.amount:undefined;
       if(over)anyOver=true;if(own!==undefined)most=Math.max(most,Math.min(1,n[t.key]/Math.max(1e-9,own)));
-      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over));
-      if(match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q!.actual,q!.amount)}`);
+      said.push(totalLabel(totalName(t.key,src),t.key,n[t.key],own,over,q?'':match?.period));
+      if(q&&match?.period)said.push(`Rota quota (${match.period}) ${totalText(t.key,q.actual,q.amount)}`);
       return [...(i?[' · ']:[]),el('span',{class:'wg-tot'+(over?' over':'')},totalText(t.key,n[t.key],own))];}));
     if(most>=0){const bar=el('span',{class:'pg-bar'+(anyOver?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(most));cell.append(bar);}
     if(anyOver)cell.prepend(icon('alert'));cell.classList.toggle('over',anyOver);

@@ -179,6 +179,103 @@ def test_print_settings_kept_with_the_open_view_are_not_somebody_elses_change(br
         context.close()
 
 
+HOLD = """held => {const send = window.fetch, waiting = []; window.print = () => {}; window.saves = []; window.waiting = waiting;
+  window.letGo = () => {window.letGo = null; waiting.splice(0).forEach(go => go());};
+  window.fetch = async (...a) => {const url = String(a[0]?.url || a[0]), body = String(a[1]?.body || ''), save = body.includes('table_view.update');
+    if (save) window.saves.push(JSON.parse(body).payload.name);
+    const answer = await send(...a), print = save && window.saves.length === 1;
+    if (window.letGo && (held === 'list' ? url.includes('/api/table-views') && url.includes('planner') : print)) await new Promise(go => waiting.push(go));
+    return answer;};}"""
+
+
+@pytest.mark.parametrize('held', ['list', 'answer'])
+def test_a_save_right_after_print_is_not_refused(browser, live_server, h, held):
+    """The print settings are kept with the open view. Save and a new name have its new revision before the list of views is read
+    again, and wait for the answer that brings it. A change by somebody else is still refused."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled
+    from .test_browser_schedule_export import open_export, press_print
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    save = page.locator('.wb-bar').get_by_role('button', name='Save', exact=True)
+
+    def stored():
+        [view] = h.get('coordinator', '/api/table-views?table=planner')['views']
+        return view
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(f"async () => {{await {STORE}.add('Mine', 'users', {{group: 'location'}});}}")
+        settled(page)
+        dialog, _ = open_export(page)
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        page.evaluate(HOLD, held)
+        press_print(page, dialog.get_by_role('button', name=re.compile('^Print')).last)
+        page.wait_for_function('() => window.waiting.length > 0')
+        if dialog.count():
+            page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        page.evaluate(CHANGE, {'group': 'type'})
+        save.click()
+        if held == 'answer':
+            assert page.evaluate('() => window.saves') == ['Mine']  # only the print settings are on their way
+            page.evaluate('() => window.letGo()')
+        expect(save).to_have_count(0)
+        page.evaluate(f"async () => {{await {STORE}.rename('Renamed');}}")
+        view = stored()
+        assert page.evaluate('() => window.saves') == ['Mine', 'Mine', 'Renamed']
+        assert (view['name'], view['definition']['print']['paper'], view['definition']['planner']['group_by']) == ('Renamed', 'a3', 'type')
+        if held == 'list':
+            page.evaluate('() => window.letGo()')
+        settled(page)
+        # The list asked for before those saves is older than the page: it says nothing of somebody else.
+        assert page.evaluate(TAB)['changed'] is False and page.evaluate(f"async () => {STORE}.meta.revision") == view['revision']
+
+        theirs = h.command('coordinator', 'table_view.update', {'table_key': 'planner', 'name': 'Theirs', 'definition': {**view['definition'], 'print': None}},
+                           target=view['id'], revision=view['revision'])['view']
+        page.evaluate(CHANGE, {'group': 'service'})
+        save.click()
+        expect(page.locator('.wb-tabs')).to_contain_text('Theirs')
+        expect(save).to_be_visible()
+        assert stored()['revision'] == theirs['revision']
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('first', ['Save', 'rename'])
+def test_print_settings_wait_for_a_save_on_its_way(browser, live_server, h, first):
+    """Printed while a save of the view has no answer yet: the settings are kept over what that save leaves, in its name too."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, settled
+    from .test_browser_schedule_export import open_export, press_print
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate(f"async () => {{await {STORE}.add('Mine', 'users', {{group: 'location'}});}}")
+        settled(page)
+        page.evaluate(HOLD, 'answer')
+        if first == 'Save':
+            page.evaluate(CHANGE, {'group': 'type'})
+            page.locator('.wb-bar').get_by_role('button', name='Save', exact=True).click()
+        else:
+            page.evaluate(f"async () => {{void {STORE}.rename('Renamed');}}")
+        page.wait_for_function('() => window.waiting.length > 0')
+        name, group = ('Mine', 'type') if first == 'Save' else ('Renamed', 'location')
+        dialog, _ = open_export(page)
+        dialog.get_by_label('Paper', exact=True).select_option('a3')
+        press_print(page, dialog.get_by_role('button', name=re.compile('^Print')).last)
+        assert page.evaluate('() => window.saves') == [name]  # the settings wait for their turn
+        with page.expect_response(lambda r: '/api/commands' in r.url and 'table_view.update' in (r.request.post_data or '')) as kept:
+            page.evaluate('() => window.letGo()')
+        assert kept.value.ok
+        [view] = h.get('coordinator', '/api/table-views?table=planner')['views']
+        assert (view['name'], view['definition']['print']['paper'], view['definition']['planner']['group_by']) == (name, 'a3', group)
+        settled(page)
+        assert page.evaluate(TAB)['changed'] is False and page.evaluate(f"async () => {STORE}.meta.revision") == view['revision']
+    finally:
+        context.close()
+
+
 def test_a_group_image_has_every_duty_of_its_people_whatever_the_tab_hides(browser, live_server, h):
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_schedule import october

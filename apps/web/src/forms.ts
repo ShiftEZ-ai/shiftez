@@ -20,6 +20,7 @@ import {renderPager} from './table_view.js';
 import {warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
+import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark} from './side_panel.js';
 import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
@@ -438,9 +439,10 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         // New notices go to the inbox by default; an edit only sends again when asked.
         const notify=check(row?'Send it to their inbox again':'Send it to their inbox',!row,row?'Only when the change is worth telling everyone again.':'On its first day, if that is later than today.');
         // The two switches share one row (one per row on phones).
-        form.append(dates,audience.root,importance.wrap,el('div',{class:'switch-group'},notify.wrap,active.wrap));
+        const email=emailChoice(row as EmailChoiceValue|undefined,o=>`As usual (${o.announcement_default?'sent':'not sent'})`);
+        form.append(dates,audience.root,importance.wrap,email.root,el('div',{class:'switch-group'},notify.wrap,active.wrap));
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,kind:row?.kind||'announcement',url:url.input.value,
-          audience:audience.read(),importance:importance.input.value,notify:notify.input.checked});
+          audience:audience.read(),importance:importance.input.value,notify:notify.input.checked,...email.read()});
       }else if(kind==='services'){
         const mode=select('Consultation mode',[{value:'unspecified',label:'Not specified'},{value:'physical',label:'In person'},{value:'virtual',label:'Virtual'}],row?.mode||'unspecified');
         const calendar=openingHours(ctx,row);
@@ -449,7 +451,7 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         form.append(code.wrap,mode.wrap,calendar.wrap,colour.wrap);
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,mode:mode.input.value,calendar_id:calendar.input.value||null,colour:colour.input.value,short_code:code.input.value});
       }else if(kind==='event_types'){
-        // An event type's defaults (EventTypeInput): new events of it start from these. also_email keeps its saved value.
+        // An event type's defaults (EventTypeInput): new events of it start from these.
         const colour=colourSwatches(row?.colour||'',true,'Shown beside events of this type. Automatic picks a stable colour.');
         const time=field('Usual start','time',row?.default_start_time||'09:00',{required:true});
         const length=field('Usual length · minutes','number',row?.default_length_minutes??60,{required:true,min:1,max:10080,step:1});
@@ -457,14 +459,14 @@ export function catalogueForm(ctx:Context,kind:string,row?:Row,preset?:Record<st
         const attendance=select('Attendance',[{value:'optional',label:'Optional'},{value:'expected',label:'Expected'},{value:'must_acknowledge',label:'Must acknowledge'}],row?.attendance||'expected');
         const calendar=select('On calendars',[{value:'everyone',label:'Everyone it is for'},{value:'going_only',label:'Only those going'},{value:'none',label:'Not shown'}],row?.calendar||'everyone');
         const tags=multi('Tags',options(all(ctx,'tags').filter(t=>t.active!==false||(row?.default_tag_ids||[]).includes(t.id))),row?.default_tag_ids||[],'None');
-        const blocks=check('Takes people off duties',!!row?.blocks_duties),rsvp=check('Asks who is going',!!row?.rsvp),inbox=check('Sends to their inbox',row?.notify_inbox!==false);
+        const blocks=check('Takes people off duties',!!row?.blocks_duties),rsvp=check('Asks who is going',!!row?.rsvp),inbox=check('Sends to their inbox',row?.notify_inbox!==false),mail=check('Also sends by email',!!row?.also_email,'While the department sends email.');
         // The server's own rule (optional_duty_protection), said before Save.
         const cross=()=>blocks.input.setCustomValidity(blocks.input.checked&&attendance.input.value==='optional'&&!rsvp.input.checked?'An optional event can take people off duties only when it asks who is going.':'');
         for(const x of [blocks.input,rsvp.input,attendance.input])x.addEventListener('change',cross);cross();
-        form.append(colour.wrap,time.wrap,length.wrap,attendance.wrap,calendar.wrap,tags.wrap,audience.root,el('div',{class:'switch-group span-2'},blocks.wrap,rsvp.wrap,inbox.wrap));
+        form.append(colour.wrap,time.wrap,length.wrap,attendance.wrap,calendar.wrap,tags.wrap,audience.root,el('div',{class:'switch-group span-2'},blocks.wrap,rsvp.wrap,inbox.wrap,mail.wrap));
         value=()=>({name:name.input.value,description:description.input.value,active:active.input.checked,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,colour:colour.input.value,
           default_start_time:time.input.value,default_length_minutes:Number(length.input.value),default_audience:audience.read(),attendance:attendance.input.value,calendar:calendar.input.value,
-          default_tag_ids:tags.values(),blocks_duties:blocks.input.checked,rsvp:rsvp.input.checked,notify_inbox:inbox.input.checked});
+          default_tag_ids:tags.values(),blocks_duties:blocks.input.checked,rsvp:rsvp.input.checked,notify_inbox:inbox.input.checked,also_email:mail.input.checked});
       }else if(kind==='categories'){
         // A rank is never offered a problem hue; an existing choice remains selectable until changed.
         const colour=colourSwatches(row?.colour||'',true,'This rank’s one colour everywhere it is shown. Automatic picks a free colour.',PROBLEM_HUES);
@@ -2403,7 +2405,7 @@ function exceptionsForm(ctx:Context,items:{policy_id:string;person_id:string;day
 
 /** Who a notice is for: everyone, or the people matching conditions (Notion-style: "Where rank is any of …",
  *  joined by and / or, with groups). Older notices saved in the flat form open as the same conditions. */
-function audienceFields(ctx:Context,given?:Row){
+export function audienceFields(ctx:Context,given?:Row){
   const a:Record<string,any>=given||{everyone:true};
   const who=select('For',[{value:'everyone',label:'Everyone in the department'},{value:'some',label:'People matching conditions'}],a.everyone?'everyone':'some');
   const fields:ConditionField[]=[

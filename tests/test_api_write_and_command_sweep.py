@@ -29,7 +29,7 @@ from .test_postgres_roles import runtime  # noqa: F401
 COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys((
         "availability.undo_update", "availability.update", "availability_pattern.decide",
-        "availability_pattern.undo", "calendar.protection.propose", "closure.create",
+        "availability_pattern.undo", "calendar.protection.propose", "closure.create", "closure.remove", "closure.update",
         "department_content.remind", "draft.move", "draft.swap", "email.microsoft.connect",
         "email.microsoft.disconnect", "event.occurrence.update", "exception.create",
         "exception.create_many", "generation.apply", "generation.sequence.start",

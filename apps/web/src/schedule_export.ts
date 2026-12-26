@@ -27,7 +27,7 @@ import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
-import {filteredWords,type LeftOut} from './export_filtered.js';
+import {filteredLine,filteredWords,type LeftOut} from './export_filtered.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -920,14 +920,14 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     const right=el('div',{class:'export-foot-right'},warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
-  const isSplit=!!subtitle,filtered=filteredWords([src],inc('filters'));
+  const isSplit=!!subtitle,filtered=filteredWords([src],s.include);
   const head=src.layout?masthead({title:inc('title')?src.title:'',department:inc('title')?src.department:'',period:inc('period')?period:'',part:slice.part,facts:inc('period')?slice.facts:'',
     status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:filtered?[filtered]:[]},true):isSplit||inc('title')||inc('period')||inc('status')||filtered||src.draft||src.check?el('header',{class:'export-head'},
     el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
       standing(src.draft,inc('status')?src.status:'',draftOf(src,s))||''),
     isSplit?el('div',{class:'export-subtitle'},subtitle):'',
-    filtered?el('div',{class:'export-filters'},'Filtered: '+filtered):''):null;
+    filtered?el('div',{class:'export-filters'},filteredLine(filtered)):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
   const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
@@ -1165,7 +1165,7 @@ export function dayAccount(asked:string[],shown:string[]):{text:string;why:strin
 /** A set's dates as the period label writes them, with the year: "Tue 1 Dec – Thu 31 Dec 2026". */
 export const datesLabel=(a:string,b:string)=>a===b?formatDay(a,'UTC',true):`${formatDay(a,'UTC',a.slice(0,4)!==b.slice(0,4))} – ${formatDay(b,'UTC',true)}`;
 /** One file of a bundle: its set's view (and audience group), the days it was asked for and shows, its page within the set. */
-export interface BundleItem{view:string;group?:string;asked:string[];shown:string[];page:number;pages:number;draft:boolean;ext:'png'|'html'|'csv'}
+export interface BundleItem{view:string;group?:string;asked:string[];shown:string[];page:number;pages:number;draft:boolean;/** Data that lacks something: only its name can say so. */filtered?:boolean;ext:'png'|'html'|'csv'}
 /** The bundle's flat file list, numbered across the ZIP and zero-padded to the count so every file browser lists it in
  *  the dialog's order ("04 People · 7–13 Dec 2026 · page 4 of 15.png"), and its contents file (numbered 0, first), one
  *  row per file with every day asked for, shown or not. A title, dates or status left off the pages is in none of the names
@@ -1174,7 +1174,7 @@ export function bundleFiles(all:BundleItem[],include:readonly string[]=['title',
   const width=Math.max(2,String(all.length).length),titled=include.includes('title'),dated=include.includes('period');
   const items=all.map(it=>({...it,...(titled?{}:{view:'',group:''}),...(dated?{}:{asked:[],shown:[]})}));
   const names=items.map((it,i)=>fileName(`${String(i+1).padStart(width,'0')} ${[it.group,it.view,it.asked.length?dayRange(it.asked[0],it.asked.at(-1)!):'',titled||dated?'':'Schedule',
-    it.ext==='png'?`page ${it.page} of ${it.pages}`:''].filter(Boolean).join(' · ')}${it.draft?' (draft, not published)':''}.${it.ext}`));
+    it.ext==='png'?`page ${it.page} of ${it.pages}`:''].filter(Boolean).join(' · ')}${it.draft?' (draft, not published)':''}${it.filtered?' filtered':''}.${it.ext}`));
   const rows=items.map((it,i)=>{const on=new Set(it.shown),gone=it.asked.filter(d=>!on.has(d));
     return [names[i],it.view,it.group||'',it.asked[0]||'',it.asked.at(-1)||'',it.asked.filter(d=>on.has(d)).join(' '),gone.length?gone.join(' ')+' hidden by the view':'',
       String(it.page),String(it.pages),...(include.includes('status')?[it.draft?DRAFT:'Published']:[])];});
@@ -1315,7 +1315,8 @@ export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|
 }
 /** What a CSV leaves out. Machines read the file, so its rows and columns never depend on a filter: the window says it, and
  *  the file's name that something is. */
-const leftOfData=(srcs:ExportSource[])=>srcs[0].layout?filteredWords(srcs,false,true):filteredWords(srcs.slice(0,1));
+const leftOfData=(srcs:ExportSource[],s:Pick<Print,'include'>)=>{const include=s.include.filter(k=>k!=='filters');
+  return srcs[0].layout?filteredWords(srcs,include,true):filteredWords(srcs.slice(0,1),include);};
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
 function settleWeb(root:HTMLElement,s:Print):boolean{
   const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`,true);
@@ -1334,7 +1335,7 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy),draft:x.draft});yield;}
   const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
   return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only,s.include)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
-    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:[filteredWords(srcs.map(x=>({...x,layout:x.layout||x.schedule&&x.viewLayout})),inc('filters'))].filter(Boolean),printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
+    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:[filteredWords(srcs.map(x=>({...x,layout:x.layout||x.schedule&&x.viewLayout})),s.include)].filter(Boolean),printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
 /** Before the interactive page is saved: how much is in it and what, in the words of the choices beside it. */
@@ -1410,13 +1411,11 @@ export function exportDialog(host:ExportHost){
   /** The web page a reader can search, filter and turn: every HTML file without a layout of its own. */
   const interactive=(p:Print)=>p.format==='html'&&!p.layout&&!!host.page;
   const partsOf=(p:Print)=>new Set<PagePart>([...(['title','period','status','printed_by','filters'] as const).filter(k=>p.include.includes(k)),...pagePartsOf(p).filter(k=>host.page!.offers.includes(k))]);
-  // The page draws every session kept and who is on it, whatever rows the view on screen has; its days are its headings.
-  const leftOfPage=(src:ExportSource)=>{const z=[{...src,layout:{kind:'grid',rows:'person',columns:'day'}}];return {line:filteredWords(z),full:filteredWords(z,true)};};
   // What the window said the file holds is what is saved: the same object, until a choice or the drawing changes.
-  let made:{key:string;src:ExportSource;page:PageData;closed:number}|null=null;
+  let made:{key:string;src:ExportSource;page:PageData}|null=null;
   const pageOf=async(src:ExportSource,p:Print)=>{const on=partsOf(p),key=JSON.stringify([...on].sort());if(made?.src===src&&made.key===key)return made;
-    const {page,leftOut}=pageData({schedule:src.schedule!,title:src.title,department:src.department,period:sheetPeriod(src),draft:src.draft,status:src.status,plan:src.draft_name,check:src.check,by:src.by,left:leftOfPage(src),made:stamp(),revision:src.revision??null,name:pageNames(src.schedule!),...await host.page!.read(on,src)},on,host.layouts?.people===true);
-    return made={key,src,page,closed:leftOut.closed};};
+    const page=pageData({schedule:src.schedule!,title:src.title,department:src.department,period:sheetPeriod(src),draft:src.draft,status:src.status,plan:src.draft_name,check:src.check,by:src.by,left:src.left,filters:src.filters,made:stamp(),revision:src.revision??null,name:pageNames(src.schedule!),...await host.page!.read(on,src)},on,host.layouts?.people===true);
+    return made={key,src,page};};
   const webFile=async(srcs:ExportSource[],p:Print,stop:()=>boolean):Promise<string|null>=>{if(!interactive(p)||!srcs[0]?.schedule)return htmlOf(srcs,p,stop);
     const {page}=await pageOf(srcs[0],p);if(stop())return null;const assets=await pageAssets();return stop()?null:pageFile(page,fileTitle(srcs[0],p,' · '),assets,host.page!.scope);};
   const wantOf=(x:ExportSet,p:Print)=>{const table=p.format==='csv'&&!p.layout;
@@ -1985,9 +1984,9 @@ export function exportDialog(host:ExportHost){
         }
         const srcs=withLayout(sources,s.layout,views.length>1);
         if(interactive(s)&&srcs[0].schedule){
-          const {page,closed:left}=await pageOf(srcs[0],s);if(stale())return;const h=pageHolds(page);
+          const {page}=await pageOf(srcs[0],s);if(stale())return;const h=pageHolds(page);
           stage.replaceChildren(pageCard(page,h));fitted=null;pages=1;notes='';ready=page.sessions.length>0;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
-          if(!saving)summary.textContent=[...h.counts,left?`${plural(left,'closed session')} not in it`:'',page.draft?'Draft, not published':''].filter(Boolean).join(' · ');sync();return;
+          if(!saving)summary.textContent=[...h.counts,page.draft?'Draft, not published':''].filter(Boolean).join(' · ');sync();return;
         }
         if(s.format==='html'){
           const page=await inSteps(webSteps(srcs,s),stale);if(!page)return;show(page);pages=1;notes='';ready=true;info[i]={...info[i],images:1,days:daysIn(sources)};paintSets();
@@ -1997,7 +1996,7 @@ export function exportDialog(host:ExportHost){
           const csv=csvNow(srcs);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
+          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · '+filteredLine(left))(leftOfData(srcs,s))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
         const laid=await pagesOfAsync(srcs,s,layoutOpts(stale));
@@ -2057,7 +2056,7 @@ export function exportDialog(host:ExportHost){
             leavePartial||=srcs.some(z=>z.leavePartial);}
           const draft=srcs.some(z=>z.draft),d=daysIn(srcs),start=items.length;info[i]={...info[i],days:d};
           if(print.format==='csv'){const csv=csvNow(srcs);if(!csv)throw new Error('Nothing to list for these days and filters.');
-            items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
+            items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,filtered:!!leftOfData(srcs,print),ext:'csv'});files.push({name:'',data:new TextEncoder().encode('﻿'+csv)});}
           else if(print.format==='html'){const file=await webFile(srcs,print,()=>closed);if(!file)return;items.push({view:srcs[0].title||x.name,asked:d.asked,shown:d.shown,page:1,pages:1,draft,ext:'html'});files.push({name:'',data:new TextEncoder().encode(file)});}
           else if(print.format==='print')all.push(...srcs);
           else{
@@ -2143,7 +2142,7 @@ export function exportDialog(host:ExportHost){
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=fileTitle(src,print);
         if(print.format==='html'){const file=await webFile(from,print,()=>closed);if(!file)return;download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
-        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from)?' filtered':'')+'.csv');}
+        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from,print)?' filtered':'')+'.csv');}
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
           printPdf(laid.doc,print,name);

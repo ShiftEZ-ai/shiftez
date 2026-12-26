@@ -273,7 +273,7 @@ const move=(by:number)=>{const n=steps()[step()+by];if(n){at=n[0];picked=at;draw
 const state=()=>D.draft?el('span',{class:'draft'},[D.plan,'Draft, not published',D.check].filter(Boolean).join(' · ')):D.status||D.check?el('span',{},D.status,D.status&&D.check?' · ':'',D.check?el('strong',{class:'draft'},D.check):null):null,whose=()=>el('bdi',{},[D.title,D.dept].filter(Boolean).join(' · ')||'Schedule');
 const foot=el('footer',{class:'foot'},el('b',{},[`Made ${D.made}`,D.by].filter(Boolean).join(' by ')),D.rev!==undefined?el('b',{},`Revision ${D.rev}`):null,D.note?el('b',{class:'lack'},D.note):null,keyRow);
 // Whoever is sent the page must see that it is not everything: above the schedule here, and on every printed page.
-const left=()=>D.left?el('p',{class:'left'},'Filtered: ',el('bdi',{},D.left)):null;
+const left=()=>D.left?el('p',{class:'left'},el('bdi',{},D.left)):null;
 document.body.replaceChildren(el('div',{class:'bar'},el('div',{class:'who'},el('b',{},whose()),state()||(D.period?el('span',{},D.period):null)),
     views.length>1?seg('view',views.map(v=>[v,{grid:'Grid',staff:'Staff',cover:'Coverage'}[v]] as [string,string])):null,D.days.length>7?seg('span',[['week','Week'],['month','Month']],'period'):null,
     el('div',{class:'step'},el('button',{type:'button',class:'ib','aria-label':'Earlier',on:{click:()=>move(-1)}},icon('left')),title,el('button',{type:'button',class:'ib','aria-label':'Later',on:{click:()=>move(1)}},icon('right'))),el('span',{class:'grow'}),

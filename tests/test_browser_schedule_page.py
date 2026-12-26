@@ -146,13 +146,15 @@ def test_each_role_is_offered_and_given_only_what_its_schedule_shows(browser, li
 
 # ---- The page alone: a file made from made-up sessions by the app's own writer, opened from disk ----
 STYLE = Path(__file__).resolve().parents[1] / 'apps/web/public/assets/schedule_page.css'
-WRITE = """const {page} = pageData({...input.src, name: pageNames(input.src.schedule)}, PAGE_PARTS, true);
+WRITE = """const page = pageData({...input.src, name: pageNames(input.src.schedule)}, input.parts || PAGE_PARTS, true);
     return pageFile(page, 'Schedule', {css: input.css, tokens: '', font: '', program: input.program}, 'organisation department').then(file => ({file, store: file.match(/"store":"([^"]+)"/)[1]}));"""
 
 
-def made(client_modules, tmp_path, data, **more):
-    src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'left': {'line': 'Clinic A · 12 of 31 people', 'full': 'Location: Clinic A · 12 of 31 people'}, 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
-    out = run(client_modules, WRITE, {'src': src, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
+def made(client_modules, tmp_path, data, parts=None, **more):
+    there = {q['person_id'] for x in data['sessions'] for q in x['participants']}
+    src = {'schedule': data, 'title': 'Own title', 'department': 'Own department', 'period': 'Own period', 'draft': True, 'status': 'Own status', 'by': 'Own author', 'filters': ['Location: Clinic A'],
+           'left': {'names': ['Clinic A'], 'on': True, 'sessions': [x['id'] for x in data['sessions']], 'people': sorted(there) + ['away-1', 'away-2']}, 'made': '7 Dec 2026, 03:00', 'revision': 14, **more}
+    out = run(client_modules, WRITE, {'src': src, 'parts': parts, 'css': STYLE.read_text(encoding='utf-8'), 'program': (bundle_directory(WEB) / 'schedule_page.js').read_text(encoding='utf-8')},
               pageData='page_data', pageNames='page_data', PAGE_PARTS='page_data', pageFile='page_file')
     path = tmp_path / 'page.html'
     path.write_text(out['file'], encoding='utf-8')
@@ -191,7 +193,7 @@ def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, clien
             assert len(sheets) > 1 or view == 'Coverage', (view, span)
             # The last sheet may hold little but the foot, with the key; it is of the same draft all the same.
             for n, text in enumerate(sheets):
-                assert text.count('Draft,notpublished') == 1 and 'Owntitle' in text and text.count('Filtered:Location:ClinicA·12of31people') == 1, (view, span, n, text[:300])
+                assert text.count('Draft,notpublished') == 1 and 'Owntitle' in text and text.count('Filtered:Location:ClinicA·60of62people') == 1, (view, span, n, text[:300])
                 if span == 'Week':
                     assert all(day in text for day in ('Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')), (view, n, text[:300])
             if view == 'Grid':
@@ -202,6 +204,30 @@ def test_every_printed_page_says_it_is_a_draft_and_names_its_days(browser, clien
     finally:
         context.close()
     assert page.faults == []
+
+
+def test_closed_sessions_left_out_are_told_on_the_page_on_paper_and_in_its_csvs_name(browser, client_modules, tmp_path):
+    """With Status off they would read as sessions that are on, so they are not in the file: its reader is told how many."""
+    period = days('2026-12-07', 7)
+    data = schedule([session(n * 7 + d, day, [f'p{18 + n:03}'], start=f'{6 + n % 12:02}:00', type_name=f'Duty number {n:02}', kind=n, closed=n == 47 and d < 2) for n in range(48) for d, day in enumerate(period)], people(80), period)
+    said = 'Filtered: 2 closed sessions left out'
+    for parts, line in ((['title', 'people', 'duty', 'time'], said), (['title', 'people', 'duty', 'time', 'status'], '')):
+        context, page = read_page(browser, made(client_modules, tmp_path, data, parts, filters=[], left=None)[0])
+        try:
+            expect(page.locator('p.left')).to_have_text([line] if line else [])
+            assert line == '' or 'closed' not in page.locator('main').inner_text().lower()
+            with pypdfium2.PdfDocument(page.pdf(prefer_css_page_size=True, print_background=True)) as document:
+                sheets = [re.sub(r'\s', '', document[i].get_textpage().get_text_range()) for i in range(len(document))]
+            assert len(sheets) > 1 and [text.count('leftout') for text in sheets] == [bool(line)] * len(sheets), sheets[0][:300]
+            page.get_by_role('button', name='View', exact=True).click()
+            with page.expect_download() as got:
+                page.get_by_role('button', name='Save what is shown (CSV)', exact=True).click()
+            assert got.value.suggested_filename.endswith(' filtered.csv') == bool(line), got.value.suggested_filename
+            rows = list(csv.DictReader(io.StringIO(open(got.value.path(), encoding='utf-8-sig', newline='').read())))
+            assert len(rows) == 7 * 48 - (2 if line else 0) and 'left out' not in json.dumps(rows)
+        finally:
+            context.close()
+        assert page.faults == []
 
 
 def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules, tmp_path):
@@ -318,6 +344,50 @@ def test_what_a_browser_kept_never_leaves_the_page_empty(browser, client_modules
             assert page.faults == [], kept
         finally:
             context.close()
+
+
+def test_what_a_search_leaves_out_stays_out_in_every_view(browser, client_modules, tmp_path):
+    """Rows are kept between two searches. Ten people share each duty's line, so a line kept from before would bring back
+    sessions the name is not on: in each view, by week and month, and back again, only that person's are drawn."""
+    period = days('2026-12-01', 31)
+    # Every day two duties; the person is on the early one of each fifth day.
+    data = schedule([session(d * 2 + k, day, [f'p{18 + (d * 3 + k * 7) % 25:03}', 'p050' if not k and d % 5 == 0 else f'p{60 + d % 10:03}'], start=f'{8 + 5 * k:02}:00', hours=4, kind=k, type_name=('Early', 'Late')[k])
+                     for d, day in enumerate(period) for k in range(2)], people(80), period)
+    context, page = read_page(browser, made(client_modules, tmp_path, data)[0])
+    on = {'Week': 2, 'Month': 7}  # 1 and 6 December; every fifth day of the month
+    # Of each block: what it says, with what it tells on hover; of Coverage: the places needed in all.
+    drawn = "() => [...document.querySelectorAll('main .s,main .k')].map(n => n.textContent + ' ' + n.dataset.tip)"
+    needed = "() => [...document.querySelectorAll('main .q')].reduce((a, n) => a + Number(n.dataset.tip.match(/of (\\d+) places/)[1]), 0)"
+    try:
+        view_as(page, 'Grid', 'Month')
+        while not page.get_by_role('button', name='Earlier', exact=True).is_disabled():
+            page.get_by_role('button', name='Earlier', exact=True).click()
+        whole = {}
+        for span in ('Week', 'Month'):
+            view_as(page, 'Coverage', span)
+            whole[span] = page.evaluate(needed)
+            view_as(page, 'Grid', span)
+        assert len(page.evaluate(drawn)) == 62
+        page.locator('.find input').fill('person 050')
+        expect(page.locator('.chip')).to_be_visible()
+        for view, span in (('Grid', 'Month'), ('Grid', 'Week'), ('Staff', 'Week'), ('Coverage', 'Week'), ('Grid', 'Week'), ('Staff', 'Month'), ('Grid', 'Month'), ('Coverage', 'Month')):
+            view_as(page, view, span)
+            if view == 'Coverage':
+                assert 0 < page.evaluate(needed) == whole[span] * on[span] // (14 if span == 'Week' else 62), (span, whole)
+                continue
+            found = page.evaluate(drawn)
+            assert len(found) == on[span] and all('Early' in x for x in found), (view, span, found)
+            if view == 'Staff':
+                expect(page.locator('main button.r')).to_have_count(1)
+            else:
+                assert all('050' in x for x in found), (view, span, found)
+        page.locator('.find input').fill('')
+        expect(page.locator('.chip')).to_have_count(0)
+        view_as(page, 'Grid', 'Month')
+        assert len(page.evaluate(drawn)) == 62
+    finally:
+        context.close()
+    assert page.faults == []
 
 
 def test_a_search_draws_only_what_it_changes(browser, client_modules, tmp_path):

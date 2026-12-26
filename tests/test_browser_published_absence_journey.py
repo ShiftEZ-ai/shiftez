@@ -85,7 +85,7 @@ def test_issued_absence_fairness_heading_uses_planned_metric_not_session_rows(
         page.get_by_label('Measure', exact=True).select_option('hours')
         with page.expect_response(lambda r: '/api/fairness/sessions?' in r.url) as response:
             section(page, 'distribution').get_by_role('button',
-                name=re.compile('^' + re.escape(name) + r': 4 h\b')).click()
+                name=re.compile('^' + re.escape(name) + r', .*: 4 h\b')).click()
         assert response.value.ok, response.value.text()
         result = response.value.json()
         assert result['metric_value'] == 4 and result['total'] == 1

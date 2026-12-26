@@ -198,7 +198,7 @@ def test_a_slow_home_card_says_still_loading_and_retries_alone(browser, live_ser
         # Pressed while the clock is still held, before any timer due meanwhile redraws the page.
         today.get_by_role('button', name='Retry loading today', exact=True).click()
         page.clock.resume()
-        expect(today.locator('table')).to_be_visible()
+        expect(today.locator('.home-today-now')).to_be_visible()
     finally:
         page.unroute_all(behavior='ignoreErrors')  # a held request is left unanswered; closing the page drops it
         context.close()
@@ -444,7 +444,7 @@ def test_exports_idle_has_no_red_text(browser, live_server, h, theme):
     try:
         page.emulate_media(color_scheme=theme)
         navigate(page, 'insights/exports')
-        calendar = page.locator('#main .export-row').filter(has_text='Personal calendar')
+        calendar = page.locator('#main .export-row').filter(has_text='One person’s duties')
         expect(calendar.get_by_label('Person', exact=True).locator('option[value=""]')).to_have_text('Choose a person')
         expect(page.locator('#main .field-error, #main .notice.error')).to_have_count(0)
         sizes(page, theme, 'b7-waiting-and-errors--exports')

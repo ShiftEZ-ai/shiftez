@@ -4634,7 +4634,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 @container requests-table (max-width:1000px){
   .requests .dt-table :is(th,td):is([data-col=detail],[data-col=impact]){display:none}
   .requests .dt-table td:is([data-col=type],[data-col=person]),.requests .dt-table td .request-title strong{white-space:normal}
-  body:has(.dock-panel) .requests .dt-table td.dt-actions-col>:not(.dt-more,.dt-more-gap){display:none}
+  body:has(.dock-panel) .requests .dt-table td.dt-actions-col>.button{display:none}
 }
 /* At the content's narrowest (360px beside a wide panel): what and who; the group heading says where it stands, and dates,
    status and the row's actions are in the panel. Only beside a panel: a phone's chosen Table keeps them (and their sort). */
@@ -6514,7 +6514,7 @@ tr.dt-changed>td,article.dt-changed{background:var(--ok-soft)}
 .bulk-tile{display:grid;grid-template-columns:auto 1fr;align-items:center;column-gap:var(--space-2);padding:var(--space-2) var(--space-2-5);border:1px solid var(--control-line);border-radius:var(--r,var(--radius-md));background:var(--surface);color:var(--ink-2);text-align:left;min-height:44px}
 .bulk-tile strong{font-size:var(--text-xl);font-variant-numeric:tabular-nums;color:var(--ink)}
 .bulk-tile>span{grid-column:1/-1;font-size:var(--text-xs)}
-.bulk-tile:has(.icon)>span{grid-column:2}
+.bulk-tile>.icon~span{grid-column:2}
 .bulk-tile .icon{width:16px;height:16px;grid-row:1/3}
 .bulk-tile.draft .icon{color:var(--accent)}.bulk-tile.ok .icon{color:var(--ok)}.bulk-tile.err .icon{color:var(--err)}.bulk-tile.warn .icon{color:var(--warn)}.bulk-tile.info .icon{color:var(--info)}.bulk-tile.neutral .icon{color:var(--muted)}
 .bulk-tile[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)}

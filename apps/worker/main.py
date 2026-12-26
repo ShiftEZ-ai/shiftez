@@ -397,7 +397,12 @@ def recipients_of(db, event, publication, roles, identities=None):
     if event.kind == "review":
         workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if workspace is None:
-            return set()
+            # Review rows written before the workspace binding was added used
+            # the ordinary role audience.  Keep those queued rows deliverable
+            # after an upgrade instead of silently dropping them.
+            return {iid for iid, held in roles.items()
+                    if held & {"coordinator", "approver", "programme_lead"}
+                    and (identities is None or iid in identities)}
         from apps.api.services.reviews import next_review_audience
         targets = next_review_audience(db, workspace)
         return targets if identities is None else targets.intersection(identities)

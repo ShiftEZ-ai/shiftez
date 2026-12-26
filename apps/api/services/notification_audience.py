@@ -201,11 +201,12 @@ def publication_event_payload(publication, *, person_changes=None, replaces_publ
     if getattr(publication, "id", None):
         payload["publication_id"] = publication.id
     for key in ("supersedes_id", "replaces_publication_id"):
-        value = getattr(publication, key, None)
-        if value:
-            payload[key] = value
+        # Keep both identity fields in every publication envelope.  Older
+        # outbox rows and preview consumers index these keys directly, so a
+        # first publication must carry an explicit null as well.
+        payload[key] = getattr(publication, key, None)
     replacement = replaces_publication_id or getattr(publication, "replaces_publication_id", None)
-    if replacement:
+    if replaces_publication_id is not None:
         payload["replaces_publication_id"] = replacement
     if person_changes is not None:
         payload["person_changes"] = person_changes

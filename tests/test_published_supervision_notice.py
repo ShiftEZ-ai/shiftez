@@ -1,10 +1,11 @@
-"""Who supervises whom on a published duty changed: who is told, and what. Taken from #4833 (f6ed09505), where swaps use it."""
+"""Who leads a published duty, or who supervises whom there, changed: who is told, and what. Taken from #4833 (f6ed09505), where swaps use it."""
 import pytest
 from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
+from .test_governed_leadership import activate, line, proposal
 from .test_own_role_after_swap_and_move import LATER, Department
 from .test_published_replace_hands_over import booked, colleague, listed, publish, replace, told
 from .test_reason_stays_with_its_person import FIRST, SECOND, issued, rota, send, undo  # noqa: F401
@@ -15,7 +16,7 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
     """One entry for each person with all their duties in it; a duty that has ended, or did not change for them, is not."""
     from datetime import datetime, timezone
     from apps.api.services import published_changes
-    from apps.worker.main import supervision_text
+    from apps.worker.main import roles_text
     monkeypatch.setattr(published_changes.m, "now", lambda: datetime(2026, 10, 4, 12, 0, tzinfo=timezone.utc))
     places = {"locations": {"room": {"name": "Room"}}, "services": {}}
 
@@ -36,7 +37,7 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
     assert set(changes) == {"A", "B", "T", "X", "Y"}
     for person in "ABT":
         assert [d["start"][:10] for d in changes[person]["added"]] == ["2026-10-05", "2026-10-06"]
-    said = {person: supervision_text(changes[person]["added"][0], changes[person]["removed"]) for person in "ABT"}
+    said = {person: roles_text(changes[person]["added"][0], changes[person]["removed"]) for person in "ABT"}
     assert said == {"A": " · you no longer supervise a trainee", "B": " · you supervise 1 trainee", "T": " · new supervisor"}
 
 
@@ -212,3 +213,46 @@ def test_a_trainee_given_from_one_to_another_is_told_once_to_all_three(rota):  #
         assert words in heard[login][0]['message']
     name = name_of(h, trainee)
     assert heard['has_login'][0]['duty_changes']['added'][0]['trainees'] == heard['had_login'][0]['duty_changes']['removed'][0]['trainees'] == [name]
+
+
+@pytest.mark.parametrize('who', ['a colleague there', 'whoever comes'])
+def test_whoever_leads_from_now_on_hears_it_once(rota, who):  # noqa: F811
+    """The colleague's own duty stays as it is; they hear only that they lead it now. Nobody else there hears anything."""
+    h = rota
+    old, here, other = h.seed['people']
+    new = colleague(h, 'Fictional newcomer')
+    logins = {'here_login': here, 'other_login': other, 'new_login': new}
+    for login, person in logins.items():
+        identity(h, login, ['staff'], person)
+    activate(h, proposal(h, [line(h.seed['type'], [old, here, new])]))
+    w = fast_shift(h, fast_workspace(h), *FIRST, people=[booked(old, team_lead=True), here, other])['workspace']
+    publication_id, duty = issued(h, fast_publish(h, w)['publication_id'])
+    lead = here if who == 'a colleague there' else new
+    published, _ = publish(h, publication_id, replace(h, publication_id, duty, old, new, listed(h, publication_id, old)[1], lead=lead))
+    heard = {login: told(h, published, login) for login in logins}
+    assert {login: len(rows) for login, rows in heard.items()} == {'here_login': int(lead == here), 'other_login': 0, 'new_login': 1}
+    for login, person in logins.items():
+        assert ['you lead this duty' in notice['message'] for notice in heard[login]] == [person == lead] * len(heard[login])
+        assert [bool(row.get('team_lead')) for notice in heard[login] for row in notice['duty_changes']['added']] == [person == lead] * len(heard[login])
+        assert h.get(login, '/api/notifications')['notifications'] == heard[login]
+
+
+def test_the_lead_given_from_one_to_another_is_told_once_to_both(rota):  # noqa: F811
+    """Both stay on the duty, and a draft of the published rota makes the other one its lead."""
+    h = rota
+    had, has, other = h.seed['people']
+    logins = {'had_login': had, 'has_login': has, 'other_login': other}
+    for login, person in logins.items():
+        identity(h, login, ['staff'], person)
+    activate(h, proposal(h, [line(h.seed['type'], [had, has])]))
+    w = fast_shift(h, fast_workspace(h), *FIRST, people=[booked(had, team_lead=True), has, other])['workspace']
+    draft = h.workspace(base=fast_publish(h, w)['publication_id'])
+    [duty] = h.detail(draft)['shifts']
+    draft = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'],
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'start', 'end', 'attributes')},
+        'participants': [{**booked(person), 'team_lead': person == has} for person in logins.values()]}, revision=draft['revision'])['workspace']
+    published = h.publish(draft)['publication_id']
+    heard = {login: told(h, published, login) for login in logins}
+    assert {login: len(rows) for login, rows in heard.items()} == {'had_login': 1, 'has_login': 1, 'other_login': 0}
+    assert 'you no longer lead this duty' in heard['had_login'][0]['message']
+    assert ' · you lead this duty' in heard['has_login'][0]['message']

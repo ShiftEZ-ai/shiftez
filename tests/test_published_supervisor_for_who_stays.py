@@ -6,7 +6,7 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import identity
 from .test_fill_options import options
-from .test_published_replace_hands_over import colleague, exactly, publish, replace, roles, told
+from .test_published_replace_hands_over import colleague, exactly, publish, replace, roles, told, two_trainees
 from .test_published_supervision_notice import with_a_trainee
 from .test_reason_stays_with_its_person import rota, send, undo  # noqa: F401
 
@@ -140,6 +140,21 @@ def test_the_page_reads_who_may_take_over_if_nobody_comes(rota):  # noqa: F811
     assert (row['person_id'], [c['person_id'] for c in row['choices']], row['supervisor_person_id']) == (trainee, [here], here)
     assert set(left) == {'supervision'}
     assert 'handover' not in options(h, ready['workspace'], shift['id'], replace_assignment_id=seat(shift, here))
+
+
+def test_two_trainees_share_the_places_of_those_who_stay_when_nobody_comes(rota):  # noqa: F811
+    h = rota
+    publication_id, duty, leaving, _, (first, second), aaa, bbb = two_trainees(h)
+    ready = h.command('coordinator', 'publication.changes.prepare', {'reason': 'Prepare a change'}, target=publication_id)
+    [shift] = ready['shifts']
+    left = options(h, ready['workspace'], shift['id'], replace_assignment_id=seat(shift, leaving))['handover']
+    assert [(row['person_id'], [c['person_id'] for c in row['choices']], row['supervisor_person_id']) for row in left['supervision']] == [
+        (first, [aaa, bbb], None), (second, [aaa, bbb], None)]
+    assert sorted(left['pairs']) == sorted([[aaa, bbb], [bbb, aaa]])
+    assert set(left) == {'supervision', 'pairs'}
+    changed = absent(h, publication_id, duty, leaving, {first: bbb, second: aaa}, after=ready)
+    assert not pairing(changed['change']['must_fix'])
+    assert roles(h, changed['workspace']) == {aaa: (False, None), bbb: (False, None), first: (False, bbb), second: (False, aaa)}
 
 
 def test_an_absence_withdrawn_later_leaves_the_new_pair(rota):  # noqa: F811

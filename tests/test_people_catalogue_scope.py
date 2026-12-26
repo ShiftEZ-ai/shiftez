@@ -123,7 +123,7 @@ def test_upcoming_starters_replace_a_reviewer_picker_cached_before_they_were_lis
     real_tag = conditional_reads.revision_etag
 
     def previous_validator(kind, *values):
-        return real_tag('catalogues-v4' if kind == 'catalogues-v5' else kind, *values)
+        return real_tag('catalogues-v5' if kind == 'catalogues-v6' else kind, *values)
 
     monkeypatch.setattr(conditional_reads, 'revision_etag', previous_validator)
     client = h.client('credentialer')

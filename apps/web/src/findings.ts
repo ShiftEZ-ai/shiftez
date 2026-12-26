@@ -1,4 +1,4 @@
-import {el,overflowMore,plural,badge,spanLabel,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
+import {el,overflowMore,plural,badge,spanLabel,formatDay,formatTime,departmentTimeZone,weekdayNames} from './dom.js';
 
 /** Format a remaining mandatory finding count with singular/plural noun and verb agreement. */
 export const mandatoryFindingsRemain=(count:number)=>`${plural(count,'mandatory finding')} ${count===1?'remains':'remain'}`;
@@ -228,8 +228,15 @@ export function outsideRota(f:Row):string{
   const span=days%7?`${days}-day`:`${days/7}-week`;
   return f.reach?`From the ${span} ${f.reach==='before'?'look-back before':'look-ahead after'} this rota (${dates})`:`Counted over ${dates}, partly outside this rota`;
 }
-/** A finding's numbers and, when its rule window reaches outside the rota, that window: shown beside every issue's details. */
-export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f)].filter(Boolean).join(' · ');
+/** The duty of another rota that a rest, next-day or overlap finding is about ("with Night, Sat 10 Oct 20:00–08:00, in
+ *  Rota A (4–10 Oct 2026)"), so that the planner knows where to go (series_conflicts.py neighbour_duties). */
+function otherDuty(f:Row):string{
+  const o=((f.detail||{}) as Row).other_duty as {rota:string;duty:string;starts_on:string;ends_on:string;start:string;end:string}|undefined,zone=departmentTimeZone();
+  return o?`with ${o.duty}, ${formatDay(o.start,zone)} ${formatTime(o.start,zone)}–${formatTime(o.end,zone)}, in ${o.rota} (${spanLabel(o.starts_on+'T00:00:00Z',o.ends_on+'T00:00:00Z','UTC')})`:'';
+}
+/** A finding's numbers, its rule window when that reaches outside the rota, and the other rota's duty: shown beside every
+ *  issue's details. */
+export const findingNumbers=(f:Row)=>[counted(f),outsideRota(f),otherDuty(f)].filter(Boolean).join(' · ');
 
 // ---- Why a breach happened (server: packages/domain/finding_causes.py), said once for every screen ----------------
 /** Names of configured records (clinics, duty types, places), given once by the app so every screen words causes alike. */
@@ -248,18 +255,20 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;
   if(p.status==='prorated')return `${p.configured_amount} prorated to ${p.numerator}/${p.denominator} → ${p.amount}`;
   const basis=p.basis==='eligible_duty_days'?'eligible duty days'
     :p.basis==='countable_session_days'?'matching session days'
     :p.basis==='rotation_weekdays'?'rotation weekdays'
     :'working days';
-  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+  const own=p.counted_days==null?'':'the days this rule counts';
+  const away=!own||(p.working_days??0)<(p.full_working_days??0);
+  return `${p.configured_amount} prorated by ${[away?basis+prorationDays(p):'',own].filter(Boolean).join(' and ')}`;
 };
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
@@ -271,7 +280,9 @@ export const prorated=(p?:ProrationLike|null)=>{
     :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
   const days=prorationDays(p);
-  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  const own=p.counted_days==null?'':`${num(p.kept_days??0)} of ${num(p.counted_days)} days this rule counts`;
+  const whole=own&&!plan&&p.working_days>=p.full_working_days;
+  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}`;
   if(p.status)return ` (${explicitStatus[p.status]}, ${body})`;
   const hasAmounts=p.configured_amount!=null&&p.amount!=null;
   if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;
@@ -409,3 +420,10 @@ export function openPlaceIssue(p:Row,who:(id:string)=>string,title:string,sessio
     // The people listed by name are not counted again ("3 people unavailable"): only those ruled out by eligibility.
     more:Object.entries((p.unusable||{}) as Record<string,number>).filter(([why])=>!people.length||!/^(unavailable|away on rotation|restricted by)/.test(why)).map(([why,n])=>`${plural(n,'person','people')} ${why}`),actions};
 }
+/** One place of a replacement plan (apps/api/services/issues.py best_replacements): what the stand-in takes over beside the duty, and what `left` says nobody free can. */
+export type Taken={team_lead?:boolean;trainee_ids?:readonly string[];left?:readonly string[]};
+/** What the one away does on this duty that nobody free can take over: it stays to be chosen after the change is saved. */
+export const leftToChoose=(r:Taken):string[]=>(r.left||[]).map(k=>k==='team_lead'?'the team lead':'the supervisor');
+/** The same place in words, for a plan about to be saved: "leads the team · nobody free can be the supervisor". */
+export const takesOver=(r:Taken):string=>{const left=leftToChoose(r);
+  return [r.team_lead?'leads the team':'',r.trainee_ids?.length?`supervises ${plural(r.trainee_ids.length,'trainee')}`:'',left.length?`nobody free can be ${left.join(' or ')}`:''].filter(Boolean).join(' · ');};

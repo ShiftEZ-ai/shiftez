@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from .export_layout_support import days, people, schedule, session
 from .test_client_home_rota_strip import HOME_DOM
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,6 +181,20 @@ def test_render_schedule_print_only_expands_collisions_within_printed_set_and_ne
     assert got['clashNames'] == ['Keiko Al Cooper', 'Kopofiku Al Cooper', 'N. Miller']
     assert got['branches'] == ['├', '└']
     assert got['monthHeads'] == 1 and got['monthRepeatedBands'] == 0
+
+
+def test_the_week_and_month_print_name_someone_without_a_record_as_the_screen_does(client_modules):
+    """Ended or deactivated since, and still on the draft: the screen's words, two told apart, and never an id."""
+    who = people(19)
+    on = ['p018', {'person_id': 'gone-1', 'participation': 'supervisor'}, {'person_id': 'gone-2', 'participation': 'trainee', 'supervisor_person_id': 'gone-1'}]
+    data = schedule([session(1, '2026-12-07', on), session(2, '2026-12-08', ['p018'], proposed_additions=[{'person_id': 'gone-2'}])], who, days('2026-12-07', 7))
+    props = [{'key': k, 'on': True} for k in ('label', 'time', 'open')] + [{'key': 'supervisor', 'on': True, 'form': 'tree'}]
+    body = """return input.map(data => { const {root} = sp.renderSchedulePrint(data), said = [];
+        for (const n of [root, ...root.querySelectorAll('*')]) for (const k of ['aria-label', 'title', 'data-tip']) said.push(n.getAttribute?.(k) || '');
+        return [root.textContent, said.join(' ')]; });"""
+    cases = [{**data, 'mode': mode, 'properties': props, 'label': {'parts': [part], 'honorific': 'none'}} for mode in ('week', 'month') for part in ('full', 'short', 'code')]
+    for text, said in run_node(client_modules, body, cases):
+        assert 'Unavailable record (1)' in text and 'Unavailable record (2)' in text and 'gone-' not in text + said
 
 
 def test_agenda_names_uses_paper_labels_only_when_printing(client_modules):

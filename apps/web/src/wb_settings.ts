@@ -1,6 +1,6 @@
 /** The settings of a view, beside the page they change: every option of the Schedule and of Rules, a page for each topic.
  *  The page behind follows each choice at once; nothing is saved until Save. */
-import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,weekOrder,WEEKDAYS,type Child,type Choice} from './dom.js';
+import {check,CAPABILITY,colourOf,el,field,formDialog,keepFocus,notify,openerOf,returnFocus,untilLeft,weekOrder,WEEKDAYS,type Child,type Choice,type Opener} from './dom.js';
 import {conditionBuilder,conditionsText,type BuilderOptions,type ConditionField} from './conditions.js';
 import {splitFilter,type SearchOptionsSpec} from './table_view.js';
 import {timeInput} from './date_picker.js';
@@ -23,6 +23,8 @@ export const SCHEDULE_LAYOUTS:readonly {key:ScheduleView['layout'];label:string;
   {key:'hours',label:'Hours',icon:'chart-gantt',tip:'A day by the clock'},{key:'month',label:'Month',icon:'calendar',tip:'A calendar month'},
   {key:'year',label:'Year',icon:'calendar-range',tip:'Every day of the year'},{key:'coverage',label:'Coverage',icon:'chart-no-axes-column',tip:'Places filled of places needed'},
   {key:'board',label:'Board',icon:'columns-3',tip:'Cards in columns'},{key:'list',label:'List',icon:'list',tip:'A table of sessions'}];
+/** What Rules are grouped by, in words ('' for nothing): what to settle is always grouped by the issue. */
+export const rulesGroupName=(v:RulesView)=>v.group==='none'?'':v.mode!=='rules'?'Issue':({topic:'Topic',family:'Family',strength:'Strength',state:'State'} as const)[v.group];
 export const RULES_LAYOUTS:readonly {key:RulesView['layout'];label:string;icon:WbIcon;tip:string}[]=[
   {key:'ladder',label:'Side list',icon:'panel-right',tip:'Rules at the side, one open'},{key:'table',label:'Table',icon:'table-2',tip:'Every rule in one table'},{key:'week',label:'Week map',icon:'calendar-days',tip:'What holds on each weekday'}];
 /** Coverage counts places, which only people who plan may read. */
@@ -49,7 +51,7 @@ export function filterWords(store:ViewStore<any>,fields:ConditionField[],group?:
 /** The weekdays a view leaves out, and the hours it is cut to, in words. */
 export const daysHidden=(v:ScheduleView)=>v.weekdays?weekOrder().filter(d=>!v.weekdays!.includes(d)).map(d=>WEEKDAYS[d].slice(0,3)).join(', '):'';
 export const QUICK_RULES:readonly {key:RulesView['quick'][number];name:string;icon:WbIcon}[]=[{key:'safety',name:'Safety',icon:'lock'},{key:'advisory',name:'Advisory and targets',icon:'target'},{key:'waiting',name:'Waiting for approval',icon:'hourglass'},{key:'recent',name:'Recently changed',icon:'history'}];
-const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order',
+const SORT_NAMES:Record<string,string>={time:'Time',service:'Service',type:'Duty type',location:'Location',trouble:'Needs fixing',filled:'Places filled',name:'Name',rank:'Rank',duties:'Duties',hours:'Hours',code:'Short code',people:'People',reach:'People reached',lines:'Lines',attention:'To settle',own:'Own order',
   where:'Lines by where',measure:'Lines by measure',period:'Lines by period',numbers:'Lines by numbers',days:'Lines by days',valid:'Lines by valid'};
 export const sortName=(key:string)=>SORT_NAMES[key]||key;
 
@@ -71,13 +73,13 @@ export interface SettingsHost extends ToolsHost{
   /** The columns of a List or Table. */columns?:()=>{key:string;label:string}[];
   /** What Rules may be sorted by. */sorts?:readonly string[]}
 const isNode=(x:Child):x is HTMLElement=>x instanceof HTMLElement;
-type Panel={page:string;listeners:Set<()=>void>;draw:()=>void};
+type Panel={page:string;/** Reached from another page of the settings, so Escape goes back to it. */inside:boolean;/** What opened the settings: it has the keyboard again when they close. */opener:Opener|null;listeners:Set<()=>void>;draw:()=>void};
 const panels=new WeakMap<ViewStore<any>,Panel>();
-const panelOf=(store:ViewStore<any>):Panel=>{let p=panels.get(store);if(!p)panels.set(store,p={page:'',listeners:new Set(),draw:()=>{}});return p;};
+const panelOf=(store:ViewStore<any>):Panel=>{let p=panels.get(store);if(!p)panels.set(store,p={page:'',inside:false,opener:null,listeners:new Set(),draw:()=>{}});return p;};
 /** The settings page that is open ('' none). */
 export const settingsPage=(store:ViewStore<any>)=>panelOf(store).page;
 /** Opens a page of the settings; '' closes them. */
-export function openSettings(store:ViewStore<any>,page='main'){const p=panelOf(store);if(p.page===page)return;p.page=page;p.draw();for(const f of [...p.listeners])f();}
+export function openSettings(store:ViewStore<any>,page='main',inside=false){const p=panelOf(store);if(p.page===page)return;if(!p.page)p.opener=openerOf(document.activeElement as HTMLElement|null);p.inside=inside;p.page=page;p.draw();for(const f of [...p.listeners])f();}
 export const onSettings=(store:ViewStore<any>,f:()=>void)=>{const p=panelOf(store);p.listeners.add(f);return ()=>void p.listeners.delete(f);};
 
 const TITLES:Record<string,string>={main:'View settings',axes:'Rows and columns',days:'Days',filter:'Filter',group:'Group',sort:'Sort',details:'Details',names:'Names',heads:'Headings',colour:'Colour',icons:'Icons and colours',size:'Size',bench:'People panel',layers:'Leave, wishes, drafts',teams:'Supervision teams',totals:'Totals for each person',columns:'Columns',nav:'Side list'};
@@ -85,23 +87,25 @@ const UP:Record<string,string>={names:'details',heads:'details',teams:'details',
 const DENSITY:readonly [Density,string][]=[['compact','Small'],['cosy','Normal'],['roomy','Large']];
 const BENCH:Record<ScheduleView['bench']['on'],string>={always:'Always',auto:'When fixing',off:'Off'};
 /** What a layout's items are, for what they can say (schedule_item.ts ITEM_DRAWS). */
+/** The view's properties as the new look draws them: supervision teams joined until the view says otherwise. */
+export const propsOf=(saved:ScheduleView['props'],surface:ItemSurface)=>propertiesOf(saved,surface).map(p=>p.key==='supervisor'&&!saved?.some(x=>x.key==='supervisor')?{...p,form:'box' as const}:p);
 export const surfaceOf=(v:ScheduleView):ItemSurface=>v.layout==='people'||v.cells==='codes'?'chip':v.layout==='month'?'pill':v.layout==='hours'?'bar':v.layout==='list'||v.layout==='coverage'?'agenda':'card';
 const PROP_ICONS:Record<PropKey,WbIcon>={label:'user',time:'clock',lead:'crown',overtime:'clock-plus',supervisor:'network',open:'plus',rule:'info',code:'type',location:'map-pin',duty:'tag',service:'service',hours:'hourglass',places:'percent',tags:'hash',people:'users',leave:'palmtree'};
-const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
+const SORT_WAYS:Record<string,[string,string]>={time:['Early','Late'],trouble:['First','Last'],filled:['Low','High'],duties:['Few','Many'],hours:['Few','Many'],people:['Few','Many'],lines:['Few','Many'],reach:['Few','Many'],attention:['Few','Many'],rank:['Own order','Reversed']};
 const moveTo=<T>(list:readonly T[],keys:readonly string[],key:(x:T)=>string)=>keys.map(k=>list.find(x=>key(x)===k)!).filter(Boolean);
 
 /** The panel. The page places it over its view; it is hidden until a page of it is opened. */
 export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElement{
   const panel=panelOf(store),root=el('aside',{class:'wb-panel',role:'dialog','aria-label':'View settings',tabindex:'-1'}),body=el('div',{class:'wb-panel-body'}),head=el('div',{class:'wb-panel-head'}),foot=el('div',{class:'wb-panel-foot'});
-  let picking='',quiet=false,opener:HTMLElement|null=null,shown='';
+  let picking='',quiet=false,shown='';
   const S=()=>store.view as ScheduleView,R=()=>store.view as RulesView,schedule=store.page==='schedule';
-  const go=(page:string)=>{picking='';openSettings(store,page);};
+  const go=(page:string)=>{picking='';openSettings(store,page,page!=='main');};
   const setS=(edit:(v:ScheduleView)=>void)=>store.change(edit as (v:any)=>void),setR=(edit:(v:RulesView)=>void)=>store.change(edit as (v:any)=>void);
   /** A change whose control already shows it: the panel is not drawn again under the pointer or the text being typed. */
   const quietly=(edit:(v:any)=>void)=>{quiet=true;try{store.change(edit);}finally{quiet=false;}foots();};
 
   // ---- parts several pages share
-  const people=()=>S().rows!=='none'&&S().rows!=='duty'&&wbDim(S().rows as WbDim).person;
+  const people=()=>S().layout!=='list'&&S().rows!=='none'&&S().rows!=='duty'&&wbDim(S().rows as WbDim).person;
   const grid=()=>S().layout==='grid'||S().layout==='people'||S().layout==='coverage';
   const dimChoices=(slot:'rows'|'columns'|'group'|'then'):Choice[]=>{const v=S(),taken=takenBy(v,slot),cover=v.layout==='coverage';
     const where=(k:string)=>v.rows===k?'already the rows':v.columns===k?'already the columns':v.group===k?'already the group':'already Then by';
@@ -112,17 +116,20 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
   const axis=(slot:'rows'|'columns'|'group'|'then',label:string)=>selectRow(label,[...(slot==='columns'?TIME_AXES.map(([value,l])=>({value,label:l})):slot==='rows'&&S().layout==='people'?[]:[{value:'none',label:'None'}]),...dimChoices(slot)],S()[slot],k=>setS(v=>setAxis(v,slot,k)));
   const axesRows=():Child[]=>[...(grid()?[el('div',{class:'wb-axes'},axis('rows','Rows'),wbIconButton('Swap rows and columns','arrow-left-right',()=>setS(swapAxes),{cls:'small'}),axis('columns','Columns'))]:[]),
     ...(S().layout==='month'||S().layout==='year'?[]:[el('div',{class:'wb-axes'},axis('group','Group by'),el('span',{}),S().group==='none'?selectRow('Then by',[{value:'none',label:'None'}],'none',()=>{}):axis('then','Then by'))])];
-  const cells=():Child=>grid()&&S().layout!=='coverage'?segmentRow<ScheduleView['cells']>('Cells show',[['names',people()?'Duties':'Names'],['codes','Codes'],['counts','Counts']],S().cells,c=>setS(v=>{v.cells=c;if(c==='names'&&v.columns!=='day'&&TIME_AXES.some(([k])=>k===v.columns))v.columns='day';})):null;
+  /** Month's rows are today's: they name or count, without codes. */
+  const cells=():Child=>{const month=S().layout==='month'&&(S().monthShow==='names'||S().monthShow==='rows'),coded=!month||S().monthShow==='names';
+    return grid()&&S().layout!=='coverage'||month?segmentRow<ScheduleView['cells']>('Cells show',[['names',people()?'Duties':'Names'],...(coded?[['codes','Codes']] as ['codes',string][]:[]),['counts','Counts']],
+      coded||S().cells==='counts'?S().cells:'names',c=>setS(v=>{v.cells=c;if(c==='names'&&v.columns!=='day'&&TIME_AXES.some(([k])=>k===v.columns))v.columns='day';})):null;};
   const wide=()=>S().layout==='month'||S().layout==='year';
   const ranges=():Child=>chipChoice<string>('Period',RANGE_NAMES.map(([k,l])=>[k,l] as [string,string]),S().layout==='year'?'':S().range,k=>setS(v=>setRange(v,k as SchedRange)));
   const customDays=():Child=>S().range==='custom'&&!wide()?sliderRow('Days',{min:1,max:62,value:S().days},n=>quietly(v=>{v.days=n;})):null;
   const labelled=(text:string,...nodes:Child[])=>el('div',{class:'wb-pair'},el('span',{},text),...nodes);
-  const props=()=>propertiesOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
+  const props=()=>propsOf(S().props,surfaceOf(S())),offered=(k:PropKey)=>k!=='label'&&ITEM_DRAWS[surfaceOf(S())].has(k)&&(host.supports?.(k)??true);
   /** How a team is drawn: under its supervisor, as one joined name, or the supervisor and how many. */
   const teamForms=()=>segmentRow<'tree'|'box'|'count'>('Supervision teams as',[['tree','List'],['box','Joined'],['count','Number']],S().teamRows===0?'count':props().find(p=>p.key==='supervisor')!.form as 'tree'|'box',f=>{
-    const next=props().map(p=>p.key==='supervisor'&&f!=='count'?{...p,form:f}:p);setS(v=>{v.teamRows=f==='count'?0:v.teamRows||PLANNER_TEAM_ROWS_DEFAULT;v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});});
+    const next=props().map(p=>p.key==='supervisor'&&f!=='count'?{...p,form:f}:p);setS(v=>{v.teamRows=f==='count'?0:v.teamRows||PLANNER_TEAM_ROWS_DEFAULT;v.props=canonical(next)===canonical(propsOf(null,surfaceOf(v)))?null:next;});});
   /** The list completed; when it says what the layout does by itself, the view names none. */
-  const setProps=(next:ViewProperty[])=>setS(v=>{v.props=canonical(next)===canonical(propertiesOf(null,surfaceOf(v)))?null:next;});
+  const setProps=(next:ViewProperty[])=>setS(v=>{v.props=canonical(next)===canonical(propsOf(null,surfaceOf(v)))?null:next;});
   const toggleProp=(k:PropKey,on:boolean)=>setProps(props().map(p=>p.key===k?{...p,on}:p));
   const label=()=>S().label||host.label?.now()||{parts:['short'],separator:'dot',honorific:'dr'} as PersonLabel;
   const nameParts=(Object.entries(LABEL_PART_DEFINITIONS) as [LabelPart,{label:string;role:string}][]).filter(([,d])=>d.role==='name');
@@ -153,14 +160,14 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       const teams=props().find(p=>p.key==='supervisor'),bench=v.layout==='grid'&&v.columns==='day'&&host.planner;
       b.append(tiles('Layout',layoutsFor('schedule',host.planner) as {key:ScheduleView['layout'];label:string;icon:WbIcon;tip:string}[],v.layout,k=>setS(x=>setLayout(x,k)),{cls:'eight'}),
         labelled('Period',ranges(),wbIconButton('Weekdays, week start and hours','sliders-horizontal',()=>go('days'),{size:14,cls:'small'})),...[customDays()].filter(isNode),...axesRows().filter(isNode),(cells()?labelled('Cells',cells()):''),
-        ...(v.layout==='month'?[labelled('Days show',segmentRow<ScheduleView['monthShow']>('Each day shows',[['names','Names'],['diff','What differs'],['marks','Icons'],...(host.planner?[['rows','Rows']] as ['rows',string][]:[])],v.monthShow,k=>setS(x=>{x.monthShow=k;})))]:[]),
+        ...(v.layout==='month'?[labelled('Days show',segmentRow<ScheduleView['monthShow']>('Each day shows',[['names','Names'],['diff','What differs'],['marks','Icons'],['rows','Rows']],v.monthShow,k=>setS(x=>{x.monthShow=k;})))]:[]),
         ...(v.layout==='year'&&host.planner?[labelled('Days show',segmentRow<ScheduleView['yearShow']>('Each day shows',[['fix','To fix'],['fill','Filled'],['away','Away']],v.yearShow,k=>setS(x=>{x.yearShow=k;})))]:[]),
         el('hr',{}),...(host.label?[labelled('Names',selectRow('How names are written',[...nameParts.map(([value,d])=>({value,label:d.label})),...(chosen?[]:[{value:'',label:'No name'}])],chosen,k=>setS(x=>{const now=label();x.label={...now,parts:chosen?now.parts.map(p=>p===chosen?k as LabelPart:p):[k as LabelPart,...now.parts]};}),{hideLabel:true}),el('span',{class:'wb-sample truncate'},host.label.preview(l)),wbIconButton('Rank, codes and what else a name says','sliders-horizontal',()=>go('names'),{size:14,cls:'small'}))]:[]),
         labelled('Rank',segmentRow<ScheduleView['rankMark']>('Rank mark',[['none','Off'],['letter','Letter'],['icon','Icon']],v.rankMark,k=>setS(x=>{x.rankMark=k;}))),
         labelled('Show',el('div',{class:'wb-chips'},...props().filter(p=>offered(p.key)).map(p=>chipToggle(PROPERTY_NAMES[p.key].replace(/ \(.*\)$/,''),!!p.on,on=>toggleProp(p.key,on),{icon:PROP_ICONS[p.key]}))),wbIconButton('Order and style','sliders-horizontal',()=>go('details'),{size:14,cls:'small'})),el('hr',{}),
         labelled('Colour',colourChips(),wbIconButton('Icons, colours and colour rules','sliders-horizontal',()=>go('colour'),{size:14,cls:'small'})),
         labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setS(x=>{x.size.density=k;})),wbIconButton('Text, columns and rows','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
-        settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
+        ...(host.planner||host.fields().length?[settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter'))]:[]),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),
         ...(wide()?[]:[settingsRow('Groups','layers',v.group==='none'?'None':({all:'All open',trouble:'Trouble open',none:'All closed'} as const)[v.open],()=>go('group'))]),settingsRow('Headings','rows-3',`${headCount()} shown`,()=>go('heads')),
         ...(teams&&offered('supervisor')?[settingsRow('Supervision teams','network',!teams.on?'Off':v.teamRows===0?'Number':teams.form==='box'?'Joined':'List',()=>go('teams'))]:[]),...(host.totals&&people()?[settingsRow('Totals for each person','gauge',`${totalsOf(v.totals).filter(t=>t.on!==false).length} shown`,()=>go('totals'))]:[]),
         ...(v.layout==='list'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
@@ -178,7 +185,7 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
       b.append(filterPart(()=>S().filter,(x,next)=>{x.filter=next;}));
       if(personPicked(v))b.append(groupHead('Show'),segmentRow<ScheduleView['personDisplay']>('Show',Object.entries(PLANNER_PERSON_DISPLAYS) as [ScheduleView['personDisplay'],string][],v.personDisplay,k=>setS(x=>{x.personDisplay=k;})));
       b.append(result());},
-    sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(host.planner?['trouble','filled']:[])]) as SortField[]);},
+    sort(b){sortPage(b,(people()?['name','rank','code','duties','hours']:['time','service','type','location','code','hours',...(S().layout==='list'?['people']:[]),...(host.planner?['trouble','filled']:[])]) as SortField[]);},
     group(b){const v=S();b.append(el('div',{class:'wb-axes'},axis('group','Group by'),wbIconButton('Swap Group by and Then by','arrow-left-right',()=>setS(x=>{if(x.then==='none')return;const {group,then,groupDir,thenDir}=x;Object.assign(x,{group:then,then:group,groupDir:thenDir,thenDir:groupDir,ownOrder:[],hiddenGroups:[],flipped:[]});}),{cls:'small',why:v.then==='none'?'Choose Then by first.':''}),v.group==='none'?el('span',{}):axis('then','Then by')));
       if(v.group==='none')return;
       b.append(groupHead('Order'),segmentRow<ScheduleView['groupOrder']>('Order',[['own','Own'],['az','By name'],...(host.planner?[['trouble','Trouble']] as ['trouble',string][]:[]),['most','Most']],v.groupOrder,k=>setS(x=>{x.groupOrder=k;})),
@@ -254,11 +261,11 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     from.addEventListener('change',send);to.addEventListener('change',send);return el('div',{class:'wb-inline'},from,el('span',{},'to'),to);};
   const RULES:Record<string,(b:HTMLElement)=>void>={
     main(b){const v=R();b.append(tiles('Layout',RULES_LAYOUTS as {key:RulesView['layout'];label:string;icon:WbIcon;tip:string}[],v.layout,k=>setR(x=>{x.layout=k;}),{cls:'three'}),labelled('Size',segmentRow<Density>('Size',DENSITY,v.size.density,k=>setR(x=>{x.size.density=k;})),wbIconButton('Text and widths','sliders-horizontal',()=>go('size'),{size:14,cls:'small'})),el('hr',{}),
-      settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Group','layers',({topic:'Topic',family:'Family',strength:'Strength',state:'State',none:'None'} as const)[v.group],()=>go('group')),settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort')),el('hr',{}),
+      settingsRow('Filter','filter',filterWords(store,host.fields(),host.groupWords),()=>go('filter')),settingsRow('Group','layers',rulesGroupName(v)||'None',()=>go('group')),...(v.mode!=='rules'?[]:[settingsRow('Sort','arrow-up-down',v.sort.map(s=>sortName(s.key)).join(', '),()=>go('sort'))]),el('hr',{}),
       settingsRow('Details','eye',`${Object.values(v.show).filter(Boolean).length} shown`,()=>go('details')),...(v.layout==='ladder'?[settingsRow('Side list','list','',()=>go('nav'))]:[]),...(v.layout==='table'&&host.columns?[settingsRow('Columns','columns-3',v.columnsShown.hidden.length?`${v.columnsShown.hidden.length} hidden`:'',()=>go('columns'))]:[]),
       ...(v.layout==='week'?[]:[toggleRow('Which rule applies?','user-check',v.side.on,on=>setR(x=>{x.side.on=on;}))]));},
     filter(b){const v=R();b.append(el('div',{class:'wb-chips'},...QUICK_RULES.map(q=>chipToggle(q.name,v.quick.includes(q.key),on=>setR(x=>{x.quick=on?[...x.quick,q.key]:x.quick.filter(k=>k!==q.key);}),{icon:q.icon}))),filterPart(()=>R().filter,(x,next)=>{x.filter=next;}),result());},
-    group(b){b.append(chipChoice<RulesView['group']>('Group by',[['topic','Topic'],['family','Family'],['strength','Strength'],['state','State'],['none','None']],R().group,k=>setR(x=>{x.group=k;x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})),...(R().group==='none'?[]:groupRows()));},
+    group(b){const settle=R().mode!=='rules';b.append(settle?chipChoice<string>('Group by',[['issue','Issue'],['none','None']],R().group==='none'?'none':'issue',k=>setR(x=>{x.group=k==='none'?'none':'topic';x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})):chipChoice<RulesView['group']>('Group by',[['topic','Topic'],['family','Family'],['strength','Strength'],['state','State'],['none','None']],R().group,k=>setR(x=>{x.group=k;x.ownOrder=[];x.hiddenGroups=[];x.shut=[];})),...(R().group==='none'?[]:groupRows()));},
     sort(b){sortPage(b,host.sorts||['name','lines','reach','attention']);},
     details(b){const v=R();for(const [k,name,i] of [['reach','People reached','users'],['strength','Strength','shield-check'],['when','Days and dates','calendar'],['where','Clinics and places','map-pin'],['replaces','Number it replaces','undo-2'],['note','Note','pencil'],['question','The question it answers','info']] as [keyof RulesView['show'],string,WbIcon][])b.append(toggleRow(name,i,v.show[k],on=>setR(x=>{x.show[k]=on;})));},
     nav(b){const v=R();b.append(sliderRow('Width',{min:56,max:340,step:2,value:v.nav.width,unit:' px'},n=>quietly(x=>{x.nav.width=n;})),toggleRow('Icons','layout-grid',v.nav.icon,on=>setR(x=>{x.nav.icon=on;})),toggleRow('Number of lines','hash',v.nav.count,on=>setR(x=>{x.nav.count=on;})),toggleRow('To settle','triangle-alert',v.nav.warn,on=>setR(x=>{x.nav.warn=on;})),el('p',{class:'wb-note'},'Make it narrow to keep only the icons.'));},
@@ -290,10 +297,10 @@ export function settingsPanel(store:ViewStore<any>,host:SettingsHost):HTMLElemen
     name.addEventListener('change',()=>{if(name.value.trim())attempt(()=>store.rename(name.value));else name.value=m.name;});
     const row=el('div',{class:'wb-name'},wbIconButton('Change icon',isWbIcon(m.icon)?m.icon:'layout-grid',()=>{picking=picking==='view'?'':'view';draw();},{cls:'boxed',size:18,attrs:{'aria-expanded':String(picking==='view')}}),name);
     return picking==='view'?el('div',{},row,iconPicker('Icon',m.icon,i=>{picking='';attempt(()=>store.setIcon(i));})):row;}
-  function close(){const to=opener;go('');to?.isConnected&&to.focus();}
+  function close(){go('');returnFocus(panel.opener);}
   root.append(head,body,foot);
-  root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.page!=='main'&&panel.page)go(UP[panel.page]||'main');else close();});
-  panel.draw=()=>{if(panel.page&&!shown)opener=document.activeElement as HTMLElement|null;draw();};
-  let seen=false;const off=store.on(()=>{if(seen&&!root.isConnected){off();return;}seen||=root.isConnected;if(!quiet&&panel.page)draw();});
+  root.addEventListener('keydown',e=>{if(e.key!=='Escape'||e.defaultPrevented)return;e.stopPropagation();if(panel.inside)go(UP[panel.page]||'main');else close();});
+  panel.draw=draw;
+  untilLeft(root,store.on(()=>{if(!quiet&&panel.page)draw();}));
   draw();return root;
 }

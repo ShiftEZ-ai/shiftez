@@ -106,8 +106,11 @@ def test_clipped_rolling_override_keeps_the_complete_window_contract(h, last, va
         assert (block['starts_on'], block['ends_on'], block['window_days']) == ('2026-10-15', last, 7)
         report = evaluate(data)['quota_report']
         assert report['complete']
-        rows = report['rows']
+        rows = [q for q in report['rows'] if q['line_id'] == own['id']]
         assert [(q['person_id'], q['amount'], q['actual']) for q in rows] == [(pid, 0, 1)]
+        # The line for everyone holds until the person's line begins (#4887); it asks for nothing on the days of this rota.
+        assert {(q['person_id'], q['starts_on'] < '2026-10-15', q['amount'], q['actual'], q['status'])
+                for q in report['rows'] if q['line_id'] == general['id']} == {(pid, True, 0, 0, 'met')}
         assert rows[0]['proration'] == {'configured_amount': 0, 'amount': 0, 'working_days': 1,
             'full_working_days': 5, 'starts_on': '2026-10-15', 'ends_on': '2026-10-22',
             'calendar_id': data['department']['operating_calendar_id'], 'rounding': 'up'}

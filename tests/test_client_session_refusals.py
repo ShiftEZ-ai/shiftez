@@ -607,6 +607,7 @@ def test_refused_drag_exchange_and_selected_copy_use_the_dialog_actions(client_m
 const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
 Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id;
 const open=(ctx)=>{
@@ -641,6 +642,7 @@ def test_copying_past_a_supervisors_last_day_asks_for_another_day_while_the_rota
 const {draftImpact}=await mod('draft_impact.js'),{isClosed,copyDays}=await mod('planner_logic.js');
 Object.assign(workspace,{starts_on:'2026-10-01',ends_on:'2026-11-01'});  // the days a copy may start on
 const {area,field,formDialog,inlineCheck,select,plural,el,button,routineReason,toLocal,formatDay,formatTime}=dom;
+const {SHIFT_COPY_LIMIT}=await mod('generated.js');
 const {shiftMonth,dateValue,setDateValue}=picker,selected=new Set(['from']);
 const zone=()=> 'UTC',me={organisation:{}},name=(_,id)=>id,sent=()=>previews.length+writes.length;
 const open=(ctx)=>{

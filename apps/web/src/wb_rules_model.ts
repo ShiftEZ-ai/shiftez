@@ -10,6 +10,7 @@ import {wbIcon,type WbIcon} from './wb_icons.js';
 /** The page as its parts read it. */
 export interface RulesDesk{view:()=>RulesView;list:()=>RuleList;
   /** Lines a search or a line filter matched in a rule; null: all of them. */matched:(e:Entry)=>ReadonlySet<string>|null;
+  /** The order a sort by lines gives a rule's lines; null: their own. */order:(e:Entry)=>ReadonlyMap<string,number>|null;
   /** The person asked about, and how each line fares for them (chosen in Which rule applies?). */asked:()=>{name:string;lines:ReadonlyMap<string,'wins'|'replaced'>}|null;
   open:(rule:string,line?:string)=>void;/** The open rule's id. */current:()=>string;/** A rule's findings, the same one at several clinics as one: the one count of them on this page. */findings:(e:Entry)=>Issue[][]}
 
@@ -72,3 +73,12 @@ export function sameIssues(issues:readonly Issue[],lineOf:(id:string)=>RuleLine|
   for(const x of issues){const said=x.line_ids.map(id=>{const l=lineOf(id);return l?sayKey(l):id;}),k=x.kind==='both'||x.kind==='duplicate'?JSON.stringify([x.kind,said]):x.id;m.set(k,[...(m.get(k)||[]),x]);}
   return [...m.values()];}
 export const linkButton=(label:string,run:()=>void,attrs:Record<string,unknown>={})=>button(label,run,'',{class:'link-button',...attrs});
+/** Lines of one rule that the server says apply together, each sentence once with its lines. A pair that is one of the
+ *  rule's findings is left out: it is settled, or was accepted, there. */
+export function ownClashes(list:RuleList,e:Entry):{sentence:string;lines:{id:string;n:number}[]}[]{
+  const own=list.conflicts(e).filter(c=>!c.others.length);if(!own.length||list.changes(e))return [];
+  const pair=(ids:string[])=>[...ids].sort().join(),named=list.data.attention.filter(x=>x.catalogue_id===e.id&&['both','duplicate','impossible','weaker'].includes(x.kind)).map(x=>x.line_ids);
+  // Such a finding names one line, then each line it stands against.
+  const told=new Set(named.flatMap(([one,...others])=>[pair([one,...others]),...others.map(o=>pair([one,o]))])),said=new Map<string,Map<string,number>>();
+  for(const c of own)if(!told.has(pair(c.lines.map(l=>l.id)))){const ls=said.get(c.sentence)||new Map<string,number>();for(const l of c.lines)ls.set(l.id,l.n);said.set(c.sentence,ls);}
+  return [...said].map(([sentence,ls])=>({sentence,lines:[...ls].map(([id,n])=>({id,n})).sort((a,b)=>a.n-b.n)}));}

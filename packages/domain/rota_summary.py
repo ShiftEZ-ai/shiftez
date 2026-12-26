@@ -959,6 +959,10 @@ def normalized_check(check):
     check = {key: value for key, value in check.items()
              if key not in INTERNAL_CHECK_KEYS and key not in (PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS, 'weekly_rounds', 'rejected_rounds', '_rounds_pending',
                                                                         'ranked_turns', 'rejected_turns', '_ranked_pending')}
+    # Coverage is optional evidence. Keep reads of damaged historical checks alive
+    # when that evidence is missing or stored in an unreadable shape.
+    if 'coverage' in check and not isinstance(check['coverage'], list):
+        check = {**check, 'coverage': []}
     result = check
     score = normalized_score(check.get('score')) if not check.get('scope') else None
     if 'findings' in check:

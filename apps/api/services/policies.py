@@ -1342,6 +1342,16 @@ def deferred_activation_retirements(db, actor, policy, replaces_ids, *, predeces
     return {old['id'] for old in seeded_rows(db, candidates) if weakens_safety_rules([old], after)}
 
 
+def _future_replacement_cutover(old, replacement, today):
+    """Whether an approved replacement must leave its predecessor live until a future start date."""
+    starts_on = replacement.starts_on
+    if not starts_on or starts_on <= today:
+        return False
+    if old.starts_on and starts_on <= old.starts_on:
+        return False
+    return old.ends_on is None or old.ends_on > starts_on
+
+
 def independent_policy_approver(db, actor, policy):
     return person_key(db, policy.created_by) != person_key(db, actor.identity_id)
 
@@ -1460,7 +1470,23 @@ def activate_policies(db, actor, commands, require_checks=False):
     # Retire the copies being replaced before activating their successors. `replaced`: the rules
     # retired here that retiring the new rule does not bring back by itself (Undo restores them; grouped rules come
     # back with the retire).
-    replaced, retired_history, pending_retirements = [], [], []
+    replaced, retired_history, pending_retirements, cutover_history = [], [], [], []
+    cutover_ids = set()
+    today = independence.today(db, actor.department_id)
+
+    def cutover(old, replacement, reason):
+        if old.id in cutover_ids or not _future_replacement_cutover(old, replacement, today):
+            return False
+        guard_goal_change(db, actor, [old.id])
+        old.ends_on = replacement.starts_on
+        advance_revision(db, old)
+        cutover_ids.add(old.id)
+        cutover_history.append(("policy", old,
+                                history_reason(f"Replacement of {old.name} starts {replacement.starts_on}: {reason}"),
+                                {"replaced_by": replacement.id,
+                                 "replacement_starts_on": replacement.starts_on.isoformat()}))
+        return True
+
     for (policy, reason), value in zip(pending, decisions):
         deferred = (prepared['deferred_retirements'][policy.id] if prepared is not None else
                     deferred_activation_retirements(db, actor, policy, value.replaces_ids))
@@ -1469,11 +1495,15 @@ def activate_policies(db, actor, commands, require_checks=False):
             require(old.status == "active", "WORKFLOW_STATE", "Only an active rule can be replaced", 409)
             require(old.definition["rule"]["kind"] == policy.definition["rule"]["kind"], "REPLACEMENT_KIND",
                     "A rule can only replace active rules of the same type", 422)
+            if old.id in cutover_ids:
+                continue
             if old_id in deferred:
                 waiting = policy_transition(db, actor, Line(
                     kind='policy.retire', target_id=old.id, expected_revision=old.revision,
                     payload={'reason': reason}), start_retirement=True)
                 pending_retirements.append({**waiting, 'replacement_id': policy.id})
+                continue
+            if cutover(old, policy, reason):
                 continue
             guard_goal_change(db, actor, [old.id])
             old.status, old.active = "retired", False
@@ -1484,7 +1514,9 @@ def activate_policies(db, actor, commands, require_checks=False):
         merged = policy.definition.get("merged_ids") or []
         for old_id in merged:
             old = scoped(db, m.Policy, old_id, actor)
-            if old.status == "active":
+            if old.status == "active" and old.id not in cutover_ids:
+                if cutover(old, policy, reason):
+                    continue
                 guard_goal_change(db, actor, [old.id])
                 old.status, old.active = "retired", False
                 advance_revision(db, old)
@@ -1498,12 +1530,16 @@ def activate_policies(db, actor, commands, require_checks=False):
                 if old.id == policy.id:
                     continue
                 if old.id == previous and old.kind == policy.kind or entry and old.definition.get("calendar_entry_id") == entry:
+                    if old.id in cutover_ids:
+                        continue
+                    if cutover(old, policy, reason):
+                        continue
                     guard_goal_change(db, actor, [old.id])
                     old.status, old.active = "retired", False
                     advance_revision(db, old)
                     retired_history.append(("policy", old, history_reason(f"Replaced by {policy.name}: {reason}"), {"retired_by": policy.id}))
                     replaced.append(old)
-    history_many(db, actor, retired_history)
+    history_many(db, actor, [*retired_history, *cutover_history])
     if retired_history and db.info.get("bulk"):
         # The active catalogue uniqueness constraint needs retirements written before replacement activations.
         db.flush()

@@ -816,7 +816,7 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
         expect(press).to_be_visible()
         before = page.url
         page.evaluate("""async () => {
-          const {popover} = await import(new URL('dom.js', document.querySelector('script[src*="app.js"]').src).href);
+          const {popover} = await import(new URL('dom.js', document.querySelector('script[src*="start.js"]').src).href);
           const box = document.createElement('input'); box.setAttribute('aria-label', 'Waiting number');
           popover(document.querySelector('.wr-rule button'), panel => panel.append(box), {label: 'Waiting', edits: true});}""")
         waiting = page.get_by_role('dialog', name='Waiting', exact=True)

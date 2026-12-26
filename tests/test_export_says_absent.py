@@ -14,8 +14,9 @@ from packages.contracts.schemas import PWA_DETAIL_LEVELS
 from packages.domain import schedule_export as files
 from packages.domain.time import aware
 from .governance_support import identity
+from .test_home_team_payload import supervision_type
 from .test_series_overlap_publications import imported_publication
-from .test_schedule_export import csv_rows, download, draft_source, issue_rota, published_source, workbook_rows
+from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source, workbook_rows
 
 TEAM = ("coordinator", "approver", "admin", "programme_lead", "auditor")
 PRIVATE = "Synthetic private explanation"
@@ -53,11 +54,11 @@ def statuses(h, source, role="coordinator", **scope):
     """{session: ({person: status}, coverage)} of the grouped CSV, which the workbook repeats."""
     rows = csv_rows(download(h, role, source, **scope))
     book = next(iter(workbook_rows(download(h, role, source, format="xlsx", grouping=None, **scope).content).values()))
-    assert sorted((r["Session ID"], r["Person"], r["Status"], r.get("Coverage", "")) for r in rows) == sorted(
-        (r["Session ID"], r["Person"], r["Status"], r.get("Coverage", "")) for r in book)
+    assert sorted((r["Session ID"], r["Person"], r["Status"], coverage_of(r) or "") for r in rows) == sorted(
+        (r["Session ID"], r["Person"], r["Status"], coverage_of(r) or "") for r in book)
     result = {}
     for row in rows:
-        result.setdefault(row["Session ID"], ({}, row.get("Coverage")))[0][row["Person"]] = row["Status"]
+        result.setdefault(row["Session ID"], ({}, coverage_of(row)))[0][row["Person"]] = row["Status"]
     return result
 
 
@@ -258,8 +259,27 @@ def test_an_absence_taken_back_or_covered_is_over(h, rota):
     now = published_source(h, h.lifecycle(approved, "publish")["publication_id"])
     covered = statuses(h, now)
     assert len(covered) == 2 and all(set(people.values()) == {"Scheduled"} for people, _ in covered.values())
-    # Known limit: a changed rota's stored check may not be usable here, and the file then says "Unknown", never a guess.
-    assert {coverage for _, coverage in covered.values()} <= {"Covered", "Unknown"}
+    assert {coverage for _, coverage in covered.values()} == {"Covered"}
+
+
+@pytest.mark.parametrize("scope", ["session", "sessions", "dates", "person", "session and dates"])
+def test_an_absence_shows_in_every_narrower_download(h, rota, scope):
+    source, both, other = rota
+    me, peer = h.seed["people"][:2]
+    asked = {"session": {"shift_ids": [both]}, "sessions": {"shift_ids": [both, other]},
+             "dates": {"range": {"start": "2026-10-04", "end": "2026-10-05"}}, "person": {"person_id": me},
+             "session and dates": {"shift_ids": [both], "range": {"start": "2026-10-04", "end": "2026-10-05"}}}[scope]
+    before = statuses(h, source, **asked)
+    assert before[both][1] == "Covered" and set(before[both][0].values()) == {"Scheduled"}
+    report(h, source, both)
+    people, coverage = statuses(h, source, **asked)[both]
+    assert coverage == NEEDS_COVER
+    assert sorted(people.values()) == (["Absent"] if scope == "person" else ["Absent", "Scheduled"])
+    # Their own file says it too; a colleague's file of the same duty, asked for in the same way, does not.
+    for role, own, status in (("staff", me, "Absent"), ("staff_two", peer, "Scheduled")):
+        mine = {**asked, **({"person_id": own} if "person_id" in asked else {}),
+                **({"shift_ids": [both]} if "shift_ids" in asked else {})}
+        assert set(statuses(h, source, role, **mine)[both][0].values()) == {status}
 
 
 def test_away_for_part_of_the_duty_is_absent_as_on_the_screen(h, rota, client_modules):
@@ -292,6 +312,127 @@ def test_a_draft_says_who_is_away_too(h):
     away(h, 0, "2026-10-04T00:00:00+03:00", "2026-10-05T00:00:00+03:00")
     (people, coverage), = statuses(h, draft_source(checked)).values()
     assert (list(people.values()), coverage) == (["Absent"], NEEDS_COVER)
+
+
+@pytest.mark.parametrize("part", ["one session", "one day"])
+def test_part_of_a_draft_says_a_double_booking_with_a_session_left_out(h, part):
+    """The night runs into the next day, where the other session is."""
+    me = h.seed["people"][0]
+    night = h.shift(h.workspace("Synthetic nights"), "2026-10-04T20:00:00+02:00", "2026-10-05T02:00:00+02:00", people=[me])
+    early = h.shift(night["workspace"], "2026-10-05T01:00:00+02:00", "2026-10-05T05:00:00+02:00", people=[me], service=1, location=1)
+    source = draft_source(h.lifecycle(early["workspace"], "validate")["workspace"])
+    asked = {"shift_ids": [night["shift_id"]]} if part == "one session" else {"range": {"start": "2026-10-04", "end": "2026-10-05"}}
+    whole, chosen = statuses(h, source), statuses(h, source, **asked)
+    assert chosen == {night["shift_id"]: whole[night["shift_id"]]}
+    people, coverage = chosen[night["shift_id"]]
+    assert (list(people.values()), coverage) == (["Double-booked"], "Double-booked")
+
+
+def test_a_file_about_one_person_does_not_say_that_a_colleague_is_absent(h, rota):
+    source, both, _ = rota
+    me, peer = h.seed["people"][:2]
+    report(h, source, both)
+    assert statuses(h, source, person_id=me)[both][1] == NEEDS_COVER
+    people, coverage = statuses(h, source, person_id=peer)[both]
+    assert (list(people.values()), coverage) == (["Scheduled"], "Needs cover")
+    assert "bsent" not in download(h, "coordinator", source, person_id=peer).text
+
+
+def test_a_file_about_one_person_does_not_say_that_a_colleague_is_double_booked(h):
+    me, peer = h.seed["people"][:2]
+    first = h.shift(h.workspace("Synthetic older rota"), people=[me, peer])
+    second = h.shift(first["workspace"], "2026-10-04T11:00:00+02:00", "2026-10-04T14:00:00+02:00", people=[peer], service=1, location=1)
+    both, source = first["shift_id"], published_source(h, imported_publication(h, h.lifecycle(second["workspace"], "validate")["workspace"]))
+    assert statuses(h, source, person_id=peer)[both] == ({name_of(h, peer): "Double-booked"}, "Double-booked")
+    people, coverage = statuses(h, source, person_id=me)[both]
+    assert people == {name_of(h, me): "Scheduled"} and coverage not in ("Double-booked", "Covered")
+    assert "ouble-booked" not in download(h, "coordinator", source, person_id=me).text
+
+
+@pytest.mark.parametrize("beside", ["the earlier session", "the later session"])
+def test_beside_a_colleagues_clash_coverage_reads_must_fix_for_either_session(h, beside):
+    """A clash is one error, under one of its two sessions. The person working beside it on the other one is told as well."""
+    me, peer = h.seed["people"][:2]
+    early, late = ([me, peer], [peer]) if beside == "the earlier session" else ([peer], [me, peer])
+    first = h.shift(h.workspace("Synthetic older rota"), people=early)
+    second = h.shift(first["workspace"], "2026-10-04T11:00:00+02:00", "2026-10-04T14:00:00+02:00", people=late, service=1, location=1)
+    mine = (first if beside == "the earlier session" else second)["shift_id"]
+    source = published_source(h, imported_publication(h, h.lifecycle(second["workspace"], "validate")["workspace"]))
+    evaluation = h.get("coordinator", f"/api/publications/{source['id']}/coverage")["evaluation"]
+    assert [f["code"] for f in evaluation["findings"] if f["severity"] == "error"] == ["TIME_OVERLAP"]
+    assert statuses(h, source, person_id=me) == {mine: ({name_of(h, me): "Scheduled"}, "Must fix")}
+
+
+def test_coverage_beside_a_colleagues_clash_needs_no_error_of_its_own():
+    """The check finds the session covered and names no error at all; the file about one person still does not say so."""
+    start, end = "2026-10-04T08:00:00+00:00", "2026-10-04T12:00:00+00:00"
+    shift = {"id": "s", "start": start, "end": end, "participants": [{"person_id": "a"}, {"person_id": "b"}],
+             "double_booking_conflicts": [{"person_id": "b", "code": "TIME_OVERLAP"}]}
+    checked = files.CoverageIndex({"s": ({"shift_id": "s", "start": start, "end": end, "status": "covered", "required": 1,
+                                          "available_eligible": 1, "places_open": 0},)}, {})
+    said = {person: files._coverage_value(shift, checked, person_id=person) for person in (None, "a", "b")}
+    assert said == {None: "Double-booked", "a": "Must fix", "b": "Double-booked"}
+    assert files._coverage_value({**shift, "double_booking_conflicts": []}, checked, person_id="a") == "Covered"
+
+
+@pytest.mark.parametrize("kind", ["assignments", "print&on=2026-10-04"])
+def test_a_report_about_one_person_marks_that_person_only(h, kind):
+    """Asked for through the page's own address, by somebody who reads the whole team."""
+    trainee, supervisor, _ = h.seed["people"]
+    start, end = "2026-10-04T08:00:00+02:00", "2026-10-04T12:00:00+02:00"
+    rota = h.shift(h.workspace("Synthetic teaching rota"), typ=supervision_type(h), people=[
+        {"person_id": trainee, "start": start, "end": end, "participation": "trainee", "supervisor_person_id": supervisor},
+        {"person_id": supervisor, "start": start, "end": end, "participation": "supervisor"}])["workspace"]
+    pub = h.publish(rota)["publication_id"]
+    away(h, 1, "2026-10-04T00:00:00+02:00", "2026-10-05T00:00:00+02:00")
+    boss = name_of(h, supervisor)
+
+    def report_of(person=None):
+        answer = h.client("coordinator").get(f"/api/reports/{pub}?format={kind}" + (f"&person_id={person}" if person else ""))
+        assert answer.status_code == 200, answer.text
+        return answer.text
+
+    def marked(text):
+        """Whoever a report marks: a column of its own in the CSV, words beside the name on paper."""
+        if kind == "assignments":
+            rows = csv.DictReader(StringIO(text.lstrip("\ufeff"), newline=""))
+            return {row["person"] for row in rows if row["absent"] == "true"} | ({boss} if "(absent)" in text else set())
+        return {boss} if "(absent)" in text or "absent; " in text or "; absent)" in text else set()
+
+    assert marked(report_of()) == {boss}
+    alone = report_of(trainee)
+    assert boss in alone and name_of(h, trainee) in alone and marked(alone) == set()
+    assert marked(report_of(supervisor)) == {boss}
+
+
+def name_of(h, person):
+    with transaction(h.app.state.engine) as db:
+        return db.get(m.Person, person).display_name
+
+
+def test_no_file_about_one_person_marks_their_supervisor_as_absent():
+    """The file may be passed on to that person; one about everybody marks both."""
+    from packages.domain import reports
+    from packages.domain.participation import mark_absent
+    from .test_supervision_team_reports import snapshot
+    data = snapshot()
+    shift = next(row for row in data["shifts"] if any(p.get("supervisor_person_id") for p in row["participants"]))
+    trainee = next(p for p in shift["participants"] if p.get("supervisor_person_id"))
+    who, boss = trainee["person_id"], trainee["supervisor_person_id"]
+    flagged = [{**row, "absence_reports": [{"person_id": boss, "status": "submitted"}]} if row is shift else row for row in data["shifts"]]
+    people = {pid: person["display_name"] for pid, person in data["people"].items()}
+
+    def texts(person):
+        marked = {**data, "shifts": mark_absent(flagged, person)}
+        rows = files.presence_rows(flagged, people, {}, {}, data["timezone"], person, include_coverage=True)
+        return (reports.assignments_csv(marked, "p", 1, person), files.schedule_csv(rows, "day").decode(),
+                reports.schedule_print(marked, 1, True, person_id=person, stylesheet_url="/print.css"))
+
+    assert all("(absent)" in text for text in texts(None))
+    for text in texts(who):
+        assert people[boss] in text and "bsent)" not in text and "Absent" not in text
+    # Their own absence stays marked in a file about them.
+    assert all("bsent" in text for text in texts(boss))
 
 
 def test_the_file_reads_no_more_often_for_more_sessions(h):

@@ -4,6 +4,7 @@
  *  with its reason; History restores any earlier version (a new version too) and every save has Undo. The Rota
  *  Coordinators (who change session definitions and schedule people in no group) and the private-draft limits are the
  *  department's planning settings, versioned the same way. Admins change them (`planning.configure`); planners read. */
+import {NO_ROTA_COORDINATORS} from './terms.js';
 import {formButton,helpHeading,el,field,area,button,note,empty,sectionHead,ruleFacts,formDialog,historyDialog,notify,withIcon,formatDate,plural,multiPick,grants,footerStatus,liftFooterStatus,type Choice,CAPABILITY,roleForCapability,roleLabel,roleAction,roleMenuAction,holders,onlyHolders} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {get,command} from './api.js';
@@ -56,8 +57,7 @@ export function schedulingEditorChoices(access:SchedulingAccess,today:string,vie
   return [...eligible,...unavailable];
 }
 
-/** The one words for a department without Rota Coordinators (the group form here, a private draft's Merge in app.ts). */
-export const NO_ROTA_COORDINATORS='No Rota Coordinators yet';
+export {NO_ROTA_COORDINATORS};
 /** Every group's latest version: the server gives them a page at a time. */
 async function allGroups():Promise<GroupVersion[]>{
   const groups:GroupVersion[]=[];

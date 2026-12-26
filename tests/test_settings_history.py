@@ -1178,3 +1178,82 @@ def test_settings_in_force_without_a_version_of_their_own_close_no_history(on_ea
                                    object_id=department.id, object_revision=department.revision, created_at=start + timedelta(minutes=5),
                                    snapshot=json.loads(json.dumps(record(department), default=str))))
     assert latest_offers(h, 'display') == [None, None]
+
+
+@pytest.mark.parametrize('section,model,spoil', [
+    ('notifications', m.NotificationPolicyVersion, {'event_defaults': {'synthetic.retired': {'push': 'on', 'email': 'off'}}}),
+    ('scheduling_groups', m.PlanningSettingsVersion, {'archive_after_days': 0}),
+])
+def test_a_version_that_is_not_valid_today_closes_no_history(on_each, section, model, spoil):
+    """An older release may have stored what is refused today. Its row says "changed", without values and without a way
+    back to it; so does the next one, which has nothing to compare with. Every other row says what it said."""
+    h, (a, b) = on_each, WAYS[section]
+    for value in (a, b, a):
+        write(h, section, value)
+    before = [entry for entry in entries(h, section=section) if entry['changes']]
+    last, valid = stored(h, model)[-1], stored(h, model)[-2].definition
+    with transaction(h.app.state.engine, write=True) as db:
+        previous = last.id
+        for step, definition in enumerate(({**valid, **spoil}, valid), 1):
+            row = model(department_id=h.seed['department_id'], actor_id=h.seed['identities']['admin'], reason=REASON, definition=definition,
+                        previous_id=previous, revision=last.revision + step, created_at=last.created_at + timedelta(seconds=step))
+            db.add(row)
+            db.flush()
+            previous = row.id
+    after = [entry for entry in entries(h, section=section) if entry['changes']]
+    assert [said(entry) for entry in after[:2]] == [{section: 'changed'}] * 2
+    assert not after[0].get('undo') and not after[1].get('undo')  # the latest would go back to the one that is not valid
+    assert len(before) > 1 and [(entry['id'], entry['changes']) for entry in after[2:]] == [(entry['id'], entry['changes']) for entry in before]
+    assert after[2]['undo'] and not after[2]['undo']['latest']  # the last valid one before it can come back
+    redo(h, 'admin', after[2]['undo'])
+    assert held(h, section) == a
+    assert {entry['id'] for entry in after[:2]} <= {entry['id'] for entry in entries(h)}
+
+
+def test_notification_settings_come_back_by_the_rule_of_a_save(on_each):
+    """Email alerts are refused without department email, whether they are saved or brought back."""
+    h = on_each
+    event = next(row['id'] for row in s.PWA_NOTIFICATION_EVENTS if not row['required'] and row['id'] != s.DUTY_REMINDER_EVENT_ID)
+
+    def email(ready):
+        with transaction(h.app.state.engine, write=True) as db:
+            db.get(m.Department, h.seed['department_id']).email_settings = s.EmailSettings(smtp_enabled=True,
+                sender_address='rota@example.org', smtp_host='relay.example.org').model_dump(mode='json') if ready else {}
+
+    def policy(channel, status=200):
+        return h.command('admin', 'notification.policy.update', {'department_id': h.seed['department_id'], 'push_enabled': True,
+            'event_defaults': {event: {'push': 'inherit', 'email': channel}}, 'reason': REASON},
+            revision=h.get('staff', '/api/me/notification-preferences')['policy_revision'], status=status)
+    email(True)
+    policy('off')
+    policy('on')
+    policy('off')
+    email(False)
+    turned_on = [entry for entry in entries(h, section='notifications') if entry['changes']][1]
+    saved = policy('on', status=409)
+    back = h.command('admin', turned_on['undo']['kind'], {**turned_on['undo']['payload'], 'reason': REASON},
+                     turned_on['undo']['target_id'], turned_on['undo']['expected_revision'], status=409)
+    assert back['error'] == saved['error'] and back['error']['code'] == 'EMAIL_NOT_CONFIGURED'
+    assert stored(h, m.NotificationPolicyVersion)[-1].definition['event_defaults'][event]['email'] == 'off'
+
+
+@pytest.mark.parametrize('options', [{}, {'search_minutes': 7}, {'mode': 'fill_gaps', 'scoring': {'wish_budget_points': 9}}])
+def test_a_score_setting_changes_priorities_and_strengths_only(on_each, options):
+    """Saved or brought back: every other stored option is as it was, and one left open stays open."""
+    h = on_each
+    with transaction(h.app.state.engine, write=True) as db:
+        db.get(m.Department, h.seed['department_id']).generation_defaults = options
+
+    def rest():
+        with transaction(h.app.state.engine) as db:
+            kept = db.get(m.Department, h.seed['department_id']).generation_defaults
+        parts = set(s.ScoreSettingsDefinition.model_fields)
+        return ({key: value for key, value in kept.items() if key != 'scoring'},
+                {key: value for key, value in kept['scoring'].items() if key not in parts}), kept['scoring']['weights']['fairness']
+    expected = {key: value for key, value in options.items() if key != 'scoring'}, options.get('scoring', {})
+    usual = s.ScoreSettingsDefinition().model_dump(mode='json')
+    done = h.command('admin', 'score.settings', {'definition': {**usual, 'weights': {**usual['weights'], 'fairness': 41}}, 'reason': REASON},
+                     h.seed['department_id'], None)
+    assert rest() == (expected, 41)
+    redo(h, 'admin', done['undo'])
+    assert rest() == (expected, usual['weights']['fairness'])

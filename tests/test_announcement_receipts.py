@@ -101,7 +101,7 @@ def test_settings_kept_from_before_a_delivery_or_a_reminder_are_read_again(h):
         content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
     assert shown()['receipts_checked_on'] == '2020-01-01'
     with transaction(engine, write=True) as db:
-        announcements.reconcile(db)
+        announcements.reconcile(db, h.seed['organisation_id'])
     automatic = shown()
     assert automatic['receipts_checked_on'] != '2020-01-01' and automatic['last_reminded_at'] > reminded
     seen(h, [row['id']])
@@ -111,7 +111,7 @@ def test_settings_kept_from_before_a_delivery_or_a_reminder_are_read_again(h):
         content.receipts_checked_on, content.last_reminded_at = date(2020, 1, 1), m.now() - timedelta(days=4)
     shown()
     with transaction(engine, write=True) as db:
-        announcements.reconcile(db)
+        announcements.reconcile(db, h.seed['organisation_id'])
     assert shown()['reminder_empty_checked_on']
     assert client.get('/api/catalogues?include=department_content', headers=tags).status_code == 304
 

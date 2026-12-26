@@ -141,11 +141,13 @@ def test_published_unavailability_home_schedule_amendment_preserves_issued_appro
             replace.first.click()
         assert prepared_reply.value.ok, prepared_reply.value.text()
         expect(page.locator('.dock-panel').get_by_role('heading', name=re.compile('^Replace '))).to_be_visible()
-        # Opening Replace prepares the publication's one change list (D12), a draft amendment of it: from now on every
-        # entry point continues that amendment. The issued publication is untouched.
+        # Opening Replace prepares the publication's one change list (D12). Its working copy is no rota of its own (#4573):
+        # the warning still leads to the published duty. The issued publication is untouched.
         assert frozen(h, case['publication_id']) == case['issued']
         prepared, = attention(h)
-        amendment = h.get(role, '/api/workspaces/' + prepared['action']['amendment_workspace_id'])['workspace']
+        assert prepared['action']['amendment_workspace_id'] is None
+        # An amendment of the whole rota is one: from now on every entry point continues it.
+        amendment = h.workspace('Amendment of the issued rota', base=case['publication_id'])
         assert amendment['base_publication_id'] == case['publication_id']
         assert frozen(h, case['publication_id']) == case['issued']
         team, = attention(h)
@@ -224,6 +226,7 @@ def test_staff_own_published_warning_is_private_readonly_on_phone(
         context.close()
 
 
+@pytest.mark.both_looks
 def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(browser, live_server, h):
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
@@ -261,9 +264,10 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
         context.close()
 
 
-@pytest.mark.parametrize('viewport,scheme', [
-    pytest.param({'width': 1440, 'height': 900}, 'light', id='desktop-light'),
-    pytest.param({'width': 390, 'height': 844}, 'dark', id='phone-dark'),
+@pytest.mark.parametrize('schedule_look,viewport,scheme', [
+    pytest.param('default', {'width': 1440, 'height': 900}, 'light', id='default_look-desktop-light'),
+    pytest.param('earlier', {'width': 1440, 'height': 900}, 'light', id='earlier_look-desktop-light'),
+    pytest.param('earlier', {'width': 390, 'height': 844}, 'dark', id='phone-dark'),  # a phone has the earlier page only
 ])
 def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass(
         browser, live_server, h, published_absence_case, viewport, scheme):
@@ -325,6 +329,7 @@ def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass
             context.close()
 
 
+@pytest.mark.both_looks
 def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
     leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     pub, amendment = two_person_duty_amendment(h, end=duty_end)
@@ -383,9 +388,10 @@ def test_home_replace_opens_duty_day_and_assignment_across_month_end_without_ame
         expect(page.locator('.dock-panel .wk-cands')).to_contain_text('Can take over')
         expect(page.locator('.toast').filter(has_text=re.compile(r'not shown|not on this week'))).to_have_count(0)
 
-        # Once the amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        # Once an amendment exists, Home continues to open the duty's own local day (2026-10-31).
+        amendment = h.workspace('Amendment of the month-end duty', '2026-10-25', '2026-11-08', base=pub)
         updated, = attention(h, 'admin')
-        amendment = h.get('admin', '/api/workspaces/' + updated['action']['amendment_workspace_id'])['workspace']
+        assert updated['action']['amendment_workspace_id'] == amendment['id']
         navigate(page, 'home')
         row.get_by_role('button', name='Open amendment', exact=True).click()
         expect(page).to_have_url(re.compile(r'#schedule/week/2026-10-31\?'))
@@ -412,6 +418,7 @@ def _wait_availability_pulse(page, since):
     page.clock.run_for(1000)
 
 
+@pytest.mark.both_looks
 def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, live_server, h):
     """Two-session live regression: when a coordinator records new Annual leave covering a published duty,
     an employee's already-open duty panel updates live without a reload (on phone 390px light and desktop

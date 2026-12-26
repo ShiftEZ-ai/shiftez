@@ -696,7 +696,7 @@ const runScenario = async (movedInputs) => {
     serverChecking = () => true, workersKnown = () => true, probeWorkers = () => {}, reprobeWorkers = () => Promise.resolve(),
     ownSavingNow = () => false, keepCheckRow = () => {}, forgetReads = () => {},
     inputsMoved = () => movedInputs,
-    forgetWholeRead = () => {}, checkViewDraft = () => 'w1', readAfresh = () => {}, adoptCheckActivity = () => {},
+    forgetWholeRead = () => {}, forgetDayNumbers = () => {}, checkViewDraft = () => 'w1', readAfresh = () => {}, adoptCheckActivity = () => {},
     checkBusy = () => busy, loadNavBadges = () => Promise.resolve(),
     checkStoppable = () => {}, say = () => {}, reportError = () => {}, sessionChanged = () => false, transientRead = () => false,
     stoppedWords = () => ({ lead: '', cause: '' }), checkRefused = () => false, CHECK_AGAIN = 'Check again',

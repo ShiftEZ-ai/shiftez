@@ -143,6 +143,12 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   This goes beyond the minimum on purpose: SC 1.4.3 exempts text in inactive components, but a disabled control shows its
   reason and that reason must be legible, so never "optimise" it back to opacity. Information that fades
   (undone, ended, cancelled, out-of-month, a read-only strength) is `--muted` too, with its words or line-through.
+- **What waits turns grey, never pale** (#4700). An answer still on screen while the next one is read is true and is read:
+  it loses its hue (`filter:grayscale(1)` after 300 ms, with the progress cursor), so every text keeps its contrast (lowest
+  5.6:1; at 55 % opacity it was 2.3:1). `aria-busy` and the waiting line say it in words.
+  A filter moves `position:fixed` parts inside it, so it never goes on an element that holds one (the phone's sheet and key).
+- **A page's heading is never inside a button** (#4700). Where the page's name is also the button that changes it (the
+  draft on the Schedule and the Fix list), the `h1` stands beside the button for screen readers.
 - **A cancelled or ended item drops its hue; the words name it**. `--muted` fails on the darker
   duty hues (3.13:1 on rank11 light, 2.78:1 on rank12 dark), so a closed, removed or leaving chip, bar or agenda item
   turns neutral: `--sub` fill, `--muted` text (5.37:1 light, 6.35:1 dark), line-through, and its words ("· closed",
@@ -483,6 +489,7 @@ and a desktop window narrowed below it gets the same rule at once.
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
+  The audit log's Organisation-wide group shows each change, with its values, to every audit reader of the organisation.
   Where a side panel leaves the page too narrow for the menu beside it (836 px), the menu is one closed row beside the
   search, "Messages & alerts › Notifications" (`menuRow`): a press opens it, Escape or choosing a section closes it.
 - **Search settings** sits above the menu and answers plain words ("how long can people stay signed in"): the settings
@@ -608,12 +615,22 @@ and a desktop window narrowed below it gets the same rule at once.
   one input per time, its label, help and bounds from the contract (`GENERATION_TIME_FIELDS`), never a unit in the label.
   Who a run schedules is one short line everywhere (`conditionsSummary`: "Everyone", "9 ranks · 80 people"), the whole
   scope in its tip and the run's Review; a run still going is a Recent runs row with its stage and time, not Review. The result leads with one sentence, then four numbers (Must fix, Could improve, Open
-  places, Score), then the one next step (the top must-fix cause, the rest counted with a link to the Fix list), then
-  Discard and Apply. A rota check never takes the card: it is the footer's working item with its Cancel.
+  places, Score; one that is 0 before and after is left out, but Open places stays
+  beside a Must fix), then the one next step (the top must-fix cause, the rest
+  behind their count), then Discard and Apply. **The review reads one run** (`run_findings.ts`): every number, cause,
+  session and person is that run's own, so it adds up before Apply, after it and after a later edit of the draft, and
+  nothing in it is an action. "from 3" beside a number opens the causes the draft had **Before the run**, in place. **Changes** says what
+  the run does ("4 places filled", "1 person taken off, on leave or away"), never the problem it works on. What the run
+  relaxed stands apart from what its last check found, with one line why. The saved draft has one place of its own after
+  them, **In the saved draft** ("Changed since" when it was edited after this run was applied; before Apply the drift
+  note says it), with the only way to its
+  Fix list and, for a run without a score of its own, the draft's score. The clash card
+  keeps its choices, each naming what it acts on; when the draft changed since, a new run comes first. A run without a
+  stored Fix list says in one line that only its result is known. A rota check never takes the card: it is the footer's working item with its Cancel.
   The run's receipt (`solverReceipt`) badges the status as CP-SAT names it (OPTIMAL, FEASIBLE, INFEASIBLE, UNKNOWN),
-  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`), why it stopped in
-  `GENERATION_STOP_REASONS` words, and Best proven only when the engine proved it, else A better one may exist; no
-  worker count.
+  then lists each priority stage in search order: its contract name (`GENERATION_STAGE_LABELS`) and Best proven only
+  when the engine proved it, else why it stopped in `GENERATION_STOP_REASONS` words and A better one may exist; no
+  worker count. Beside OPTIMAL the proof sentence is behind the status's "?".
   When Apply checks a proposal again and its safe-subset check reaches its time allowance, it says the check ran out of
   time (`nothingAppliedWords`), never that none of the changes fit, and the partial line says so for those left out.
   Stop when (`stopFields` in `generation_options.ts`; the department's own are in Configuration › Auto-schedule & scoring) sits in
@@ -743,7 +760,7 @@ and a desktop window narrowed below it gets the same rule at once.
   the wait began, however many presses follow each other. Only its newest redraw is drawn. Until it is drawn the part
   counts as out of date (`behind`) and never passes for current: Submit, Approve and Publish are closed at once, beside
   any other reason they have (`addStepHold`, reason `redraw`), and from 0.3 s on the footer says "Updating…" and the checks' counts are
-  dimmed. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
+  grey. A dialog, menu or field that the press opened puts the redraw off until it is closed, and no longer. What cannot wait keeps
   the press: the top bar and footer are drawn again at once and it acts on the same button for the same thing
   (`keepPresses`, whose key names it), and a message a dialog takes along acts by its own button. A message that lands on
   a held button lets its release through. One that has to stop (the rota moved on, its check is running) says so and what to
@@ -781,7 +798,7 @@ and a desktop window narrowed below it gets the same rule at once.
   call site. No loading state is positioned over content (`tests/test_web_loading.py`). Header and toolbar stay usable. A list that opens on a remembered saved view waits for the views before its first draw: skeleton rows, its toolbar shown but disabled with 'Loading saved views…', the page header usable; a failed or timed-out read draws today's list with the warning notice. Start-up: until the account is read, one logo (72 px high: the organisation's wordmark
   when it has one, else its emblem) with the app's name under it and one thin accent line (`skeleton('boot')`, the top
   bar's indeterminate movement) stand exactly where the sign-in card draws them, so nothing jumps up to the form.
-  `startup.ts` asks for the branding before the styles and the app's code, and the module preloads give way to the logo.
+  `startup.ts` asks for the branding before the styles and the app's code, and the code preloads give way to the logo.
   Its place stays empty until it is here; after 3 s, or when it fails, the bundled emblem stands in, never before the
   organisation's own. For the first 300 ms only the logo shows (a quick start never flashes the words; a timer, no fade), then the
   words follow and the logo breathes slowly (2.8 s, scale 1–1.04); reduced motion keeps it

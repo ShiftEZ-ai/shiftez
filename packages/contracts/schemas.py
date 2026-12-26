@@ -301,6 +301,14 @@ class Schema(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
 
+def valid_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
 class JobErrorDetailEntry(Schema):
     rule_id: str | None = None
     rule_revision: int | None = Field(default=None, ge=1)
@@ -2600,14 +2608,6 @@ OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
-def valid_timezone(value: str) -> str:
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError('Unknown IANA timezone')
-    return value
-
-
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
@@ -2854,10 +2854,7 @@ class OperatingCalendarDefinition(Schema):
 
     @model_validator(mode="after")
     def unambiguous(self):
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Unknown IANA timezone")
+        valid_timezone(self.timezone)
         if len({d.weekday for d in self.week}) != len(self.week):
             raise ValueError("Only one opening-day definition per weekday")
         if len({d.on for d in self.overrides}) != len(self.overrides):
@@ -3211,7 +3208,8 @@ def validate_field_value(field: CustomField, value: Any) -> None:
     elif field.kind == "date":
         if not isinstance(value, str) or len(value) != 10:
             raise ValueError(f"{field.label}: ISO date required")
-        date.fromisoformat(value)
+        if date.fromisoformat(value).isoformat() != value:  # An ISO week date also has ten characters.
+            raise ValueError(f"{field.label}: date must use YYYY-MM-DD")
     elif field.kind == "choice":
         if value not in field.options:
             raise ValueError(f"{field.label}: select a declared option")
@@ -7111,6 +7109,8 @@ class PublicationChangeInput(Decision):
     person_id: ID | None = None
     target_shift_id: ID | None = None
     target_assignment_id: ID | None = None
+    # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
+    supervisor_person_id: ID | None = None
     absence_reason: str = Field(default='', max_length=500)
 
 
@@ -7948,10 +7948,7 @@ class SeriesDefinition(Schema):
             raise ValueError("Usual assignees must be unique")
         if (self.usual_assignees_fixed or self.close_when_all_usual_unavailable) and not self.default_person_ids:
             raise ValueError('Choose usual assignees before fixing them or closing when all are unavailable')
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Unknown IANA timezone")
+        valid_timezone(self.timezone)
         if len(set(d.weekday for d in self.days)) != len(self.days):
             raise ValueError("Use one timing per weekday in this series; compose series for split days")
         if any(d.start_time == "24:00" or d.start_time == d.end_time for d in self.days):
@@ -8541,14 +8538,6 @@ class AccountInvite(Schema):
     reason: Reason
 
 
-def check_timezone(value: str) -> str:
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError('Unknown IANA timezone')
-    return value
-
-
 PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
 
 
@@ -8563,7 +8552,7 @@ class PlatformOrganisationCreate(Schema):
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
@@ -11781,7 +11770,7 @@ class ReviewDelegationInput(Schema):
     @field_validator("starts_at", "expires_at")
     @classmethod
     def timezone_required(cls, value):
-        if value.tzinfo is None:
+        if value.utcoffset() is None:  # Also a tzinfo that knows no offset.
             raise ValueError("Delegation instants require an explicit UTC offset")
         return _utc_instant(value)
 
@@ -13776,6 +13765,10 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
+# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
+# Someone who cannot come, beside their name: every screen and file.
+ABSENT_WORD = 'absent'
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
 
 
 FINDING_MESSAGES = {

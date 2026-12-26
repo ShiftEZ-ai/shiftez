@@ -35,6 +35,7 @@ def _run_node(client_modules, body: str, payload: dict | None = None):
         "globalThis.location={hash:''};globalThis.history={pushState(){},replaceState(){}};"
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});\n"
         f"const cat=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
+        f"const count=await import({json.dumps((client_modules / 'counting_window.js').as_uri())});\n"
         f"const view=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});\n"
         f"const tree=await import({json.dumps((client_modules / 'rules_tree.js').as_uri())});\n"
         f"const gen=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
@@ -70,6 +71,19 @@ def test_rule_page_layout_wraps_pills_labels_and_uses_page_scroll_for_extra_sect
     assert '.rl-sec' in css.split('.page.page-contained:where(', 1)[1].split(')', 1)[0], (
         'rule pages with draft health sections must fall back to page scrolling'
     )
+
+
+def test_duty_run_limit_help_is_available_for_both_rule_editors(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        console.log(JSON.stringify({runDays:count.SETTING_HELP.run_days, shared:count.SETTING_HELP.run_days===count.DUTY_RUN_HELP}));
+        """,
+    )
+    assert got == {
+        'runDays': 'A run ends only with a limit on days in a row.',
+        'shared': True,
+    }
 
 
 def test_forced_colors_covers_rules_pills_negated_scope_and_strength_badges():

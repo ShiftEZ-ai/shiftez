@@ -963,7 +963,7 @@ def test_a_message_that_lands_on_a_held_button_leaves_it_its_press(browser, live
         context.close()
 
 
-CALENDAR, HOME = '**/api/calendar?*', '**/api/home'
+CALENDAR, HOME, SESSIONS = '**/api/calendar?*', '**/api/home', '**/api/schedule/sessions?*'
 
 
 @contextmanager
@@ -1023,6 +1023,39 @@ def test_a_home_card_that_arrives_late_never_moves_a_held_button(browser, live_s
         expect(page.locator(WAITS)).to_have_count(0)
         expect(page.locator('#main .home-offline')).to_have_count(1 if late == 'the offline line' else 0)
         assert page.evaluate('window.clicks') == 1
+
+
+@pytest.mark.parametrize('answered', ['read', 'failed'])
+def test_who_you_are_with_never_moves_a_held_button(browser, live_server, h, answered):
+    """The next duty's own line is read after its card is drawn, and takes more or less room than its waiting state."""
+    context, page = on_phone(browser, live_server, h, 390, 568)
+    try:
+        home_drawn(page)
+        with holding(page) as held:
+            held.hold(SESSIONS)
+            page.reload()
+            wait_held(page, held[SESSIONS])
+            waiting = page.locator('#main .home-hero-with .loading')
+            expect(waiting).to_have_count(1)
+            button = page.get_by_role('button', name='I acknowledge: A required notice', exact=True)
+            expect(button).to_be_visible()
+            reads_settled(page, held[SESSIONS])
+            page.clock.run_for(600)
+            page.evaluate(FRAMES)
+            button.evaluate("n => {window.clicks = 0; n.addEventListener('click', e => {window.clicks++; e.stopImmediatePropagation();}, true);}")
+            press, before = Press(page, 'mouse', button), box(button)
+            pause_clock(page)
+            answer(held, SESSIONS, **(refusal(503, 'DATABASE_UNAVAILABLE') if answered == 'failed' else {}))
+            reads_settled_in_press(page)
+            page.clock.run_for(100)
+            assert box(button) == before
+            press.release()
+            page.clock.resume()
+            page.wait_for_function('() => window.clicks')
+            expect(waiting).to_have_count(0)
+            expect(page.locator('#main .home-hero-with .read-failed')).to_have_count(1 if answered == 'failed' else 0)
+    finally:
+        context.close()
 
 
 HOME_ENDS = {**{end: PAGE_ENDS[end] for end in ('the finger slid off', 'the window was left')},

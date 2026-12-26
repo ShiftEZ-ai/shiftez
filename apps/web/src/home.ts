@@ -749,7 +749,9 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:
         if(error instanceof ApiError&&[401,403].includes(error.status)){if(hero){hero.hidden=true;hero.replaceChildren();}if(ctx.me===account)clearOfflineDuties();}
         throw error;
       }
-    }).catch(error=>{subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);throw error;});
+    }).catch(error=>{
+      // The button comes beside Coming up, which moves what is below it: never under a press.
+      whenFree(()=>{if(!newest())return;subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);});throw error;});
     // The weeks read beside it; they need to know which duty the card above them already names.
     const weeks=wide?readWeeks(ctx,today,found.then(u=>staff?u.duties[0]:undefined,()=>undefined)):null;weeks?.catch(()=>{/* said below */});
     const {duties,pairs}=await found;
@@ -903,21 +905,23 @@ function colleaguesLine(ctx:Context,e:Row):{line:HTMLElement;read:Promise<void>}
   const zone=ctx.me.organisation.timezone,day=toLocal(e.start,zone).slice(0,10),LIMIT=6,KEY='hero-with',name='who you’re with';
   const said=new Set([ctx.me.person_id,e.supervisor_person_id,...(e.trainee_ids||[])].filter(Boolean).map(String));
   const line=el('div',{class:'home-hero-with','data-duty':e.shift_id}),none=()=>{line.replaceChildren();line.hidden=true;};
+  // On the page its answer moves what is below it: it waits for a press to end. A refusal does not wait.
+  const say=(run:()=>void)=>line.isConnected?whenFree(()=>holdPlace(run)):run();
   const load=async()=>{
     line.hidden=false;line.replaceChildren(skeleton('line','Loading who you’re with…'));
     try{
       const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:day,end:addDays(day,1)}));recovered(KEY);
       const shift=(data.shifts as Row[]).find(s=>s.id===e.shift_id),names:Row={...data.people,...data.colleague_people};
       const ids=[...new Set([...(shift?.participants||[]),...(shift?.colleagues||[])].map((p:Row)=>String(p.person_id)))].filter(id=>!said.has(id));
-      if(!ids.length){none();return;}
+      if(!ids.length){say(none);return;}
       ids.sort((a,b)=>String(names[a]?.display_name||'').localeCompare(String(names[b]?.display_name||'')));
       const shown=ids.length===LIMIT+1?ids:ids.slice(0,LIMIT);
-      line.replaceChildren(icon('people'),el('span',{},'With ',...shown.flatMap((id,i)=>[i?', ':'',personRef(names[id]?id:null,names[id]?.display_name||'',ctx.navigate,{full:true,missing:'a colleague'})]),
-        ids.length>shown.length?` and ${ids.length-shown.length} more`:''));
+      say(()=>line.replaceChildren(icon('people'),el('span',{},'With ',...shown.flatMap((id,i)=>[i?', ':'',personRef(names[id]?id:null,names[id]?.display_name||'',ctx.navigate,{full:true,missing:'a colleague'})]),
+        ids.length>shown.length?` and ${ids.length-shown.length} more`:'')));
     }catch(err){if(sessionChanged(err as Error))return;
       if(refused(err as Error)){line.replaceChildren(icon('people'),el('span',{class:'muted'},'Who you’re with: not available for your role.'));return;}
       // Said quietly: the duty itself is there, so this is no alert.
-      const failed=loadFailed(name,err as Error,()=>void load(),KEY);quiet(failed);line.replaceChildren(failed);}
+      const failed=loadFailed(name,err as Error,()=>void load(),KEY);quiet(failed);say(()=>line.replaceChildren(failed));}
   };
   return {line,read:load()};
 }

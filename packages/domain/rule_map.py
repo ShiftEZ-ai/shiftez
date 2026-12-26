@@ -1506,7 +1506,7 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
     """Projection of the validator's run/gap metrics and the shape evaluator's observed runs."""
     from .patterns import shape_counts, shape_duties, shape_types
     from .time import overlaps
-    from .validation import consecutive_day_count, deciding, workload_day_observations, workload_gaps, workload_selected, workload_weekend_runs
+    from .validation import consecutive_day_count, deciding, workload_day_observations, pair_scope, workload_gaps, workload_selected, workload_weekend_runs
     rule, zone, rows = policy['definition']['rule'], data['organisation']['timezone'], []
     selected, unknown = workload_selected(data, policy, pid, entries)
     focus = {s['id'] for s, _, lo, hi in entries if s['id'] in data['focus_ids'] and overlaps(a, b, lo, hi)}
@@ -1518,10 +1518,9 @@ def _reach_workload_observations(data, policy, pid, entries, a, b):
                              'comparison': comparison, 'limit': limit, 'metric': 'days'})
         return rows or _reach_unobserved(rule, a, b, status='no_observations')
     if rule['kind'] in {'min_rest', 'travel_buffer'}:
-        targets = ({s['id'] for s, _, lo, hi in entries if s['id'] in focus and policy_applies(data, policy, pid, s, lo, hi)}
-                   if rule['kind'] == 'min_rest' else focus)
+        names = pair_scope(data, policy, pid) if rule['kind'] == 'min_rest' else None
         factor = 60 if rule['kind'] == 'travel_buffer' else 1
-        for observation in workload_gaps(data, rule, selected, targets):
+        for observation in workload_gaps(data, rule, selected, focus, names):
             rows.append({'starts_on': observation['start'].isoformat(), 'ends_on': observation['end'].isoformat(),
                          'actual': None if observation['unknown_location'] else round(observation['actual_hours'] * factor, 4),
                          'limit': observation['required_hours'] * factor, 'comparison': 'minimum',
@@ -1642,13 +1641,16 @@ def _reach_coverage(data, policy, a, b):
 def _reach_leadership(data, policy, a, b):
     """Observe the same flagged, qualified coverage as validation, retaining each source line."""
     from . import leadership
+    from .generation_scope import selected_session_ids
     from .validation import coverage_boundaries, coverage_boundary_inputs
     data = {**data, 'policies': active_rules(data)}
     inputs = coverage_boundary_inputs(data)
     line = policy.get('template_line') or {}
+    focus = set(data['focus_ids'])
+    selected = focus.intersection(selected_session_ids(data))
     rows = []
     for shift in data.get('shifts', []):
-        if shift['id'] not in data['focus_ids'] or inactive(shift):
+        if shift['id'] not in focus or inactive(shift):
             continue
         start, end = max(a, aware(shift['start'])), min(b, aware(shift['end']))
         if start >= end:
@@ -1665,7 +1667,7 @@ def _reach_leadership(data, policy, a, b):
                 if r.get('count_scope', 'duty') == 'concurrent_duties':
                     groups = [g for g in lead.get('_groups', ()) if g['key'] == leadership.requirement_key(r)
                               and g['start'] <= lo and hi <= g['end']]
-                    if not groups or not leadership.is_group_anchor(data, shift, r, lo, hi):
+                    if not groups or shift['id'] != leadership.group_anchor(groups[0], selected, focus):
                         continue
                     actual_available, actual_scheduled = groups[0]['available'], groups[0]['scheduled']
                     affected = [duty['id'] for duty, _ in groups[0]['duties']]

@@ -3,7 +3,6 @@
 @layer screens{
 :is(.wr,.wr-settle-count,.titlebar,.topbar) .wb-icon,.wr-settle-count .wb-icon{stroke-width:1.9}
 :has(>.wr){display:flex;flex-direction:column}
-:has(>.wr)>:not(.wr){flex:none}
 /* The page fills the window also under a message: its columns scroll, not the page. */
 @media screen{.page.page-contained:where(:has(.wr)){display:flex;flex-direction:column;overflow:hidden;scrollbar-gutter:auto;max-width:none;padding-bottom:var(--space-4)}}
 .wr{container:wr/inline-size;flex:1 0 320px;display:flex;flex-direction:column;gap:var(--space-3);height:0;min-height:0;min-width:0;font-size:var(--wr-text,var(--text-sm))}
@@ -59,7 +58,7 @@
 .wr-tick{position:relative}
 .wr-tick>:first-child{position:absolute;inset-block-start:0;inset-inline-start:0;z-index:1;display:grid;place-items:center;width:32px;height:100%;opacity:0}
 .wr-tick>.wr-group{gap:var(--space-2-5)}
-.wr-tick:is(:hover,:focus-within)>:first-child,.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick>:first-child{opacity:1}
+.wr-tick:is(:hover,:focus-within)>.dt-check-hit,.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick>.dt-check-hit{opacity:1}
 .wr-tick:is(:hover,:has(input:focus-visible))>button>svg:first-child,.wr-nav:has(.wr-tick input:is(:checked,:indeterminate)) .wr-tick>button>svg:first-child{visibility:hidden}
 @media (hover:none){.wr-tick>:first-child{opacity:1}.wr-tick>button>svg:first-child{visibility:hidden}}
 .wr-item.is-off{color:var(--muted);font-weight:450}
@@ -130,6 +129,7 @@
 .wr-reach{display:inline-flex;align-items:center;gap:var(--space-1);color:var(--muted);font-size:var(--text-xs);font-variant-numeric:tabular-nums}
 .wr-no{min-width:18px;color:var(--muted);font-size:var(--text-xs);text-align:end;font-variant-numeric:tabular-nums}
 .wr-wins{display:inline-flex;align-items:center;gap:var(--space-1);height:22px;padding:0 var(--space-2);border-radius:var(--radius-full);background:var(--accent-soft);color:var(--accent-text);font-size:var(--text-xs);font-weight:600}
+.wr-week-on{display:block;color:var(--muted);font-weight:450}
 .wr-also-head{margin:var(--space-2) 0 calc(-1 * var(--space-2));font-size:inherit;color:var(--ink-2)}
 .wr-also{list-style:none;margin:0;padding:0;border:1px solid var(--line);border-radius:var(--radius-lg)}
 .wr-also>li{display:grid;grid-template-columns:minmax(120px,30%) minmax(0,1fr) auto;align-items:center;gap:var(--space-3);padding:var(--space-2) var(--space-3)}

@@ -245,6 +245,18 @@ def test_overriding_rule_wins_for_its_people_and_everyone_else_is_unchanged(h):
     h.get('staff', f'/api/policies/applies?person_id={a}', status=403)
 
 
+def test_the_rules_for_a_person_say_whom_they_are_for_as_written(h):
+    person = h.seed['people'][0]
+    tag = h.configure('tags', {'name': 'Fictional senior', 'labels': ['people'], 'colour': 'violet'})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': person}], 'reason': 'Synthetic tag'}, tag['id'], tag['revision'])
+    everyone = h.policy({'kind': 'max_hours', 'hours': 40, 'window': 'week'})
+    tagged = h.policy({'kind': 'max_duties', 'maximum': 3, 'window': 'week'}, {'conditions': tree(line('person_ids', tag['id']))})
+    rows = {r['policy_id']: r for r in h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-04')['rules']}
+    # The tag itself, not the people it holds today.
+    assert [c['values'] for c in rows[tagged['id']]['scope']['conditions']['conditions']] == [[tag['id']]]
+    assert not (rows[everyone['id']]['scope'].get('conditions') or {}).get('conditions')
+
+
 def test_which_rule_applies_shows_the_persons_own_template_number(h):
     a, b, _ = h.seed['people']
     rule = activate(h, propose(h, {'kind': 'max_hours', 'hours': 40}, per_person=[{'person_id': a, 'amount': 30}]))
@@ -276,3 +288,33 @@ def test_protecting_an_academic_calendar_entry_keeps_programme_members_off_duty(
                                  starts_on='2026-10-01', ends_on='2026-11-01', calendar_entry_id=entry['id']))
     active = [x['id'] for x in h.get('approver', '/api/policies?status=active')['policies'] if x['definition'].get('calendar_entry_id') == entry['id']]
     assert active == [update['id']]
+
+
+def test_the_scope_of_an_outranked_line_leaves_out_what_only_the_check_reads(h):
+    """The check adds a condition to a line that gives way to another; nobody wrote that, and no sentence may name it."""
+    from .test_one_reach_answer import limit
+    from .test_rule_catalogue_api import approve, propose as propose_rule
+    a, b = h.seed['people'][:2]
+    rank = tree(line('category_ids', h.seed['category']))
+    tag = h.configure('tags', {'name': 'Fictional senior', 'labels': ['people'], 'colour': 'violet'})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': b}], 'reason': 'Synthetic tag'}, tag['id'], tag['revision'])
+    cases = [([limit(6), limit(5, who=tree(line('person_ids', a)))], [{'person_ids': [a]}], [{}]),
+             ([limit(3, who=tree(line('person_ids', tag['id']))), limit(2, who=rank)],
+              [{'category_ids': [h.seed['category']]}], [{'person_ids': [tag['id']]}, {'category_ids': [h.seed['category']]}])]
+    for rows, for_a, for_b in cases:
+        record = approve(h, propose_rule(h, 'workload_limit', rows, catalogue_version=2, acknowledged=[row['id'] for row in rows])['record'])
+        for person, want in ((a, for_a), (b, for_b)):
+            found = [r['scope'] for r in h.get('coordinator', f'/api/policies/applies?person_id={person}&day=2026-10-05')['rules'] if r['policy_id'] == record['id']]
+            assert [{key: value for key, value in scope.items() if value and key not in ('weekdays', 'start_time', 'end_time')} for scope in found] == want
+        h.command('approver', 'policy.retire', {'reason': 'Next case'}, record['id'], record['revision'])
+
+
+def test_line_scope_unwraps_the_conditions_as_they_were_written():
+    from apps.api.services.policies import line_scope
+    written = {'match': 'any', 'conditions': [line('category_ids', 'r1'), line('programme_ids', 'p1')]}
+    added = {'field': 'outranked_by', 'op': 'none', 'values': ['some-line']}
+    held = {'definition': {'scope': {'weekdays': [1], 'conditions': tree(written, added)}}}
+    assert line_scope(held) == {'weekdays': [1], 'conditions': written}
+    # The authored form of a tagged line gets the same addition.
+    assert line_scope({**held, '_authored_scope': {'conditions': tree(line('person_ids', 'tag'), added)}}) == {'conditions': tree(line('person_ids', 'tag'))}
+    assert line_scope({'definition': {'scope': {'conditions': tree(added)}}}) == {'conditions': None}

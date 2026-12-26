@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import timedelta
 from fractions import Fraction
 
+from .assignment_override import limit_excuse
 from .quota_capacity import DutyCapacity
 from .conditions import reported_rule_id
 from .quotas import (QUOTA_DEVIATION_CODES, evaluate_quotas, membership_overlaps, period_bounds, quota_contribution,
@@ -119,7 +120,7 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             and (not category_scope_ids(scope) or m['category_id'] in category_scope_ids(scope))]
         terms, intervals, priority_terms, session_ids = [], [], [], set()
         context_terms = []
-        weekends = defaultdict(list)
+        weekends, kept_weekends = defaultdict(list), []
         context_hours = []
         # A restricted repair or round comparison cannot establish capacity for the full run.
         check_shortfall = (structural_shortfalls is not None and data.get('_minimum_repair_people') is None
@@ -132,11 +133,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
         potential_hours = Fraction(0)
         potential_weekends = 0
         target = quota_window_amount(policy, row['amount'])
+        excused = (limit_excuse(data, policy, QUOTA_DEVIATION_CODES['above_maximum'], data.get('_kept_overlap_pairs', ()))
+                   if row['comparison'] == 'maximum' else None)
         needs_staff = staffing_demand is not None and row['comparison'] in {'minimum', 'target'} and target > 0
         for shift, participant, _, _, x in (*by_person.get(pid, ()), *closed_by_person.get(pid, ())):
             check()
             if data['types'][shift['assignment_type_id']]['department_id'] != data['workspace']['department_id']:
                 continue
+            if excused is not None and excused(shift['id'], participant, kept=(
+                    hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1)):
+                continue  # As in the check: a kept booking with a reason is left out of this maximum.
             if rule['metric'] == 'lead_turns':
                 # Leading is its own choice: count this form of the duty only when the person also leads it.
                 lead = (leads or {}).get((shift['id'], pid), int(bool(participant.get('team_lead'))))
@@ -201,6 +207,8 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             if any(sid not in editable and hasattr(x, 'domain') and x.domain.min() == x.domain.max() == 1
                    for (sid, _), x in covered):
                 context_terms.append(Fraction(1))
+            if any(x.domain.min() == 1 for _, x in covered if hasattr(x, 'domain')):
+                kept_weekends.append(covered)
             if target_group:
                 priority_terms.append((Fraction(1), worked, covered))
         # Hours are a union, including overlapping protected historical duties.
@@ -280,10 +288,16 @@ def add_quotas(model, data, by_person, penalise, *, diagnostic_proposal=False, l
             # any new contribution from the editable sessions, also where only
             # a new duty makes this limit hold.
             bound = max(upper, context_actual) if row['comparison'] == 'maximum' and (own is None or kept(own)) else upper
-            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(
-                policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids))
+            name = policy_name(policy, data=data, row=row, person_ids=[pid], session_ids=session_ids)
+            constraint = model.add(actual >= lower if row['comparison'] == 'minimum' else actual <= bound).with_name(name)
             if holds is not None:
                 constraint.only_enforce_if(holds)
+            if row['comparison'] == 'maximum' and (own is None or kept(own)) and len(kept_weekends) * scale > upper:
+                # Kept work alone is over this limit, which stays as it is (cp_sat.keep_no_worse). A second duty on a
+                # weekend worked already adds no weekend, so no bound stops it, but it would join that breach.
+                for x in {id(x): x for covered in kept_weekends for _, x in covered
+                          if hasattr(x, 'domain') and x.domain.min() < x.domain.max()}.values():
+                    model.add(x == 0).with_name(name)
             # An unrelated kept conflict must not turn an impossible selected-window minimum into a proposal.
             if strict_minima is not None and row['comparison'] == 'minimum' and any(
                     overlaps(a, b, lo, hi) for lo, hi in selected_intervals):

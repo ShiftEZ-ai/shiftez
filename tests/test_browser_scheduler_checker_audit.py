@@ -16,6 +16,7 @@ from apps.api.services.jobs import create_job
 from apps.worker.main import process_one
 from packages.contracts.schemas import Command
 from packages.domain.cp_sat import generate
+from packages.domain.generation_outcome import generation_outcome
 from .browser_seed import seeded
 from .test_browser import auto_result, wait_run_created, row_action, route_fetch, browser, live_server, navigate, open_rota, open_rule, open_scheduling, planner_tool, sign_in, pause_clock  # noqa: F401
 from .test_browser_cp_sat import cp_server, _joins, _check_after_apply  # noqa: F401
@@ -477,7 +478,26 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
                 'job_id': job['id'], 'reason': 'Old scheduler result cannot change current assignments'},
                 revision=workspace['revision'], status=409)
             assert rejected['error']['code'] == 'STALE_SCHEDULER'
-        expect(result.get_by_role('button', name='Open Fix list', exact=True)).to_have_count(0)
+        # Read only: the old result itself offers no edit and no list of its own to work from. The one way on is the saved
+        # draft's, apart and named, to the draft's Fix list as it is now; an archived rota has none.
+        draft = result.get_by_role('region', name='In the saved draft')
+        open_list = result.get_by_role('button', name=re.compile('Fix list'))
+        if change == 'archive':
+            expect(draft).to_have_count(0)
+            expect(open_list).to_have_count(0)
+        else:
+            expect(open_list).to_have_count(1)
+            old = [c['sentence'] for c in completed['result']['fix_list_before']['causes'] if c['level'] == 'must']
+            now = [c['sentence'] for c in h.get('coordinator', f"/api/workspaces/{workspace['id']}/fix-list")['causes']
+                   if c['level'] == 'must']
+            assert now and (now != old) == (change == 'inputs')  # the draft has one more empty session than the run read
+            with page.expect_request(lambda r: f"/api/workspaces/{workspace['id']}/fix-list?" in r.url):  # read again
+                draft.get_by_role('button', name='Open Fix list', exact=True).click()
+            expect(result).to_have_count(0)
+            rows = page.get_by_role('region', name='Fix list', exact=True).locator('li[data-cause][data-level="must"]')
+            expect(rows).to_have_count(len(now))
+            for row, sentence in zip(rows.all(), now, strict=True):
+                expect(row).to_contain_text(sentence)
         assert h.snapshot(workspace) == before
         assert h.get('coordinator', '/api/jobs/' + job['id'])['job']['status'] == 'succeeded'
     finally:
@@ -493,7 +513,7 @@ def test_historical_candidate_stays_read_only_when_its_rota_inputs_change(browse
     ('candidate_with_gaps', True, False, True, False, ''),
     ('candidate_feasible', True, False, False, False, ''),
     ('candidate_feasible', True, True, False, False, 'Proposal ready · a better one may exist'),
-    ('candidate_feasible', True, True, False, True, 'Best proposal for these priorities'),
+    ('candidate_feasible', True, True, False, True, 'OPTIMAL'),  # the status says it, no line repeats it
 ])
 def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(browser, cp_server, h, status, validated, valid, diagnostic, proven, wording):
     """Synthetic stored outcome shapes isolate wording; this is not solver qualification."""
@@ -527,6 +547,9 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
                 result['validation']['valid'] = valid
             if not wording:
                 result['additions'], result['removals'] = [], []
+            # What the server says of such a result, not what the real run before it ended with.
+            result.pop('generation_outcome')
+            result['generation_outcome'] = generation_outcome(result)
             route.fulfill(response=response, json=body)
 
         page.route('**/api/jobs/' + latest['id'], outcome)
@@ -545,7 +568,12 @@ def test_run_details_only_claim_a_schedule_when_the_result_has_a_candidate(brows
         expect(dialog).to_be_visible()
         # The words may end with why the search stopped ("… · search time used up": autoschedule_result.ts searchEnded).
         expect(dialog.get_by_text(re.compile(r'^Proposal ready · a better one may exist( · .+)?$'))).to_have_count(int(wording == 'Proposal ready · a better one may exist'))
-        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(int(wording == 'Best proposal for these priorities'))
+        expect(dialog.get_by_text('Best proposal for these priorities', exact=True)).to_have_count(0)
+        # The solver's own status, said once and as the server words it. It claims a schedule only where there is one.
+        solver = {'requirements_conflict': 'INFEASIBLE'}.get(status, 'UNKNOWN' if not valid or status == 'translation_error' else 'OPTIMAL' if proven else 'FEASIBLE')
+        expect(dialog.get_by_text('Solver status:')).to_have_count(int(status != 'invalid_inputs'))
+        if status != 'invalid_inputs':
+            expect(dialog.locator('.solver-receipt .badge').first).to_have_text(solver)
         expect(dialog).not_to_contain_text('Best schedule')
         if not wording:
             expect(dialog.get_by_role('button', name=re.compile(r'^Apply'))).to_have_count(0)
@@ -579,7 +607,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
         expect(dialog).to_contain_text('4 Oct 2026 08:00–12:00')
         expect(dialog).not_to_contain_text(private_reason)
         expect(dialog.get_by_role('button', name=re.compile(r'^(Pick someone else|Remove .* from this session|Allow an exception)'))).to_have_count(0)
-        dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+        dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
         if width > 400:  # a desk keeps the rota and opens the Fix list beside it; a phone opens its page (openIssues)
             expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
         else:
@@ -713,7 +741,7 @@ def test_stored_conflicts_open_current_issues_without_editing_from_old_findings(
             assert stored.input_snapshot == recorded_input
             assert {k: v for k, v in stored.result.items() if k not in separate} == recorded_result
         if change == 'replacement':
-            dialog.get_by_role('button', name=re.compile(r'^Open all in Fix list \(\d+\)$')).click()
+            dialog.get_by_role('region', name='In the saved draft').get_by_role('button', name='Open Fix list', exact=True).click()
             if width > 600:  # a desktop opens the Fix list beside its planner (d413c4189, app.ts openIssues)
                 expect(page.get_by_role('region', name='Fix list', exact=True)).to_be_visible()
                 expect(page).not_to_have_url(re.compile(r'#schedule/issues'))

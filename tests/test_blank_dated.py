@@ -369,6 +369,17 @@ def test_a_must_minimum_does_not_vanish_where_no_day_is_counted(kind):
         assert errors(*on_dates(kind, [(1, 1, strength, None, None)], [20], [7, 14], side='min')) == {0}
 
 
+@pytest.mark.parametrize('above', [ADVICE, MUST])
+@pytest.mark.parametrize('kind', [kind for kind in KINDS if kind != 'a limit a week'])
+def test_a_blank_minimum_keeps_the_strength_above_it_where_no_day_is_counted(kind, above):
+    """The only date is a Wednesday, the lines count Mondays: the person's blank strength is still the one above it on every day."""
+    data, policy = on_dates(kind, [(1, 1, above, None, 200), (3, 1, BLANK, None, None)], [2], [2], side='min', weekdays=[0])
+    assert {f['severity'] for f in findings(data, policy) if (f.get('detail') or {}).get('line') == 1} == {'error' if above == MUST else 'warning'}
+    for engine in (cp_sat, greedy):
+        empty = {**world([2], placed=False), 'date_sets': data['date_sets'], 'policies': [copy.deepcopy(policy)]}
+        assert (engine(empty, 5, deterministic=True)['status'] == 'candidate_feasible') is (above == ADVICE), engine.__module__
+
+
 @pytest.mark.parametrize('hours', [False, True], ids=['duties', 'hours'])
 @pytest.mark.parametrize('kind', KINDS)
 def test_lines_tied_to_a_day_set_take_their_strength_from_its_days(kind, hours):

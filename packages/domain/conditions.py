@@ -9,9 +9,11 @@ from calendar import month_abbr, month_name, monthrange
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 import json
+import math
 import re
 from functools import lru_cache
 from itertools import combinations, product
+from urllib.parse import quote, unquote
 from weakref import ref
 from packages.contracts.condition_limits import check_count_bucket_budget
 from packages.contracts.rule_catalogue import PRIMITIVE_CONDITION_FIELDS
@@ -925,29 +927,104 @@ def _bucket_tree(text):
 def counting_views(data, policies):
     """Bind each counting bucket to the same condition evaluator; old rules retain their exact object and definition."""
     out = []
-    def unknown(field, values=()):
-        return None
     for policy in policies:
         data.get('_check_budget', lambda: None)()
         scope = policy['definition']['scope']
-        tree = scope_tree(scope)
-        if 'count_bucket' in policy or not has_each(tree):
+        if 'count_bucket' in policy or not has_each(scope_tree(scope)):
             out.append(policy)
             continue
-        # Flat programme/rotation scopes select overlaps, rather than membership throughout a duty.
-        flat = {k: v for k, v in scope.items() if k not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}
-        tree = {**tree, 'conditions': tree['conditions'] + _requirements(flat)}
-        scope_data = safety_scope_inputs(data, scope)
-        tree = tag_scope(scope_data, {'conditions': tree})['conditions']
-        unknown.locations = scope_data.get('locations', {})
         line = policy.get('template_line', {}).get('id') or policy.get('name') or policy['id']
-        for key in bucket_keys(tree, unknown, f'Line {line}'):
-            selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([tree, key], sort_keys=True)]}
+        tree, keys, where = _choices(data, scope, f'Line {line}')
+        for key in keys:
+            own = _with_choice(tree, where[key]) if where else tree
+            selector = {'field': COUNT_BUCKET, 'op': 'any', 'values': [json.dumps([own, key], sort_keys=True)]}
             bound = {**scope, 'conditions': {'match': 'all', 'conditions': [selector]}}
             out.append({**policy, 'count_bucket': key, '_count_scope': scope,
                         **({'_counted_scope': without_level(bound, OVERRIDDEN)} if '_counted_scope' in policy else {}),
                         'definition': {**policy['definition'], 'scope': bound}})
     return out
+
+
+def _choices(data, scope, line):
+    """The tree of a scope that counts "Each", its choices, and the duties each choice counts where that can matter to a strength."""
+    def unknown(field, values=()):
+        return None
+    # Flat programme/rotation scopes select overlaps, rather than membership throughout a duty.
+    flat = {k: v for k, v in scope.items() if k not in {'conditions', 'tags', 'capability_ids', 'programme_id', 'rotation_type_id'}}
+    tree = scope_tree(scope)
+    tree = {**tree, 'conditions': tree['conditions'] + _requirements(flat)}
+    scope_data = safety_scope_inputs(data, scope)
+    tree = tag_scope(scope_data, {'conditions': tree})['conditions']
+    unknown.locations = scope_data.get('locations', {})
+    keys = bucket_keys(tree, unknown, line)
+    fields = {'date', 'date_set_ids'} | (_CHOICE_SETUP if _skill_of_one_clinic(data, scope) else set())
+    return tree, keys, _choice_where(tree, keys, fields)
+
+
+_CHOICE_SETUP = frozenset({'service_ids', 'assignment_type_ids', 'location_ids'})
+
+
+def _skill_of_one_clinic(data, scope):
+    """Whether a line behind this scope asks for a skill and somebody holds one at one clinic, or in another department, only.
+    Nothing else about a person changes with the clinic, type or place of a duty, so without it only the days of a choice matter."""
+    department = (data.get('workspace') or {}).get('department_id')
+    return (any(has_session_lines(scope_tree(item), {'capability_ids'})
+                for item in selector_scopes(data.get('policies', []), [scope], data.get('_line_index_cache')))
+            and any(not g.get('revoked') and (g.get('service_id') or g['department_id'] != department) for g in data.get('grants') or ()))
+
+
+def choice_scopes(data, scope):
+    """For a question about a person rather than a count: the scope once for each set of duties its choices count, with the
+    strength it has there. The scope itself where a strength cannot differ between its choices."""
+    tree = scope_tree(scope)
+    if not has_each(tree) or not has_session_lines(tree, {INHERITED_LEVEL, OUTRANKED}):
+        return [scope]
+    where = _choices(data, scope, 'Scope line')[2]
+    return [scope] if not where else [
+        and_scope_conditions({**scope, 'conditions': _with_choice(scope['conditions'], one)}, [json.loads(one)] if one else [])
+        for one in sorted(set(where.values()))]
+
+
+def _choice_where(tree, keys, fields):
+    """What each choice of "Count: Each" asks of a duty in these fields, or None where every choice asks the same."""
+    if len(keys) < 2 or not has_session_lines(tree, fields):
+        return None
+
+    def joined(node, kept):
+        if node.get('match', 'all') == 'all' and len(kept) == 2 and all(set(c) == {'field', 'op', 'values'} and c['op'] == 'any' for c in kept) \
+                and kept[0]['field'] == kept[1]['field'] and set(kept[1]['values']) <= set(kept[0]['values']):
+            return kept[1]  # one value of a list: without the list, which can be hundreds of clinics
+        return {'match': node.get('match', 'all'), 'conditions': kept}
+
+    def whole(node):
+        return (joined(node, [whole(child) for child in node['conditions']]) if 'conditions' in node
+                else {k: v for k, v in node.items() if k != 'count'})
+
+    def project(node):
+        if 'conditions' not in node:
+            return whole(node) if node['field'] in fields else None
+        if node.get('match', 'all') == 'any' and len(node['conditions']) > 1:
+            # One of several is enough: a part left out would let in duties that the choice does not count.
+            return whole(node) if has_session_lines(node, fields) and not has_session_lines(node, {INHERITED_LEVEL, OUTRANKED}) else None
+        kept = [child for child in map(project, node['conditions']) if child is not None]
+        return joined(node, kept) if kept else None
+
+    def asked(key):
+        found = project(_bound_bucket_tree(tree, key))
+        return '' if found is None else json.dumps(found if 'conditions' in found else {'match': 'all', 'conditions': [found]}, sort_keys=True)
+    where = {key: asked(key) for key in keys}
+    return where if len(set(where.values())) > 1 else None
+
+
+def _with_choice(tree, where):
+    """Every strength in the tree is asked for the duties of one choice. The same tree where the choice asks nothing of a duty."""
+    if not where:
+        return tree
+    children = [_with_choice(c, where) if 'conditions' in c else c if c['field'] not in (INHERITED_LEVEL, OUTRANKED) else
+                {**{k: v for k, v in c.items() if k != 'value'},
+                 'values': [f'{v}{_CHOICE}{quote(where, safe="")}' if '#' in v else v for v in absolute_values(c) or []]}
+                for c in tree['conditions']]
+    return {**tree, 'conditions': children}
 
 
 def check_definition_count_budget(data, definition):
@@ -1150,7 +1227,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
     holds.locations = data.get('locations', {})
     holds.date_sets = date_sets
     holds.bucket_cache = data.get('_bucket_keys_cache')
-    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at), shift, a, b)
+    holds.bucket_context = (person_id if rotation_at is None else (person_id, rotation_at, at_start), shift, a, b)
     holds.relative_context = (data, shift, a)
     return holds
 
@@ -1272,9 +1349,24 @@ def outranking_source(value):
 
 def level_selector(value):
     """A source, number, fixed level and optional materialized quota-window dates (internal only)."""
-    selector, *window = value.split('@')
+    selector, *window = value.partition(_CHOICE)[0].split('@')
     source, number, level = selector.rsplit('#', 2)
     return source, number, level, tuple(window)
+
+
+# Behind it: what one choice of "Count: Each" asks of a duty, quoted: the duties for which a strength is asked.
+_CHOICE = '|choice='
+
+
+@lru_cache(maxsize=2048)
+def _choice_scope(where):
+    """The duties a strength is asked for, as a scope: one object for equal text, for the caches by identity."""
+    return {'conditions': json.loads(unquote(where))}
+
+
+def _windowed(value, start, end):
+    selector, mark, where = value.partition(_CHOICE)
+    return f"{selector.split('@')[0]}@{start}@{end}{mark}{where}"
 
 
 def bind_level_window(scope, start, end):
@@ -1286,7 +1378,7 @@ def bind_level_window(scope, start, end):
              'values': [json.dumps([tree(_bucket_descriptor(v)[0]), _bucket_descriptor(v)[1]], sort_keys=True)
                         for v in absolute_values(c) or []]} if c['field'] == COUNT_BUCKET else
             {**{key: value for key, value in c.items() if key != 'value'},
-             'values': [f"{v.split('@')[0]}@{start}@{end}" if '#' in v else v for v in absolute_values(c) or []]}
+             'values': [_windowed(v, start, end) if '#' in v else v for v in absolute_values(c) or []]}
             if c['field'] in (INHERITED_LEVEL, OUTRANKED) else c
             for c in t['conditions']]}
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
@@ -1493,7 +1585,9 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
     if duty_day is not None and setting.get('window') == 'week' and not unlimited:
         first = duty_day - timedelta(days=(duty_day.weekday() - data['organisation'].get('week_start', 0)) % 7)
         week = local_midnight(str(first), zone), local_midnight(str(first + timedelta(days=7)), zone)
-    cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b, rotation_at))
+    # "Count: Each" keeps one limit for each choice, so each has its own strength: from the duties that choice counts.
+    choice = value.partition(_CHOICE)[2] if block or week else ''
+    cache, cache_key = entry[4], (person, context, duty_day, key, number, tuple(block) if block else (a, b, rotation_at), choice)
     if cache_key in cache:
         return wanted == cache[cache_key]
     sources = [index[k] for k in setting['sources'] if k in index]
@@ -1530,7 +1624,11 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
                        key=LEVELS.index, default=setting['fallback'])
         timeline[1][interval] = resolved
         return resolved
-    # A changing level does not create extra quota budgets: one obligation per person/window, at the strongest
+    def chosen(start, end, duty=None):  # Whether the choice asked for counts such a duty on this part of the window.
+        duty = duty if duty and not duty.get('_date_projection') else {'_date_projection': True, 'start': start, 'end': end}
+        return not choice or scope_applies(data, _choice_scope(choice), person, duty, start, end)
+
+    # A changing level does not create extra quota budgets: one obligation per person, window and choice, at the strongest
     # resolved level encountered while its original subject scope applies. Its contribution scope is unchanged.
     if block:
         data = {**data, '_bucket_keys_cache': None}
@@ -1544,20 +1642,34 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         # A line speaks only on its own weekdays and hours: a part of the window without any says nothing of its strength.
         # Where the whole window has none, the parts are read as they are: a must never vanishes.
         clocks = {k: mine['definition']['scope'][k] for k in ('weekdays', 'start_time', 'end_time') if k in mine['definition']['scope']}
-        timed, levels, silent = not _val().every_day_all_day(clocks), [], []
-        for lo, hi in zip(points, points[1:] + [b]):
-            for start, end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=budget):
-                if (valid_dates(mine, start, end, zone)
-                    and scope_matches_throughout(data, mine['definition']['scope'], person, duty, start, end)):
-                    level = at(start, end, duty)
-                    if timed and not _val().scope_intervals(data, clocks, person, start, end):
-                        silent.append(level)
-                        continue
-                    levels.append(level)
-                    if level == LEVELS[-1]:  # One exact mandatory witness already establishes the strongest level.
-                        cache[cache_key] = level
-                        return wanted == level
-        levels = levels or silent
+        timed, parts = not _val().every_day_all_day(clocks), cache.get(('parts', *cache_key[:-1])) if choice else None
+        if parts is None:
+            # The choices share one reading of the window. It takes from the report's budget what a rule without choices
+            # takes, which stops at the first must; the rest is read for the choices alone.
+            parts, purse = [], [budget[0]] if choice else budget
+            try:
+                for lo, hi in zip(points, points[1:] + [b]):
+                    for part_start, part_end, duty in _scope_duty_contexts(data, scopes, person, lo, hi, department, budget=purse):
+                        if (valid_dates(mine, part_start, part_end, zone)
+                            and scope_matches_throughout(data, mine['definition']['scope'], person, duty, part_start, part_end)):
+                            level = at(part_start, part_end, duty)
+                            speaks = not timed or bool(_val().scope_intervals(data, clocks, person, part_start, part_end))
+                            parts.append((part_start, part_end, duty, level, speaks))
+                            if speaks and level == LEVELS[-1]:
+                                if not choice:  # One exact mandatory witness already establishes the strongest level.
+                                    cache[cache_key] = level
+                                    return wanted == level
+                                if purse[0] != math.inf:
+                                    budget[0], purse[0] = purse[0], math.inf
+            finally:
+                if choice and purse[0] != math.inf:
+                    budget[0] = purse[0]
+            if choice:
+                cache[('parts', *cache_key[:-1])] = parts
+        spoken = sorted((part for part in parts if part[4]), key=lambda part: -LEVELS.index(part[3])) or parts
+        levels = [level for *_, level, _ in spoken]
+        if len(set(levels)) > 1 and spoken[0][4]:  # the strongest of the choice; of the window where the choice has no part of it
+            levels = next(([level] for start, end, duty, level, _ in spoken if chosen(start, end, duty)), levels)
     elif week is not None:
         points = set(change_points(data, person, *week)) | _source_points([mine, *sources], *week, zone)
         dated = has_session_lines(scope_tree(mine['definition']['scope']), {'date', 'date_set_ids'})
@@ -1567,7 +1679,7 @@ def _inherited_level(data, value, person, a, b, *, shift=None, day=None, rotatio
         levels = []
         for lo, hi in zip(points := sorted(points), points[1:] + [week[1]]):
             duty = {**context_shift, 'start': lo, 'end': hi} if dated else context_shift
-            if valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
+            if chosen(lo, hi, duty) and valid_dates(mine, lo, hi, zone) and scope_matches_throughout(data, mine['definition']['scope'], person, duty, lo, hi):
                 levels.append(at(lo, hi, duty))
         levels = levels or [at(a, b)]
     else:
@@ -1762,24 +1874,62 @@ def _bound_bucket_tree(tree, key, path=''):
     return {**tree, 'conditions': bound}
 
 
+def chosen_scope(scope):
+    """The scope of one choice of "Count: Each", without what only its other choices ask for."""
+    def opened(node):
+        if 'conditions' in node:
+            return {**node, 'conditions': [opened(child) for child in node['conditions']]}
+        return node if node.get('field') != COUNT_BUCKET else {'match': 'any', 'conditions': [
+            _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]}
+    return {**scope, 'conditions': opened(scope['conditions'])} if scope.get('conditions') else scope
+
+
 def quota_day_scope(scope):
     """Duty dates, clocks and skills select counted work, not departmental presence."""
     duty_fields = {'date', 'date_set_ids', 'weekdays', 'start_time', 'end_time', 'capability_ids'}
     def project(node):
         if 'conditions' not in node:
-            if node.get('field') == COUNT_BUCKET:
-                return project({'match': 'any', 'conditions': [
-                    _bound_bucket_tree(*_bucket_descriptor(value)) for value in absolute_values(node) or []]})
             return None if node.get('field') in duty_fields else node
         children = [project(child) for child in node.get('conditions', [])]
         if node.get('match', 'all') == 'any' and None in children:
             return None
         kept = [child for child in children if child is not None]
         return {**node, 'conditions': kept} if kept or not children else None
-    result = {k: v for k, v in scope.items() if k not in duty_fields}
+    result = {k: v for k, v in chosen_scope(scope).items() if k not in duty_fields}
     if result.get('conditions'):
         result['conditions'] = project(result['conditions'])
     return result
+
+
+def without_replacements(scope):
+    """The scope as its own line states it: the days on which another line replaces it are kept. The same object when none does."""
+    tree = scope.get('conditions')
+    own = _own_tree(tree) if tree else tree
+    return scope if own is tree else {**scope, 'conditions': own}
+
+
+def _own_tree(node):
+    if 'conditions' not in node:
+        if node['field'] == COUNT_BUCKET:
+            values = list(absolute_values(node) or [])
+            own = [_own_bucket(value) for value in values]
+            return node if own == values else {**{k: v for k, v in node.items() if k != 'value'}, 'values': own}
+        return None if node['field'] in {OVERRIDDEN, OUTRANKED} and node.get('op') == 'none' else node
+    if node.get('match', 'all') != 'all' or node.get('count') == 'each':
+        return node
+    kept = [child for item in node['conditions'] if (child := _own_tree(item)) is not None]
+    if len(kept) == len(node['conditions']) and all(a is b for a, b in zip(kept, node['conditions'])):
+        return node
+    return {**node, 'conditions': kept} if kept else None
+
+
+@lru_cache(maxsize=2048)
+def _own_bucket(text):
+    """"Count: Each" holds the whole tree in one selector, with its choices named by their place in the tree.
+    Replacements stand after the line's own conditions (`and_scope_conditions`), so every choice keeps its place."""
+    tree, key = json.loads(text)
+    own = _own_tree(tree)
+    return text if own is tree else json.dumps([own, key], sort_keys=True)
 
 
 def quota_target_scope(scope):

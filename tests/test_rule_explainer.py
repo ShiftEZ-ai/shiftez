@@ -9,8 +9,8 @@ import pytest
 from pydantic import ValidationError
 
 import packages.domain.rule_explainer as rule_explainer
-from packages.domain.rule_explainer import (_condition_text, _number_text, _person_noun, _rank_group,
-                                             _period_words, _short_number, _when_text, explain_rules)
+from packages.domain.rule_explainer import (_condition_text, _number_text, _period_words, _short_number, _summary_short,
+                                             _text, _when_text, explain_rules)
 from packages.contracts.rule_catalogue import (QUESTION_GROUPS, QUESTION_GROUP_ORDER, RULE_CATALOGUE_V2,
                                                 line_comparison, question_group_entry, question_group_for_effective_kind)
 from .test_rule_catalogue_api import approve, line, person, propose
@@ -77,7 +77,11 @@ def test_explainer_when_text_separates_rule_dates_from_rota_dates():
     ({'kind': 'max_duties', 'window': 'week'}, 'a week'),
     ({'kind': 'max_hours', 'window': 'rolling', 'window_days': 3}, 'in any 3 days'),
     ({'kind': 'block_quota', 'window_alignment': 'fixed', 'window_days': 7}, 'per 7-day block'),
-    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 7}, 'in any 7 days'),
+    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 7}, 'in any 7 calendar days'),
+    # One day: a limit counts any 24 hours, a quota (a maximum beside a minimum) from midnight to midnight.
+    ({'kind': 'max_hours', 'window': 'day'}, 'a calendar day'),
+    ({'kind': 'max_hours', 'window': 'rolling', 'window_days': 1}, 'in any 24 hours'),
+    ({'kind': 'block_quota', 'window_alignment': 'rolling', 'window_days': 1}, 'a calendar day'),
 ])
 def test_legacy_period_words_keep_the_configured_count_window(rule, expected):
     assert _period_words(rule, {}) == expected
@@ -312,10 +316,53 @@ def test_explainer_direct_restriction_keeps_rank_and_clinic(h):
     assert sentence['who'] == data['categories'][rank]['name']
 
 
-def test_explainer_plain_rank_group_and_cover_nouns():
-    assert _rank_group(['Resident R1', 'Resident R2', 'Resident R3']) == 'Residents (R1–R3)'
-    assert _person_noun('Resident R2', singular=True) == 'resident R2'
-    assert _person_noun('Residents (R1–R3)', singular=False) == 'residents from R1–R3'
+@pytest.mark.parametrize('rule, expected', [
+    ({'kind': 'days_off_run', 'minimum': 2}, 'at least 2 days off together'),
+    ({'kind': 'run_length', 'minimum': 2, 'maximum': 5}, 'between 2 and 5 working days in a row'),
+    ({'kind': 'run_length', 'minimum': 2, 'maximum': None}, 'at least 2 working days in a row'),
+    ({'kind': 'run_length', 'minimum': None, 'maximum': 1}, 'at most 1 working day in a row'),
+    ({'kind': 'run_length', 'minimum': 3, 'maximum': 3}, 'exactly 3 working days in a row'),
+])
+def test_explainer_run_rules_state_their_numbers(rule, expected):
+    assert _number_text(rule) == expected
+    assert _number_text(rule, complete=True) == expected
+
+
+def test_a_run_minimum_never_claims_the_mandatory_maximum_beside_it():
+    # One "Days in a row" line: an advisory minimum (run_length) next to a mandatory maximum (another kind).
+    numbers = {'min': {'value': 2, 'level': 'medium'}, 'max': {'value': 5, 'level': 'mandatory'}}
+    assert _number_text({'kind': 'run_length', 'minimum': 2, 'maximum': None}, line_numbers=numbers) == \
+        'at least 2 working days in a row'
+
+
+def _cover_sentence(ranks, minimum):
+    rule = {'kind': 'minimum_cover', 'minimum': minimum}
+    return _text({'definition': {'rule': rule}}, ranks or 'Everyone', 'All clinics and duties', 'every day', _number_text(rule),
+                 audience=ranks and f'with rank {ranks}')
+
+
+@pytest.mark.parametrize('ranks, minimum, expected', [
+    ('', 1, 'at least 1 person per session'),
+    ('', 2, 'at least 2 people per session'),
+    ('', 10, 'at least 10 people per session'),
+    ('Resident R1 to R3', 1, 'at least 1 person with rank Resident R1 to R3 per session'),
+    ('Resident R1 to R3', 10, 'at least 10 people with rank Resident R1 to R3 per session'),
+    ('Resident R1 to R3', 19, 'at least 19 people with rank Resident R1 to R3 per session'),
+    ('Resident R2', 12, 'at least 12 people with rank Resident R2 per session'),
+])
+def test_explainer_cover_counts_people_in_the_right_number(ranks, minimum, expected):
+    assert f': {expected} (' in _cover_sentence(ranks, minimum)
+
+
+@pytest.mark.parametrize('condition', ['', 'rank is not Resident R1 (old)', '(conditions apply — see lines)'])
+@pytest.mark.parametrize('level', ['mandatory', 'advisory'])
+def test_explainer_short_summary_drops_dates_when_the_condition_has_brackets(condition, level):
+    when, number = '1 November 2026–30 November 2026, every day', 'at most 5 duties'
+    text = _text({'definition': {'rule': {'kind': 'max_duties'}}}, 'Everyone', 'All clinics and duties', when, number,
+                 condition=condition, level=level, weight='medium', period='a week')
+    assert when in text and condition in text
+    assert _summary_short({'text': text, 'when': when, 'number': number, 'cell': 'at most 5 duties a week'}) == \
+        'Everyone: at most 5 duties a week'
 
 
 def test_explainer_renders_usual_assignee_condition_without_placeholder(h):
@@ -351,7 +398,7 @@ def test_explainer_names_tag_references_in_scope_lines():
         {'field': 'tags', 'values': ['teaching']},
     ]}}
 
-    assert rule_explainer._who_text(labels, scope, set()) == 'Teaching and Night'
+    assert rule_explainer._who_text(labels, scope, set()) == ('Teaching and Night', 'from Teaching and Night')
     assert rule_explainer._where_text(labels, scope) == 'Night'
     assert _condition_text(labels, scope['conditions'], complete=True) == (
         '(people include any of Night and clinics include any of Night and tags include any of Teaching)'

@@ -3,7 +3,7 @@ is published now, or it ends with a reason and its author is told. A published s
 import copy
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import date, timedelta
 from uuid import uuid4
 
 import pytest
@@ -185,8 +185,8 @@ def test_a_change_tells_by_its_own_before_and_after_what_was_chosen(held, named,
 
 
 @pytest.mark.parametrize('kind', ['move', 'swap'])
-def test_a_supervisor_who_only_came_along_is_the_one_of_today(kind):
-    """Sue supervised Ann when the change was made; Tom does now."""
+def test_no_supervisor_comes_along_with_a_place(kind):
+    """Sue supervised Ann when the change was made, and Tom does now: neither is taken along to another duty or to another person."""
     ann = person('ann', participation='trainee', supervisor_person_id='sue')
     issued, now = session('s', ann, 'sue'), session('s', {**ann, 'supervisor_person_id': 'tom'}, 'tom')
     to = {**B, 'participants': [person('bob')]}
@@ -196,7 +196,7 @@ def test_a_supervisor_who_only_came_along_is_the_one_of_today(kind):
     going, ended = carried([change], [issued, to], [now, to])
     assert not ended
     came = next(p for p in going[0]['after'][1 if kind == 'move' else 0]['participants'] if p['person_id'] == ('ann' if kind == 'move' else 'bob'))
-    assert came['supervisor_person_id'] == 'tom'
+    assert (came['participation'], came['supervisor_person_id']) == ('staff', None)
 
 
 def test_when_one_change_cannot_be_made_the_others_on_that_session_end_with_it():
@@ -629,12 +629,12 @@ def supervised_duty(h):
 
 @both_databases
 @pytest.mark.parametrize('kind, chosen, there, ends', [
-    ('move', None, ['bea'], None),                      # taken along: Bea supervises Ann by now
+    ('move', None, ['bea'], None),                      # nobody on the other duty may supervise Ann
     ('replace', 'bea', ['sue', 'bea'], None),           # chosen, and still there
     ('replace', 'bea', ['bea'], None),                  # chosen; the published one has gone
     ('replace', 'bea', ['sue'], 'supervisor_left'),     # chosen, and gone
     ('replace', None, ['bea'], None),                   # nobody named
-], ids=['move-taken-along', 'replace-chosen', 'replace-chosen-other-gone', 'replace-chosen-gone', 'replace-nobody-named'])
+], ids=['move-nobody-there', 'replace-chosen', 'replace-chosen-other-gone', 'replace-chosen-gone', 'replace-nobody-named'])
 def test_a_supervisor_is_the_one_a_fresh_change_would_have(h, kind, chosen, there, ends):
     who, pub, first, second = supervised_duty(h)
     values = ({'person_id': None, 'target_shift_id': second['id']} if kind == 'move' else
@@ -668,7 +668,111 @@ def test_a_supervisor_is_the_one_a_fresh_change_would_have(h, kind, chosen, ther
     h.command('coordinator', 'publication.change', fresh, target=new, revision=pending(h, new)['workspace']['revision'])
     assert carried_list == in_list(h, new)
     came = next(p for row in carried_list for p in row['participants'] if p['person_id'] == who['ann' if kind == 'move' else 'cy'])
-    assert came['supervisor_person_id'] == {'move': who['bea'], 'replace': who[chosen] if chosen else None}[kind]
+    assert came['supervisor_person_id'] == (who[chosen] if chosen else None)
+
+
+def to_a_duty_with(h, kind, *there):
+    """Ann, a trainee under Sue, moves to the next day's duty or swaps with Dee there; `there` are on that duty. Returns who is
+    who, the publication, the values of the change and what publishes that duty with others on it."""
+    who = dict(zip(('ann', 'sue', 'bea'), h.seed['people'][:3]))
+    with transaction(h.app.state.engine, write=True) as db:
+        who['dee'] = own_colleague(db, h, 'Synthetic Dee')
+    typ = h.configure('assignment_types', {'name': 'Supervised duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']['id']
+    h.command('coordinator', 'membership.create', {'person_id': who['ann'], 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    w = fast_workspace(h)
+    for day, people in ((4, [{'person_id': who['ann'], 'participation': 'trainee', 'supervisor_person_id': who['sue']}, {'person_id': who['sue']}]),
+                        (5, [{'person_id': who[name]} for name in ('dee', *there)])):
+        start, end = f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00'
+        w = fast_shift(h, w, start, end, typ=typ, people=[{**p, 'start': start, 'end': end} for p in people])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+
+    def values(at):
+        first, second = sorted(sessions(h, at), key=lambda row: row['start'])
+        return {'kind': kind, 'shift_id': first['id'], 'assignment_id': seat(h, at, first['start'], who['ann'])['id'], 'target_shift_id': second['id'],
+                'reason': 'Arrange cover', **({'target_assignment_id': seat(h, at, second['start'], who['dee'])['id']} if kind == 'swap' else {})}
+
+    def publish_with(*now):
+        draft = h.workspace('Another change', base=pub)
+        duty = max(h.detail(draft)['shifts'], key=lambda row: row['start'])
+        span = {key: duty[key] for key in ('start', 'end')}
+        return h.publish(h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'], **span,
+            **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+            'participants': [{'person_id': who[name], **span} for name in ('dee', *now)]},
+            revision=h.detail(draft)['workspace']['revision'])['workspace'])['publication_id']
+    return who, pub, values, publish_with
+
+
+def own_colleague(db, h, name):
+    person = m.Person(organisation_id=h.seed['organisation_id'], display_name=name)
+    db.add(person)
+    db.flush()
+    since = {'person_id': person.id, 'department_id': h.seed['department_id'], 'starts_on': date(2020, 1, 1)}
+    db.add(m.Membership(category_id=h.seed['category'], **since))
+    db.add_all(m.Eligibility(service_id=service, **since) for service in h.seed['services'])
+    db.add(m.CapabilityGrant(capability_id=h.seed['capability'], granted_by=h.seed['identities']['credentialer'], evidence='Synthetic qualification', **since))
+    db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    return person.id
+
+
+def change(h, pub, values, status=200, **more):
+    listed = pending(h, pub)['workspace']
+    return h.command('coordinator', 'publication.change', {**values, **more}, target=pub, revision=listed['revision'] if listed else None, status=status)
+
+
+@both_databases
+@pytest.mark.parametrize('kind', ['swap', 'move'])
+@pytest.mark.parametrize('now, ends', [(['sue', 'bea'], None), (['sue'], 'supervisor_left'), (['sue', 'bea', 'may no longer'], 'supervisor_unable')],
+                         ids=['there', 'gone', 'may-no-longer'])
+def test_the_supervisor_chosen_for_a_swap_or_move_stays_or_the_change_ends(h, kind, now, ends):
+    who, pub, values, publish_with = to_a_duty_with(h, kind, 'sue', 'bea')
+    asked = change(h, pub, values(pub), status=409)['error']
+    assert asked['code'] == 'SUPERVISOR_CHOICE_REQUIRED'
+    change(h, pub, values(pub), supervisors={who['ann']: who['bea']})
+    if 'may no longer' in now:
+        with transaction(h.app.state.engine, write=True) as db:
+            for grant in db.scalars(select(m.CapabilityGrant).where(m.CapabilityGrant.person_id == who['bea'],
+                    m.CapabilityGrant.capability_id == h.seed['supervisor_capability'])):
+                grant.revoked = True
+            db.get(m.Organisation, h.seed['organisation_id']).input_revision += 1
+    new = publish_with(*(name for name in now if name in who))
+    waits = only(pending(h, new)['changes'])
+    assert (waits['status'], waits['ended']['code']) == ('withdrawn' if ends else 'draft', ends)
+    if ends:
+        assert waits['ended']['message'] == ENDINGS[ends]
+    else:
+        assert came(waits, who['ann']) == ('trainee', who['bea'], False)
+
+
+def came(listed, person):
+    return next((row['role'], row['supervisor_person_id'], row.get('supervisor_open', False)) for row in listed['joined'] if row['person_id'] == person)
+
+
+@both_databases
+@pytest.mark.parametrize('kind', ['swap', 'move'])
+def test_where_several_may_supervise_by_now_nobody_is_named_and_the_planner_chooses_before_sending(h, kind):
+    who, pub, values, publish_with = to_a_duty_with(h, kind, 'sue')
+    assert came(change(h, pub, values(pub))['change'], who['ann']) == ('trainee', who['sue'], False)
+    new = publish_with('sue', 'bea')
+    waits = only(pending(h, new)['changes'])
+    assert waits['status'] == 'draft' and came(waits, who['ann']) == ('trainee', None, True)
+    revision = pending(h, new)['workspace']['revision']
+    refused = h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the change'}, target=new, revision=revision, status=409)
+    assert (refused['error']['code'], refused['error']['details']) == ('SUPERVISOR_NOT_CHOSEN', {'change_ids': [waits['id']]})
+    h.command('coordinator', 'publication.change.undo', {'change_id': waits['id'], 'reason': 'Make it again'}, target=new, revision=revision)
+    assert change(h, new, values(new), status=409)['error']['code'] == 'SUPERVISOR_CHOICE_REQUIRED'
+    assert came(change(h, new, values(new), supervisors={who['ann']: who['bea']})['change'], who['ann']) == ('trainee', who['bea'], False)
+    assert send(h, new)['status'] == 'submitted'
+
+
+@both_databases
+@pytest.mark.parametrize('kind', ['swap', 'move'])
+def test_the_only_one_who_may_supervise_by_now_is_named_when_nobody_was_chosen(h, kind):
+    who, pub, values, publish_with = to_a_duty_with(h, kind, 'sue')
+    change(h, pub, values(pub))
+    waits = only(pending(h, publish_with('bea'))['changes'])
+    assert waits['status'] == 'draft' and came(waits, who['ann']) == ('trainee', who['bea'], False)
 
 
 @both_databases

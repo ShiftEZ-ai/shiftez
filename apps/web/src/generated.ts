@@ -5204,6 +5204,7 @@ export type PublicationChangeInput = {
   "target_shift_id"?: string | null;
   "target_assignment_id"?: string | null;
   "supervisor_person_id"?: string | null;
+  "supervisors"?: Record<string, string>;
   "absence_reason"?: string;
 };
 
@@ -8137,6 +8138,14 @@ export type SwapRequestItem = {
   "no_eligible_recipients_reason"?: string | null;
   "delivery_status"?: string | null;
   "viewer_turnaround"?: DutyTurnaround | null;
+  "supervision"?: Array<SwapSupervision>;
+};
+
+export type SwapSupervision = {
+  "person_id": string;
+  "person": string;
+  "supervisor_person_id": string;
+  "supervisor": string;
 };
 
 export type SystemStatusFiles = {

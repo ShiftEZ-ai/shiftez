@@ -113384,6 +113384,17 @@
         "default": null,
         "title": "Supervisor Person Id"
       },
+      "supervisors": {
+        "maxProperties": 2,
+        "patternProperties": {
+          "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "title": "Supervisors",
+        "type": "object"
+      },
       "absence_reason": {
         "default": "",
         "maxLength": 500,
@@ -120543,6 +120554,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -120571,6 +120589,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {
@@ -122860,6 +122908,13 @@
               }
             ],
             "default": null
+          },
+          "supervision": {
+            "items": {
+              "$ref": "#/$defs/SwapSupervision"
+            },
+            "title": "Supervision",
+            "type": "array"
           }
         },
         "required": [
@@ -122888,6 +122943,36 @@
           "audience_pending"
         ],
         "title": "SwapRequestItem",
+        "type": "object"
+      },
+      "SwapSupervision": {
+        "additionalProperties": false,
+        "description": "Who comes to a duty as a trainee by a prepared swap, and who supervises them there.",
+        "properties": {
+          "person_id": {
+            "title": "Person Id",
+            "type": "string"
+          },
+          "person": {
+            "title": "Person",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "title": "Supervisor Person Id",
+            "type": "string"
+          },
+          "supervisor": {
+            "title": "Supervisor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "person_id",
+          "person",
+          "supervisor_person_id",
+          "supervisor"
+        ],
+        "title": "SwapSupervision",
         "type": "object"
       },
       "WeeklyRequestItem": {

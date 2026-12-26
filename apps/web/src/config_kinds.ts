@@ -50,6 +50,8 @@ export const CONFIG_KINDS:Record<string,ConfigKind>={
   department:{label:'Department details',finds:'weekend name general',group:'Organisation',settings:true},
   branding:{label:'Name and logo',finds:'logo brand emblem icon colour',address:'name-and-logo',group:'Organisation',settings:true},
   display:{label:'Page display',finds:'whereabouts rules page layout view',address:'page-display',group:'Organisation',settings:true},
+  billing:{label:'Plan & billing',finds:'subscription price payment trial limit upgrade invoice',address:'plan-and-billing',group:'Organisation',settings:true},
+  billing_plans:{label:'Plans',finds:'subscription price trial limit offer',address:'plans',group:'Organisation',settings:true},
   // Access & connections
   sign_in:{label:'Sign-in',finds:'login password institutional oidc sso provider',address:'sign-in',group:'Access & connections',settings:true},
   // Not "sessions": that is the bulk collection of rota sessions.
@@ -91,7 +93,7 @@ export const addressOf=(kind:string)=>kindOf(kind)?.address||kind;
 export const kindAt=(part:string)=>Object.keys(CONFIG_KINDS).find(k=>CONFIG_KINDS[k].address===part)||part;
 /** Settings pages: no record list, so no count. */
 export const isSettings=(kind:string)=>!!kindOf(kind)?.settings;
-const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','closures','events','ai_provider','connected_agents']);
+const TABLE_SETTINGS_KINDS=new Set(['scheduling_groups','closures','events','billing_plans','ai_provider','connected_agents']);
 /** The loading skeleton shape matching each Configuration or Programmes section's real layout. */
 export function configSectionShape(kind:string):'table'|'form'|'cards'|'timeline'{
   const resolved=kindAt(kind);

@@ -11,6 +11,7 @@ import path from 'node:path';
 import {promisify} from 'node:util';
 import zlib from 'node:zlib';
 import {build} from 'esbuild';
+import {rewrite} from './css_lookup.mjs';
 
 const [compiled, dist] = process.argv.slice(2).filter(a => !a.startsWith('--')).map(p => path.resolve(p));
 const moduleFiles = process.argv.includes('--module-files');
@@ -55,6 +56,7 @@ if (moduleFiles) {
 if (await fs.stat(path.join(compiled, 'startup.js')).catch(() => null))
   await build({...common, format: 'iife', entryPoints: ['startup.js']});
 const styles = (await fs.readdir(assets)).filter(n => n.endsWith('.css')).map(n => path.join(assets, n));
+await Promise.all(styles.map(async file => fs.writeFile(file, rewrite(await fs.readFile(file, 'utf8')))));
 await build({...common, bundle: false, allowOverwrite: true, entryPoints: styles});
 
 const brotli = promisify(zlib.brotliCompress), {constants: z} = zlib;

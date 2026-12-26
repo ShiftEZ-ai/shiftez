@@ -6,6 +6,37 @@ import {loadingClock} from './loading_clock.js';
 document.documentElement.classList.add('starting');
 setTimeout(() => document.documentElement.classList.remove('starting'), 300);
 
+// What the app always asks first, asked while its code is still loading: the account and the live baseline, or signed out
+// the account and the ways to sign in. The app takes each answer over once (api.ts earlyReply), only while the browser
+// still holds the cookies it was asked with. A link that opens its own page (app.ts accountLink) asks for neither. The
+// notice header is the contract's (api.ts clientHeaders), pinned by tests/test_web_loading.py.
+if (!/^\/(?:invite|reset)\//.test(location.pathname)) {
+  type Early = {reply: Promise<Response>, at: number, answered: number, stop: AbortController};
+  const cookies = document.cookie, signedIn = /(?:^|[ -])rota_csrf=/.test(cookies);
+  const client = /\/assets\/([^/]+)\/[^/]*$/.exec((document.currentScript as HTMLScriptElement | null)?.src ?? '')?.[1] ?? '';
+  const early = {cookies, taken: false, replies: new Map<string, Early>()};
+  const ask = (path: string) => {
+    const stop = new AbortController(), reply = fetch(path, {credentials: 'same-origin', cache: 'no-store', signal: stop.signal,
+      headers: {Accept: 'application/json', 'X-Rota-Client': client, 'X-Rota-Notice-Kinds': 'duty_reminder'}});
+    const asked: Early = {reply, at: Date.now(), answered: 0, stop};
+    const answered = () => { asked.answered = Date.now(); };
+    reply.then(answered, answered);
+    early.replies.set(path, asked);
+    return reply;
+  };
+  (globalThis as {rotaEarly?: unknown}).rotaEarly = early;
+  const account = ask('/api/me').then(r => r.ok ? r.clone().json() : null).catch(() => null), baseline = ask(signedIn ? '/api/pulse' : '/auth/config');
+  // Then what this address asked for before its first page the last time this account opened it here (api.ts
+  // endFirstReads), unless the app is here and asks itself. After the baseline, which must be older than what is shown.
+  if (signedIn) void Promise.all([account, baseline]).then(([me]) => {
+    const known = JSON.parse(localStorage.getItem('rota.first-reads') || 'null');
+    if (early.taken || !me || known?.account !== JSON.stringify([me.identity_id, me.department.id, me.roles])) return;
+    // The days of another day's visit are asked for only where the address itself names its day.
+    const sameDays = known.day === new Date().toDateString() || /\d{4}-\d\d-\d\d/.test(location.hash);
+    for (const path of known.reads[location.hash] ?? []) if (sameDays || !/=\d{4}-\d\d-\d\d/.test(path)) void ask(path).catch(() => {});
+  }).catch(() => { /* the app asks */ });
+}
+
 // The page's recovery when the app cannot start. index.html requests this script before the app module and its
 // preloads (issue 3273): fetched after them, a burst of failed requests took this script down with the bundle and left
 // the start-up screen with no app, no error and no Retry. So it runs before the module script exists, and hears that

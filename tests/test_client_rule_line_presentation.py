@@ -51,6 +51,16 @@ def _tree(client_modules, anchor, exception, replaces=None):
     )
 
 
+def test_exceptions_are_ordered_with_one_read_of_each_who(client_modules):
+    """300 person lines after their anchor, in the order they were given; how specific each is was read per comparison."""
+    lines = [_maximum(5), *({**_maximum(3, who=_person(f'p{n}')), 'id': f'x{n}'} for n in range(300))]
+    out = _evaluate(client_modules, """(()=>{const real=JSON.stringify;let texts=0;JSON.stringify=(...a)=>{texts++;return real(...a);};
+        const e=g.RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
+        try{const t=m.exceptionTree(e,[...p.slice(1),p[0]],x=>x);return {texts,ids:t.map(x=>x.item.id),under:t.map(x=>x.under)};}finally{JSON.stringify=real;}})()""", lines)
+    assert out['ids'] == [line['id'] for line in lines] and out['under'] == [False] + [True] * 300
+    assert out['texts'] <= 3 * len(lines), out['texts']
+
+
 def test_same_bound_requires_matching_line_settings_and_strength(client_modules):
     """The server resolves matching bounds and strength; the client never infers a replacement without that evidence."""
     settings = [

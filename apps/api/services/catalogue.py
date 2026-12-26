@@ -532,9 +532,13 @@ def write_catalogue(db, actor, command, update=False, *, preview_only=False, res
                                    for entry in previous['entries']]
     if kind == 'assignment_types':
         old = row.definition.get('lead') if row else None
-        old = s.TeamLead.model_validate(old).model_dump(mode='json') if old else None
+        old = s.TeamLead.model_validate(old) if old else None
+        old_json = old.model_dump(mode='json') if old else None
+        if old is not None and 'lead' not in payload.value.get('definition', {}):
+            # Historical leadership is frozen. Preserve it when a catalogue proposal omits the compatibility field.
+            value = value.model_copy(update={'definition': value.definition.model_copy(update={'lead': old})})
         new = value.definition.lead.model_dump(mode='json') if value.definition.lead else None
-        require(old == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
+        require(old_json == new, 'USE_RULE_CATALOGUE', 'Change team leads in Rules', 422)
     rotation_conflicts = validate_references(db, actor, kind, value, row.id if row else None) or []
     overlap_preview = None
     if kind == 'recurring_series':

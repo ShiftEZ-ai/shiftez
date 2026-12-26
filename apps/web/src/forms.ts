@@ -19,6 +19,7 @@ import {runBulk} from './bulk_change.js';
 import {renderPager} from './table_view.js';
 import {leaveTypes,leaveTypeName,leaveTypesUnread,setLeaveTypes,warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
+import {activeOn} from './dated_facts.js';
 import {singularOf} from './config_kinds.js';
 import {emailChoice,type EmailChoiceValue} from './email_choice.js';
 import {dockPanel,rowMark} from './side_panel.js';
@@ -38,7 +39,7 @@ import {tagChoices,tagLabel} from './tags.js';
 import {conditionBuilder,conditionsText,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,withoutFields,ownLines,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
 import {goalBuilder,goalPreview,RANKED_OFF,RANKED_TURNS,rankedSentence,turnSettings,STRENGTHS} from './balance_goal.js';
 import {dateRange,dateList,dateValue,dayOf,lastDayIncluded,setDateValue,shiftDay,showDay,lastIncludedDate} from './date_picker.js';
-import {addDays,needsClinic} from './planner_logic.js';
+import {addDays,needsClinic,findingsNow,outOfDate,checkWords} from './planner_logic.js';
 import {dateSetEntries,entryChoices} from './date_sets.js';
 import {liveClashCheck} from './double_booking.js';
 import {clockRange,seriesClockEditor,type ClockCorrections} from './clock_choice.js';
@@ -116,8 +117,7 @@ const rankOptions=(ctx:Context)=>options(all(ctx,'categories')).map(c=>({...c,to
 /** Leave type sort_order is stored 0-based (0..100000); display and edit 1-based (1..100001) so Order starts at 1 (S-24). */
 export const displayOrder=(stored:unknown)=>Number(stored||0)+1;
 export const storedOrder=(shown:unknown)=>Number(shown)-1;
-/** Dated facts apply from their start, up to (but not including) their end. */
-export const activeOn=(r:Row|undefined,day:string)=>!!r&&!r.revoked&&r.active!==false&&(!r.starts_on||r.starts_on<=day)&&(!r.ends_on||r.ends_on>day);
+export {activeOn};
 /** Why this person may not lead a session of this duty type on this day ('' = may lead, or no lead setting). Only the
  *  fallback while the server's lead context (planner_teams.ts leadContext) is unavailable: a hint mirroring
  *  packages/domain/conditions.py over the loaded catalogues (one missing is not held against anyone); the server check
@@ -180,7 +180,10 @@ export const placesOf=(type:Row|undefined)=>Math.max(0,...((type?.definition?.re
 const part=(title:string,description:string,...children:Node[])=>el('section',{class:'form-section'},el('div',{class:'form-section-head'},el('h3',{},title),description?helpButton('About '+title,description,'field-help'):''),el('div',{class:'form-grid'},...children));
 
 function customFieldsBuilder(initial:CustomField[]=[]){
-  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField}[]=[];
+  const body=el('div',{class:'span-2'}),rows:{node:HTMLElement;read:()=>CustomField;is:()=>Pick<CustomField,'key'|'kind'>}[]=[];
+  /** What was typed, as the kind of value the field it is compared with holds; the server refuses what does not fit. */
+  const typed=(key:string,words:string):string|boolean|number=>{const kind=rows.map(r=>r.is()).find(f=>f.key===key)?.kind,word=words.trim();
+    return kind==='number'&&word!==''&&!Number.isNaN(Number(word))?Number(word):kind==='boolean'&&['true','false'].includes(word)?word==='true':words;};
   function add(value?:CustomField){
     const key=field('Field key','text',value?.key||'',{required:true,pattern:'[a-z][a-z0-9_]{0,39}',placeholder:'review_reference'});
     const label=field('Field label','text',value?.label||'',{required:true,maxlength:160});
@@ -195,11 +198,11 @@ function customFieldsBuilder(initial:CustomField[]=[]){
     const node=el('div',{class:'nested-card'},el('div',{class:'mini-grid'},key.wrap,label.wrap,kind.wrap,visibility.wrap,minimum.wrap,maximum.wrap),choices.wrap,help.wrap,el('div',{class:'check-grid'},required.wrap,exported.wrap),el('div',{role:'group','aria-label':'Conditional requirement'},el('p',{class:'dt-pop-label'},'Conditional requirement'),el('div',{class:'mini-grid'},condition.wrap,equals.wrap)));
     function update(){const numeric=kind.input.value==='number';minimum.input.disabled=!numeric;maximum.input.disabled=!numeric;choices.input.disabled=!['choice','multi_choice'].includes(kind.input.value);}
     kind.input.addEventListener('change',update);update();
-    const row={node,read:():CustomField=>{
+    const row={node,is:()=>({key:key.input.value,kind:kind.input.value as CustomField['kind']}),read:():CustomField=>{
       const result:CustomField={key:key.input.value,label:label.input.value,kind:kind.input.value as CustomField['kind'],required:required.input.checked,export:exported.input.checked,visibility:visibility.input.value as 'staff'|'planners',help_text:help.input.value,
         options:['choice','multi_choice'].includes(kind.input.value)?choices.input.value.split('\n').map(v=>v.trim()).filter(Boolean):[],
         minimum:kind.input.value==='number'?optionalNumber(minimum.input):null,maximum:kind.input.value==='number'?optionalNumber(maximum.input):null};
-      if(condition.input.value){let value:string|boolean|number=equals.input.value;if(value==='true'||value==='false')value=value==='true';else if(value.trim()!==''&&!Number.isNaN(Number(value)))value=Number(value);result.required_when={field:condition.input.value,equals:value};}
+      if(condition.input.value)result.required_when={field:condition.input.value,equals:typed(condition.input.value,equals.input.value)};
       return result;
     }};
     rows.push(row);node.append(button('Remove field',()=>{rows.splice(rows.indexOf(row),1);node.remove();},'ghost'));body.append(node);
@@ -1012,7 +1015,7 @@ export async function workspaceForm(ctx:Context,base?:Row,preset?:NewRotaPreset)
 /** Session editor tabs: Session (the form), Suggested staff, Checks and History. Only the form saves. */
 function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormElement,add:(personId:string)=>void){
   const zone=ctx.me.organisation.timezone,w=data.workspace;
-  const findings=((w.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift.id);
+  const findings=findingsNow(w).filter(f=>f.shift_id===shift.id);
   const tabs:[string,string][]=[['session','Session'],['staff','Suggested staff'],['checks',`Checks${findings.length?' · '+findings.length:''}`],['history','History']];
   const bar=el('div',{class:'span-2 sheet-tabs',role:'tablist','aria-label':'Session editor'});
   const prefix='session-editor-'+shift.id;
@@ -1042,7 +1045,7 @@ function sessionTabs(ctx:Context,data:WorkspaceData,shift:Row,form:HTMLFormEleme
   }
   function loadChecks(){
     const box=panels.checks,name=(id:string)=>fullNameOf(ctx.catalogues.people.find(p=>p.id===id));
-    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
+    box.replaceChildren(el('h3',{},'Rota check for this session'),findings.length?issueList(findings.map(f=>findingIssue(f,f.person_id?name(f.person_id):'Whole session'))):outOfDate(w).has(String(shift.id))?note(checkWords(w),'info'):note(w.validation?'No issues on this session at the last check.':'Not checked yet.',w.validation?'success':'info'),
       el('h3',{},'Rules applied'),skeleton('lines','Loading the rules applied…'));
     get<Row>(`/api/workspaces/${w.id}/shifts/${shift.id}/rules`).then(r=>{
       box.lastElementChild!.replaceWith(el('div',{},...r.people.map((person:Row)=>el('div',{class:'rules-person'},el('strong',{},name(person.person_id)),
@@ -1464,7 +1467,7 @@ export function shiftForm(ctx:Context,data:WorkspaceData,shift?:Row,like?:{shift
   },'Save draft session')});
 }
 
-export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,granted?:()=>void){
+export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'grant',person?:Row,saved?:()=>void){
   // The page's words (P-03): Add rank · Authorise clinics · Grant skill. The governance line stays visible: it limits
   // what the record means, so it is not cut with the other helper text.
   const titles={membership:'Add rank',eligibility:'Authorise clinics',grant:'Grant skill'};
@@ -1487,6 +1490,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Scheduling requires a current rank (department membership) as well as clinic eligibility: surface it only when missing.
     const rankHint=kind==='eligibility'?el('div',{class:'span-2'}):null;
     if(rankHint){
+      // Add rank opens over this form, which keeps what is chosen here and reads the rank once it is saved.
       const syncRankHint=()=>{
         rankHint.replaceChildren();
         const missingRanks=missingSetup(ctx,'categories','People also need a current rank (department membership) before they can be scheduled.');
@@ -1497,7 +1501,7 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
         const ranked=Boolean((target?.current_category_ids||[]).length||all(ctx,'memberships').some(m=>m.person_id===pid&&activeOn(m,day)));
         if(ranked){rankHint.hidden=true;return;}
         const line=el('p',{class:'hint missing-setup',role:'status'},'This person has no current rank (department membership) yet — they also need a rank before they can be scheduled. ');
-        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(button('Add rank',()=>{const d=line.closest('dialog');d?.close();d?.remove();relationshipForm(ctx,'membership',target);},'link-button'));
+        if(ctx.permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR))line.append(formButton('Add rank',()=>relationshipForm(ctx,'membership',target,syncRankHint),'link-button'));
         rankHint.hidden=false;rankHint.append(line);
       };
       if(!person)who.input.addEventListener('change',syncRankHint);
@@ -1513,9 +1517,9 @@ export function relationshipForm(ctx:Context,kind:'membership'|'eligibility'|'gr
     // Claim the command's Undo immediately. formInto closes on the receipt, before any follow-up read.
     if(kind==='grant'){
       refreshAfterSave(form,ctx,'Saved. Could not refresh the person’s records. ');
-      // On the receipt only, after the dialog closes and the independent refresh starts.
-      if(granted)form.addEventListener('rota-form-saved',()=>queueMicrotask(granted),{once:true});
     }
+    // On the receipt only, after the dialog closes (a grant: and its independent refresh starts).
+    if(saved)form.addEventListener('rota-form-saved',()=>queueMicrotask(saved),{once:true});
     return async()=>{if(none)throw new Error(`Set up ${kind==='grant'?'skills':'ranks'} first.`);
       const done=await command<Impacts>(kind+'.create',{person_id:who.input.value,[kind==='membership'?'category_id':'capability_id']:category.input.value,starts_on:dateValue(start.input),ends_on:dateValue(end.input)||null,...(kind==='grant'?{service_id:service.input.value||null,evidence:evidence.input.value}:{})});
       if(kind==='grant')notifyPublishedImpact(said.grant,done,'grant',ctx.me.organisation.timezone);

@@ -21,6 +21,7 @@ import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
+import {filteredWords,type LeftOut} from './export_filtered.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -34,6 +35,8 @@ export interface ExportSource{
   by:string;
   /** The active filters as "Name: value", for Include › Active filters. */
   filters:string[];
+  /** What the view leaves out, which every file says in one line whatever Include says (export_filtered.ts). */
+  left?:LeftOut|null;
   /** The view panel (the grid and its key); it is copied, never moved. */
   view:HTMLElement;
   /** Opt in to the slice-0 paper rules in cleanCopy (no controls, one header row, no empty weeks/lanes/groups, sessions stack); off by default. */
@@ -669,19 +672,19 @@ export function dayRanges(days:readonly string[],capacity:number,weekStart=0):st
   return out;
 }
 /** The zoom a page's content is drawn at, enforcing the readability floor in Fit on one page mode. */
-function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number):{zoom:number;hitFloor:boolean}{
+function zoomOf(copy:HTMLElement,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,room:number,floor:number,
+  drawn:(zoom:number)=>HTMLElement):{zoom:number;hitFloor:boolean}{
   if(s.scale==='custom')return {zoom:s.scale_percent!/100,hitFloor:false};
   const t=TEXT[s.text_size];
   if(s.scale==='actual')return {zoom:t,hitFloor:false};
   // Each layout is of a fresh copy: measuring fixes a copy's columns at that width.
   // Zoomed text and borders round differently from zoom=1, so Fit width settles at the actual drawn zoom.
-  const at=(width:number,zoom=1)=>measure(copy.cloneNode(true) as HTMLElement,width,host,zoom).copy;
-  const fitW=(from:number)=>fitZoom(from,box.width,k=>at(box.width/k,k).scrollWidth*k,6);
+  const fitW=(from:number)=>fitZoom(from,box.width,k=>drawn(k).scrollWidth*k,6);
   const start=s.scale==='fit_page'?Math.max(t,floor):t;
   const z=fitW(start);
   if(s.scale!=='fit_page')return {zoom:z,hitFloor:false};
   if(room<=0)return {zoom:floor,hitFloor:true};
-  const h=fitZoom(z,room,k=>at(box.width/k,k).getBoundingClientRect().height);
+  const h=fitZoom(z,room,k=>drawn(k).getBoundingClientRect().height);
   const raw=h<z?fitW(h):h;
   if(raw<floor-1e-6)return {zoom:floor,hitFloor:true};
   return {zoom:Math.max(floor,raw),hitFloor:false};
@@ -706,6 +709,9 @@ export interface PagesOptions{
   minScale?:number|null;
   weekStart?:number;
   stop?:()=>boolean;
+  /** Told once page 1 is laid out: the document, which the others join when all are laid out. Only then do pages say
+   *  their number and how many they are. */
+  first?:(doc:HTMLElement)=>void;
 }
 export interface PagesResult{
   doc:HTMLElement;
@@ -895,7 +901,7 @@ function offscreen(cls:string,own:boolean):{host:HTMLElement;done:()=>void}{
 function numberPages(sheets:{page:HTMLElement;right:HTMLElement}[],s:Print){const n=sheets.length;
   sheets.forEach(({page,right},i)=>{if(s.include.includes('page_numbers'))right.append(el('span',{class:'export-page-num'},`Page ${i+1} of ${n}`));
     if(s.format==='png'&&n>1)page.append(el('p',{class:'export-alone'},`Page ${i+1} of ${n}${i<n-1?' · more on the next page':''}`));});}
-function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,doc:HTMLElement,
+function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnType<typeof pageBox>,host:HTMLElement,printed:string,floor:number,put:(page:HTMLElement)=>void,
   sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[],owners:number[]):Generator<void,{clipped:boolean;tall:number;over:number;floorLimited:boolean}>{
   const {src,copy,legends,dropDutyTypes,period,subtitle}=slice;
   const inc=(k:Print['include'][number])=>s.include.includes(k);
@@ -904,20 +910,20 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
     const right=el('div',{class:'export-foot-right'},warning?el('strong',{},warning):'',meta?el('span',{class:'export-foot-meta'},meta):'',pageNum?el('span',{class:'export-page-num'},pageNum):'');
     return {foot:el('footer',{class:'export-foot'},keyEl||'',right),right};
   };
-  const isSplit=!!subtitle;
+  const isSplit=!!subtitle,filtered=filteredWords([src],inc('filters'));
   const head=src.layout?masthead({title:inc('title')?src.title:'',department:inc('title')?src.department:'',period:inc('period')?period:'',part:slice.part,facts:inc('period')?slice.facts:'',
-    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:inc('filters')?src.filters:[]},true):isSplit||inc('title')||inc('period')||inc('status')||inc('filters')||src.draft||src.check?el('header',{class:'export-head'},
+    status:src.draft?DRAFT:inc('status')?src.status:'',draft:src.draft,of:draftOf(src,s),filters:filtered?[filtered]:[]},true):isSplit||inc('title')||inc('period')||inc('status')||filtered||src.draft||src.check?el('header',{class:'export-head'},
     el('div',{class:'export-head-main'},inc('title')?el('strong',{class:'export-title'},src.title):'',
       el('span',{},[inc('title')?src.department:'',!isSplit&&inc('period')?period:''].filter(Boolean).join(' · ')),el('span',{class:'grow'}),
       standing(src.draft,inc('status')?src.status:'',draftOf(src,s))||''),
     isSplit?el('div',{class:'export-subtitle'},subtitle):'',
-    inc('filters')&&src.filters.length?el('div',{class:'export-filters'},'Filtered: '+src.filters.join(' · ')):''):null;
+    filtered?el('div',{class:'export-filters'},'Filtered: '+filtered):''):null;
   const sign=inc('signature')?el('div',{class:'export-sign'},...['Checked by','Signature','Date'].map(t=>el('span',{},t))):null;
   const shown=legends.filter(n=>!n.hidden&&n.querySelector('li[data-lg-entry]'));
   const sampleKey=inc('key')&&shown.length?pageKey(shown,copy,dropDutyTypes):null;
-  // Every later page says at its top what it is, when, and that it is a draft: one of them may be all that is hung up.
+  // Every later page says at its top what it is, when, what is left out, and that it is a draft: one of them may be all that is hung up.
   const named=[inc('title')?src.title:'',inc('period')?subtitle||period:''].filter(Boolean);
-  const run=runningHead(named.length?[...named,src.layout&&slice.part||'']:[],src.draft,false,draftOf(src,s));
+  const run=runningHead(named.length?[...named,src.layout&&slice.part||'']:[],src.draft,false,draftOf(src,s),filtered);
   const sampleMeta=inc('printed_by')?`Printed ${printed} by ${src.by}`:'';
   const sampleFoot=makeFooter(sampleKey,sampleMeta,inc('page_numbers')?'Page 99 of 99':'').foot;
   host.replaceChildren(el('section',{class:'export-page export-sheet'},head||'',sign||'',sampleFoot));
@@ -935,7 +941,10 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   if(z)for(const even of slice.heading?[true,false]:[false]){
     const own=copy.cloneNode(true) as HTMLElement;if(even)evenColumns(own.querySelector('table')!,box.width/z,slice.heading!);yield;
     m=yield* measureTable(own,box.width/z,host,z,later,s.repeat_headers,rows-headH,slice.widths);yield;if(!wide(m,z))break;}
-  if(!m||wide(m,z)){({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor));yield;m=measure(src.layout?copy.cloneNode(true) as HTMLElement:copy,box.width/z,host,z,later,s.repeat_headers,rows-headH);}
+  if(!m||wide(m,z)){
+    // The zoom it settles on was tried on a copy of its own as a rule: that is the one measured, not laid out again.
+    let tried=0,last:Measured|null=null;const at=(k:number)=>measure(copy.cloneNode(true) as HTMLElement,box.width/k,host,k,later,s.repeat_headers,rows-headH);
+    ({zoom:z,hitFloor}=zoomOf(copy,s,box,host,rows-headH,floor,k=>{last=at(tried=k);return last.copy;}));yield;m=last&&tried===z?last:at(z);}
   const clipped=wide(m,z);yield;
   let foot=footH;  // the footer the last plan left room for
   const plansOf=(m:Measured):Plan[]=>{
@@ -977,13 +986,13 @@ function* layoutSlice(slice:PreparedSlice,sliceCount:number,s:Print,box:ReturnTy
   }
   const tall=continuedRows(plans);
   for(const [i,p] of plans.entries()){
-    if(i%4===0)yield;
+    yield;
     const last=i===plans.length-1,body=el('div',{class:'export-body'},m.container?pageCopy(m,p,last,s.repeat_headers):m.copy.cloneNode(true));
     body.style.setProperty('width',box.width/z+'px');body.style.setProperty('zoom',String(z));
     const keyEl=inc('key')&&shown.length?pageKey(shown,body,dropDutyTypes):null;
     const {foot:footer,right}=makeFooter(keyEl,sampleMeta);
     const page=el('section',{class:'export-page export-sheet'+(src.draft?' draft':'')},(i?run:head)?.cloneNode(true)||'',body,last&&sign?sign.cloneNode(true):'',footer);
-    sheets.push({page,foot:footer,right});owners.push(slice.owner);doc.append(page);
+    sheets.push({page,foot:footer,right});owners.push(slice.owner);put(page);
   }
   const floorLimited=s.scale==='fit_page'&&(sliceCount>1||(plans.length>1&&(hitFloor||s.page_break==='none')));
   return {clipped,tall,over:m.over,floorLimited};
@@ -1016,7 +1025,7 @@ export function pagesOf(sources:ExportSource[],s:Print,opts?:PagesOptions):Pages
     sources.forEach((src,owner)=>{
       const slices=drain(prepareSlices(src,owner,s,box,host,floor,ws));
       for(const slice of slices){
-        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners));
+        const r=drain(layoutSlice(slice,slices.length,s,box,host,printed,floor,page=>doc.append(page),sheets,owners));
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1040,13 +1049,15 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
   setPageVars(doc,box);
   const sheets:{page:HTMLElement;foot:HTMLElement;right:HTMLElement}[]=[],owners:number[]=[];
   let clipped=false,tall=0,over=0,floorLimited=false;
+  // Page 1 may be on screen already; the others join it together, so that the window is not drawn again for each.
+  const rest=document.createDocumentFragment(),put=(page:HTMLElement)=>{if(doc.firstChild)rest.append(page);else{doc.append(page);opts?.first?.(doc);}};
   try{
     for(let owner=0;owner<sources.length;owner++){
       if(!await step())return null;
       const slices=await steps(prepareSlices(sources[owner],owner,s,box,host,floor,ws));if(!slices)return null;
       for(const slice of slices){
         if(!await step())return null;
-        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,doc,sheets,owners));if(!r)return null;
+        const r=await steps(layoutSlice(slice,slices.length,s,box,host,printed,floor,put,sheets,owners));if(!r)return null;
         if(r.clipped)clipped=true;
         tall+=r.tall;over+=r.over;
         if(r.floorLimited)floorLimited=true;
@@ -1054,7 +1065,7 @@ export async function pagesOfAsync(sources:ExportSource[],s:Print,opts?:PagesOpt
     }
   }finally{done();}
   if(stop())return null;
-  numberPages(sheets,s);
+  numberPages(sheets,s);doc.append(rest);
   return {doc,count:sheets.length,clipped,tall,over,floorLimited,owners};
 }
 
@@ -1286,7 +1297,7 @@ export function groupPage(src:ExportSource,name:string,members:Set<string>,keeps
     for(const x of tokens){const e=entries.get(keyOf(x));if(e)key.mark(n,keyOf(x),...e);}}
   key.follow([g]);
   if(was)was.replaceWith(key.root);else panel.append(key.root);
-  return {...src,title:name,department:src.title,status:'Published',draft:false,filters:[],view:panel};
+  return {...src,title:name,department:src.title,status:'Published',draft:false,filters:[],left:null,view:panel};
 }
 /** A group set's pages, or null when no one is in it: a view's group, or Everyone else (the people in none of `ids`). */
 function groupSources(srcs:ExportSource[],group:string,name:string,ids:string[]):ExportSource[]|null{
@@ -1308,6 +1319,9 @@ export function layoutCsv(srcs:ExportSource[],include:readonly string[]):string|
   const rows=srcs.flatMap((z,i)=>{const m=modelOf(z.schedule!,csvForm(z.layout!),include);return m.total?layoutRows(m,markWords).slice(i&&z.layout!.kind!=='grid'?1:0):[];});
   return rows.length?csvText(rows):null;
 }
+/** What a CSV leaves out. Machines read the file, so its rows and columns never depend on a filter: the window says it, and
+ *  the file's name that something is. */
+const leftOfData=(srcs:ExportSource[])=>srcs[0].layout?filteredWords(srcs,false,true):filteredWords(srcs.slice(0,1));
 /** Bars settled at the web page's own width, which is the same on every screen (app.css .xl-web .xl-bars). */
 function settleWeb(root:HTMLElement,s:Print):boolean{
   const {host,done}=offscreen(`export-sheet xl-web xl-text-${s.text_size}`,true);
@@ -1326,7 +1340,7 @@ function* webSteps(srcs:ExportSource[],s:Print):Generator<void,HTMLElement>{
     parts.push({period:x.period,root:el('div',{class:'export-body'},copy),legend:pageKey(keys,copy),draft:x.draft});yield;}
   const only=srcs.length===1&&z.schedule&&(z.layout||z.viewLayout);
   return webPage({facts:inc('period')&&only?sheetFacts(modelOf(z.schedule!,only,s.include)):'',title:inc('title')?z.title:'',department:inc('title')?z.department:'',period:inc('period')?srcs.length>1&&days.length?datesLabel(days[0],days.at(-1)!):sheetPeriod(z):'',
-    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:inc('filters')?z.filters:[],printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
+    status:z.draft?DRAFT:inc('status')?z.status:'',draft:z.draft,of:draftOf(z,s),filters:[filteredWords(srcs.map(x=>({...x,layout:x.layout||x.schedule&&x.viewLayout})),inc('filters'))].filter(Boolean),printed:inc('printed_by')?`Saved ${stamp()} by ${z.by}`:'',
     warning:srcs.some(x=>x.leavePartial)&&!z.layout?TERMS.leaveIncomplete:undefined},inc('period')?parts:parts.map(p=>({...p,period:''})),{grey:s.colour==='greyscale',text:s.text_size,sign:inc('signature')});
 }
 /** Its name goes with *Status*; an old or missing check, and published cover that is not of today, is said whatever is
@@ -1922,7 +1936,7 @@ export function exportDialog(host:ExportHost){
       const want=wantOf(x,s),stale=()=>closed||bundling||mine!==serial,since=Date.now();drawFailed='';
       if(x.group===''){stage.removeAttribute('aria-busy');groupDocs=new Map();groupPages=null;nobody=false;pickGroupPage();showGroupPage();ready=false;paintGroups();sync();return;}
       // A large sheet takes a moment to lay out: until it is ready the last one is dimmed, never shown as what will be saved.
-      const waiting=setTimeout(()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},200);
+      const working=()=>{if(stale()||saving)return;stage.setAttribute('aria-busy','true');ready=false;able();summary.textContent='Laying out the pages…';},waiting=setTimeout(working,200);
       // Cancel leaves the settings and the last drawing as they are; nothing can be saved until it is drawn again.
       const cancel=()=>{serial++;stage.removeAttribute('aria-busy');stage.replaceChildren();drawn='';ready=false;pages=0;notes='';drawFailed='cancelled';pickPage();sync();
         const again=button('Draw again',()=>void draw(),'secondary');waitSays(again);again.focus();};
@@ -1962,13 +1976,14 @@ export function exportDialog(host:ExportHost){
           const csv=csvNow(srcs);ready=!!csv;able();
           const lines=csv?csv.split('\r\n').slice(0,-1):[];pages=0;
           stage.replaceChildren(csv?el('pre',{class:'export-csv'},lines.slice(0,40).join('\n')+(lines.length>40?`\n… ${lines.length-40} more rows`:'')):el('p',{class:'muted export-wait'},'Nothing to list for these days and filters.'));
-          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}`:'';
+          if(!saving)summary.textContent=csv?`${lines.length-1} ${lines.length===2?'row':'rows'} · ${s.layout?'the rows, columns and fields chosen'+layoutNotes(srcs):`columns as in the ${sources[0].view.querySelector('table')?'List':'view'}`}${(left=>left&&' · Filtered: '+left)(leftOfData(srcs))}`:'';
           info[i]={...info[i],images:csv?1:0,days:daysIn(sources)};paintSets();sync();return;
         }
-        const laid=await pagesOfAsync(srcs,s,layoutOpts(stale));
+        // Page 1 is there to read while the others are laid out; it is said to be at work, and saves nothing, until they are.
+        const laid=await pagesOfAsync(srcs,s,{...layoutOpts(stale),first:doc=>{if(saving)return;working();show(doc);}});
         if(!laid||stale())return;
         const {doc,count:n,clipped,tall,over,floorLimited}=laid;
-        show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
+        if(fitted===doc&&doc.isConnected)fitStage();else show(doc);info[i]={...info[i],images:n,days:daysIn(sources)};paintSets();
         notes=layoutNotes(srcs)+(!s.layout&&sources.some(x=>x.leavePartial)?' · '+TERMS.leaveIncomplete:'')+exportNotes(s,clipped,tall,floorLimited?n:0,over);
         if(n!==pages){pages=n;pickPage();}
         if(!saving)summary.textContent=`${n} page${n===1?'':'s'} · ${s.paper.toUpperCase()} ${s.orientation}`+notes;sync();
@@ -2108,7 +2123,7 @@ export function exportDialog(host:ExportHost){
         // A draft's file says so in its name, as its page says "Draft, not published"; the CSV's columns stay as they are.
         const src=from[0],name=fileTitle(src,print);
         if(print.format==='html'){const file=await htmlOf(from,print,()=>closed);if(!file)return;download(new Blob([file],{type:'text/html;charset=utf-8'}),name+'.html');}
-        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+'.csv');}
+        else if(print.format==='csv'){const csv=csvNow(from);if(csv&&!closed)download(new Blob(['﻿'+csv],{type:'text/csv'}),name+(leftOfData(from)?' filtered':'')+'.csv');}
         else if(print.format==='print'){
           const laid=await pagesOfAsync(from,print,layoutOpts(()=>closed));if(!laid||closed)return;
           printPdf(laid.doc,print,name);

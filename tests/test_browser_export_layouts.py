@@ -47,6 +47,44 @@ def save(page, dialog, name, folder):
     return path
 
 
+def test_no_two_headings_of_a_sheet_lie_over_each_other(browser, live_server, h):
+    """Every design on A4 and on A3; as on screen it is the List, whose headings stay in place while it scrolls. Then the web page."""
+    checked_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    try:
+        navigate(page, 'schedule/list/2026-10-04'); settled(page)
+        dialog, preview = open_export(page)
+        designs = [x.strip() for x in dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio').all_inner_texts()]
+        assert len(designs) == 8
+        drawn = "() => !!document.querySelector('.export-preview:not([aria-busy]) .export-page:not([data-earlier])') && !document.querySelector('.export-preview [data-earlier]')"
+        over = []
+        for paper in ('a4', 'a3'):
+            for design in designs:
+                if (paper, design) != ('a4', designs[0]):  # what is open first is drawn already
+                    preview.locator('.export-page').evaluate_all("ns => ns.forEach(n => n.dataset.earlier = '')")
+                    if design == designs[0]:
+                        dialog.get_by_label('Paper', exact=True).select_option(paper)
+                        page.wait_for_function(drawn)
+                        preview.locator('.export-page').evaluate_all("ns => ns.forEach(n => n.dataset.earlier = '')")
+                    choose(dialog, 'Layout', design)
+                    page.wait_for_function(drawn)
+                found = preview.locator('.export-page').evaluate_all("""pages => pages.map(p => {
+                  const heads = [...p.querySelectorAll('.export-body :is(th,.wk-head>*,.pg-head>*,.rc-head>*)')].map(n => ({n, r: n.getBoundingClientRect()})).filter(x => x.r.width > 1 && x.r.height > 1);
+                  const lap = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+                  return {heads: heads.length, over: heads.flatMap((a, i) => heads.slice(i + 1).filter(b => !a.n.contains(b.n) && lap(a.r, b.r)).map(b => a.n.textContent + ' | ' + b.n.textContent))}; })""")
+                assert sum(x['heads'] for x in found) > 1, (paper, design)
+                over += [(paper, design, *x['over']) for x in found if x['over']]
+        assert not over, over
+        # The web page's table is as wide as its heading, not only as wide as its words.
+        dialog.get_by_label('Range', exact=True).select_option('week')
+        choose(dialog, 'Layout', 'People by day'); choose(dialog, 'Format', 'Web page (HTML)')
+        expect(preview.locator('.xl-web thead .xl-day')).to_have_count(7)
+        right = 'n => Math.round(n.getBoundingClientRect().right)'
+        assert abs(preview.locator('.xl-web .xl-table').evaluate(right) - preview.locator('.xl-web .xl-mast').evaluate(right)) <= 1
+    finally:
+        context.close()
+
+
 def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(browser, live_server, h, tmp_path):
     checked_rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
@@ -119,6 +157,8 @@ def test_a_layout_is_chosen_changed_and_saved_as_an_image_a_web_page_and_data(br
             expect(sheet.locator('th[scope=col]').first).to_have_count(1)
             expect(sheet.locator('.xl-table')).to_contain_text('Staff 01(test)')
             assert sheet.locator('.xl-web').evaluate('n => n.scrollWidth <= 390 && getComputedStyle(n).backgroundColor === "rgb(255, 255, 255)"')
+            left = 'n => Math.round(n.getBoundingClientRect().left)'  # what the page is and whose, under each other
+            assert sheet.locator('.export-draft-name').evaluate(left) == sheet.locator('.export-title').evaluate(left)
             sheet.set_viewport_size({'width': 1280, 'height': 800})
             expect(sheet.get_by_role('columnheader', name='Staff 01(test)', exact=True)).to_be_visible()
         finally:
@@ -337,7 +377,7 @@ def test_a_year_in_the_web_page_has_no_words_that_only_a_tip_said(browser, live_
         assert page.locator('#schedule-view .sd-yday').first.get_attribute('aria-label')
         dialog = open_dialog(page)
         choose(dialog, 'Format', 'Web page (HTML)')
-        expect(dialog.locator('.export-preview .sd-year')).to_be_visible()
+        expect(dialog.locator('.export-preview .xl-web .sd-year')).to_be_visible()  # not the pages of the preview before it
         web = save(page, dialog, 'Save HTML', tmp_path).read_text(encoding='utf-8')
     finally:
         context.close()

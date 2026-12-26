@@ -1,4 +1,5 @@
 import copy
+from collections import defaultdict
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
@@ -21,7 +22,7 @@ from packages.domain.date_sets import DateSetRangeError
 from packages.domain.rule_map import (ADJUSTABLE, adjustable, adjusted_rule, adjusted_rules,
                                       scoped_adjusted_rule, weakens_safety)
 from packages.domain.validation_scope import ASSIGNMENT_FIELDS
-from packages.domain.assignment_override import assignment_reason_allowed, ZERO_LIMIT_FINDING_CODES
+from packages.domain.assignment_override import assignment_reason_allowed, retained_override_reason, ZERO_LIMIT_FINDING_CODES
 
 from apps.api import input_changes, models as m, snapshots
 from apps.api.db import require_compatible_formats
@@ -47,6 +48,7 @@ _VALIDATION_CONFLICT_MESSAGES = {
     'workspace.create': 'The rota changed while creating this draft; try creating it again',
     'workspace.undo': 'The rota changed while undoing this edit; try undoing again',
     'workspace.redo': 'The rota changed while redoing this edit; try redoing again',
+    'workspace.reopen': 'The rota changed while it went back to draft; try again',
 }
 
 
@@ -749,7 +751,7 @@ def count_findings(result):
 
 def defer_complete_check(db, actor, workspace, previous, result, data, change):
     """Keep historical whole-rota evidence visibly stale until the ordinary worker replaces it."""
-    from packages.domain.coverage import PENDING_ASSIGNMENT_COVERAGE
+    from packages.domain.coverage import COUNTED_SESSIONS, PENDING_ASSIGNMENT_COVERAGE, counted_sessions
     from packages.domain.rota_summary import fix_list_context, remember_fix_list
     scope = result.pop('_command_scope')
     deferred_limits = result.pop('_assignment_settle_scope', None) is not None
@@ -767,7 +769,8 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
     # The complete result belongs to its old fingerprint; never represent a partial check as fresh evidence.
     held = {key: value for key, value in previous.items()
             if key not in INTERNAL_CHECK_KEYS | {
-                'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids', PENDING_ASSIGNMENT_COVERAGE}}
+                'score', 'checking', 'display_pending', 'stale_since', 'stale_shift_ids',
+                PENDING_ASSIGNMENT_COVERAGE, COUNTED_SESSIONS}}
     held.update(scope='command_changes', fingerprint=previous.get('fingerprint', ''),
                 findings=previous.get('findings', []), coverage=previous.get('coverage', []))
     scoped_quota = result.get('quota_report')
@@ -807,12 +810,18 @@ def defer_complete_check(db, actor, workspace, previous, result, data, change):
         stale_since = previous.get('stale_since') or command_time(db).isoformat()
         affected = (set(previous.get('stale_shift_ids') or ()) | scope['shifts']) & set(data['focus_ids'])
         pending = {'stale_since': stale_since, 'stale_shift_ids': sorted(affected)}
+        # Counted from the rota after this change. A session the next edit, Undo or Redo touches leaves the list unless it is
+        # counted again; changed inputs empty it.
+        organisation = data.get('organisation') or {}
+        inputs = [organisation.get('input_revision'), organisation.get('availability_revision')]
+        counted = sorted((set(counted_sessions(previous, *inputs)) - invalidated | refreshed) & affected)
         stored = {**held, **pending, 'display_pending': True, PENDING_ASSIGNMENT_COVERAGE: pending_coverage,
+                  COUNTED_SESSIONS: {'inputs': inputs, 'shift_ids': counted},
                   **({'quota_report': merged_quota} if merged_quota is not None else {})}
         if deferred_limits:
             from packages.domain.draft_assignment_rules import retain_assignment_edit
             stored['fix_list_state'] = retain_assignment_edit(held.get('fix_list_state') or {}, scope['people'], change.id)
-        result.update(pending)
+        result.update(pending, counted_shift_ids=counted)
         count_findings(result)
         summary = (previous.get('fix_list_delta') or {}).get('summary')
         result['fix_list_delta'] = {'cleared': [], 'new': [], 'changed': [], 'causes': [],
@@ -1673,20 +1682,23 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
     if not current_fingerprint or not touched_shifts and not touched_people:
         return None
 
-    old_findings = {issue_key(row): row for row in (previous_validation or {}).get('findings', [])}
-    new_findings = {issue_key(row): row for row in (validation or {}).get('findings', [])}
+    def by_issue(check):
+        # One issue can have several findings: a duty too close to two others has two gaps from the same moment.
+        rows = defaultdict(list)
+        for row in (check or {}).get('findings', []):
+            rows[issue_key(row)].append(row)
+        return rows
+    old_findings, new_findings = by_issue(previous_validation), by_issue(validation)
 
     # A structural edit can change a rest/weekly/pooled finding on a neighbouring
     # session without changing that session row.  Include every finding whose
     # stable issue key or evidence changed, so the client replaces the complete
     # finding scope and can remove resolved rows as well as add new ones.
     for key in set(old_findings) | set(new_findings):
-        old, new = old_findings.get(key), new_findings.get(key)
+        old, new = old_findings.get(key, []), new_findings.get(key, [])
         if old == new or without_finding_keys(old) == without_finding_keys(new):
             continue
-        for finding in (old, new):
-            if not finding:
-                continue
+        for finding in (*old, *new):
             if finding.get('shift_id'):
                 touched_shifts.add(finding['shift_id'])
             if finding.get('person_id'):
@@ -1716,8 +1728,7 @@ def edit_delta(before, workspace, changed_rows, removed_shift_ids, previous_vali
         detail = row.get('detail') or {}
         return bool(touched_shifts.intersection(detail.get('affected_shift_ids') or []))
 
-    findings = [row for key, row in new_findings.items()
-                if finding_touched(row)]
+    findings = [row for row in (validation or {}).get('findings', []) if finding_touched(row)]
     coverage = [row for row in all_coverage if row.get('shift_id') in touched_shifts]
 
     old_quota = before_check.get('quota_report')
@@ -2149,9 +2160,9 @@ def write_shift(db, actor, workspace, value, existing=None, series_id=None, batc
         provenance = ({key: getattr(prior, key) for key in s.AssignmentSource.model_fields} if unchanged
                       else assignment_source(actor, source))
         # A reason was typed for these times: a duty that moves, also with its recurring pattern, needs its own.
-        retained = (prior and prior.id not in carried
-                    and (aware(prior.start), aware(prior.end)) == (participant.start, participant.end))
-        provenance['override_reason'] = reason if participant.person_id in needs_reason else prior.override_reason if retained else None
+        provenance['override_reason'] = (
+            reason if participant.person_id in needs_reason else None if prior and prior.id in carried
+            else retained_override_reason(previous, participant.person_id, participant.start, participant.end))
         # Keep the actual row only when both normalized content and the resulting provenance are unchanged.
         if prior and all(
             (aware(field) if key in {'start', 'end', 'source_at'} and field is not None else field)
@@ -3087,9 +3098,9 @@ def _edited_session(actor, prior, value, ids):
             continue
         source = ({key: old[key] for key in s.AssignmentSource.model_fields} if same else
                   json_value(assignment_source(actor, 'manual')))
-        kept = old is not None and (old['start'], old['end']) == (prior['start'], prior['end'])
         people.append({'id': ids[participant.person_id], 'created_at': None, 'revision': 1, 'shift_id': prior['id'],
-                       **fields, **source, 'override_reason': old['override_reason'] if kept else None})
+                       **fields, **source, 'override_reason': retained_override_reason(
+                           previous, participant.person_id, prior['start'], prior['end'])})
     return {**prior, 'revision': prior['revision'] + 1, 'series_modified': prior['series_modified'] or bool(prior['series_id']),
             'participants': sorted(people, key=lambda p: p['person_id'])}
 
@@ -4378,6 +4389,16 @@ def require_official_context(db, workspace):
             'Publish the earlier draft or remove it as context before continuing with this rota', 409)
 
 
+def reopen(db, actor, command):
+    """Back to draft. That takes the review's check away, so the next one starts by itself, as for a new rota.
+
+    The worker runs a rota check for a coordinator alone: returned by anyone else, the rota waits for its coordinator's."""
+    result = lifecycle(db, actor, command)
+    if actor.permits('coordinator') and background_checks_available(db):
+        _queue_edit_validation(db, actor, scoped(db, m.Workspace, command.target_id, actor), action='workspace.reopen')
+    return result
+
+
 def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
     if command.kind == 'workspace.validate':
         workspace = validation_workspace(db, actor, command, check_revision=validation is None)
@@ -4390,6 +4411,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         expire_validation(db, m.Job.workspace_id == workspace.id, m.now())
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
+        from .workspace_reads import count_direct_check
+        count_direct_check(db, workspace.id)
         return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation,
                 'fix_list': rota_fix_list(workspace), 'fix_list_delta': workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []})}
     workspace = scoped(db, m.Workspace, command.target_id, actor)
@@ -4552,12 +4575,13 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         rule_changes = recorded(compare(db, workspace, checked=used_rules(acquired['policies'])))
         focus = set(acquired['focus_ids'])
         own = [row for row in acquired['shifts'] if row['id'] in focus]
-        from .published_changes import change_list, draft_changes, materialize_absences, on_published
+        from .carried_changes import waiting
+        from .published_changes import change_list, materialize_absences, on_published
         change_row = change_list(db, workspace.base_publication_id) if workspace.base_publication_id else None
         preparation = db.info.get('_planning_preparation')
         if preparation is not None and not preparation['replay']:
-            if not draft_changes(change_row):
-                # Unsent changes need successor checks later in this handler; ordinary publication has no more pure work.
+            if not waiting(change_row, workspace.id):
+                # Waiting changes need successor checks later in this handler; ordinary publication has no more pure work.
                 from .planning_preparation import RollbackPreparation
                 raise RollbackPreparation()
         workspace.validation = checked

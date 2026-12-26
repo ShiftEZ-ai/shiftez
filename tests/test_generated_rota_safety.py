@@ -62,13 +62,9 @@ def breaks_rule(case, rule, worked, limit):
 
     local = [(a.astimezone(zone).date(), a, b, name, here) for a, b, name, here in worked]
     if kind == 'min_rest':
-        latest = None
-        for duty in worked:
-            if latest is not None and duty[0] - latest[1] < rule['hours'] * HOUR:
-                if (duty[3] or latest[3]) and (named(*duty[:3]) or named(*latest[:3])):
-                    return True
-            latest = duty if latest is None or duty[1] >= latest[1] else latest
-        return False
+        # Every two duties, whatever stands between them.
+        return any(two[0] - one[1] < rule['hours'] * HOUR and (one[3] or two[3]) and (named(*one[:3]) or named(*two[:3]))
+                   for one, two in combinations(worked, 2))
     if kind == 'forbidden_transition':
         return any(one[3] in rule['from_type_ids'] and two[3] in rule['to_type_ids'] and two[0] == one[0] + DAY
                    and (one[4] or two[4]) and (named(*one[1:4]) or named(*two[1:4]))
@@ -221,8 +217,8 @@ def test_the_basic_scheduler_breaks_no_limit_beside_other_rotas(case):
     assert {row for row in breaches(case, numbered(case, draft)) if row[1]} <= before
 
 
-@profile(20)
-@given(cases(max_duties=3, max_people=2))
+@profile(40)
+@given(cases(max_duties=3, max_people=2) | border_pairs())
 def test_a_full_run_is_safe_or_names_only_the_breaches_it_was_given(case):
     """A full run keeps existing work, so it may return a rota with the breaches people already had, but says so."""
     data = snapshot(case)

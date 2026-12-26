@@ -251,6 +251,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
   const value=(row:SheetRow,f:SheetField)=>stagedValue(o.collection,row,f.key);
   const textOf=(row:SheetRow,f:SheetField|null)=>f?shownValue(f,value(row,f)):titleOf(row);
   const editable=(c:number)=>{const f=cols[c];return canEdit&&f?.editable?f:null;};
+  let marked=new Set<HTMLTableCellElement>();const handle=el('span',{class:'fill-handle','aria-hidden':'true'});
   let cells:HTMLTableCellElement[][]=[],cur={r:0,c:0},anchor={r:0,c:0},editing:((keep:boolean)=>void)|null=null;
   /** Fill down by single clicks or taps (WCAG 2.2 SC 2.5.7): where the pattern starts and, once chosen, the pattern. */
   let fillPick:{start:{r:number;c:number};pattern?:{r0:number;r1:number;c0:number;c1:number}}|null=null;
@@ -275,12 +276,12 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       ...(rest>0?[el('div',{class:'dt-more-row'},button(`Show ${Math.min(rest,PAGE)} more`,()=>{shownRows.set(o.table,limit()+PAGE);const at={...cur};draw();move(at.r,at.c);},'',{class:'link-button'}),
         el('span',{class:'muted'},` · ${rest.toLocaleString('en')} more ${rest===1?'row':'rows'}`))]:[]),stageBar,
       ...(ownFooter&&!ownFooter.closest('.app-footer')?[ownFooter]:[]));
-    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;
+    cur={r:Math.min(cur.r,n-1),c:Math.min(cur.c,cols.length-1)};anchor={...cur};fillPick=null;rangePick=null;marked=new Set();
     paint(false);paintStage();
   }
   function cell(row:SheetRow,f:SheetField|null,r:number,c:number){
     const tone=f&&(f.kind==='date'||f.kind==='datetime'||f.kind==='number')?' tabular':'';
-    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
+    const td=el('td',{role:'gridcell',tabindex:'-1','aria-colindex':String(c+1),'aria-selected':'false',class:'cell'+(f?.related?' rel':'')+tone}) as HTMLTableCellElement;
     td.dataset.r=String(r);td.dataset.c=String(c);fill(td,row,f,r);return td;
   }
   function fill(td:HTMLTableCellElement,row:SheetRow,f:SheetField|null,r:number){
@@ -294,15 +295,22 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     const done=changedCells.has(`${o.collection}|${row.id}|${f.key}`);if(done)td.classList.add('is-changed');
     td.replaceChildren(shownValue(f,row[f.key]),...(done?[el('span',{class:'sr-only'},', changed')]:[]));
   }
-  const repaint=()=>{cells.forEach((tds,r)=>{tds.forEach((td,c)=>fill(td,rows[r],cols[c],r));tds[0].parentElement!.classList.toggle('row-staged',staged.has(rows[r].id));});paint(false);paintStage();};
+  /** The cells of these records drawn again (one column of each, or all). */
+  const refill=(list:{id:string;key?:string}[])=>{const at=new Map(list.length?cells.map((_,r)=>[rows[r].id,r]):[]);
+    for(const {id,key} of list){const r=at.get(id);if(r===undefined)continue;
+      cells[r].forEach((td,c)=>{if(key===undefined||cols[c]?.key===key)fill(td,rows[r],cols[c],r);});cells[r][0].parentElement!.classList.toggle('row-staged',staged.has(id));}
+    paint(false);paintStage();};
   const range=()=>({r0:Math.min(cur.r,anchor.r),r1:Math.max(cur.r,anchor.r),c0:Math.min(cur.c,anchor.c),c1:Math.max(cur.c,anchor.c)});
   function paint(focus=true){
     if(!cells.length)return;
-    const {r0,r1,c0,c1}=range(),multi=r0!==r1||c0!==c1;
-    cells.forEach((tds,r)=>tds.forEach((td,c)=>{const on=r>=r0&&r<=r1&&c>=c0&&c<=c1,here=r===cur.r&&c===cur.c;
-      td.tabIndex=here?0:-1;td.classList.toggle('sel',here);td.classList.toggle('sel-range',on&&multi);
-      td.setAttribute('aria-selected',String(on));td.querySelector(':scope>.fill-handle')?.remove();}));
-    if(editable(c1))cells[r1]?.[c1]?.append(el('span',{class:'fill-handle','aria-hidden':'true'}));
+    const {r0,r1,c0,c1}=range(),multi=r0!==r1||c0!==c1,now=new Set<HTMLTableCellElement>();
+    for(let r=r0;r<=r1;r++)for(let c=c0;c<=c1;c++){const td=cells[r]?.[c];if(td)now.add(td);}
+    // Only the cells that leave or join the selection are touched: a key press does not write to every cell of the grid.
+    for(const td of marked)if(!now.has(td)){td.tabIndex=-1;td.classList.remove('sel','sel-range');td.setAttribute('aria-selected','false');}
+    for(const td of now){const here=td===cells[cur.r][cur.c];td.tabIndex=here?0:-1;td.classList.toggle('sel',here);td.classList.toggle('sel-range',multi);td.setAttribute('aria-selected','true');}
+    marked=now;
+    const corner=editable(c1)?cells[r1]?.[c1]:undefined;
+    if(!corner)handle.remove();else if(handle.parentElement!==corner)corner.append(handle);
     if(focus)cells[cur.r]?.[cur.c]?.focus();
     bar();
   }
@@ -331,7 +339,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       preset:(keys.length?keys:[undefined]).map(k=>k?{field:k,how:'set'}:{}),onDone:()=>o.refresh()});
   }
   function move(r:number,c:number,extend=false){cur={r:Math.max(0,Math.min(cells.length-1,r)),c:Math.max(0,Math.min(cols.length-1,c))};if(!extend)anchor={...cur};paint();}
-  function stage(list:{row:SheetRow;key:string;value:unknown}[],pasted=false){stageCells(o.collection,list,pasted);repaint();}
+  function stage(list:{row:SheetRow;key:string;value:unknown}[],pasted=false){stageCells(o.collection,list,pasted);refill(list.map(x=>({id:x.row.id,key:x.key})));}
   /** Ctrl D / the corner handle: the first `from` rows of the range repeat down the rest of it (editable columns). */
   function fillDown(from:number,to:{r0:number;r1:number;c0:number;c1:number}){
     const out:{row:SheetRow;key:string;value:unknown}[]=[];
@@ -480,7 +488,7 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
     if(![...staged.values()].some(s=>pastedStaged(s).length))outsideOf.delete(o.collection);  // nothing pasted is staged any more
     stageBar.hidden=!n;if(!n)return stageBar.replaceChildren();
     const out=outsideOf.get(o.collection),left=outsideWords(out),review=stageReview(staged,new Set(rows.slice(0,cells.length).map(r=>r.id)),out);
-    const discard=armed(button('Discard…',()=>{staged.clear();repaint();announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
+    const discard=armed(button('Discard…',()=>{const ids=[...staged.keys()];staged.clear();refill(ids.map(id=>({id})));announce('Staged changes discarded.');},'ghost small',{'aria-label':`Discard ${plural(n,'staged change')}`}),'Discard all?');
     // A clean change saves at once (the light path); one with problems opens Preview first.
     stageBar.replaceChildren(icon('edit'),el('span',{},el('strong',{},`${plural(n,'change')} in ${plural(staged.size,'row')}`),' · not saved yet · marked cells',left?` · ${left}`:''),el('span',{class:'grow'}),discard,
       button(`${review?'Preview':'Save'} ${plural(n,'change')}`,()=>previewStaged(o.collection,o.table,o.refresh,review),'primary small'));

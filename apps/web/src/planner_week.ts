@@ -1485,7 +1485,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function nameCard(s:Row,p:Row):Node[]{
     const person=people.get(p.person_id),errs=checks?errorsFor(s.id,p.person_id):[],warns=checks?warningsFor(s.id,p.person_id):[];
     // The session's card is the one card of a name in a cell; who the person is comes first in it, as on every name.
-    const who=whoHead(ctx.catalogues,p.person_id);
+    const who=whoHead(ctx.catalogues,p.person_id,dayOf(s));
     const rules=!checks?null:errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
       :!checked?line('na',hooks.checking?'Rules: checking…':'Rules: not checked yet')
       :hooks.kept?line('na',warns.length?`${warns.length} warning${warns.length>1?'s':''} · from the last check`:'Rules: from the last check')

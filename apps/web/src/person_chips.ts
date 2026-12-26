@@ -1,6 +1,7 @@
 /** Who a person is, in chips (rank, programme, rotation, cohort, tags), from the lists this reader holds: for the hover
  *  card (person_summary.ts), the Schedule's name card and the person card. Needs only dom.ts, so any screen may use it. */
-import {bidi,el,icon,tagChip,rankColour,labelOf,holdsLists,overflowMore,type IconName} from './dom.js';
+import {bidi,el,icon,tagChip,rankColour,labelOf,holdsLists,overflowMore,departmentToday,formatDate,type IconName} from './dom.js';
+import {placedOn} from './dated_facts.js';
 import type {Row,Catalogues} from './types.js';
 
 export type Named={id:string;name:string};
@@ -8,14 +9,16 @@ export type MainFacts={ranks:Named[];programmes:Named[];rotations:Named[];cohort
 
 export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name).sort((a,b)=>a.name.localeCompare(b.name));
 /** From the lists in the browser (rank, programme, rotation, cohort, tags as the server projected them for today); null
- *  for a reader without lists, or a person they do not hold. */
-export function listFacts(c:Catalogues,id:string,person?:Row):MainFacts|null{
+ *  for a reader without lists, or a person they do not hold. Another `day`: the dated records on that day (tags have no
+ *  dates). Where only the short lists are held, as on Home, that day's facts are left out. */
+export function listFacts(c:Catalogues,id:string,person?:Row,day=''):MainFacts|null{
   const p=person||(holdsLists(c)?((c.people||[]) as Row[]).find(x=>x.id===id):undefined);
   if(!holdsLists(c)||!p)return null;
   const of=(kind:string,ids:unknown)=>{const held=new Set((ids||[]) as string[]);
     return ((c[kind]||[]) as Row[]).filter(r=>held.has(r.id)).map(r=>({id:String(r.id),name:labelOf(r)}));};
-  return {ranks:of('categories',p.current_category_ids),programmes:of('programmes',p.current_programme_ids),rotations:of('rotation_types',p.current_rotation_type_ids),
-    cohorts:of('cohorts',p.current_cohort_ids),tags:[...((p.tags||[]) as string[])]};
+  const then=day&&day!==departmentToday()?placedOn(c,day)(p):null;
+  return {ranks:of('categories',then?then.ranks:p.current_category_ids),programmes:of('programmes',then?then.programmes:p.current_programme_ids),
+    rotations:of('rotation_types',then?then.rotations:p.current_rotation_type_ids),cohorts:of('cohorts',then?then.cohorts:p.current_cohort_ids),tags:[...((p.tags||[]) as string[])]};
 }
 /** Programme, rotation and cohort would look alike: each has its own icon, and says its kind in its tip and name. */
 const KIND:Record<'programme'|'rotation'|'cohort',[IconName,string,string]>={programme:['book','Programme','violet'],rotation:['route','Rotation','slate'],cohort:['people','Cohort','slate']};
@@ -42,9 +45,14 @@ export function tagChips(tags:readonly string[],two=false):HTMLElement|null{
   const n=two?tagsInTwoRows(tags):tags.length;
   return el('div',{class:'who-chips'},...tags.slice(0,n).map(tagChip),n<tags.length?overflowMore(tags.length-n,['tag','tags'],{as:'span'}):null);
 }
-/** The same chips as the head of a duty's card on a person's name (the Week, and every layout of the new look); null when
- *  the reader's lists say nothing of them. */
-export function whoHead(c:Catalogues,id:string):HTMLElement|null{
-  const f=listFacts(c,id),chips=f?[whoChips(f,false),tagChips(f.tags,true)].filter((n):n is HTMLElement=>!!n):[];
+/** "on 14 Oct", the year only when it is not this one. */
+const onDay=(day:string)=>{const said=formatDate(day);return 'on '+(day.slice(0,4)===departmentToday().slice(0,4)?said.replace(/ \d{4}$/,''):said);};
+/** The same chips as the head of a duty's card on a person's name (the Week, and every layout of the new look), as they are
+ *  on the duty's `day`; the day is said once, and only where they are not today's. Null when the reader's lists say
+ *  nothing of them. */
+export function whoHead(c:Catalogues,id:string,day:string):HTMLElement|null{
+  const f=listFacts(c,id,undefined,day),who=f&&whoChips(f,false),now=who&&listFacts(c,id);
+  if(who&&now&&who.textContent!==whoChips(now,false)?.textContent)who.append(el('small',{class:'pc-since'},onDay(day)));
+  const chips=f?[who,tagChips(f.tags,true)].filter((n):n is HTMLElement=>!!n):[];
   return chips.length?el('div',{class:'hc-who'},...chips):null;
 }

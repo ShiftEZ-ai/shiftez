@@ -713,6 +713,36 @@ def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h)
         context.close()
 
 
+def test_changing_the_line_that_won_says_who_is_left_without_a_mandatory_number(browser, live_server, h):
+    """One person has a line of their own and is left out of the line for their rank. Made a wish, that line leaves them with no
+    mandatory number: said before Propose, with the line they were left out of one press away, and gone once the change is taken back."""
+    flag(h, legacy=False)
+    one = h.seed['people'][0]
+    ranks = cap(4, who={'match': 'all', 'conditions': [*at('category_ids', h.seed['category'])['conditions'], {'field': 'person_ids', 'op': 'none', 'values': [one]}]})
+    own = cap(5, who=at('person_ids', one))
+    v2_rule(h, 'workload_limit', [ranks, own])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        says = page.locator('#main .rc-leaving')
+        page.locator(f'''#main .wr-lines [data-row="{own["id"]}"] .wr-num''').click()
+        panel = page.locator('.rc-line-panel')
+        panel.locator('button.rc-strength:not(.is-idle)').locator('visible=true').first.click()
+        page.get_by_role('menuitemradio').filter(has_text='Advisory').first.click()
+        panel.get_by_role('button', name='Keep change').click()
+        expect(says).to_contain_text('1 person leaves a mandatory line: at most 5')
+        expect(says).to_contain_text('then only a wish: at most 5')
+        expect(says).to_contain_text('Left out of: at most 4')
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
+        dialog = page.get_by_role('dialog').filter(has_text='Reason')
+        expect(dialog).to_contain_text('1 person leaves a mandatory line')
+        dialog.get_by_role('button', name='Cancel').click()
+        says.get_by_role('button', name=re.compile('^Open this line')).click()
+        expect(page.locator('.rc-line-panel').get_by_label('Maximum', exact=True)).to_have_value('4')
+        assert errors == []
+    finally:
+        context.close()
+
+
 def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):
     flag(h, legacy=False)
     who, clinic = h.seed['people'][0], h.seed['services'][0]

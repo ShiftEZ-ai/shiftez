@@ -1765,6 +1765,8 @@ def detail(db, actor, catalogue_id, version=1, day=None, policy_id=None, line_id
         else:
             copies = _display_copies(data, [selected])
             found['applied_strengths'] = _strength_projection(db, actor, data, copies, a, b)[selected['id']]
+        _say_leavers(db, actor, found, catalogue_version(db, actor, catalogue_id, 'active'),
+                     selected['definition'], selected.get('ends_on'))
     reached = policy_reach(db, actor, day, workspace_id, starts_on, ends_on, True, selected['id'], line_id,
                           people=people if starts_on is None else None) if selected is not None and (
                               workspace_id is not None or selected['id'] in in_force_ids or selected['status'] == 'proposed') else None
@@ -1931,6 +1933,15 @@ def _dated_lines(current, catalogue_id, settings, given, version, today, start):
     return out, ended
 
 
+def _say_leavers(db, actor, found, current, definition, ends_on):
+    """Who leaves or joins a mandatory line against the version in force: the same words in every answer to a person.
+    The lines are the checked ones; an answer that names an issue may have none, so that is asked first."""
+    from .rule_leavers import of_proposal
+    if not found['issues'] and not found['duplicates']:
+        checked = {**definition, 'rule': {**definition['rule'], 'lines': found['lines']}}
+        found['leavers'] = of_proposal(db, actor, checked, [current] if current else [], ends_on)
+
+
 def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_preview=True):
     """What a catalogue rule with these lines would do, before anything is saved: duplicates (the same line twice on
     overlapping dates and days), overlaps (a more specific line outranking another, for how many people today, and what
@@ -1949,6 +1960,11 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
                        strength_context=strength_context)
         return {**found, **preview}
     result = _check(db, actor, entry, body, reach_preview=reach_preview, strength_context=strength_context)
+    if reach_preview:  # asked while somebody edits, not again at the save
+        current = catalogue_version(db, actor, catalogue_id, 'active')
+        _say_leavers(db, actor, result, current, {**(current.definition if current else {}), 'rule': {
+            'kind': 'catalogue', 'id': catalogue_id, 'catalogue_version': body.get('catalogue_version', 1), 'on': body.get('on', True),
+            'settings': body.get('settings') or {}}}, current and current.ends_on)
     if body.get('include_affected_drafts') and not result['issues'] and not result['duplicates']:
         from .rule_effects import affected_workspaces
         current = catalogue_version(db, actor, catalogue_id, 'active')

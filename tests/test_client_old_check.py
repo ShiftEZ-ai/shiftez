@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from packages.domain import schedule_export as files
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .test_print_paper_layout_defects import PRINT_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
@@ -39,6 +40,8 @@ SETUP = """
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
   if(input.locked)shifts[0].locked=true;
   if(input.closed)shifts[0].cancelled=true;
+  // What the Schedule's own views draw for published paper.
+  if(input.published){data.workspace.status='published';Object.assign(data,sp.publishedPaper(data,true));shifts.splice(0,shifts.length,...data.shifts);}
   if(input.absent)shifts[0].absence_reports=[{person_id:input.absent===true?'a':input.absent,status:'approved'}];
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
@@ -188,6 +191,18 @@ def test_a_session_changed_since_its_check_never_looks_fine(states, layout):
     assert ended['clocks'] == checking['clocks'], (checking, ended)
     if OLD in checked['said'] or checked['marks']:
         assert OLD in ended['said'] or ended['marks'], ended['said'][:600]  # what had to be fixed shows again
+
+
+def test_published_paper_takes_nothing_from_a_check_that_no_longer_holds(client_modules):
+    """publishedPaper hands the views a check of its own making: what the shared rule holds back stays held back in it."""
+    sheets = ['listSheet', 'monthPaper', 'coveragePaper', 'boardPaper', 'panel']
+    now, checking, ended, never = (drawn(client_modules, sheets, published=True, **state) for state in ({}, {'changed': True}, {'changed': True, 'ended': True}, {'never': True}))
+    covered = [state['listSheet']['badges'].count('Covered') for state in (now, checking, ended, never)]
+    # Of three sessions one had something to fix, so two are covered; that one and one of the two were changed since.
+    assert covered == [2, 1, 1, 0], covered
+    assert 'Covered' in now['panel']['said'] and all('Covered' not in state['panel']['said'] for state in (checking, ended, never))
+    for sheet in sheets:
+        assert OLD not in checking[sheet]['said'] and checking[sheet]['fine'] == 0, (sheet, checking[sheet])
 
 
 # The numbers of the changed sessions alone, and any total they are in.
@@ -536,11 +551,11 @@ SAID = {
     'absent': ({'absent': True, 'cover': 'filled'}, 'Absent · needs cover', 'Absent · needs cover'),
     'closed': ({'closed': True}, 'Closed', ''),
     'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
-    'waiting': ({'changed': True}, 'Checking', 'Unknown'),
+    'waiting': ({'changed': True}, 'Checking', 'Checking'),
     'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
     'one double-booked, another absent': ({'booked': True, 'absent': 'b', 'cover': 'filled'}, 'Double-booked · 1 more', 'Double-booked'),
     'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
-    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
+    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover · Checking'),
     'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),
 }
 
@@ -551,11 +566,10 @@ def test_the_list_and_the_file_lead_with_the_same_word(client_modules, case):
     got = drawn(client_modules, ['list'], data=True, **state)
     shift, validation = got['data']['shift'], got['data']['validation']
     assert got['list']['badges'][0] == status, got['list']['badges']
-    # A draft changed since its check has no proof of cover for a file (_current_draft_validation).
     rows = [{**r, 'start': shift['start'], 'end': shift['end']} for r in validation['coverage'] if r['shift_id'] == 'broke']
-    checked = None if state.get('changed') else files.CoverageIndex(
-        {'broke': tuple(rows)}, {'broke': tuple(f for f in validation['findings'] if f['shift_id'] == 'broke')})
-    assert files._coverage_value(shift, checked) == coverage
+    whole = {**validation, 'coverage': rows, 'engine_version': ENGINE_VERSION, 'contracts': check_contracts(), 'scope': None}
+    checked = files.earlier_coverage_index(whole, running=True) if state.get('changed') else files.live_coverage_index(whole)
+    assert checked is not None and files._coverage_value(shift, checked) == coverage
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

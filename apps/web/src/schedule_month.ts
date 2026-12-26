@@ -3,7 +3,7 @@
 import {el,formatDate,formatTime,hoverCard,plural,announce} from './dom.js';
 import {overflowMore} from './dom.js';
 import {addDays,isWeekend,outsideWords} from './planner_logic.js';
-import {drawnPeople,markToday,markWeekend,ownDutyNotice,weekRowLabel} from './planner_week.js';
+import {drawnPeople,markToday,markWeekend,ownDutyNotice,uncountedNote,weekRowLabel} from './planner_week.js';
 import {tag} from './planner_rules.js';
 import {clashMark} from './double_booking.js';
 import {openMarkerFrom} from './issue_marker.js';
@@ -70,13 +70,13 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
   const worst=(list:readonly Row[])=>list.find(s=>facts.of(s).state==='fix')||list.find(s=>{const t=facts.of(s).trouble;return !!t&&(t.kind!=='open'||shows('open'));});
   /** What the view's own properties write on a line of one session, in their order. */
   const written=(s:Row,person='')=>props?itemWords(itemParts(b.ctx,s,person,b.zone,props,{only:WRITTEN})).join(' · '):'';
-  const namesLine=(day:string,shown:Shown,live:Row[],who:string[],tip:string,go:()=>void,closed:number):Line=>{
+  const namesLine=(day:string,shown:Shown,live:Row[],who:string[],tip:string,go:()=>void,closed:number,out:number):Line=>{
     const first=who[0],on=live.filter(s=>(s.participants as Row[]).some(p=>String(p.person_id)===first)),p=on.flatMap(s=>s.participants as Row[]).find(x=>String(x.person_id)===first),you=!!me&&first===me;
     const star=p?wishStar(b,p):null,rest=who.length>1?`+${who.length-1}`:'',said=[p?.team_lead?'team lead':'',p?.overtime?'overtime':'',star?.words||''].filter(Boolean);
     // Your own duty says when and where, as it does everywhere else.
     const own=you?on.map(s=>[ownDutyNotice(s,me,!!s.context||b.data.workspace.status==='published'),times(s),shiftPlace(b.ctx,s)].filter(Boolean).join(' · ')).join(', '):'';
     const l=line(shown,first?b.name(first):'No one yet',[own||(live.length===1?written(live[0],first||''):''),rest].filter(Boolean).join(' · '),{tip:[tip,own,...said].filter(Boolean).join(' · '),go,sessions:live,closed,person:live.length===1&&who.length===1?first:undefined,
-      marks:[p?.team_lead&&shows('lead')&&(props||live.length===1)?key.tag('lead'):null,p?.overtime&&shows('overtime')?key.tag('ot'):null,star?.mark||null]});
+      marks:[p?.team_lead&&shows('lead')&&(props||live.length===1)?key.tag('lead'):null,p?.overtime&&shows('overtime')?key.tag('ot'):null,star?.mark||null,out?uncountedNote(key,out):null]});
     if(you)markYou(key,l.node.matches('.wl-line')?l.node:l.node.querySelector<HTMLElement>('.wl-line')!);
     return l;};
   /** Everything wrong on these sessions, each named; how many places are open; how many of them are closed. */
@@ -91,10 +91,11 @@ export function monthLayout(host:HTMLElement,b:LayoutBoard,o:MonthOptions):void{
     const go=()=>bad?b.open('session',String(bad.id),list.map(s=>String(s.id))):live.length===1?b.open('session',String(live[0].id)):b.open('day',day);
     const more=[...live.flatMap(s=>proposed(s,shown))];
     if(!live.length)return [line(shown,'Closed','',{tip,go,cls:'closed',sessions})];
-    const wrong={tip,go,sessions:live,bad:must,cls:bad&&!must?'short':'',wanting:!!bad,closed,open:bad&&facts.of(bad).trouble!.kind!=='open'?open:0};
+    const wrong:Said={tip,go,sessions:live,bad:must,cls:bad&&!must?'short':'',wanting:!!bad,closed,open:bad&&facts.of(bad).trouble!.kind!=='open'?open:0};
+    const out=live.reduce((n,s)=>n+Number(s.uncounted_people||0),0);if(out)wrong.marks=[uncountedNote(key,out)];
     if(o.cells==='counts')return [line(shown,shown.name,t.need?`${t.have}/${t.need}`:String(live.length),wrong),...more];
     if(o.cells==='codes')return [line(shown,[...new Set(live.map(s=>dutyCode(s.type_snapshot)))].join(' '),'',wrong),...more];
-    return [bad?line(shown,leads(bad,open),live.length===1?written(bad):'',wrong):namesLine(day,shown,live,who,tip,go,closed),...more];
+    return [bad?line(shown,leads(bad,open),live.length===1?written(bad):'',wrong):namesLine(day,shown,live,who,tip,go,closed,out),...more];
   });
   /** With an auto-schedule proposal shown: who it adds to a session, and who it takes off. */
   const proposed=(s:Row,shown:Shown):Line[]=>{const {adds,gone}=proposedOn(b,s);if(!adds.length&&!gone.size)return [];

@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS} from './planner_logic.js';
+import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -25,7 +25,7 @@ import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './ge
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
-import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
+import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf,describePerson} from './person_label.js';
 import {whoHead} from './person_chips.js';
 import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
@@ -219,7 +219,7 @@ export type TableLook={/** People with no duty in these days have a row too. */e
   /** The view's sort on people by id, given each one's load; ties by name. `day`: the one their rank is read on. */people:(load:(id:string)=>{hours:number;duties:number},day:string)=>(a:string,b:string)=>number};
 export type GridLook={heading:(toggle:HTMLElement,by:HeadBy,open:boolean,sessions:Row[])=>void;row:(head:HTMLElement,hour:number,session:Row)=>void;
   /** The colour of a session, or of one duty on it (the view's palette and colour rules). */tint?:(s:Row,p?:Row)=>string;
-  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;
+  /** The groups by name in the view's order, the empty ones it shows included; null: this grid's own order. */groups?:(sessions:Row[])=>string[]|null;/** Whether the view hides this group of its Group by, by name. */hides?:(group:string)=>boolean;
   /** Trainees a team shows; 0: the supervisor and how many. */teamRows?:()=>number|undefined;/** The view's sort on two rows, by their sessions; 0 leaves them to the grid. */rows?:(a:Row[],b:Row[])=>number;
   /** A person's name on a session, for what the view adds to it (their rank). */person?:(chip:HTMLElement,person:Row,session:Row)=>void;
   /** The grid's day columns, by how many sessions each has. */columns?:(grid:HTMLElement,heads:HTMLElement[],sessions:number[])=>void;
@@ -244,7 +244,7 @@ export const showAdvisory=(surface:ItemSurface='card')=>propertiesOf(weekView.pr
 export const OPEN_PLACE_CODES=new Set(['COVERAGE_GAP','COVERAGE_TARGET','OPEN_EXTRA_COVER','DISTINCT_PERSON_GAP']);
 /** Who a session's findings say it lacks: a team lead before a supervisor. */
 export const lacking=(findings:readonly Row[])=>findings.some(f=>f.code==='LEAD_GAP'||f.code==='LEAD_NOT_QUALIFIED')?'Team lead':findings.some(f=>f.code==='SUPERVISION_GAP')?'Supervisor':findings.some(f=>f.code==='CAPABILITY_GAP')?'Skill':'';
-export const weekView={/** The new look's dressing; null: today's. Never saved. */look:null as GridLook|null,props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
+export const weekView={/** The new look's dressing; null: today's. Never saved. */look:null as GridLook|null,/** Whom the grid just drawn has a row for, those in closed groups included (an export counts them); null: its rows are not people. */rowPeople:null as string[]|null,/** The sessions it left out for being wholly outside the view's hours. */outside:null as string[]|null,props:null as ViewProperty[]|null,/** People's totals after the days (PlannerViewSettings.totals; null: Hours). */totals:null as PlannerTotal[]|null,/** Trainee rows a team shows before "+N more" (PlannerViewSettings.team_rows). */teamRows:PLANNER_TEAM_ROWS_DEFAULT as number,/** Staffing numbers shown (PlannerViewSettings.staffing; false hides them). */staffing:true,/** People × Days rows one line high (PlannerViewSettings.row_height 'same'); print always fits content. */sameRows:false,onlyOpen:false,onlyIssues:false,compact:false,/** Drawn for print: every person in a month's cells and every row of the List (no "+N more", no pages). */forPrint:false,groupBy:'service' as Dim|'none',/** Then by: a second session dimension inside each group (the view's `subgroup`). */thenBy:'none' as Dim|'none',sortBy:'time' as 'time'|'type'|'place'|'hours'|'code',colourBy:'type' as 'type'|'service'|'role'|'person'|'tag'|'time_of_day',
   /** Colour by tag: the viewer's tag ids in priority order (PlannerViewSettings.colour_tags); the first one a person holds wins. */colourTags:[] as string[],
   /** Each grouping level's own order (PlannerViewSettings.group_sort): [dimension, 'desc'] turns that level round. */groupSort:[] as SortKey[],
   /** Resized parts of a Schedule grid (PlannerViewSettings.widths: row_heading, date, cell), px. */widths:{} as Record<string,number>,
@@ -606,6 +606,8 @@ export function paintOpenGap<E extends HTMLElement>(chip:E,open:number,countOnly
   return chip;
 }
 export const markRoleGap=<E extends Element>(key:Legend,n:E,role:'lead'|'role',swatch:HTMLElement)=>key.mark(n,'role-'+role,swatch,role==='lead'?'Team lead to choose':ROLE_GAP_WORDS[role],LEGEND_ORDER.state);
+/** On published paper: how many on a session fill no place, never who (schedule_print.ts publishedPaper). */
+export const uncountedNote=(key:Legend,n:number)=>key.mark(el('small',{class:'wk-uncounted'},`${n} ${UNCOUNTED}`),'uncounted',el('small',{class:'lg-mark','aria-hidden':'true'},`3 ${UNCOUNTED}`),UNCOUNTED_KEY,LEGEND_ORDER.state);
 export const markWeekend=<E extends Element>(key:Legend,n:E)=>key.mark(n,'weekend',el('span',{class:'lg-swatch lg-weekend','aria-hidden':'true'}),'Weekend',LEGEND_ORDER.day);
 export const markToday=<E extends Element>(key:Legend,n:E)=>key.mark(n,'today',el('span',{class:'lg-swatch lg-today','aria-hidden':'true'}),'Today',LEGEND_ORDER.day);
 /** A chip's wish mark: the shared outline star; one that goes against the wish is also struck through
@@ -765,6 +767,7 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
       const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
       if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
+      if(s.uncounted_people)line.push(uncountedNote(key,s.uncounted_people));
       const ownTurnaround=own&&!isClosed(s)?o.turnarounds?.get(String(s.id)):null;
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
@@ -911,7 +914,6 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   const leave:Leave=next=>{if(typed().length)panelGuard!.tryCloseThen(()=>{typed().forEach(f=>f.remove());next();});else next();};
   // Published renderers keep their read-only opener and never consume planner panel state.
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
-  openCurrent={open:openPanel,close:leavePanel,leave,root};hearEscape();setSessionOpener(openSession);
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
     const key=`${w.id}:${held().workspace.revision}:${s.id}`;
@@ -942,7 +944,7 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
 
     // A published session around the draft (context) is not in the draft: it is the one drawn.
     const shift=panel?.shift?now.shifts.find(s=>s.id===panel!.shift)||data.shifts.find(s=>s.context&&s.id===panel!.shift):undefined;
-    if(panel?.kind==='help')layout.append(helpPanel(()=>closePanel(true)));
+    if(panel?.kind==='help')layout.append(helpPanel(()=>closePanel(true),hooks.checks!==false));
     else if(panel&&shift){
       const cover=coverOf(now);
       // ↑ ↓ step through the sessions the view shows (its filters), each as held now; one gone since is skipped.
@@ -972,7 +974,12 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     document.querySelector<HTMLButtonElement>('.planner-bar button[aria-label="How to read this schedule"]')?.setAttribute('aria-pressed',String(helpOpen()));
   }
   drawPanels();
-  redrawCurrent=redraw;
+  // Drawn off screen: the page still shown keeps its panel until this one takes its place, with what was opened meanwhile.
+  const drew=panel;
+  whenPageMounts(root,()=>{
+    openCurrent={open:openPanel,close:leavePanel,leave,root};redrawCurrent=redraw;hearEscape();setSessionOpener(openSession);
+    if(panel!==drew){if(document.activeElement===document.body)redraw(undefined,true);else drawPanels();}
+  });
   return {root,redraw,openPanel,rulesFor};
 }
 /** Sessions by their local day, in the list's order: built once per draw, so a day's header or cell reads its bucket
@@ -1118,6 +1125,10 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return t;
   }
   const {hue,seen,seenChip,heldTags}=colourRule(ctx,days,key);
+  /** An open place: planners press it; a reader without the team's checks reads it, with nothing to press. */
+  const openMark=(cls:string,opens:string,s:Row,says:string,press:string,attrs:Record<string,string>,...body:HTMLElement[]):HTMLElement=>hooks.checks===false
+    ?el('span',{class:cls,role:'img','data-shift':s.id,'aria-label':says},...body)
+    :el('button',{type:'button',class:cls,'data-open':opens,'data-shift':s.id,...attrs,'aria-label':`${says}. ${press}.`},...body);
   /** An open place, drawn here or by the live view: one entry. */
   const openKey=<E extends Element>(n:E)=>markOpen(key,n,el('span',{class:'pchip gap lg-mark','aria-hidden':'true'},prop('open').form==='count'?'+1':'+ 1 open place'));
   // A group head takes a hue only when its axis is what the view colours by (then the key names it); otherwise neutral,
@@ -1347,7 +1358,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const ghead=headHue(el('div',{class:`wk-group-head duty-${colour}`,role:'rowheader'},toggle),sub?[]:all);
     // Rules for a group open Rules in context, which a draft mounts; a read-only grid (hooks.open) has none, so no dead button.
     if(gt){tag(ghead,gt);if(!hooks.open){const rb=el('button',{type:'button',class:'icon-button bare rk-pin-btn','aria-label':'Rules for '+name,'data-tip':'Rules for '+name},icon('rules'));rb.addEventListener('click',e=>{e.stopPropagation();pin(gt,'rules','',e.shiftKey||e.ctrlKey||e.metaKey);});ghead.append(rb);}}
-    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':''),role:'row'},ghead);
+    const grow=el('div',{class:'wk-row wk-group'+(sub?' wk-subgroup':'')+(isCollapsed?'':' wk-group-open'),role:'row'},ghead);
     for(const day of days){
       const t=tally(all.filter(s=>dayOf(s)===day));
       if(!tallies||outside(day)||!isCollapsed&&ordered.length===1&&!sub){grow.append(el('div',{class:'wk-cell'+dayCls(day),role:'gridcell'}));continue;}
@@ -1394,7 +1405,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
         // by the keyboard through them; an empty one joins the grid's arrows itself. Its marks stay on its sessions.
         if(!hooks.open&&!outside(day))tag(cell,{kind:'row',type:r.shifts[0].assignment_type_id,location:r.shifts[0].location_id,label:`${r.type} · ${dayTitle(day)}`,
           sub:`${r.time} · ${r.place}`,day,days:[day],shifts:here.map(x=>x.id)},{own:true,quiet:true,pin:here.length?'mouse':true});
-        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');}
+        for(const s of here){cell.append(...cellContent(s));if(changed.has(s.id))cell.classList.add('is-changed');if(s.locked&&!s.context)cell.classList.add('has-lock');}
         // Only the cell's first line clears its selection box and session marker (D78); the lines below take the full width.
         cell.querySelector(':scope>:is(.pchip,.team-box,.wk-open-row)')?.classList.add('wk-first');
         const chips=[...cell.querySelectorAll<HTMLElement>(':scope>:is(.pchip,.team-box):not(.gap)')];
@@ -1614,8 +1625,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Published around the draft: names only, grey (the pill's .sd-greychip modifier), read-only (opens its details).
       // Each is the one person pill, given the person: the same short forms in a narrow cell, tip and name as a draft chip,
       // and the same data-person mark (a person's highlight and a published change's leaving mark reach it too).
-      const grey=(label:string,name:string,id?:string)=>ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
-        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));
+      const grey=(label:string,name:string,id?:string)=>{const pill=ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
+        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));return id?describePerson(pill,id,fullNameOf(people.get(id))):pill;};
       if(isClosed(s))return [grey('Closed',`${s.type_snapshot.name} closed, published`)];
       const others=hiddenChip(s);
       return s.participants.length?[...teamGroups(drawnPeople(s).shown,s.participants as Row[]).flatMap(team=>drawnMarks(()=>teamBox(s,team,team.map(({p})=>{const person=people.get(p.person_id);
@@ -1706,7 +1717,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const open=prop('open').on?Math.max(0,openBeside(c,!pending&&boxShortfall(s))-adds.length+removed.size):0;
     if(open){
       const canDropMove=hooks.editable&&!hooks.open&&!s.locked&&!isClosed(s)&&!s.context;
-      const g=tag(openKey(paintOpenGap(el('button',{type:'button',class:'pchip gap','data-open':'fill','data-shift':s.id,...(canDropMove?{'data-move-target':'1'}:{}),'aria-label':`${open} open place${open>1?'s':''} on ${sessionWords(s)}. ${hooks.editable?'Click to fill':'View staffing details'}.`}),open,prop('open').form==='count')),
+      const g=tag(openKey(paintOpenGap(openMark('pchip gap','fill',s,`${open} open place${open>1?'s':''} on ${sessionWords(s)}`,hooks.editable?'Click to fill':'View staffing details',canDropMove?{'data-move-target':'1'}:{}),open,prop('open').form==='count')),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       // The new look says who the place is for, when the check does.
       const lacks=weekView.look&&!weekView.forPrint&&open===1&&prop('open').form!=='count'?lacking(errorsFor(s.id)):'';
@@ -1715,14 +1726,14 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     }else if(prop('open').on&&!adds.length&&roleGap(data,s.id,c)&&!(!pending&&boxTells(s))){
       // Every place filled, but a named role is missing (TL-02): said as such, never as an extra open place.
       const role=roleGap(data,s.id,c) as 'lead'|'role',words=ROLE_GAP_WORDS[role];
-      const g=tag(el('button',{type:'button',class:'pchip gap role-gap','data-open':'fill','data-shift':s.id,'aria-label':`${words} on ${sessionWords(s)}; every place is filled. ${hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details'}.`},
+      const g=tag(openMark('pchip gap role-gap','fill',s,`${words} on ${sessionWords(s)}; every place is filled`,hooks.editable?role==='lead'?'Click to choose a team lead':'Click to see who can fill it':'View staffing details',{},
         el('span',{class:'pchip-text'},role==='lead'?(prop('open').form==='count'?legendMark('lead').short+'?':'Choose team lead'):words)),
         {kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       markRoleGap(key,g,role,el('span',{class:'pchip gap role-gap lg-mark','aria-hidden':'true'},role==='lead'&&prop('open').form==='count'?legendMark('lead').short+'?':'!'));
       out.push(g);
     }else if(!s.participants.length&&!adds.length){
       // An empty session with no minimum is still a target (SI-17): it opens the fill panel, read-only grids its details.
-      const none=tag(el('button',{type:'button',class:'pchip empty','data-open':'fill-more','data-shift':s.id,'aria-label':`No one yet on ${sessionWords(s)}. ${hooks.editable?'Click to add someone':'View staffing details'}.`},el('span',{class:'pchip-text'},'No one yet')),{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
+      const none=tag(openMark('pchip empty','fill-more',s,`No one yet on ${sessionWords(s)}`,hooks.editable?'Click to add someone':'View staffing details',{},el('span',{class:'pchip-text'},'No one yet')),{kind:'session',shift:s.id,label:s.type_snapshot.name},{own:true});
       out.push(none);}
     // The session's own issues (D78), one marker each place: its open-place findings beside its "1 open" place, every
     // other one at the cell's top right. A problem a team on it says is the team's marker's.
@@ -1851,13 +1862,13 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
 }
 
 /** What the key under the grid cannot say: what to press, where things are, and which keys work. Shown, not told. */
-function helpPanel(close:()=>void){
+function helpPanel(close:()=>void,chooses:boolean){
   const keys=(...names:string[])=>names.map(n=>el('kbd',{},n)),dot=(kind:string)=>el('i',{class:'wk-help-dot '+kind});
   const row=(sample:Child[],title:string,words='')=>el('li',{},el('span',{class:'wk-help-sample'},...sample),el('span',{},el('strong',{},title),words?el('span',{},words):''));
   const part=(title:string,...rows:HTMLElement[])=>el('section',{},el('h3',{class:'wk-h3'},title),el('ul',{class:'wk-help'},...rows));
   const phone=phoneQuery.matches,parts=[
     part('What you see',
-      row([el('span',{class:'pchip gap','aria-hidden':'true'},'+1 open')],'Someone is needed','Press it to choose who.'),
+      row([el('span',{class:'pchip gap','aria-hidden':'true'},'+1 open')],'Someone is needed',chooses?'Press it to choose who.':''),
       row([...(['tr','sup','lead','ot'] as MarkKey[]).map(k=>markTag(k))],'Marks beside a name',(['tr','sup','lead','ot'] as MarkKey[]).map(k=>legendMark(k).label).join(', ')+'. ↳ stands under their supervisor.'),
       row([el('span',{class:'wk-help-day','aria-hidden':'true'})],'Grey days','Not in this draft; read only. The coloured edge is where the draft starts.'),
       row([dot('full'),dot('ring'),dot('half')],'Year and Month dots','Published, draft, two rotas on one day.'),

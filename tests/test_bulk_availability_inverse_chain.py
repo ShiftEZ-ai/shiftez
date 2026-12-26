@@ -7,6 +7,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.serialization import record
+from packages.domain.time import aware
 from .test_bulk import REASON, preview
 from .test_bulk_pending_privacy import DATABASES
 from .test_bulk_single_commands import availability
@@ -186,7 +187,7 @@ def test_a_record_undone_with_any_request_comes_back_only_with_that_request(requ
 
 
 @pytest.mark.parametrize("database", DATABASES)
-@pytest.mark.parametrize("kind", ["meeting", "absence_report"])
+@pytest.mark.parametrize("kind", ["meeting"])
 def test_retracting_the_record_of_an_approved_request_other_than_leave_keeps_it_approved(request, database, kind):
     """Issue 3191: only leave follows its retracted record (issue 2746); other kinds stay approved and restorable."""
     h = request.getfixturevalue(database)
@@ -203,6 +204,35 @@ def test_retracting_the_record_of_an_approved_request_other_than_leave_keeps_it_
     assert restored["retracted"] is False
     with transaction(h.app.state.engine) as db:
         assert db.get(m.RequestRecord, row["id"]).status == "approved"
+
+
+@pytest.mark.parametrize("database", DATABASES)
+def test_retracting_an_approved_absence_report_withdraws_then_restores_approval(request, database):
+    h = request.getfixturevalue(database)
+    row, absence, _ = approved_request(h, kind="absence_report")
+    original_reason = row["decision_reason"]
+    original_decided_at = row["decided_at"]
+
+    retracted = h.command("coordinator", "availability.retract", {"reason": "Recorded in error"},
+                          absence["id"], absence["revision"])["record"]
+    assert retracted["retracted"]
+    with transaction(h.app.state.engine) as db:
+        withdrawn = db.get(m.RequestRecord, row["id"])
+        assert withdrawn.status == "withdrawn"
+        assert withdrawn.details["withdrawn_approval"]["decision_reason"] == original_reason
+        assert aware(withdrawn.details["withdrawn_approval"]["at"]) == aware(original_decided_at)
+        events = list(db.scalars(select(m.AuditEvent).where(
+            m.AuditEvent.target_id == row["id"], m.AuditEvent.action == "request.withdraw")))
+        assert len(events) == 1
+
+    restored = h.command("coordinator", "availability.restore", {"reason": "Restore the reported absence"},
+                         absence["id"], retracted["revision"])["record"]
+    assert restored["retracted"] is False
+    with transaction(h.app.state.engine) as db:
+        approved = record(db.get(m.RequestRecord, row["id"]))
+        assert approved["status"] == "approved"
+        assert approved["decision_reason"] == original_reason
+        assert aware(approved["decided_at"]) == aware(original_decided_at)
 
 
 def test_repeated_request_undo_in_one_receipt_keeps_each_original_absence(h):

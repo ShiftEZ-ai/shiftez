@@ -43,15 +43,15 @@ def test_coverage_boundary_clocks_accept_missing_scope_without_changing_stored_r
 
 @pytest.mark.postgres
 def test_publication_coverage_cache_tracks_typed_effective_end(pg, monkeypatch):
-    from apps.api import main
+    from apps.api.services import published_coverage
     from tests.test_schedule_window import published_rota
 
     publication_id = published_rota(pg)
-    calls, evaluate = [], main.evaluate
+    calls, evaluate = [], published_coverage.evaluate
     def counted(*args, **kwargs):
         calls.append(True)
         return evaluate(*args, **kwargs)
-    monkeypatch.setattr(main, 'evaluate', counted)
+    monkeypatch.setattr(published_coverage, 'evaluate', counted)
     with transaction(pg.app.state.engine, write=True) as db:
         publication = db.get(m.Publication, publication_id)
         publication.effective_until = date(2026, 10, 10)

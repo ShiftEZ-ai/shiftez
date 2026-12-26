@@ -227,6 +227,48 @@ def test_contact_override_cache_is_person_specific(pg):
     ('pager', '*4417#', '+15550100', None),
     ('pager', '1' * 16, '', None),
     ('phone', '555;911', '', None),
+    ('phone', '+44 (0)20 7946 0018', '', 'tel:+442079460018'),
+    ('phone', '0044 (0)20 7946 0018', '', 'tel:00442079460018'),
+    ('phone', '(0)20 7946 0018', '', 'tel:02079460018'),
+    ('phone', '+44 20 (0)7946 0018', '', None),
+    ('phone', '+39 (0)6 555 0100', '', None),  # Italian numbers keep their 0
+    ('phone', '+1 202 555 0100 ext. 12', '', 'tel:+12025550100;12'),
+    ('phone', '+1 202 555 0100 (x12)', '', 'tel:+12025550100;12'),
+    ('phone', '+1 202 555 0100 #12', '', None),
+    ('phone', '202 555 0100 / 202 555 0101', '', None),
+    ('phone', '+44 20 7946 0018 020 7946 0019', '', None),
+    ('phone', 'ext 12', '', None),
+    # Two numbers, or a range: read as one, each would dial a wrong number.
+    ('phone', '4321 - 8765', '', None),
+    ('phone', '43 - 21', '', None),
+    ('phone', '+1 202 555 0100 - 12', '', None),
+    ('phone', '1234\n5678', '', None),
+    ('phone', '+44 (0)20\n7946\t0018', '', None),
+    ('phone', '4321-4325', '', None),
+    ('phone', '202 555 0100-0105', '', None),
+    ('phone', '4321-4325 8765', '', None),
+    ('phone', '4321- 8765', '', None),
+    ('phone', '4321 -8765', '', None),
+    ('phone', '4321\t8765', '', None),
+    ('phone', '4321--8765', '', None),
+    ('phone', '4321 .. 8765', '', None),
+    ('phone', '020 7946 0018 8765', '', None),  # more digits than one number has without a country code
+    ('phone', '+44 (020) 7946 0018', '', None),
+    ('phone', '0044 (020) 7946 0018', '', None),
+    # One number: hyphens inside it, a break only before or after it, an extension on the next line, a short internal one.
+    ('phone', '555-0123', '', 'tel:5550123'),
+    ('phone', '6123-4567', '', 'tel:61234567'),
+    ('phone', '4325-4321', '', 'tel:43254321'),
+    ('phone', '020-7946-0123', '', 'tel:02079460123'),
+    ('phone', '202-205-0123', '', 'tel:2022050123'),
+    ('phone', '\n1234 5678\n', '', 'tel:12345678'),
+    ('phone', '+1 202 555 0100\next. 12', '', 'tel:+12025550100;12'),
+    ('phone', '(020) 7946 0018', '', 'tel:02079460018'),
+    ('phone', '+39 (06) 555 0100', '', 'tel:+39065550100'),
+    ('phone', '020.7946.0018', '', 'tel:02079460018'),
+    ('phone', '0000 7946 00180', '', 'tel:0000794600180'),
+    ('phone', '123', '', 'tel:123'),
+    ('phone', '2222', '', 'tel:2222'),
     ('email', 'synthetic@example.test', '', 'mailto:synthetic@example.test'),
 ])
 def test_dial_targets(kind, value, line, target):
@@ -609,3 +651,21 @@ def test_explicit_removal_empties_typed_contacts_and_keeps_their_history(pg):
         assert record(db.get(m.PersonContact, saved['id'])) == {**saved, 'value': '', 'revision': saved['revision'] + 1}
         version = db.scalars(select(m.DefinitionHistory).where(m.DefinitionHistory.object_id == saved['id'])).one()
         assert version.snapshot['value'] == '5550184'
+
+
+@pytest.mark.parametrize('value,read', [
+    ('4321 / 8765', [('4321', 'tel:4321'), ('8765', 'tel:8765')]),
+    ('4321,8765;9000', [('4321', 'tel:4321'), ('8765', 'tel:8765'), ('9000', 'tel:9000')]),
+    ('4321 - 8765', [('4321', 'tel:4321'), ('8765', 'tel:8765')]),
+    ('43-21', None),
+    ('4321-4325', None),  # maybe a range
+    ('4321- 8765', None),
+    ('43-21 / 9000', [('43-21', None), ('9000', 'tel:9000')]),
+    ('4321', None),  # one extension has its own target
+])
+def test_several_extensions_are_read_only_where_they_are_surely_apart(value, read):
+    typ = SimpleNamespace(one_tap=False, action_off=False, kind='extension', dial={'line': '', 'join': 'wait'})
+    parts = contacts.dial_parts(typ, value)
+    assert (parts and [(p['value'], p['dial_target']) for p in parts]) == read
+    if '-' in value:
+        assert contacts.dial_target(typ, value) is None  # the whole value never becomes a number either

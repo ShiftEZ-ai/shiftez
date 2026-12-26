@@ -15,6 +15,7 @@ import json
 import uuid
 from collections import Counter
 from copy import deepcopy
+from datetime import date, timedelta
 from functools import lru_cache
 
 from pydantic import ValidationError
@@ -2571,6 +2572,11 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
         # Validate the configured block before intersection: an inactive line cannot hide a malformed quota.
         body['starts_on'] = body.get('starts_on') or line.get('starts_on') or policy.get('starts_on')
         body['ends_on'] = body.get('ends_on') or line.get('ends_on') or policy.get('ends_on')
+        # Historical catalogue rows can omit both the line and block end dates. The writer would have
+        # materialised one finite block from the policy start, so use that same read-time boundary before
+        # validating the stored copy.
+        if body.get('starts_on') and not body.get('ends_on') and undated_quota(d['rule'], line):
+            body['ends_on'] = (date.fromisoformat(str(body['starts_on'])) + timedelta(days=BLOCK_YEAR)).isoformat()
     definition = {'scope': scope_of(line), 'severity': 'mandatory' if level == 'mandatory' else 'advisory',
                   'strength': 'medium' if level == 'mandatory' else level,
                   'balance_between_people': d.get('balance_between_people', True),

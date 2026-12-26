@@ -203,7 +203,11 @@ def test_an_agreed_swap_and_a_waiting_change_of_the_same_duty_both_go_on_until_o
     change(h, publication, duty, person_id=three)
     submit(publication)
     audience_ready(h)
-    latest = unrelated_change(h, publication)
+    # One list of changes is in review at a time, so the third change is a swap of its own.
+    other = give(h, publication, third_duty(h, publication), 'staff_three', one)
+    other = transition(h, transition(h, other, 'accept')['swap'], 'confirm', 'staff_three')['swap']
+    approve(h, other)
+    latest = h.get('staff', '/api/swaps/' + other['id'])['swap']['result_publication_id']
     audience_ready(h)
     swap, (cover,) = newest(h, row['id']), waiting(latest)['changes']
     assert swap['id'] != row['id'] and swap['status'] == swap['effective_status'] == 'reviewing'

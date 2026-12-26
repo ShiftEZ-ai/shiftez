@@ -50,7 +50,7 @@ def test_publication_capture_resolves_people_in_workspace_department(h):
 
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('first_reader', ['staff', 'coordinator'])
-def test_personal_coverage_projects_goals_in_both_cache_read_orders(request, database, first_reader):
+def test_personal_coverage_holds_only_the_published_staffing_in_both_cache_read_orders(request, database, first_reader):
     h = request.getfixturevalue(database)
     own = h.get('staff', '/api/me')['person_id']
     other, absent = [p for p in h.seed['people'] if p != own]
@@ -69,10 +69,7 @@ def test_personal_coverage_projects_goals_in_both_cache_read_orders(request, dat
     assert {own, other} <= {r['person_id'] for r in team_balance['people']}
     assert team_balance['score'] is not None
     assert any(r['person_id'] == other for r in next(r for r in team['goals'] if r['policy_id'] == pair['id'])['pairs'])
-    assert mine['goals'] and all(r['score'] is None and r['trend'] == [] for r in mine['goals'])
-    assert all(r['person_id'] == own for report in mine['goals'] for r in report['people'] + report['pairs'])
-    assert all(not {'value', 'workload_spread', 'score_present'} & report.keys() for report in mine['goals'])
-    assert any(r['partner_id'] == other for report in mine['goals'] for r in report['pairs'])
+    assert mine.keys() == {'valid', 'error_count', 'warning_count', 'findings', 'coverage'} and len(mine['coverage']) == 1
     personal_dashboard = h.get('staff', '/api/fairness/goals')['goals']
     assert all(r['score'] is None and r['trend'] == [] for r in personal_dashboard)
     assert all(r['person_id'] == own for report in personal_dashboard for r in report['people'] + report['pairs'])

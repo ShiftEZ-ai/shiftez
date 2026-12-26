@@ -4,7 +4,9 @@ seen there, so its names are read from the source."""
 import re
 from pathlib import Path
 
-SOURCE = (Path(__file__).resolve().parents[1] / 'apps/web/src/planner_week.ts').read_text(encoding='utf-8')
+WEB = Path(__file__).resolve().parents[1] / 'apps/web/src'
+SOURCE = (WEB / 'planner_week.ts').read_text(encoding='utf-8')
+STATE = (WEB / 'week_state.ts').read_text(encoding='utf-8')  # the Week's own settings, in a module of their own
 # Module state that a cell may read, and where its change is noticed.
 ENTERED = {'expanded': 'cellInputs, by cell', 'weekView': 'compared as a whole (CELL_FACTS.whole)',
            'lockWhySerial': 'numbers an id, shows nothing'}
@@ -34,7 +36,7 @@ def cell_reads(source, state):
 
 
 def test_a_cell_reads_no_module_state_that_is_not_compared():
-    read = cell_reads(SOURCE, module_state(SOURCE))
+    read = cell_reads(SOURCE, module_state(SOURCE) | module_state(STATE))
     assert {'weekView', 'lockWhySerial'} <= read, sorted(read)  # the guard sees them
     unknown = read - set(ENTERED)
     assert not unknown, f'{sorted(unknown)}: a cell reads this module state. Enter it in CELL_FACTS or cellInputs, then here'
@@ -43,3 +45,4 @@ def test_a_cell_reads_no_module_state_that_is_not_compared():
 def test_the_guard_names_new_module_state():
     added = SOURCE.replace("const usual=usualAbsenceWords(s);", "const usual=usualAbsenceWords(s)||newMood;", 1)
     assert added != SOURCE and cell_reads(added, module_state("let first=1,newMood='';\n" + added)) - set(ENTERED) == {'newMood'}
+    assert cell_reads(added, module_state(STATE + "\nexport let newMood='';\n")) - set(ENTERED) == {'newMood'}

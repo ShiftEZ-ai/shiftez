@@ -227,6 +227,30 @@ def test_schedule_xlsx_exports_covered_usual_absence_and_unfilled_place(h):
         assert sheet_rows and {r['Coverage'] for r in sheet_rows} == {'Covered usual absence'}
 
 
+def test_a_file_about_one_person_says_covered(h):
+    """It is often passed on to them: whose usual place they fill is said in the file about everybody only."""
+    from .test_schedule_export import csv_rows, download, draft_source, published_source, workbook_rows
+
+    absent, staying, replacement = h.seed['people'][:3]
+    usual = clinic(h, [absent, staying, replacement], minimum=2)
+    leave(h, person=absent, start='2026-10-04T00:00:00+02:00', end='2026-10-11T00:00:00+02:00')
+    ws = h.lifecycle(h.detail(materialise(h, usual))['workspace'], 'validate')['workspace']
+    name = h.snapshot(ws)['people'][absent]['display_name']
+
+    def said(source, **scope):
+        table = download(h, 'coordinator', source, **scope)
+        book = workbook_rows(download(h, 'coordinator', source, format='xlsx', grouping=None, **scope).content)
+        assert not scope or 'usual' not in (table.text + str(book)).lower() and name not in table.text + str(book)
+        return {row['Coverage'] for row in [*csv_rows(table), *book['Schedule']]}
+
+    def both(source):
+        assert said(source) == {'Covered usual absence'}
+        assert [said(source, person_id=person) for person in (staying, replacement)] == [{'Covered'}, {'Covered'}]
+
+    both(draft_source(ws))
+    both(published_source(h, h.publish(ws)['publication_id']))
+
+
 def test_draft_export_projection_never_drops_sessions_and_preserves_order(h, monkeypatch):
     from apps.api import models as m, snapshots
     from apps.api.db import transaction

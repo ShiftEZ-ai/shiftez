@@ -48,7 +48,7 @@ def test_fill_picker_shows_the_hard_refusal_before_clipped_advisories(browser, l
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         page.evaluate("""async result => {
-          const app = document.querySelector('script[type=module][src$="/app.js"]').src;
+          const app = document.querySelector('script[type=module]').src;
           const {candidateList} = await import(new URL('planner_week.js', app));
           const list = document.createElement('section');
           list.id = 'fill-reasons-fixture';

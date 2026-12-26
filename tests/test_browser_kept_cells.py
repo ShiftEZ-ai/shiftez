@@ -75,23 +75,27 @@ GRID = """async ([unit, seed, steps, stay, watch]) => {
       if (n.matches('input')) n.toggleAttribute('data-ticked', n.checked);}
     copy.querySelectorAll('.lg-more').forEach(n => n.remove()); return copy.outerHTML.replace(/></g, '>\\n<').split('\\n');};
   const was = {...m.weekView}, host = document.createElement('div'); document.querySelector('#main').append(host);
+  // Where the Tab stop is among the grid's controls, read before a frame could put it right.
+  const stops = root => [...root.querySelectorAll('.wk-grid :is(button, input, [tabindex])')].flatMap((n, i) => n.tabIndex === 0 && !n.matches('.dt-resize') ? [i] : []).join();
   const tick = () => new Promise(r => queueMicrotask(() => queueMicrotask(r)));
-  const seen = new WeakSet(), kinds = {}; let kept = 0, all = 0, wrong = null;
+  const seen = new WeakSet(), kinds = {}; let kept = 0, all = 0, focused = 0, wrong = null;
   try {
     let root = draw(true); host.append(root);
     for (let i = 0; i < steps && !wrong; i++) {
       for (const n of root.querySelectorAll('.wk-cell>*')) seen.add(n);
       const names = Object.keys(EDITS), name = i < names.length ? names[i] : names[random(names.length)]; if (name !== 'undo') before.push(data); EDITS[name](); kinds[name] = (kinds[name] || 0) + 1;
       if (i % 5 === 4) {draw(true); /* a redraw given up before it is shown takes nothing off the screen */}
-      const next = draw(true); (window.__oldGrids ||= []).push(new WeakRef(root.querySelector('.wk-grid'))); root.replaceWith(next); root = next; await tick();
+      if (i % 3 === 0) {const names = root.querySelectorAll('.wk-cell button.pchip:not([hidden])'); names[random(names.length)]?.focus(); focused++;}
+      const next = draw(true); (window.__oldGrids ||= []).push(new WeakRef(root.querySelector('.wk-grid'))); root.replaceWith(next); root = next; const stop = stops(root); await tick();
       const cells = [...root.querySelectorAll('.wk-cell>*')], old = cells.filter(n => seen.has(n)).length; kept += old; all += cells.length;
-      const plain = draw(false); document.body.append(plain); await tick(); const a = words(root), b = words(plain); plain.remove();
+      const plain = draw(false); document.body.append(plain); const wanted = stops(plain); await tick(); const a = words(root), b = words(plain); plain.remove();
       const at = a.findIndex((l, k) => l !== b[k]); if (at >= 0 || a.length !== b.length) wrong = {step: i, edit: name, screen: a.slice(at - 2, at + 3), scratch: b.slice(at - 2, at + 3), lines: [a.length, b.length]};
+      if (!wrong && (stop !== wanted || !/^\\d+$/.test(stop))) wrong = {step: i, edit: name, tab_stop: stop, scratch: wanted};
     }
     if (stay) window.__lastGrid = root;
   } finally {if (!stay) host.remove(); Object.assign(m.weekView, was);}
   const facts = m.CELL_FACTS;
-  return {wrong, kinds, kept, all, reads: [...reads].sort(), known: [...Object.keys(facts.view), ...facts.whole, ...Object.keys(facts.apart)]};
+  return {wrong, kinds, kept, all, focused, reads: [...reads].sort(), known: [...Object.keys(facts.view), ...facts.whole, ...Object.keys(facts.apart)]};
 }"""
 
 

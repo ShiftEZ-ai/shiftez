@@ -1,5 +1,5 @@
 import {overflowMore,el,icon,hoverCard,popover,button,badge,type IconName,type Legend} from './dom.js';
-import {ISSUE_LIST_LIMIT} from './generated.js';
+import {ISSUE_LIST_LIMIT,SESSION_STATE_LABELS} from './generated.js';
 import {findingMessage,issueKey,leavePill,sinceBadge,type Leave,type Since} from './findings.js';
 import type {Row} from './types.js';
 
@@ -21,7 +21,7 @@ export type Issue={severity:Severity;words:string;/** Where it is, when the mark
  *  facts; its own `actions`; the leave `pill`; the server's `cause`; and for a proposal, `since` (draftComparison). */
 export type IssueCard={pill?:Leave;session?:string;detail?:string;rule?:{name:string;mandatory:boolean};reason?:string;fold?:boolean;more?:string[];
   whyTitle?:string;why?:{who:string;reason:string}[];actions?:(HTMLElement|null|undefined|false)[];cause?:string;since?:Since;sinceCount?:number};
-export const SEVERITY_WORDS:Record<Severity,string>={error:'Must fix',warning:'Could improve'};
+export const SEVERITY_WORDS:Record<Severity,string>={error:SESSION_STATE_LABELS.must,warning:'Could improve'};
 /** "2 must fix · 1 could improve": each level's count, said only when above 0 ('' when both are 0). */
 export const levelCounts=(must:number,could:number)=>[must?`${must} ${SEVERITY_WORDS.error.toLowerCase()}`:'',could?`${could} ${SEVERITY_WORDS.warning.toLowerCase()}`:''].filter(Boolean).join(' · ');
 /** The same two words keyed by a Fix list cause's level (one map: SEVERITY_WORDS). Never "Blocking", "Rule issue",

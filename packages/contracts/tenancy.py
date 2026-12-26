@@ -121,6 +121,7 @@ TABLES = {
     "availability": Table(DEPARTMENT),
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
+    "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),
     "branding_images": Table(platform("Installation artwork"), "content"),
     "bulk_staged": Table(DEPARTMENT, "payload"),
@@ -178,6 +179,7 @@ TABLES = {
     "operating_calendars": Table(DEPARTMENT, "definition"),
     "organisation_feature_flags": Table(DIRECT),
     "organisation_settings": Table(DIRECT, "values"),
+    "organisation_subscriptions": Table(DIRECT, "terms"),
     "organisations": Table(Owner("organisation", scope="id")),
     "outbox": Table(DEPARTMENT, "payload"),
     "people": Table(DIRECT, "rota_aliases tags"),
@@ -299,6 +301,7 @@ FORMATS_BY_WRITER = {
     "api/services/score_check_isolation:_main:fdopen": scoped("score_check_extraction_jobs"),
     "api/services/score_check_isolation:_main:open": platform("Isolated parser output sink"),
     "web/src/account_memory:KEY": platform("Remembered sign-in"),
+    "web/src/api:FIRST_READS": scoped("sessions"),
     "web/src/api:PENDING_STORE": scoped("command_receipts"),
     "web/src/api:ROTATED": platform("Browser session renewal signal"),
     "web/src/app:PHONE_CONTINUE": scoped("workspaces"),
@@ -335,6 +338,7 @@ def _names(namespace: str, names: str, owner: Owner) -> dict[str, Owner]:
 CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
+    "session:plan_growth": scoped("people"),
     **_names("projection", """
         direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
@@ -355,7 +359,8 @@ CACHES = {
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
     "web/src/dom:ruleCache": scoped("departments"),
-    **_names("web/src/person_label", "codeCache levelCache narrowCache", scoped("departments")),
+    **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
+    "web/src/kept_answers:answersCache": scoped("workspaces"),
     "web/src/planner_people:rotationCache": scoped("departments"),
     "web/src/planner_week:ruleCache": scoped("workspaces"),
     "web/src/planner_why:cache": scoped("workspaces"),
@@ -384,6 +389,11 @@ CACHES = {
              platform("Worker timers")),
     "worker/main:_CLAIM_FAIRNESS": platform("Worker lane claim fairness state"),
     **_names("worker/main", "_RECOVERY_RETRIES _LEASES_TO_END _REFUSED_OFFER_RETRIES", platform("Worker retry times by job id")),
+    "worker/main:_BENCHMARK_JOBS": scoped("jobs"),
+    "worker/organisation_faults:_RESTING": platform("Worker retry times by organisation"),
+    "worker/organisation_faults:_DATABASE_FAULTS": platform("Operational fault state"),
+    "worker/main:_cover_look_ended": platform("Worker turn among organisations"),
+    "api/services/read_projection_warming:_last_warmed": platform("Worker turn among organisations"),
     **_names("api/db", "_live_relationship_options live_mentorship_clause", platform("Query structure")),
     **_names("api/db", "_faults _engine_faults", platform("Operational fault counters")),
     "api/db:_deadline_connection": platform("Database deadline state"),

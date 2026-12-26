@@ -89,7 +89,7 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
 
 def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
     person = h.seed['people'][0]
-    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-12')
+    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-13')
     workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
                         people=[person])['workspace']
     h.publish(workspace)
@@ -105,7 +105,7 @@ def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
 
 def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):
     person = h.seed['people'][0]
-    workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-12')
+    workspace = h.workspace('Synthetic Sunday night quota', '2026-10-04', '2026-10-13')
     workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
                         people=[person])['workspace']
     h.publish(workspace)

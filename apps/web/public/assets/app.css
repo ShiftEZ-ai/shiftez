@@ -1067,6 +1067,8 @@ button.health-pill:hover{filter:brightness(.97)}
 /* With the settings search above it the side sticks as one, and the menu scrolls under the search. */
 .config-side{position:sticky;top:calc(var(--topbar-height,var(--top-h)) + var(--space-4));z-index:21;display:flex;flex-direction:column;gap:var(--space-2-5);min-width:0}
 .config-side>.config-nav{position:static;margin-inline:0;max-height:calc(100dvh - var(--topbar-height,var(--top-h)) - var(--space-4) - var(--pb,40px) - var(--status-footer-height,36px) - 46px)}
+/* A soft lower edge while more of the menu follows. It takes its own room after the last item, so at the end it lies on nothing. */
+.config-nav::after{content:'';position:sticky;bottom:calc(-1 * var(--space-1-5));z-index:1;flex:none;height:var(--space-6);background:linear-gradient(transparent,var(--bg));pointer-events:none}
 /* Sized from the page's own paddings (it starts and sticks one top padding below the bar), so a short page never scrolls. */
 /* It scrolls (so it clips): 2px of room inside keeps the active item's 1px line and focus ring whole; the -2px keeps the items' edge. */
 .config-nav .button{justify-content:flex-start;gap:var(--space-2);min-height:32px;padding:0 var(--space-2-5);border:0;border-radius:var(--r);margin:0;font-weight:500;color:var(--ink-2);white-space:nowrap}
@@ -1077,7 +1079,7 @@ button.health-pill:hover{filter:brightness(.97)}
 @media(min-width:721px){html:has(.config-layout){scrollbar-gutter:stable}html:has(#main .page-tabs-wrap){scrollbar-gutter:stable}.config-pane>.section-head{min-height:36px}.brand-settings>.section-head{min-height:36px}}
 /* Configuration › Scheduling groups: the planning settings sit under the groups list (P2-FE). */
 .planning-settings{margin-top:var(--space-4)}
-@container work (max-width:836px){.config-layout,.sk-config{grid-template-columns:minmax(0,1fr)}.config-side{position:static}.config-side>.config-nav{max-height:none}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:var(--space-2)}}
+@container work (max-width:836px){.config-layout,.sk-config{grid-template-columns:minmax(0,1fr)}.config-side{position:static}.config-side>.config-nav{max-height:none}.config-nav::after{content:none}.config-nav{position:static;max-height:none;margin:0;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-bottom:var(--space-2)}}
 .config-here{display:none}
 /* Beside an open side panel the settings menu is one closed row next to the search; a press opens it under them. */
 @media(min-width:721px){@container work (max-width:836px){

@@ -519,7 +519,7 @@ and a desktop window narrowed below it gets the same rule at once.
   then seven areas (`CONFIG_KINDS` groups in `config_kinds.ts`): Duties & hours, Places & services, People, Planning,
   Messages & alerts, Organisation, Access & connections. The area of the section on screen is open; the others fold to
   their name and icon (`settings_nav.ts`), and opening one never leaves the page. A person with few sections sees them
-  all, unfolded. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
+  all, unfolded. While more of the menu follows below, its lower edge is soft. Record lists carry their count. No catch-all section or tab ("Advanced", "Other") and no tab for one
   control. An address that ever opened a setting still does (`ROUTE_ALIASES`, old tabs included).
   Organisation details holds what applies to every department (`organisation_settings.py`); only an admin who may change
   organisation-wide settings sees its invitation settings, departments and members (`organisation_members.ts`); other admins see the rest locked.
@@ -559,6 +559,10 @@ and a desktop window narrowed below it gets the same rule at once.
   most services keep are said there too ("Usual hours: …"); a row names only hours that differ. A repeated type is a group heading. The
   columns behind the line stay in Properties, Filter, Group and Sort; Switch off is in the row's menu.
 - **Setup guide** leads with the next step, then what is left, then what is optional; done steps are a short list last.
+- Opening hours in force open on at least one day; the list names the open days.
+- The Setup guide orders its steps so that what a form chooses from comes first (hours before services, ranks before duty
+  types). A list it opens filtered is filtered for that visit only (`openOnce`); a filter someone sets stays theirs.
+- An action that needs a choice asks for it ("Choose…"), never takes the first of several.
 - While a section is read its menu and search are already there and work; only the pane waits, as a skeleton from the
   first frame, and what replaces it is never faded in from nothing. A read that fails says so in the pane, with Retry.
   The pressed section is marked at once and its button never turns busy: no spinner beside a name, and nothing moves.

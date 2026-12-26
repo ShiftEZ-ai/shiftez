@@ -48,6 +48,14 @@ def test_data_health_stays_first_and_set_hours_opens_the_clinics_without_hours(b
         rows = page.locator('.config-pane[data-kind=services] .dt-body tbody tr')
         expect(rows).to_have_count(1)  # only the clinic without opening hours
         expect(rows.filter(has_text=clinic['name']).filter(has_text='Not set')).to_have_count(1)
+        # The guide's filter was for that visit: from the menu, also after a reload, the list is whole again.
+        everyone = len([s for s in h.get('admin', '/api/catalogues')['services'] if s.get('active') is not False])
+        assert everyone > 1
+        navigate(page, 'configuration/locations')
+        navigate(page, 'configuration/services')
+        expect(rows).to_have_count(everyone)
+        page.reload()
+        expect(rows).to_have_count(everyone)
     finally:
         context.close()
 
@@ -130,8 +138,8 @@ def test_empty_recurring_sessions_offer_the_missing_step_not_create(browser, liv
 
 
 def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(browser, live_server, h):
-    """Issue 2738: a new department guides Location types -> Locations -> Services -> Duty types -> Ranks -> People
-    without unguided dead ends, and shows missing-prerequisite links only while the prerequisite is missing."""
+    """Issue 2738: a new department guides Opening hours -> Location types -> Locations -> Services -> Ranks -> Duty types
+    -> People, each form after what it chooses from, without unguided dead ends, and shows missing-prerequisite links only while the prerequisite is missing."""
     with transaction(h.app.state.engine, write=True) as db:
         dept = m.Department(organisation_id=h.seed['organisation_id'], name='Synthetic fresh setup department')
         db.add(dept)
@@ -143,11 +151,9 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
     try:
         navigate(page, 'configuration/setup')
         titles = page.locator('.setup-step .setup-title strong').all_inner_texts()
-        assert titles.index('Location types') == 0
-        assert (titles.index('Location types') < titles.index('Locations') < titles.index('Services')
-                < titles.index('Opening hours') < titles.index('Duty types')
-                < titles.index('Ranks & skills') < titles.index('People & eligibility')), titles
-        expect(page.locator('.setup-step.current')).to_contain_text('Location types')
+        assert titles[:7] == ['Opening hours', 'Location types', 'Locations', 'Services', 'Ranks & skills', 'Duty types',
+                              'People & eligibility'], titles
+        expect(page.locator('.setup-step.current')).to_contain_text('Opening hours')
         # A later step says what it is for behind its "?" (#4685), here with the keyboard.
         keyboard_focus(page.get_by_role('button', name='About People & eligibility', exact=True))
         expect(page.get_by_role('tooltip')).to_contain_text('give them a current rank')
@@ -179,12 +185,14 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_contain_text('Staffed duties need a service')
-        expect(dialog.locator('.missing-setup').get_by_role('button', name='Add services', exact=True)).to_be_visible()
+        # Permitted ranks says that there are none yet; the service is asked for beside it, only where a duty needs one.
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet').get_by_role('button', name='Add ranks', exact=True)).to_be_visible()
+        no_service = dialog.locator('.missing-setup').filter(has_text='Staffed duties need a service')
+        expect(no_service.get_by_role('button', name='Add services', exact=True)).to_be_visible()
         dialog.get_by_label('Purpose', exact=True).select_option('protected')
-        expect(dialog.locator('.missing-setup')).to_be_hidden()
+        expect(no_service).to_be_hidden()
         dialog.get_by_label('Purpose', exact=True).select_option('staffed')
-        expect(dialog.locator('.missing-setup')).to_be_visible()
+        expect(no_service).to_be_visible()
         dialog.get_by_label('Name', exact=True).fill('Morning clinic')
         save_dialog(dialog)
 
@@ -219,7 +227,8 @@ def test_new_department_setup_guide_guides_every_prerequisite_without_dead_ends(
         navigate(page, 'configuration/assignment_types')
         page.locator('.config-pane[data-kind=assignment_types]').get_by_role('button', name='New duty type', exact=True).click()
         dialog = page.get_by_role('dialog', name='New duty type', exact=True)
-        expect(dialog.locator('.missing-setup')).to_have_count(0)
+        expect(dialog.locator('.missing-setup').filter(has_text='No ranks yet')).to_be_visible()
+        expect(dialog.locator('.missing-setup')).to_have_count(1)
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 

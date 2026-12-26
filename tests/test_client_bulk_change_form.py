@@ -141,3 +141,15 @@ assert.deepEqual(sent,[]);
 fill('Sort order','0');
 assert.deepEqual(await preview(),[{field:'sort_order',how:'set',value:0}]);
 """)
+
+
+def test_give_rank_asks_which_rank_and_from_when(client_modules):
+    """The first of several ranks is never chosen for the reader; one choice only stays chosen (Add to programme above)."""
+    run(client_modules, FORM + r"""
+bulk.setBulkContext({...bulk.bulkContext(),choices:(field,key)=>key==='category_id'?[{value:'r1',label:'Consultant'},{value:'r2',label:'Resident'}]:undefined});
+await open('people',[{id:'person-1'}]);await choose('Give rank');
+const rank=form.querySelectorAll('select').find(n=>n.getAttribute('aria-label')==='Rank');
+assert.deepEqual([rank.value,rank.required,rank.querySelectorAll('option').map(o=>o.textContent)],['',true,['Choose…','Consultant','Resident']]);
+const from=form.querySelectorAll('input').find(n=>n.getAttribute('aria-label')==='From');
+assert.equal(dom.missingProblem(from),'Choose a start date');
+""")

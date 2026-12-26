@@ -882,7 +882,9 @@ def department_scale_schedule_views(browser, live_server, h):
                 ('Week', 'schedule/week/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Week view').get_by_role('grid')).to_be_visible(timeout=30000)),
                 # Month draws a month of sessions (about 500 at department scale) as week bands, the new page as days with a line for each duty.
                 ('Month', 'schedule/month/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Month view').locator('.wk-grid.mo .mo-wk, .wl-month .wl-line')).not_to_have_count(0, timeout=30000)),
-                ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)).to_be_visible(timeout=30000)),
+                ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)
+                    # The new page counts them beside each rank; here all have the same one.
+                    .or_(page.get_by_role('rowheader', name=re.compile(rf'\b{count} people\b'))).first).to_be_visible(timeout=30000)),
                 ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
             began = time.perf_counter()
             show(page, route)

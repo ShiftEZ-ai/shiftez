@@ -498,7 +498,7 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
     No view, over two weeks or a month, has a cell outside its page or inside a box that hides it."""
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_schedule import october, settled, watch
-    from .test_browser_schedule_export import open_export
+    from .test_browser_schedule_export import open_export, whole
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
     errors = watch(page)
@@ -516,6 +516,7 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
             for name in ('2 weeks', 'This month'):
                 pick_range(dialog, name)
                 expect(preview.get_by_text('Drawing…', exact=True)).to_have_count(0)
+                whole(preview)
                 assert preview.locator('.export-page').evaluate_all(lost) == [], (layout, name)
                 if layout == 'coverage':
                     expect(preview.locator('.wl-cover thead .wl-cover-total').first).to_be_visible()
@@ -552,6 +553,7 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
             expect(dialog.get_by_label('Active filters', exact=True)).not_to_be_checked()
             shown = preview.locator(pages)
             expect(shown.first, name).to_be_visible()
+            expect(preview, name).not_to_have_attribute('aria-busy', 'true')
             if line:
                 expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
             expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)

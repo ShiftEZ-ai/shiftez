@@ -42,7 +42,6 @@ from packages.domain.generation import MANIFEST
 from packages.domain.recurrence import stored_series_definition
 from packages.domain.reports import workload, report_csv, assignments_csv, calendar
 from packages.domain.schedule_export import CSV_MEDIA, XLSX_MEDIA
-from packages.domain.validation import evaluate
 from packages.domain.conditions import active_rules, scope_matches_throughout
 from . import models as m
 from . import auth as auth_clock, oidc
@@ -1371,14 +1370,19 @@ def create_app(settings: Settings | None = None, engine=None):
         media: {"schema": {"type": "string", "format": "binary"}} for media in (CSV_MEDIA, XLSX_MEDIA)
     }}})
     def schedule_download(request: Request, value: s.ScheduleExportInput):
-        from .services.schedule_export import download
+        from .services.schedule_export import coverage_check, download
         limit_exports(request)
         admit_before_writer(request, csrf=True)
         reader = engine.execution_options(isolation_level="REPEATABLE READ") if engine.dialect.name == "postgresql" else engine
+        require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
+        # The List's own check, made or read before the audited write begins.
+        live = None
+        if isinstance(value.source, s.ScheduleExportPublished):
+            with duty_reader() as db:
+                live = coverage_check(db, actor_for(request, db), value)
         with transaction(reader, write=True, serialize=False) as db:
             actor = actor_for(request, db, write=True)
-            require(not request.query_params, "SCHEMA_INVALID", "Put the download scope in the request body")
-            return download(db, actor, value, request.state.correlation_id)
+            return download(db, actor, value, request.state.correlation_id, live=live)
 
     @app.get("/api/content", response_model=s.DepartmentContentPage)
     def department_content(request: Request, page: int = Query(default=1, ge=1, le=100000),
@@ -3613,6 +3617,20 @@ def create_app(settings: Settings | None = None, engine=None):
                 days.setdefault(day, {"date": day, "added": 0, "removed": 0, "changed": 0})[kind] += 1
             return {"publication_id": pub.id, "supersedes_id": previous.id, "days": sorted(days.values(), key=lambda d: d["date"])}
 
+    def published_staffing(pub, own, org):
+        """What a person reads of the staffing of their own published duties (`own`): places needed and people planned, from
+        the check stored when the rota was published. Nothing is checked again; a duty without a stored check has no row."""
+        from packages.domain.coverage import planned_places
+        rows = {}
+        for row in (pub.validation or {}).get("coverage", []):
+            rows.setdefault(row["shift_id"], []).append(row)
+        said = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS}
+        return {"evaluation": {"valid": True, "error_count": 0, "warning_count": 0, "findings": [],
+                               "coverage": [planned_places(shift, rows[shift["id"]]) for shift in own if shift["id"] in rows]},
+                "publication_id": pub.id, "input_revision": org.input_revision, "availability_revision": org.availability_revision,
+                "as_of": pub.created_at.isoformat(), **said, "issued": {**said, "valid": (pub.validation or {}).get("valid")},
+                "input_changes": [], "rules_note": None}
+
     @app.get("/api/publications/{publication_id}/coverage")
     def coverage(publication_id: str, request: Request, response: Response):
         with duty_reader() as db:
@@ -3634,58 +3652,32 @@ def create_app(settings: Settings | None = None, engine=None):
             own_only = not actor.permits(*s.PERMISSIONS['publications.read_team'])
             db.refresh(pub, attribute_names=("snapshot", "validation") if own_only else ("validation",))
             if own_only:
-                visible = {sh["id"] for sh in schedule.in_force_shifts(
+                own = [sh for sh in schedule.in_force_shifts(
                     pub, pub.snapshot.get("shifts", []), pub.snapshot.get("timezone") or org.timezone)
-                           if any(p["person_id"] == actor.person_id for p in sh["participants"])}
-                require(bool(visible), "NOT_FOUND", "Publication not found", 404)
-            from .services.read_projections import cached, input_stamp
-            from .services.published_inputs import publication_input_changes
-            from .snapshots import current_toolchain_digest
-            from packages.domain.input_manifest import check_key, digest
-            stamp = digest([input_stamp(db, workspace), tag])
-            def build(_, stale):
-                data = domain_snapshot(db, workspace, operational=True)
-                key = check_key(data, current_toolchain_digest())
-                # An edit elsewhere that no check reads (a clinic's description) keeps the stored check: same result.
-                if isinstance(stale, dict) and stale.get("check_key") == key and "evaluation" in stale:
-                    evaluation = stale["evaluation"]
-                else:
-                    evaluation = without_round_evidence(evaluate(data, _skip_rounds=True))
-                changes = [] if own_only else publication_input_changes(db, pub, actor.organisation_id)
-                return {"evaluation": evaluation, "check_key": key, "input_changes": changes}
-            entry = cached(db, [workspace.id], 'publication_coverage', {workspace.id: stamp}, build,
-                           reuse=True)[workspace.id]
+                       if any(p["person_id"] == actor.person_id for p in sh["participants"])]
+                require(bool(own), "NOT_FOUND", "Publication not found", 404)
+                return published_staffing(pub, own, org)
+            from .services.published_coverage import live_check
+            entry = live_check(db, actor, pub, workspace, tag)
             result = without_round_evidence(dict(entry["evaluation"]))
             note = result.pop("rules_note", None)
-            if own_only:
-                result["coverage"] = [r for r in result["coverage"] if r["shift_id"] in visible]
-                # Rule findings are operator information, including on the staff member's own published duties.
-                result["findings"] = []
-                result["error_count"] = result["warning_count"] = 0
-                if "quota_report" in result:
-                    from packages.domain.quotas import project_report
-                    result["quota_report"] = project_report(result["quota_report"], actor.person_id)
-                from .services.fairness import personal_goals
-                result['goals'] = personal_goals(result.get('goals', []), actor.person_id)
-                result["valid"] = result["error_count"] == 0
             # The issued assessment is the publication's own stored evidence, never re-run or rewritten.
             from packages.domain.rota_summary import normalized_check
             from .services.former_staff import checked, without_removed_names
             issued_check = checked(db, normalized_check(pub.validation) or {}, pub.snapshot.get('people'))
             issued = {"label": s.ISSUED_ASSESSMENT_LABEL, "basis": s.ISSUED_ASSESSMENT_BASIS,
                       "valid": issued_check.get("valid")}
-            input_changes = [] if own_only else without_removed_names(db, entry["input_changes"])
-            if not own_only:
-                from .serialization import CHECK_SUMMARY
-                issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
-                              findings=issued_check.get("findings", []))
+            input_changes = without_removed_names(db, entry["input_changes"])
+            from .serialization import CHECK_SUMMARY
+            issued.update({key: issued_check[key] for key in CHECK_SUMMARY if key in issued_check},
+                          findings=issued_check.get("findings", []))
             result, issued = with_leave_wording(db, actor, [result, issued])
             return {"evaluation": result, "publication_id": pub.id,
                     "input_revision": org.input_revision, "availability_revision": org.availability_revision,
                     "as_of": m.now().isoformat(), "label": s.CURRENT_ASSESSMENT_LABEL,
                     "basis": f"As published, re-checked against {s.LIVE_RECHECK_BASIS}. Not attendance.",
                     "issued": issued, "input_changes": input_changes,
-                    "rules_note": None if own_only else note}
+                    "rules_note": note}
 
     @app.get("/api/reports/{publication_id}")
     def report(publication_id: str, request: Request, format: str = "json", person_id: str | None = None, grouping: str | None = None,
@@ -3737,7 +3729,7 @@ def create_app(settings: Settings | None = None, engine=None):
                 from packages.domain.participation import mark_absent
                 from .services.schedule_view import publication_session_flags
                 projection['shifts'] = mark_absent(publication_session_flags(
-                    db, actor, pub, projection['shifts'], projection['timezone']))
+                    db, actor, pub, projection['shifts'], projection['timezone']), person_id)
             if format == 'print':
                 from packages.domain.reports import schedule_print
                 require(layout in {'day', 'week', 'month'}, 'PRINT_LAYOUT', 'Choose day, week or month')
@@ -5105,7 +5097,8 @@ def create_app(settings: Settings | None = None, engine=None):
             query = select(m.RoleBinding).join(m.Identity).where(
                 m.RoleBinding.department_id == actor.department_id, m.Identity.issuer != SWAP_AUTOMATION_ISSUER)
             if not full_access:
-                query = query.where(m.RoleBinding.role == s.INSTALLATION_ADMIN_ROLE)
+                query = query.where(m.RoleBinding.role.in_([
+                    role for role, permission in s.ROLE_GRANT_PERMISSIONS.items() if permission == "access.installation_admin"]))
             bindings = list(db.scalars(query))
             # Include sign-ins without bindings so authorized role managers can select them.
             from .services.access import ROLE_TARGET_IDENTITY_FIELDS, sign_in_identities
@@ -5131,6 +5124,18 @@ def create_app(settings: Settings | None = None, engine=None):
                     "accounts_enabled": store_for(settings) is not None,
                     "institutional_provider": {"issuer": provider.issuer, "enabled": provider.institutional_enabled},
                     "sessions": accounts.session_view(db.get(m.Department, actor.department_id), settings)}
+
+    @app.get("/api/billing", response_model=s.BillingOverview)
+    def billing_overview(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.overview(db, actor_for(request, db))
+
+    @app.get("/api/billing/plans", response_model=s.BillingPlanList)
+    def billing_plans(request: Request):
+        from .services import billing
+        with transaction(engine) as db:
+            return billing.catalogue(db, actor_for(request, db))
 
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):

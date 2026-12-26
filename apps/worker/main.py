@@ -67,6 +67,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from . import organisation_faults
 from .failure_logging import failure_code, job_exception_fields
 from .orderly_stop import HandedOver, OrderlyStop
 
@@ -515,20 +516,61 @@ def deliver_notifications(db, event, *, roles=None, identities=None, cover_duty=
 
 
 _cover_checked = WeakKeyDictionary()  # engine -> the clock minute in which nothing was due
+_cover_look_ended = WeakKeyDictionary()  # engine -> the organisation a look ran out of time at: the next one starts after it
 
 
-def due_cover_checks(engine, db, now, limit):
-    """Cover alerts that are due, looked for once in each clock minute, because looking reads every department's rotas.
-    Sessions start on whole minutes, so an alert is still found on the first pass of the minute it is due. While
-    something is found every pass looks again: a large backlog, or a write that was put off, never waits."""
+def due_cover_checks(engine, now, limit):
+    """Cover alerts that are due, by organisation, looked for once in each clock minute, because looking reads every
+    department's rotas. Sessions start on whole minutes, so an alert is still found on the first pass of the minute it is
+    due. While something is found every pass looks again: a large backlog, or a write that was put off, never waits.
+
+    An organisation whose look fails waits a minute for its next look, but not for its other notices. A look that takes
+    too long makes way for the notices, and the next pass goes on with the organisations it did not reach."""
     from . import cover_alerts
     minute = now.replace(second=0, microsecond=0)
     if _cover_checked.get(engine) == minute:
-        return []
-    checks = cover_alerts.due_checks(db, now, limit)
-    if not checks:
+        return {}
+    resting = organisation_faults.resting(engine, 'notices') + organisation_faults.resting(engine, 'cover alerts')
+    with transaction(engine) as db:
+        organisations = list(db.scalars(select(m.Organisation.id).where(
+            m.Organisation.paused_at.is_(None), m.Organisation.id.not_in(resting)).order_by(m.Organisation.id)))
+    ended = _cover_look_ended.pop(engine, '')
+    organisations.sort(key=lambda organisation_id: organisation_id <= ended)
+    found, left, started = {}, limit, time.monotonic()
+    for organisation_id in organisations:
+        if time.monotonic() - started >= DISPATCH_SECONDS:
+            return found
+        _touch_alive_file()
+        _cover_look_ended[engine] = organisation_id
+        try:
+            with transaction(organisation_engine(engine, organisation_id)) as db:
+                checks = cover_alerts.due_checks(db, organisation_id, now, left)
+        except Exception as exc:
+            if not organisation_faults.failed(engine, 'cover alerts', organisation_id, exc, 'cover_alert_look_failed'):
+                continue
+            if organisation_faults.database_fault(exc):
+                raise
+            return found
+        if checks:
+            found[organisation_id] = checks
+            left -= len(checks)
+            if left <= 0:
+                break
+    _cover_look_ended.pop(engine, None)
+    organisation_faults.passed(engine, 'cover alerts')
+    if not found:
         _cover_checked[engine] = minute
-    return checks
+    return found
+
+
+def organisations_to_notify(db):
+    """The organisations with a notice to deliver or to recheck, the one that waited longest first."""
+    from apps.api.services import announcements, events
+    waiting = db.scalars(select(m.Department.organisation_id).join(m.Outbox, m.Outbox.department_id == m.Department.id).where(
+        m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+        m.Outbox.payload['audience_pending'].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
+        m.Outbox.next_attempt_at <= m.now()).group_by(m.Department.organisation_id).order_by(func.min(m.Outbox.created_at)))
+    return list(dict.fromkeys([*waiting, *announcements.unreconciled(db), *events.unreconciled(db)]))
 
 
 _dropped_alerts_looked = WeakKeyDictionary()
@@ -543,18 +585,33 @@ def catch_up_dropped_alerts(engine):
     _dropped_alerts_looked[engine] = time.monotonic()
     try:
         with transaction(engine) as db:
-            dropped = cover_alerts.has_dropped(db, m.now())
-        if not dropped:
-            return False
-        found, unreadable = retry_write(engine, lambda db: cover_alerts.catch_up(db, m.now()))
+            organisations = cover_alerts.organisations_with_dropped(db, m.now())
+    except Exception as exc:
+        organisations = []
+        _catch_up_failed(engine, exc)
+    waiting = False
+    for organisation_id in organisations:
+        try:
+            # The duties are looked up, and each check marked for good, only under the organisation's own name.
+            found, unreadable = retry_write(organisation_engine(engine, organisation_id),
+                                            lambda db: cover_alerts.catch_up(db, organisation_id, m.now()))
+        except Exception as exc:
+            if _catch_up_failed(engine, exc):
+                break
+            continue
+        waiting |= found
         for outbox_id in unreadable:  # marked by now, so each is named once and never read again
             log.warning('cover_alert_check_unreadable', extra={'outbox_id': outbox_id})
-        return found
-    except Exception as exc:
-        if isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc):
-            _dropped_alerts_looked[engine] -= 540  # nothing was marked: look again in a minute
-        log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
-        return False
+    return waiting
+
+
+def _catch_up_failed(engine, exc):
+    """Log it. Whether the database was busy or away: then nothing was marked, and a minute later it is asked again."""
+    log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
+    away = organisation_faults.everyones(exc)
+    if away:
+        _dropped_alerts_looked[engine] -= 540
+    return away
 
 
 def dispatch_pending(engine):
@@ -564,47 +621,72 @@ def dispatch_pending(engine):
     return departments
 
 
+# After this long a pass goes on to other work. The next one starts with the organisation that then waited longest.
+DISPATCH_SECONDS = 30
+
+
 def dispatch_due(engine):
-    from apps.api.services import announcements, events
+    """Deliver the due notices, each organisation's in a transaction of its own that names it.
+
+    A fault of one organisation's notices does not hold up the others: it waits a minute. A fault of the
+    whole database ends the pass and nobody waits."""
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
+    now = m.now()
+    checks, reminders = due_cover_checks(engine, now, limit), {}
     with transaction(engine) as db:
-        now = m.now()
-        checks = due_cover_checks(engine, db, now, limit)
-        reminders = duty_reminders.due_checks(db, now, limit)
-        due = db.scalar(select(m.Outbox.id).where(
-            m.Outbox.state.in_(['queued', 'retry']), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
-            m.Outbox.payload['audience_pending'].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
-            m.Outbox.next_attempt_at <= m.now()).limit(1))
-        if not (checks or reminders or due or announcements.reconcile(db, pending_only=True) or events.reconcile(db, pending_only=True)):
-            return set()
-    if checks or reminders:
-        return retry_write(engine, lambda db: dispatch_batch(db, limit, cover_checks=checks, reminders=reminders))
-    return retry_write(engine, dispatch_batch)
+        # Off until reminder consent exists. Turning it on needs a look in each organisation, as for cover alerts: this
+        # transaction names none.
+        for reminder in duty_reminders.due_checks(db, now, limit):
+            reminders.setdefault(db.get(m.Department, reminder['department_id']).organisation_id, []).append(reminder)
+        organisations = organisations_to_notify(db)
+    departments, started, resting = set(), time.monotonic(), organisation_faults.resting(engine, 'notices')
+    for organisation_id in dict.fromkeys([*organisations, *checks, *reminders]):
+        if organisation_id in resting:
+            continue
+        _touch_alive_file()
+        bound = organisation_engine(engine, organisation_id)
+        cover, remind = checks.get(organisation_id, ()), reminders.get(organisation_id, ())
+        try:
+            departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
+                            if cover or remind else retry_write(bound, dispatch_batch))
+        except Exception as exc:
+            if organisation_faults.failed(engine, 'notices', organisation_id, exc, 'notice_dispatch_failed'):
+                if organisation_faults.database_fault(exc):
+                    raise
+                return departments
+        if time.monotonic() - started >= DISPATCH_SECONDS:
+            break
+    organisation_faults.passed(engine, 'notices')
+    return departments
 
 
 def dispatch_batch(db, limit=None, *, cover_checks=(), reminders=()):
-    """One bounded transaction, retaining per-event savepoints and retry evidence."""
+    """One organisation's bounded transaction, retaining per-event savepoints and retry evidence.
+
+    The transaction names the organisation. One that names none yet takes the organisation that waited longest."""
     if limit is None:
         limit = (db.get_bind().get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     require_current_schema(db)
     from apps.api.services import announcements, events as event_service
+    organisation_id = db.info.get("rota_organisation_id")
+    if organisation_id is None:
+        organisation_id = next(iter(organisations_to_notify(db)), None)
+        if organisation_id is None:
+            return set()
+        bind_organisation(db, organisation_id)
     from . import cover_alerts
     if cover_checks:
         cover_alerts.enqueue(db, cover_checks)
     if reminders:
         cover_alerts.enqueue(db, reminders, kind=duty_reminders.KIND)
-    reconciled = announcements.reconcile(db)
-    event_departments = event_service.reconcile(db)
+    reconciled = announcements.reconcile(db, organisation_id)
+    event_departments = event_service.reconcile(db, organisation_id)
     reconciled |= event_departments
-    events = list(db.scalars(select(m.Outbox).where(m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
+    events = list(db.scalars(select(m.Outbox).where(
+        m.Outbox.department_id.in_(select(m.Department.id).where(m.Department.organisation_id == organisation_id)),
+        m.Outbox.state.in_(["queued", "retry"]), m.Outbox.kind.not_in(('email', 'push', 'push_test')),
         m.Outbox.payload["audience_pending"].as_boolean().is_not(True), not_paused(m.Outbox.department_id),
         m.Outbox.next_attempt_at <= m.now()).order_by(m.Outbox.created_at).limit(limit).with_for_update(skip_locked=True)))
-    # A transaction belongs to one organisation, named before the cover checks read its rules. The events of the others
-    # stay queued for the next pass.
-    organisations = {event.id: db.get(m.Department, event.department_id).organisation_id for event in events}
-    if events and db.info.get("rota_organisation_id") is None:
-        bind_organisation(db, organisations[events[0].id])
-    events = [event for event in events if organisations[event.id] == db.info["rota_organisation_id"]]
     cover_duties = cover_alerts.prepare(db, events)
     recipients, departments = {}, set(reconciled)
     for event in events:
@@ -1188,15 +1270,47 @@ def persist_generation_terminal(engine, claim, result, *, deadline):
     raise DatabaseWriteTimeout()
 
 
-def enabled_jobs():
-    disabled = select(m.Workspace.id).join(m.Department).where(
-        m.Workspace.origin == 'auto', m.Department.score_check_enabled.is_(False))
-    return and_(not_paused(m.Job.department_id), or_(m.Job.workspace_id.is_(None), m.Job.workspace_id.not_in(disabled)))
+# Job id -> whether its rota is a score check benchmark, which never changes. Holds only the jobs waiting now.
+_BENCHMARK_JOBS: dict[str, bool] = {}
+
+
+def benchmark_job(db, job_id):
+    """Whether the job works on a score check benchmark. Reads the rota, so the transaction names its organisation."""
+    return db.scalar(select(m.Workspace.id).join(m.Job, m.Job.workspace_id == m.Workspace.id).where(
+        m.Job.id == job_id, m.Workspace.origin == 'auto')) is not None
+
+
+def switched_off_jobs(engine, *, recovering_worker=None):
+    """Waiting benchmark jobs of departments that switched score checks off: they wait until it is on again.
+
+    The queue belongs to every organisation, but a rota is read only in a transaction that names its own."""
+    global _BENCHMARK_JOBS
+    with transaction(engine) as db:
+        waiting = db.execute(select(m.Job.id, m.Department.organisation_id).join(
+            m.Department, m.Department.id == m.Job.department_id).where(
+            m.Department.score_check_enabled.is_(False), m.Job.workspace_id.is_not(None), not_paused(m.Job.department_id),
+            or_(m.Job.status == 'queued', lost_job(recovering_worker)))).all()
+    known, unread = dict(_BENCHMARK_JOBS), {}
+    for job_id, organisation_id in waiting:
+        if job_id not in known:
+            unread.setdefault(organisation_id, []).append(job_id)
+    for organisation_id, job_ids in unread.items():
+        with transaction(organisation_engine(engine, organisation_id)) as db:
+            found = set(db.scalars(select(m.Job.id).join(m.Workspace, m.Workspace.id == m.Job.workspace_id).where(
+                m.Job.id.in_(job_ids), m.Workspace.origin == 'auto')))
+        known.update((job_id, job_id in found) for job_id in job_ids)
+    _BENCHMARK_JOBS = current = {job_id: known[job_id] for job_id, _ in waiting}
+    return [job_id for job_id, benchmark in current.items() if benchmark]
+
+
+def enabled_jobs(switched_off):
+    return and_(not_paused(m.Job.department_id), m.Job.id.not_in(switched_off))
 
 
 def oldest_queued_job(engine):
+    switched_off = switched_off_jobs(engine)
     with transaction(engine) as db:
-        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
+        job = db.execute(select(m.Job.id, m.Job.created_at).where(enabled_jobs(switched_off), generation_sequence.ready_to_lease(), m.Job.status == 'queued')
                          .order_by(m.Job.created_at, m.Job.id).limit(1)).first()
         return ({'job_id': job.id, 'queued_seconds': max(0, (m.now() - aware(job.created_at)).total_seconds())}
                 if job else {'job_id': None, 'queued_seconds': 0})
@@ -1212,8 +1326,9 @@ _LEASES_TO_END: dict[tuple[str, int], float] = {}
 RECOVERY_FAILED_SECONDS = 150
 
 
-def wanted_jobs(kinds):
-    return enabled_jobs() if kinds is None else enabled_jobs() & m.Job.kind.in_(kinds)
+def wanted_jobs(kinds, switched_off):
+    enabled = enabled_jobs(switched_off)
+    return enabled if kinds is None else enabled & m.Job.kind.in_(kinds)
 
 
 def lost_job(recovering_worker=None):
@@ -1224,7 +1339,7 @@ def lost_job(recovering_worker=None):
     return and_(m.Job.status == 'running', lost)
 
 
-def lost_jobs(db, *, recovering_worker=None, kinds=None):
+def lost_jobs(db, *, recovering_worker=None, kinds=None, switched_off=()):
     """The lost jobs to recover in this pass, each with its organisation and attempt.
 
     Those that failed least come first, then the oldest. One on its pause is left out. So jobs that cannot be
@@ -1236,21 +1351,23 @@ def lost_jobs(db, *, recovering_worker=None, kinds=None):
     order = [case(failures, value=m.Job.id, else_=0)] if failures else []
     return db.execute(select(m.Job.id, m.Department.organisation_id, m.Job.attempts)
                       .join(m.Department, m.Department.id == m.Job.department_id)
-                      .where(wanted_jobs(kinds), lost_job(recovering_worker), m.Job.id.not_in(paused))
+                      .where(wanted_jobs(kinds, switched_off), lost_job(recovering_worker), m.Job.id.not_in(paused))
                       .order_by(*order, m.Job.created_at, m.Job.id).limit(settings.worker_batch_size)).all()
 
 
-def queued_job_available(db, *, kinds=None):
+def queued_job_available(db, *, kinds=None, switched_off=()):
     """Read-only poll: whether claim_job would admit a queued job."""
     settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
     return db.scalar(select(m.Job.id).where(
-        wanted_jobs(kinds), queued_job_admission(m.now(), settings), generation_sequence.ready_to_lease()).limit(1)) is not None
+        wanted_jobs(kinds, switched_off), queued_job_admission(m.now(), settings), generation_sequence.ready_to_lease()).limit(1)) is not None
 
 
 def check_admitted(engine):
     """A queued check, such as a saved edit's validation, that the claim would admit now."""
+    switched_off = switched_off_jobs(engine)
     with transaction(engine) as db:
-        return bool(lost_jobs(db, kinds=CHECK_KINDS)) or queued_job_available(db, kinds=CHECK_KINDS)
+        return (bool(lost_jobs(db, kinds=CHECK_KINDS, switched_off=switched_off))
+                or queued_job_available(db, kinds=CHECK_KINDS, switched_off=switched_off))
 
 
 def claim_pending(engine, *, recovering_worker=None, kinds=None):
@@ -1261,18 +1378,19 @@ def claim_pending(engine, *, recovering_worker=None, kinds=None):
             continue
         _touch_alive_file()
         end_lease(engine, job_id, attempt)
+    switched_off = switched_off_jobs(engine, recovering_worker=recovering_worker)
     with transaction(engine) as db:
-        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds)
-        available = lost or queued_job_available(db, kinds=kinds)
+        lost = lost_jobs(db, recovering_worker=recovering_worker, kinds=kinds, switched_off=switched_off)
+        available = lost or queued_job_available(db, kinds=kinds, switched_off=switched_off)
     recovered = ()
     if lost:  # never waits on full slots; whether a job can start is only known after it
         recovered = recover_lost_jobs(engine, lost, recovering_worker=recovering_worker)
         with transaction(engine) as db:
-            available = queued_job_available(db, kinds=kinds)
+            available = queued_job_available(db, kinds=kinds, switched_off=switched_off)
     if not available:
         return None
     first = recovered if recovering_worker is not None else ()
-    return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first))
+    return retry_write(engine, lambda db: claim_job(db, kinds=kinds, first=first, switched_off=switched_off))
 
 
 def recover_lost_jobs(engine, lost, *, recovering_worker=None):
@@ -1644,10 +1762,12 @@ def recover_job(db, old):
     queue_generation_outcome(db, old)
 
 
-def claim_job(db, *, kinds=None, first=()):
+def claim_job(db, *, kinds=None, first=(), switched_off=()):
     """Claim under the writer lock, so concurrent claimers (lanes or workers) never take the same job.
 
-    `first` names jobs to prefer: the ones a restarted worker has just recovered."""
+    The queue belongs to every organisation; once a job is chosen the transaction names its organisation, before anything
+    of its rota is read. `first` names jobs to prefer: the ones a restarted worker has just recovered. `switched_off`
+    names those to leave out (switched_off_jobs)."""
     from apps.api.workspace_baselines import retain_terminal_generation_manifest
 
     require_current_schema(db)
@@ -1655,7 +1775,7 @@ def claim_job(db, *, kinds=None, first=()):
     now = m.now()
     # Recheck deployment-wide capacity under the writer lock.
     # Count paused features and other departments until their leases expire.
-    queued = select(m.Job).where(wanted_jobs(kinds), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
+    queued = select(m.Job).where(wanted_jobs(kinds, switched_off), queued_job_admission(now, settings), generation_sequence.ready_to_lease())
     if first:
         queued = queued.order_by(m.Job.id.in_(first).desc())
     # Deferred edit checks are the interactive user's confirmation. Give them the first turn while
@@ -1713,6 +1833,11 @@ def claim_job(db, *, kinds=None, first=()):
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         return None
+    department = db.get(m.Department, job.department_id)
+    organisation_id = department.organisation_id
+    bind_organisation(db, organisation_id)
+    if not department.score_check_enabled and benchmark_job(db, job.id):
+        return None  # queued or switched off since switched_off_jobs looked; the next pass leaves it out
     if job.kind == 'generation' and (damaged_search_control(job, snapshot=job.input_snapshot)
             or damaged_generation_context(job.input_snapshot) or damaged_generation_resume(job)):
         # No lease starts for malformed context. Use the same access precedence as terminal recovery.
@@ -1778,8 +1903,7 @@ def claim_job(db, *, kinds=None, first=()):
     previous = progress_mapping(job.progress) or {}
     was_edit = job.kind == 'validation' and previous.get(VALIDATION_PRIORITY_KEY) == 'edit'
     was_aged = aware(job.created_at) <= aware(now) - timedelta(seconds=30)
-    edit_org = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
-                if was_edit else None)
+    edit_org = organisation_id if was_edit else None
     _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit, edit_org=edit_org)
     job.progress = {"stage": initial_stage, "elapsed_seconds": 0,
                     **({key: previous.get(key, default) for key, default in
@@ -1796,7 +1920,7 @@ def claim_job(db, *, kinds=None, first=()):
     return {"id": job.id, "kind": job.kind, "input": job.input_snapshot, "input_fingerprint": job.input_fingerprint,
             "attempt": attempt,
             "department_id": job.department_id, "requested_by": job.requested_by, "lease_started": lease_started,
-            "organisation_id": db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id)),
+            "organisation_id": organisation_id,
             "queued_at": job.created_at,
             "resume_state": job.resume_state, 'resume_checkpoint': job.resume_checkpoint,
             "search_control": job.search_control, "progress": job.progress}
@@ -2373,7 +2497,8 @@ _app_beat = WeakKeyDictionary()
 
 
 def _touch_alive_file():
-    if ALIVE_FILE:
+    """Tell the container's health check that the worker is well. It is not while the database refuses its work for long."""
+    if ALIVE_FILE and not organisation_faults.lasting():
         with open(ALIVE_FILE, 'w') as handle:
             handle.write(m.now().isoformat())
 
@@ -2413,7 +2538,7 @@ def heartbeat(engine, *, deadline=None, record_worker=True, ping=True):
         retry_write(engine, write, deadline=deadline, serialize=False)
         _beat[engine] = time.monotonic()
         _touch_alive_file()
-        if ping:
+        if ping and not organisation_faults.lasting():
             ping_app_heartbeat(engine)
     except Exception as exc:  # a missing heartbeat must never stop the work itself
         log.warning("worker_heartbeat_failed", extra={"error_code": type(exc).__name__})
@@ -2533,22 +2658,21 @@ def resume_refused_offers(engine, limit=25):
         for swap_id, due in list(_REFUSED_OFFER_RETRIES.items()):
             if due <= started:
                 _REFUSED_OFFER_RETRIES.pop(swap_id, None)
-        with transaction(engine) as db:
+        with transaction(engine) as db:  # names no organisation: it reads offers, jobs and notices, never a rota
             waiting = _refused_offers_waiting[engine] = deque(
                 swaps.organisations_with_refused_automation(db, paused=list(_REFUSED_OFFER_RETRIES)))
     resumed = 0
     while waiting:
         organisation_id = waiting[0]
-        with transaction(engine) as db:
-            bind_organisation(db, organisation_id)
+        bound = organisation_engine(engine, organisation_id)
+        with transaction(bound) as db:
             refused = swaps.refused_automation(db, organisation_id, limit, paused=list(_REFUSED_OFFER_RETRIES))
         for swap_id, job_id in refused:
             def resume(db):
                 require_current_schema(db)
-                bind_organisation(db, organisation_id)
                 return swaps.resume_audience(db, swap_id, job_id)
             try:
-                resumed += retry_write(engine, resume)
+                resumed += retry_write(bound, resume)
             except (DatabaseWriteDeferred, DatabaseWriteTimeout):
                 raise  # a busy writer is no fault of the offer: the next pass goes on here
             except Exception as exc:
@@ -2657,11 +2781,16 @@ def prune_generation_state(engine, *, settings=None):
     if time.monotonic() - _generation_pruned.get(engine, -3600.0) < 600:
         return 0
     settings = settings or engine.get_execution_options().get('rota_write_settings') or Settings.from_env()
-    def prune(db):
-        prune_abandoned_feasibility_results(db, settings.worker_batch_size)
-        return prune_generation_resume(db, days=settings.generation_resume_days, limit=settings.worker_batch_size)
-
-    count = retry_write(engine, prune, serialize=False)
+    retry_write(engine, lambda db: prune_abandoned_feasibility_results(db, settings.worker_batch_size), serialize=False)
+    with transaction(engine) as db:
+        organisations = list(db.scalars(select(m.Department.organisation_id).join(
+            m.Job, m.Job.department_id == m.Department.id).where(m.Job.kind == 'generation',
+            or_(m.Job.resume_state.is_not(None), m.Job.resume_checkpoint.is_not(None))).distinct()))
+    count = 0
+    for organisation_id in organisations:  # whether a rota is still a draft is read under its own organisation
+        count += retry_write(organisation_engine(engine, organisation_id), lambda db: prune_generation_resume(
+            db, days=settings.generation_resume_days, limit=settings.worker_batch_size,
+            organisation_id=organisation_id), serialize=False)
     _generation_pruned[engine] = time.monotonic()
     return count
 

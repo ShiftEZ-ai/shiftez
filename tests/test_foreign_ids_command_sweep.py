@@ -47,7 +47,8 @@ NOT_REFUSED = {
         ('table_view.create:fairness', 'categories'), ('table_view.create:fairness', 'assignment_types'))},
 }
 # Requests that name no stored record. Any other request must name one, so a case cannot quietly stop testing anything.
-NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled branding.undo branding.update
+NAMES_NO_RECORD = set('''absence_report.settings account.end_other_sessions ai_provider.enabled billing.plan.choose billing.plan.save
+    branding.undo branding.update
     catalogue.create catalogue.create:people email.microsoft.connect email.microsoft.disconnect event_types.import_defaults
     feedback.create integration.github.connect integration.github.disconnect integration.github.test notification.ack_all
     policy.create policy.create:max_hours push.subscribe pwa.provider.resume pwa.system.update review_route.create
@@ -60,6 +61,9 @@ SHARED_SIGN_INS = {(kind, 'sibling', 'identities') for kind in (
 # An event or announcement may name anyone in the organisation (services/events.py:check_audience), and nobody outside it.
 SHARED_PEOPLE = {(kind, 'sibling', 'people') for kind in (
     'catalogue.create:department_content', 'catalogue.create:event_types', 'catalogue.create:events')}
+
+# The installation offers these to every organisation, so no neighbour owns one.
+SHARED_BY_ALL = {'billing_plans'}
 
 # ---- Requests with every optional id filled in: named kind:what ----
 
@@ -617,7 +621,8 @@ def answer(reply, ident):
 def problems(world, name, change, body):
     owner, found = world.client(change.role), []
     # The requests that are not refused come last, since they may save something of this department.
-    targets = sorted(substitutions(world, body), key=lambda target: (name, target[1].name, target[0][-1]) in NOT_REFUSED)
+    targets = sorted((place for place in substitutions(world, body) if place[1].name not in SHARED_BY_ALL),
+                     key=lambda target: (name, target[1].name, target[0][-1]) in NOT_REFUSED)
     if bool(targets) == (name in NAMES_NO_RECORD):
         found.append(f'{name} names {len(targets)} stored records: correct NAMES_NO_RECORD or the request')
     copies = {scope: Neighbour(world, scope).copy_all(targets) for scope in SCOPES}

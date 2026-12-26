@@ -125,7 +125,7 @@ def tab_alert_script(client_modules):
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
-    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    set_badge = cut('\n' + (client_modules / 'badge.js').read_text(encoding='utf-8'), r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
     return (
@@ -740,13 +740,36 @@ def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_mod
 let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
 const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
 const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
-  frameShown=false,keep=false,quiet=false;
+  frameShown=false,keep=false,quiet=false,code=null;
 const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
 """ + build + r"""
 };
 const draws=[draw(),draw()];
 answer();await Promise.all(draws);
 console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
+def test_the_wait_for_the_page_that_shows_a_save_always_ends(client_modules):
+    """#5136: a save's message waits for the Schedule drawn after it; a page left or a read that fails ends the wait."""
+    asks = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(onSaveDrawn\(.*?\n\}\);)')
+    assert node(r"""
+let ask,view,ownSaveCount,shownSaves,refreshFailed,redrawOwed,latestRender,reading;
+const onSaveDrawn=f=>{ask=f;},schedSubPage=()=>false,refreshes={running:()=>reading};
+""" + asks + r"""
+async function said(end){
+  view='schedule';ownSaveCount=1;shownSaves=0;refreshFailed=redrawOwed=false;latestRender=Promise.resolve();
+  let settle,answer='waits';reading=new Promise((ok,no)=>{settle=error=>{reading=null;error?no(error):ok();};});
+  void ask().then(fresh=>{answer=fresh;});
+  await new Promise(done=>setTimeout(done,5));const before=answer;end(settle);
+  await new Promise(done=>setTimeout(done,5));return [before,answer];
+}
+const out={shown:await said(settle=>{shownSaves=1;settle();}),
+  left:await said(settle=>{view='home';settle(new Error('PAGE_LEFT'));}),  // leaving a page aborts its reads
+  failed:await said(settle=>{refreshFailed=true;settle(new Error('offline'));}),
+  heldBack:await said(settle=>{redrawOwed=true;settle();})};
+shownSaves=1;out.there=ask();shownSaves=0;view='home';out.elsewhere=ask();
+console.log(JSON.stringify(out));""") == {'shown': ['waits', True], 'left': ['waits', True], 'failed': ['waits', False],
+                                          'heldBack': ['waits', False], 'there': None, 'elsewhere': None}
 
 
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
@@ -1875,7 +1898,7 @@ def test_the_start_up_pulse_read_is_the_live_check_while_the_stream_is_up(client
     reload the account and every list); a minute after the start-up read it checks once, and once the stream has gone
     quiet it checks every 10 s again. boot's pulse handler and the tick are the compiled app's own."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\)\]\);")
+    started = cut(source, r"background\('/api/pulse'\)\.then\((p => \{ if \(stale\(\)\).*?\} \}), \(\) => \{ \}\);")
     tick = pulse_timer(source)
     got = node(r"""
 let now=1_000_000;const Date={now:()=>now};

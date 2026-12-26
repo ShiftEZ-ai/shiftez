@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from packages.domain import schedule_export as files
+from packages.domain.validation import ENGINE_VERSION, check_contracts
 from .test_print_paper_layout_defects import PRINT_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
@@ -550,11 +551,11 @@ SAID = {
     'absent': ({'absent': True, 'cover': 'filled'}, 'Absent · needs cover', 'Absent · needs cover'),
     'closed': ({'closed': True}, 'Closed', ''),
     'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
-    'waiting': ({'changed': True}, 'Checking', 'Unknown'),
+    'waiting': ({'changed': True}, 'Checking', 'Checking'),
     'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
     'one double-booked, another absent': ({'booked': True, 'absent': 'b', 'cover': 'filled'}, 'Double-booked · 1 more', 'Double-booked'),
     'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
-    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
+    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover · Checking'),
     'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),
 }
 
@@ -565,11 +566,10 @@ def test_the_list_and_the_file_lead_with_the_same_word(client_modules, case):
     got = drawn(client_modules, ['list'], data=True, **state)
     shift, validation = got['data']['shift'], got['data']['validation']
     assert got['list']['badges'][0] == status, got['list']['badges']
-    # A draft changed since its check has no proof of cover for a file (_current_draft_validation).
     rows = [{**r, 'start': shift['start'], 'end': shift['end']} for r in validation['coverage'] if r['shift_id'] == 'broke']
-    checked = None if state.get('changed') else files.CoverageIndex(
-        {'broke': tuple(rows)}, {'broke': tuple(f for f in validation['findings'] if f['shift_id'] == 'broke')})
-    assert files._coverage_value(shift, checked) == coverage
+    whole = {**validation, 'coverage': rows, 'engine_version': ENGINE_VERSION, 'contracts': check_contracts(), 'scope': None}
+    checked = files.earlier_coverage_index(whole, running=True) if state.get('changed') else files.live_coverage_index(whole)
+    assert checked is not None and files._coverage_value(shift, checked) == coverage
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

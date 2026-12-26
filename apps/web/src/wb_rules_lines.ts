@@ -186,9 +186,9 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   /** Whether a finding of the rule in force still holds in the draft, once the server has checked it. */
   const stands=(x:Issue)=>{if(!x.line_ids.length)return true;if(x.line_ids.some(id=>!lineOf(id)))return false;if(!x.line_ids.some(id=>r.changedLine(lineOf(id)!))||!r.checked())return true;
     return x.kind==='both'?r.issues(x.line_ids[0]).some(i=>i.kind==='both'&&i.other===x.line_ids[1]):x.kind==='duplicate'?r.issues(x.line_ids[0]).some(i=>i.kind==='same'):false;};
-  function side(l:RuleLine,run:()=>void,label:string,tip=''):HTMLElement{
+  function side(l:RuleLine,run:()=>void,label:string,tip='',strength=false):HTMLElement{
     const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),press=el('button',{type:'button',class:'wr-num','aria-label':label,'data-tip':tip||undefined},big.number,big.unit?el('small',{},big.unit):'');
-    press.addEventListener('click',run);const box=el('div',{class:'wr-pickside'},press,whoPills(r,l),l.where?.conditions?.length&&!only(l,'service_ids')?wherePills(r,l,1):'');
+    press.addEventListener('click',run);const box=el('div',{class:'wr-pickside'},press,...(strength?big.levels:[]),whoPills(r,l),l.where?.conditions?.length&&!only(l,'service_ids')?wherePills(r,l,1):'');
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */
   function clash(g:Issue[],a:RuleLine,b:RuleLine):HTMLElement[]{
@@ -197,8 +197,11 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     const can=(w:RuleLine,loser:RuleLine)=>r.editable&&!r.unsettled()&&!(e.safety&&!e.mixed_safety)&&!setsSafety(e,loser)&&saysAll(w,loser)&&!!without(loser.who,w.who);
     const mine=(l:RuleLine)=>l.numbers.max?.value??null,floor=(l:RuleLine)=>l.numbers.min?.value??null;
     const strict=mine(a)!=null&&mine(b)!=null?Math.min(mine(a)!,mine(b)!):floor(a)!=null&&floor(b)!=null?Math.max(floor(a)!,floor(b)!):null;
-    const one=(l:RuleLine,o:RuleLine,first:boolean)=>can(l,o)?side(l,win(first),`This number wins: line ${lines().indexOf(l)+1}`,'This number wins for the people both lines reach. It joins your changes until you propose it.'):side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`,'Open this line');
-    const keep=el('button',{type:'button',class:'wr-pickside is-now','data-tip':'What happens now'},strict==null?wbIcon('check',16):el('b',{},String(strict)),el('span',{},'Keep both, stricter counts'));
+    const one=(l:RuleLine,o:RuleLine,first:boolean)=>can(l,o)?side(l,win(first),`This number wins: line ${lines().indexOf(l)+1}`,'This number wins for the people both lines reach. It joins your changes until you propose it.',true):side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`,'Open this line',true);
+    // The number that counts says how strong it is: a wish that is stricter than a must is still a wish. Of two equal ones the stronger is named.
+    const strength=[a,b].filter(l=>strict!=null&&(mine(a)!=null&&mine(b)!=null?mine(l):floor(l))===strict).map(l=>bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)).levels)
+      .sort((x,y)=>Number(y.some(isMust))-Number(x.some(isMust)))[0]||[];
+    const keep=el('button',{type:'button',class:'wr-pickside is-now','data-tip':'What happens now'},strict==null?wbIcon('check',16):el('b',{},String(strict)),...strength,el('span',{},'Keep both, stricter counts'));
     keep.addEventListener('click',()=>desk.list().acknowledge(g));
     // A must can win over a wish, never the other way round: said where the choice is missing.
     const waits=r.editable?r.unsettled():'',held=r.editable&&(losesAMust(a,b)||losesAMust(b,a));
@@ -210,6 +213,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
 }
 /** "≤ 5" of "≤ 5 duties per calendar week": the unit is the card's own. */
 const shortNumber=(said:string)=>/^[≤≥=→]?\s*[\d.,]+(?:\s*[–-]\s*[\d.,]+)?/.exec(said)?.[0].trim()||said.split(' · ')[0];
+const isMust=(badge:HTMLElement)=>badge.dataset.level==='mandatory';
 type Setting=RuleLine['numbers'][string];
 const STRENGTHS=['mandatory','critical','high','medium','low'];
 /** How strong a number is, 0 the strongest. One without a word is a must, as the server reads it. A strength left to a

@@ -26,6 +26,22 @@ def _within(credit, counted):
     return credit <= counted if isinstance(credit, (set, frozenset)) else credit <= counted + 1e-9
 
 
+# What a person is on a day, whatever the session. A skill can hold at one clinic only, and a line that gives way to a
+# narrower one depends on the session too.
+_PERSON_ONLY = {'person_ids', 'category_ids', 'programme_ids', 'rotation_type_ids', 'cohort_ids', 'tags'}
+
+
+def _names_people_only(scope):
+    """Whether a scope chooses by the person alone: every day, all day, at every clinic and for every duty type."""
+    from .validation import every_day_all_day
+
+    def plain(tree):
+        return all(plain(c) if 'conditions' in c else c['field'] in _PERSON_ONLY for c in tree.get('conditions') or ())
+    return (every_day_all_day(scope) and plain(scope.get('conditions') or {}) and not any(
+        value for key, value in scope.items() if key not in {'person_id', 'person_ids', 'category_id', 'category_ids', 'weekdays',
+                                                             'start_time', 'end_time', 'conditions'}))
+
+
 class OpposingMaximum:
     def __init__(self, data, capacity):
         self.data, self.capacity = data, capacity
@@ -249,7 +265,6 @@ class OpposingMaximum:
     def _counts_everything(self, policy, pid, a, b, limit):
         """Whether all work the minimum could ever count is counted by this maximum too."""
         from .conditions import scope_applies
-        from .finding_causes import session_prefill_scope
         from .time import local_midnight
         maximum = limit[0][0]
         rule, cap = policy['definition']['rule'], maximum['definition']['rule']
@@ -265,14 +280,14 @@ class OpposingMaximum:
             scope = maximum['definition']['scope']
             first = a.astimezone(self.zone).date()
             last = (b - timedelta(microseconds=1)).astimezone(self.zone).date()
-            # A maximum counts a duty for what the person is when it starts. One without a day of its own in the period
+            # A maximum counts a duty for what the person is when it starts. A period without a day of its own
             # counts only duties that are its own to their end (quotas.py, `_throughout`), so read on past the last day.
-            whole = bool(maximum.get('_throughout'))
+            whole = any(row[0].get('_throughout') for row in limit)
             days = [first + timedelta(days=n) for n in range((last - first).days + 1 + (self.longest if whole else 0))]
             dated = ((not maximum.get('starts_on') or maximum['starts_on'] <= first.isoformat())
                      and (not maximum.get('ends_on') or last.isoformat() < maximum['ends_on']))
             self.applies[key] = dated and maximum.get('count_bucket') is None and (
-                scope == policy['definition']['scope'] and not whole or not session_prefill_scope(scope) and all(
+                scope == policy['definition']['scope'] and not whole or _names_people_only(scope) and all(
                     scope_applies(self.data, scope, pid, None, local_midnight(day, self.zone.key),
                                   local_midnight(day + timedelta(days=1), self.zone.key)) for day in days))
         return self.applies[key]

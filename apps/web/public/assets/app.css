@@ -2282,11 +2282,13 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll),
   .page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body:has(>.table-scroll){display:flex;flex-direction:column;flex:0 1 auto;min-height:0}
   #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll{min-height:0;max-height:none;padding-bottom:var(--toast-clearance,var(--space-0));scroll-padding-bottom:var(--toast-clearance,var(--space-0))}
-  /* Under the words who leaves a mandatory line nothing shrinks away for them (on a phone the key then lay over the lines):
-     the page scrolls, and a long list still scrolls in itself. */
-  .page.page-contained:where(:has(>div>div>.rc-leaving>.rc-leavers)){overflow-y:auto}
-  #main.page-contained>div:has(>div>.rc-leaving>.rc-leavers),#main.page-contained>div>div:has(>.rc-leaving>.rc-leavers){flex:1 0 auto}
-  #main.page-contained:has(>div>div>.rc-leaving>.rc-leavers)>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll){max-height:max(320px,55dvh)}
+  /* On a phone and in a low window what stands above and below the table left it no height at all (#5118): there the page
+     scrolls, and only a long list still scrolls in itself. */
+  @media (max-width:720px),(max-height:700px){
+    .page.page-contained:where(:has(>div>div>[data-table=rule-line-db]>.dt-body>.table-scroll)){overflow-y:auto}
+    #main.page-contained>div:has(>div>[data-table=rule-line-db]>.dt-body>.table-scroll),#main.page-contained>div>div:has(>[data-table=rule-line-db]>.dt-body>.table-scroll){flex:1 0 auto}
+    #main.page-contained:not(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice)))>div>div>[data-table=rule-line-db]:has(>.dt-body>.table-scroll){max-height:max(320px,55dvh)}
+  }
   .page.page-contained:where(:has(>div>div>:is(.rc-waiting,.rl-sec,.notice))):where(:has(.rt,[data-table=rule-line-db])){padding-bottom:calc(var(--space-10) + var(--toast-clearance,var(--space-0)))}
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
@@ -5235,7 +5237,9 @@ b.tl-more{color:var(--accent-text)}
 .rc-leavers{display:grid;gap:var(--space-2);margin:0 0 var(--space-3)}
 .rc-leavers ul{margin:0;padding:0;list-style:none;display:grid;gap:var(--space-2);font-size:var(--text-sm);min-width:0}
 .rc-leavers p{margin:0;overflow-wrap:anywhere}
-.rc-leavers summary{cursor:pointer;font-size:var(--text-xs);color:var(--muted);width:fit-content}
+.rc-leavers>.notice{display:flex;align-items:flex-start;gap:var(--space-2);margin:0}
+.rc-leavers>.notice>.icon{flex:none;margin-top:var(--space-0-5)}
+.rc-leavers summary{padding:0;font-size:var(--text-xs)}
 /* A waiting proposal in brief: one summary line, a small table of only the changed lines, warnings as items. */
 .rc-prop-summary{margin:0;font-size:var(--text-sm);font-weight:600}
 .rc-prop-scroll{overflow-x:auto;max-width:100%;border:1px solid var(--line);border-radius:var(--r);background:var(--surface)}

@@ -96,36 +96,61 @@ def test_the_app_hears_the_cover_before_anything_else(client_modules):
     assert not [line for line in (client_modules / 'signin_cover.js').read_text(encoding='utf-8').splitlines() if line.startswith('import')]
 
 
-def test_the_page_is_covered_at_once_whatever_the_form_does(client_modules):
-    """The words are there before the form. One that fails says so in the same cover, and trying again never lifts it."""
+def sign_in_page(client_modules, body):
+    """`body` with the app's own sign-in, which asks the server through `answer`."""
     app = (client_modules / 'app.js').read_text(encoding='utf-8')
     parts = [cut(app, pattern) for pattern in (r'\n(function showResumeDialog\(.*?\n\})\n', r'\n(async function showLogin\(.*?\n\})\n')]
     script = SET_PASSWORD_DOM + f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});" \
         f"const {{busy,working}}=await import({json.dumps((client_modules / 'loading.js').as_uri())});" + r"""
 const {el,field,check,select,button,iconButton,note,avatar,announce,readFailed,signedOutCard}=dom,root=document.createElement('div');
-let me={deployment:'test'},signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,answer;
-const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>{};
-const takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>null,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};
+let me={deployment:'test'},signinChoice='',recoveryVisit=null,session=0,covers=0,asked=0,known=null,answer;
+const get=()=>{asked++;return new Promise((ok,fail)=>{answer={ok,fail};});},sessionKey=()=>session,documentTitle=()=>{},setTableAccount=()=>{},forgetSession=()=>shade()?.remove();
+const takeSigninError=()=>'',takePasswordSet=()=>false,rememberedAccount=()=>known,resumeAs=async()=>{},stopSigninRecovery=()=>{},stillLoading=()=>{};
 const resuming=()=>!!document.querySelector('dialog.login-resume'),coverPage=d=>{covers++;d.showModal();};
-document.body.append(root);globalThis.HTMLAnchorElement??=class{};
-""" + '\n'.join(parts) + r"""
-const shade=()=>document.querySelector('dialog.login-resume'),words=()=>shade().textContent,has=text=>words().includes(text);
+document.body.append(root);globalThis.HTMLAnchorElement??=class{};Object.assign(window,{setInterval,clearInterval});
+const shade=()=>document.querySelector('dialog.login-resume');let again;const bootFailure=(_,retry)=>{again=retry;};
+const config={password_login:true,institutional_login:false,deployment:'test'};
+""" + '\n'.join(parts) + body + '\nprocess.exit(0);'
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout)
+
+
+def test_the_page_is_covered_at_once_whatever_the_form_does(client_modules):
+    """The words are there before the form. One that fails says so in the same cover, and trying again never lifts it."""
+    got = sign_in_page(client_modules, r"""
+const words=()=>shade().textContent,has=text=>words().includes(text);
 void showLogin('Your session ended.','who');const first=shade();
 const at_once=[has('Your session ended.'),has('Opening sign-in…'),!!first.querySelector('form')];
 void showLogin('Your session ended.','who');const once=[asked,covers];
 answer.fail(new Error('No answer.'));await settle();
 const failed=[shade()===first,has('Your session ended.'),has('Couldn’t load sign-in.'),has('Opening sign-in…')];
 first.querySelectorAll('button').find(b=>b.textContent==='Retry').click();
-const again=[shade()===first,has('Opening sign-in…'),asked];
-answer.ok({password_login:true,institutional_login:false,deployment:'test'});await settle();
+const retried=[shade()===first,has('Opening sign-in…'),asked];
+answer.ok(config);await settle();
 const form=[shade()===first,has('Opening sign-in…'),!!first.querySelector('form'),covers];
 first.remove();void showLogin('Your session ended.','who');shade().remove();session++;  // signed in again before the form came
-answer.ok({password_login:true,institutional_login:false,deployment:'test'});await settle();
-console.log(JSON.stringify({at_once,once,failed,again,form,left:!!shade()}));process.exit(0);"""
-    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
-    assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == {'at_once': [True, True, False], 'once': [1, 1], 'failed': [True, True, True, False],
-                                      'again': [True, True, 2], 'form': [True, False, True, 1], 'left': False}
+answer.ok(config);await settle();
+console.log(JSON.stringify({at_once,once,failed,again:retried,form,left:!!shade()}));""")
+    assert got == {'at_once': [True, True, False], 'once': [1, 1], 'failed': [True, True, True, False],
+                   'again': [True, True, 2], 'form': [True, False, True, 1], 'left': False}
+
+
+@pytest.mark.parametrize('remembered', ['null', "{name:'Anna Sample',username:'anna'}"], ids=['no account', 'a remembered account'])
+def test_a_name_typed_in_the_cover_goes_on_with_the_sign_in_page(client_modules, remembered):
+    """When the sign-in page takes over, also one that is there only at the second try. It starts at the name again."""
+    got = sign_in_page(client_modules, f'known={remembered};' + r"""
+const names=box=>box.querySelector('input[autocomplete="username"]'),open=async(...how)=>{void showLogin(...how);answer.ok(config);await settle();};
+const seen=async typed=>{
+  await open('Your session ended.','who');
+  if(known&&typed)shade().querySelectorAll('button').find(b=>b.textContent==='Use another account').click();
+  if(typed){names(shade()).value=typed;shade().querySelector('#current-password').value='Typed too';}
+  void showLogin('Your session ended.');answer.fail(new Error('No answer.'));await settle();
+  again();answer.ok(config);await settle();
+  return [!!shade(),names(root).value,names(root).closest('.field').hidden,root.querySelector('#current-password').value,root.textContent.includes('Continue')&&!!root.querySelector('.login-account')];};
+console.log(JSON.stringify([await seen('ben'),await seen('')]));""")
+    kept = remembered != 'null'
+    assert got == [[False, 'ben', False, '', False], [False, 'anna' if kept else '', kept, '', kept]]
 
 
 def test_the_packed_client_adds_these_listeners_first(client_modules, tmp_path):

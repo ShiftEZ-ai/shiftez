@@ -285,6 +285,41 @@ def _limits(data, person_id, first, last):
     return result
 
 
+def _rota_display_end(data, person_id, first, last, shifts):
+    """Extend a rota display to a workload window reached by one of its duties.
+
+    A reserved duty can belong to the rota while its envelope reaches the next
+    calendar period.  The check already includes that window.  This helper only
+    chooses the visible end of the rota card and does not add any work or alter
+    the period used by rule evaluation.
+    """
+    zone = data['organisation']['timezone']
+    boundary = local_midnight(last, zone)
+    entries = [(shift, participant, aware(participant['start']), aware(participant['end']))
+               for shift in shifts if not inactive(shift)
+               for participant in shift['participants']
+               if participant['person_id'] == person_id and aware(participant['start']) < boundary
+               and aware(participant['end']) > boundary]
+    if not entries:
+        return last
+    display = boundary
+    policies = active_rules(data['policies'], context=data)
+    for policy in policies:
+        rule = policy['definition']['rule']
+        if rule['kind'] not in {'max_hours', 'max_duties'}:
+            continue
+        if not any(_applies_during(data, policy, person_id, start, end)
+                   for _, _, start, end in entries):
+            continue
+        selected, _ = workload_selected(data, policy, person_id, entries)
+        for _, _, start, end in selected:
+            for window_start, window_end in workload_windows(
+                    start, end, rule, zone, data['organisation']['week_start']):
+                if window_start < end and window_end > display:
+                    display = window_end
+    return display.astimezone(ZoneInfo(zone)).date()
+
+
 def read(db, actor, person_id, on: date | None = None, workspace_id=None):
     viewer(actor)
     require_person(db, actor, person_id, READERS)
@@ -354,6 +389,15 @@ def read(db, actor, person_id, on: date | None = None, workspace_id=None):
         planned_intervals.append((chosen.starts_on.isoformat(), chosen.ends_on.isoformat()))
         own_shifts = workspace_shifts(db, chosen.id)
         shifts.extend(project_series_shifts(db, chosen, own_shifts))
+    if workspace and not chosen:
+        display_end = _rota_display_end(data, person_id, workspace.starts_on, until(rota), shifts)
+        if display_end > until(rota):
+            periods = [(key, start, display_end if key == 'this_rota' else end)
+                       for key, start, end in periods]
+    elif chosen:
+        display_end = _rota_display_end(data, person_id, chosen.starts_on, chosen.ends_on, shifts)
+        periods = [(key, start, display_end if key == 'this_rota' else end)
+                   for key, start, end in periods]
     # Quota and limit windows can extend beyond the displayed periods, including edge duties' full envelopes.
     data.update(period_records(db, actor.department_id, *overlap_dates(start, end, organisation.timezone)))
     data.update(shifts=shifts, focus_ids=[s['id'] for s in shifts], quota_subjects={person_id},

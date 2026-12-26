@@ -87,6 +87,22 @@ def test_workload_uses_effective_until_for_replaced_rotas(h):
     assert result['this_rota']['ends_on'] == '2026-10-07'
 
 
+def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
+    person = h.seed['people'][0]
+    workspace = h.workspace('Synthetic Sunday night', '2026-10-04', '2026-10-12')
+    workspace = h.shift(workspace, '2026-10-11T22:00:00+02:00', '2026-10-12T06:00:00+02:00',
+                        people=[person])['workspace']
+    h.publish(workspace)
+    h.policy({'kind': 'max_hours', 'hours': 4}, {'person_id': person}, severity='advisory')
+
+    rota = periods(h.get('coordinator', endpoint(person)))['this_rota']
+
+    assert rota['starts_on'] == '2026-10-04'
+    assert rota['ends_on'] == '2026-10-18'
+    assert any(row['starts_on'] == '2026-10-11T22:00:00+00:00' and row['ends_on'] == '2026-10-18T22:00:00+00:00'
+               for row in rota['limits'])
+
+
 def test_workload_compares_exact_quota_bounds_and_dated_person_line_limits(h):
     person, other, _ = h.seed['people']
     w = h.shift(h.workspace(), people=[person])['workspace']

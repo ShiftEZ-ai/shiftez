@@ -255,18 +255,20 @@ export function causeWhat(hints:Hint[]=[]):string{
 export const hintDates=(hints:Hint[]=[])=>{const p=hints.map(h=>h.prefill).filter(x=>x?.starts_on&&x?.ends_on);if(!p.length)return '';
   return spanLabel(p.map(x=>x.starts_on).sort()[0]+'T00:00:00Z',p.map(x=>x.ends_on).sort().at(-1)+'T00:00:00Z','UTC');};
 const sessionsOf=(n:number,what:string)=>`${n} ${what?what+' ':''}session${n===1?'':'s'}`;
-type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
+type ProrationLike=Pick<QuotaProration,'status'|'working_days'|'full_working_days'|'basis'|'weekdays'|'planned_days'|'window_days'|'kept_days'|'counted_days'>&Partial<Pick<QuotaProration,'configured_amount'|'amount'>>;
 const explicitStatus={fixed:'fixed amount',zero:'no counted days',full:'full amount',prorated:'prorated'};
 const prorationDays=(p:Pick<QuotaProration,'weekdays'>)=>p.weekdays?.length?` on ${weekdayNames(p.weekdays,true)}`:'';
 /** Plain-language basis for a prorated quota calculation (quotas.ts Target calculation): names the basis and any chosen weekdays. */
-export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>)=>{
+export const prorationCalculation=(p:Pick<QuotaProration,'configured_amount'|'basis'|'weekdays'|'status'|'amount'|'numerator'|'denominator'>&Partial<Pick<QuotaProration,'working_days'|'full_working_days'|'counted_days'>>)=>{
   if(p.status&&p.status!=='prorated')return `${p.configured_amount} · ${explicitStatus[p.status]} · ${p.amount}`;
   if(p.status==='prorated')return `${p.configured_amount} prorated to ${p.numerator}/${p.denominator} → ${p.amount}`;
   const basis=p.basis==='eligible_duty_days'?'eligible duty days'
     :p.basis==='countable_session_days'?'matching session days'
     :p.basis==='rotation_weekdays'?'rotation weekdays'
     :'working days';
-  return `${p.configured_amount} prorated by ${basis}${prorationDays(p)}`;
+  const own=p.counted_days==null?'':'the days this rule counts';
+  const away=!own||(p.working_days??0)<(p.full_working_days??0);
+  return `${p.configured_amount} prorated by ${[away?basis+prorationDays(p):'',own].filter(Boolean).join(' and ')}`;
 };
 /** How a bound the server prorated by working days says so, the same everywhere (findings, quota reports, previews):
  *  " (prorated: 1 of 5 days)", or '' when it was not prorated. Never recalculated here. */
@@ -278,7 +280,9 @@ export const prorated=(p?:ProrationLike|null)=>{
     :'days';
   const plan=p.planned_days==null||p.window_days==null?'':`, ${num(p.planned_days)} of ${num(p.window_days)} planned days`;
   const days=prorationDays(p);
-  const body=`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}`;
+  const own=p.counted_days==null?'':`${num(p.kept_days??0)} of ${num(p.counted_days)} days this rule counts`;
+  const whole=own&&!plan&&p.working_days>=p.full_working_days;
+  const body=`${whole?'':`${num(p.working_days)} of ${num(p.full_working_days)} ${unit}${plan}${days}${own?', ':''}`}${own}`;
   if(p.status)return ` (${explicitStatus[p.status]}, ${body})`;
   const hasAmounts=p.configured_amount!=null&&p.amount!=null;
   if(!p.full_working_days&&(!hasAmounts||p.amount===p.configured_amount))return ` (${body}, configured amount retained)`;

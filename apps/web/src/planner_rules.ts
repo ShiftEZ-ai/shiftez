@@ -17,7 +17,7 @@ import type {RuleMapProposal} from './generated.js';
 import {dateInput,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {causeText} from './findings.js';
 import {recordMatcher,type SearchOptions} from './search.js';
-import {staffingTally} from './planner_logic.js';
+import {staffingTally,findingsNow} from './planner_logic.js';
 
 export type Num={field:string;value:number;maximum?:number|null;unit:string;stricter:'higher'|'lower'|null};
 /** The rota's workload targets dock (app.ts): rules for this rota are this panel's, the server's rule map. */
@@ -84,7 +84,7 @@ function loadSentences(onLoad?:()=>void){
   if(saidKey===k){if(onLoad&&said===null)onSentences=onLoad;return;}
   saidKey=k;said=null;conflicts=[];overlaps=new Map();onSentences=onLoad||null;
   rotaSentences(dataNow.workspace.id,k).then(reply=>{if(saidKey!==k)return;said=new Map((reply.rules??[]).map(r=>[r.rule_id,r]));
-    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.rule_ids[0]!==c.rule_ids[1]);
+    const all=reply.conflicts??[];overlaps=ownOverlaps(all);conflicts=all.filter(c=>c.kind==='cannot_be_met'||c.rule_ids[0]!==c.rule_ids[1]);
     const done=onSentences;onSentences=null;
     if(refill)refill();else if(pinned)drawPanel();done?.();},
     ()=>{if(saidKey===k){saidKey='';onSentences=null;  // the rows keep the client's sentence; the next draw asks again
@@ -208,7 +208,7 @@ function hits(r:MapRule,t:Target):'named'|'applies'|null{
 }
 /** Findings from the rota check that belong to this rule and this target. */
 function findingsFor(r:MapRule,t:Target):Row[]{
-  return findingsOf(t,((dataNow?.workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.rule_id===r.id));
+  return findingsOf(t,findingsNow(dataNow?.workspace).filter(f=>f.rule_id===r.id));
 }
 /** The findings of `all` that belong to a target. A cell (a row on one day) holds only its own sessions' findings. */
 function findingsOf(t:Target,all:Row[]):Row[]{
@@ -796,6 +796,7 @@ function factsAt(sel:Target[],alone=false):HTMLElement|string{
     const t=staffingTally(list.map(s=>hooksNow?.cover?.(s.id)),list.length);
     if(!alone)out.push(chip(String(list.length),list.length===1?'session':'sessions'));
     if(t.need)out.push(chip(`${t.have}/${t.need}`,!t.short&&t.over?'over':'filled'));else out.push(chip(String(list.reduce((n,s)=>n+(s.participants||[]).length,0)),'assigned'));
+    if(t.old)out.push(chip(String(t.old),t.ended?'not checked':'being checked'));
     if(t.open)out.push(chip(String(t.open),t.open===1?'open place':'open places'));
   }
   if(people.length){
@@ -814,7 +815,7 @@ const selectionKind=(sel:Target[]):'person'|'cell'|'summary'=>sel.length!==1?'su
 /** A selection's issues (the rota's last check), in the one issue list (issue_marker.ts issueList): the same sentence is
  *  one item with its sessions as chips (the day, and who), each going to its session; it ends with Open all in Fix list. */
 function issuesOf(sel:Target[]):{count:number;node:HTMLElement}{
-  const all=(dataNow?.workspace.validation?.findings||[]) as unknown as Row[],found=new Set<Row>();
+  const all=findingsNow(dataNow?.workspace),found=new Set<Row>();
   for(const t of sel)for(const f of findingsOf(t,all))found.add(f);
   const shifts=new Map((dataNow?.shifts||[]).map(s=>[s.id as string,s])),people=ctxNow?.catalogues.people||[],z=zone();
   const xs=[...found].map(f=>{const s=f.shift_id?shifts.get(f.shift_id):undefined,who=f.person_id?fullNameOf(people.find(p=>p.id===f.person_id)):'';
@@ -918,10 +919,11 @@ export function personBindingWords(told:ExplainedRule|undefined,personId:string|
   return {text:stop(b.sentence),why:stop(b.reason),number:b.number,lines,winning_line_id:b.winning_line_id};
 }
 /** One rule's overlapping lines (the server's conflicts naming the same rule twice, one per pair of lines): per rule,
- *  each line once with its department-wide number. They are that rule's row, never rows of their own. */
+ *  each line once with its department-wide number. They are that rule's row, never rows of their own. (Lines that cannot
+ *  be met together are a conflict row: "the strictest binds" would be wrong of them.) */
 export function ownOverlaps(cs:Conflict[]):Map<string,Map<string,number>>{
   const out=new Map<string,Map<string,number>>();
-  for(const c of cs)if(c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
+  for(const c of cs)if(c.kind!=='cannot_be_met'&&c.rule_ids[0]===c.rule_ids[1]){const m=out.get(c.rule_ids[0])||new Map<string,number>();
     c.line_ids.forEach((id,n)=>m.set(id,c.line_refs[n]));out.set(c.rule_ids[0],m);}
   return out;
 }
@@ -949,9 +951,9 @@ function conflictRow(c:Conflict,key:Legend,both:()=>void):HTMLElement{
   const li=el('li',{class:'rk-row err rk-conflict'+(open?' open':''),'data-rk-conflict':c.conflict_id},head);
   if(open){const refs=c.line_refs,n=c.reach.sessions_count;
     li.append(el('div',{class:'rk-detail',id},
-      ...(refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
+      ...(c.kind!=='cannot_be_met'&&refs.length===2?[el('p',{},`Lines #${refs[0]} and #${refs[1]}.`)]:[]),
       ...(n?[el('p',{},`${plural(n,'session')} ${n===1?'is':'are'} affected.`)]:[]),
-      el('div',{class:'rk-acts'},button('Open both',both,'primary small'))));}
+      el('div',{class:'rk-acts'},button(c.rule_ids[0]===c.rule_ids[1]?'Open the rule':'Open both',both,'primary small'))));}
   return li;
 }
 /** The safety lock, said in words to a screen reader and entered in the key as drawn. */

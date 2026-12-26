@@ -1,7 +1,10 @@
 """People rows of the new Schedule drawn as codes (schedule_grid.ts), in the real compiled client: a large department is
 drawn in batches with its open places first, the live auto-schedule view finds every row, a search shows only the people
 it finds, and a trainee's supervisor and a broken rule are said on the duty."""
-from .test_print_paper_layout_defects import _run_node
+import json
+import subprocess
+
+from .test_print_paper_layout_defects import PRINT_DOM, _run_node
 
 SETUP = """
   const days=['2026-10-05','2026-10-06'],at=(d,h)=>`${d}T${String(h).padStart(2,'0')}:00:00Z`;
@@ -60,3 +63,25 @@ def test_a_duty_says_its_supervisor_and_what_must_be_fixed(client_modules):
     assert 'with Staff 001 Example' in got['with'] and 'Must fix' in got['with'], got
     assert got['pair'] == '↳ S001' and got['marks'] == 1, got
     assert 'without their supervisor' in got['alone'][0] and got['alone'][1:] == [True, 0], got
+
+
+def test_a_name_in_two_compared_drafts_has_the_persons_own_card(client_modules):
+    """A comparison has no hooks, so no duty's card: each name shows who the person is. A picture has no card at all."""
+    modules = {k: (client_modules / f'{k}.js').as_uri() for k in ('dom', 'person_label', 'schedule_people')}
+    script = PRINT_DOM + f'const M={json.dumps(modules)};' + """
+      // The cards as they are registered: dom.ts keeps them by element.
+      const cards=new Map(),set=WeakMap.prototype.set;
+      WeakMap.prototype.set=function(k,v){if(v&&typeof v.build==='function')cards.set(k,v);return set.call(this,k,v);};
+      const {legend}=await import(M.dom),{onPersonHover}=await import(M.person_label),{sessionPeople}=await import(M.schedule_people);
+      onPersonHover((n,id,full)=>[id,full]);
+      const s={id:'s1',start:'2026-10-05T08:00:00Z',end:'2026-10-05T12:00:00Z',type_snapshot:{name:'Clinic',definition:{}},participants:['p1','p2'].map(p=>({id:'s1-'+p,person_id:p}))};
+      const full={p1:'Synthetic Person One',p2:'Synthetic Person Two'},b={ctx:{me:{person_id:null},catalogues:{}},data:{workspace:{id:'w',status:'draft'},shifts:[s]},sessions:[s],days:['2026-10-05'],zone:'UTC',
+        legend:legend('Key'),name:id=>id.toUpperCase(),fullName:id=>full[id],tint:()=>'teal',open(){},
+        marks:{by:new Map([['s1',{people:new Set(['p2']),only:false,moved:false}]]),here:'Only in this draft',there:'Only in Option B'}};
+      const said=o=>sessionPeople(b,s,{teams:false,gaps:false,...o}).map(n=>{const c=cards.get(n);return c?[c.cls,...c.build()]:null;});
+      console.log(JSON.stringify({read:said({}),still:said({still:true})}));process.exit(0);"""
+    run = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr[-2000:]
+    got = json.loads(run.stdout)
+    assert got['read'] == [['who-card', 'p1', 'Synthetic Person One'], ['who-card', 'p2', 'Synthetic Person Two']], got
+    assert got['still'] == [None, None], got

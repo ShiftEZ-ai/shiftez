@@ -19,8 +19,7 @@ export const isTime=(k:unknown):k is TimeAxis=>TIME_AXES.some(([t])=>t===k);
 export const dimOf=(k:Dim)=>DIMENSIONS.find(d=>d.key===k)!;
 export const personDim=(k:string)=>isDim(k)&&dimOf(k).person;
 const NONE=Object.fromEntries(DIMENSIONS.map(d=>[d.key,d.empty])) as Record<Dim,string>;
-/** "No …" values sort last; the rest by name (`way` −1: Z → A, a group level's own order). */
-export const byValue=(a:string,b:string,way=1)=>Number(a.startsWith('No '))-Number(b.startsWith('No '))||way*a.localeCompare(b);
+export {byValue} from './schedule_axes.js';
 
 /** A session's duty time: its own start–end in the department's zone ("07:00–15:00"), never a named part of the day.
  *  The 24-hour clock sorts by start, then end, as text. */

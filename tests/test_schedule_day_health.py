@@ -232,6 +232,7 @@ out.tones = {
   uncheckedDraft: sched.dayTone([entry({ source: 'draft-unchecked' })], sources),
   healthyDraft: sched.dayTone([entry({ source: 'draft-checked' })], sources),
   healthyPublished: sched.dayTone([entry({ source: 'pub' })], sources),
+  awayPublished: sched.dayTone([entry({ source: 'pub', away: { people: 1, sessions: 1, to_fix: 1, places_filled: 0, people_on: 0 } })], sources),
 };
 
 out.labels = {
@@ -255,7 +256,8 @@ out.labels = {
         'openPlaceBeatsUnchecked': 'warn',
         'uncheckedDraft': 'unchecked',
         'healthyDraft': '',
-        'healthyPublished': '',
+        'healthyPublished': 'issued',  # its numbers are those of the day it was published: no verdict
+        'awayPublished': 'err',
     }
     assert out['labels'] == {
         'healthyPublished': 'October rota, published, 1 session',
@@ -291,6 +293,7 @@ const payload = {
     '2026-10-04': [{ source: 'pub', sessions: 1, open: 0, places_open: 0, places_open_mandatory: 0, places_open_advisory: 0, errors: 0, warnings: 0, issue: null }],
     '2026-10-05': [{ source: 'pub', sessions: 1, open: 0, places_open: 2, places_open_mandatory: 0, places_open_advisory: 2, errors: 0, warnings: 1, issue: null }],
     '2026-10-06': [{ source: 'pub', sessions: 1, open: 0, places_open: 0, places_open_mandatory: 0, places_open_advisory: 0, errors: 0, warnings: 2, issue: null }],
+    '2026-10-07': [{ source: 'pub', sessions: 1, open: 0, places_needed: 1, places_filled: 1, places_open: 0, places_open_mandatory: 0, places_open_advisory: 0, errors: 0, warnings: 0, issue: null, away: { people: 1, sessions: 1, to_fix: 1, places_filled: 0, people_on: 0 } }],
     '2026-10-16': [{ source: 'd1', sessions: 1, open: 1, places_open: 1, places_open_mandatory: 1, places_open_advisory: 0, errors: 1, warnings: 0, issue: 'Cover below minimum' }],
     '2026-10-21': [{ source: 'd2', sessions: 1, open: 0, errors: 0, warnings: 0, issue: null }],
   },
@@ -328,6 +331,7 @@ const inspect = async (view, selected, extraOpts = {}) => {
       healthy: { label: btn('4 Oct 2026:')?.attrs['aria-label'], dot: dotCls('4 Oct 2026:'), issue: issueText('4 Oct 2026:') },
       advisoryOpen: { label: btn('5 Oct 2026:')?.attrs['aria-label'], dot: dotCls('5 Oct 2026:'), issue: issueText('5 Oct 2026:') },
       warningOnly: { label: btn('6 Oct 2026:')?.attrs['aria-label'], dot: dotCls('6 Oct 2026:'), issue: issueText('6 Oct 2026:') },
+      awayDay: { label: btn('7 Oct 2026:')?.attrs['aria-label'], dot: dotCls('7 Oct 2026:'), issue: issueText('7 Oct 2026:') },
       errorDay: { label: btn('16 Oct 2026:')?.attrs['aria-label'], dot: dotCls('16 Oct 2026:'), issue: issueText('16 Oct 2026:') },
       uncheckedDay: { label: btn('21 Oct 2026:')?.attrs['aria-label'], dot: dotCls('21 Oct 2026:'), issue: issueText('21 Oct 2026:') },
     },
@@ -342,13 +346,16 @@ out.staffYear = await inspect('year', '2026-10-04', { checks: false, drafts: [],
     year = out['year']
     month = out['month']
 
-    # 3 attention days: advisory open place (5 Oct), warning-only (6 Oct), error (16 Oct); NOT healthy (4 Oct) or unchecked (21 Oct).
-    assert year['attention'] == 3
-    assert month['attention'] == 3
+    # 4 attention days: advisory open place (5 Oct), warning-only (6 Oct), somebody away (7 Oct), error (16 Oct);
+    # NOT the quiet published day (4 Oct) or the unchecked one (21 Oct).
+    assert year['attention'] == 4
+    assert month['attention'] == 4
 
-    # Year & Month dots follow err -> warn -> unchecked -> healthy.
+    # Year & Month dots follow err -> warn -> unchecked -> published without a verdict -> healthy.
     for view in (year, month):
-        assert view['days']['healthy']['dot'] == 'sd-dot'
+        assert view['days']['healthy']['dot'] == 'sd-dot issued'
+        assert view['days']['awayDay']['dot'] == 'sd-dot err'
+        assert view['days']['awayDay']['label'] == '7 Oct 2026: October rota, published, 1 session, 1 away, 1 open place'
         assert 'warn' in view['days']['advisoryOpen']['dot'].split()
         assert 'warn' in view['days']['warningOnly']['dot'].split()
         assert 'err' in view['days']['errorDay']['dot'].split()
@@ -363,6 +370,7 @@ out.staffYear = await inspect('year', '2026-10-04', { checks: false, drafts: [],
 
     # Month cells show open-place count for advisory open places and warning count for warning-only days.
     assert month['days']['healthy']['issue'] == ''
+    assert month['days']['awayDay']['issue'] == '1 away'
     assert month['days']['advisoryOpen']['issue'] == '2 open'
     assert month['days']['warningOnly']['issue'] == '2 could improve'
     assert month['days']['errorDay']['issue'] == 'Cover below minimum'
@@ -375,7 +383,8 @@ out.staffYear = await inspect('year', '2026-10-04', { checks: false, drafts: [],
 
     # Legend accurately describes the warning marker for both warnings and open places.
     assert 'Could improve or open places' in year['legendItems']
-    assert 'No issues' in year['legendItems']
+    assert 'No issues' not in year['legendItems']  # nobody checked the published days again
+    assert 'Published' in year['legendItems']
     assert 'Must fix' in year['legendItems']
     assert 'Not checked yet' in year['legendItems']
 
@@ -403,3 +412,51 @@ def test_a_gap_shared_by_sessions_is_one_to_fix_on_each_of_them():
     days = _day_summary(source, 'UTC', staff=False)
     assert [days[d]['sessions_to_fix'] for d in ('2026-10-05', '2026-10-06')] == [2, 0]
     assert days['2026-10-05']['errors'] == 1
+
+
+def test_a_day_changed_since_its_check_waits_for_the_new_one(h):
+    """What the last check found on a session says nothing once the session changed: its day waits, never "nothing to fix"."""
+    from apps.worker.main import process_one
+    from .test_be18_command_latency import edit, optional_type, worker_up
+
+    made = h.shift(h.refresh_draft_baseline(h.workspace()), people=[h.seed['people'][0]], typ=optional_type(h))
+    workspace = made['workspace']
+    path = '/api/schedule/days?start=2026-10-04&end=2026-10-11'
+
+    def day():
+        entries = [e for es in h.get('coordinator', path)['days'].values() for e in es if e['source'] == workspace['id']]
+        assert len(entries) == 1
+        return entries[0]
+    assert 'sessions_waiting' not in day()
+    worker_up(h)
+    shift = next(s for s in h.detail(workspace)['shifts'] if s['id'] == made['shift_id'])
+    edit(h, workspace, shift, [])
+    waiting = day()
+    assert (waiting['sessions_waiting'], waiting['errors'], waiting['warnings'], waiting['issue']) == (1, 0, 0, None)
+    assert process_one(h.app.state.engine)
+    assert 'sessions_waiting' not in day()
+
+
+def test_the_year_counts_a_waiting_sessions_open_places_only_as_counted_after_its_change(h):
+    """Filled, then emptied: the old check's full place is gone, the places counted at the save are said, nothing is full."""
+    from .test_be18_command_latency import edit, worker_up
+
+    person = h.seed['people'][0]
+    made = h.shift(h.refresh_draft_baseline(h.workspace()), people=[person])
+    workspace, path = made['workspace'], '/api/schedule/days?start=2026-10-04&end=2026-10-11'
+
+    def places():
+        [entry] = [e for es in h.get('coordinator', path)['days'].values() for e in es if e['source'] == workspace['id']]
+        return [entry.get(key, 0) for key in ('sessions_waiting', 'places_needed', 'places_filled', 'places_open')]
+    assert places() == [0, 1, 1, 0]
+    worker_up(h)
+    shift = next(s for s in h.detail(workspace)['shifts'] if s['id'] == made['shift_id'])
+    workspace = edit(h, workspace, shift, [])['workspace']
+    assert places() == [1, 1, 0, 1]
+    # Full again: the clock alone until the check answers.
+    workspace = edit(h, workspace, shift, [{'person_id': person, 'start': shift['start'], 'end': shift['end']}])['workspace']
+    assert places() == [1, 0, 0, 0]
+    # What was counted no longer holds once the rules or the catalogue changed.
+    workspace = edit(h, workspace, shift, [])['workspace']
+    h.configure('assignment_types', {'name': 'Added later', 'starts_on': '2020-01-01', 'definition': {'requirements': []}})
+    assert places() == [1, 0, 0, 0]

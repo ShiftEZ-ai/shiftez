@@ -2,7 +2,7 @@
 1. Sign-in Department choice uses the shared searchable picker on desktop and phone (no short-list native fallback).
 2. Print or export dialog uses house controls and the shared searchable picker in top-layer <dialog> popovers for
    Preset, What, Range, Page break, Paper, Orientation, and Scale.
-3. Insights Exports uses the shared searchable picker for Report breakdown and Personal calendar (Person) while
+3. Insights Exports uses the shared searchable picker for Report breakdown and One person’s duties (Person) while
    keeping the disabled Download .sr-only aria-describedby reason and placeholder intact until a person is picked.
 4. Configuration Name and logo uses the house file picker for emblem and wordmark, clean section headings without
    native <fieldset> borders, and a house secondary button for "Use default".
@@ -862,8 +862,8 @@ console.log(JSON.stringify({
 
 
 def test_insights_exports_pickers_and_personal_calendar_disabled_reason(client_modules):
-    """Screen 3: Report breakdown and Personal calendar (Person) open the shared searchable picker (even on coarse-pointer
-    phone with short lists), and Personal calendar keeps its disabled Download .sr-only aria-describedby reason intact."""
+    """Screen 3: Report breakdown and One person’s duties (Person) open the shared searchable picker (even on coarse-pointer
+    phone with short lists), and One person’s duties keeps its disabled Download .sr-only aria-describedby reason intact."""
     out = run_node(client_modules, r"""
 phoneMatches = true;
 coarseMatches = true;
@@ -876,7 +876,7 @@ const grouping = dom.select('Report breakdown', [
   {value: 'month', label: 'Monthly'},
 ], '', false);
 const workloadRow = fairness.exportDownloadRow(
-  'Workload CSV',
+  'Hours per person',
   'Duties and hours per person.',
   'scheduled-workload.csv',
   () => '/api/reports/pub-1?format=csv' + (grouping.input.value ? '&grouping=' + grouping.input.value : ''),
@@ -897,7 +897,7 @@ document.body.append(dom.el('ul', {class: 'export-list'}, workloadRow, calendarR
 
 const personSel = calendarRow.querySelector('select');
 const placeholder = personSel.querySelector('option[value=""]');
-const go = calendarRow.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Download Personal calendar');
+const go = calendarRow.querySelectorAll('button').find(b => b.getAttribute('aria-label') === 'Download One person’s duties');
 const why = calendarRow.querySelector('.sr-only');
 
 const beforePick = {
@@ -942,7 +942,7 @@ console.log(JSON.stringify({beforePick, breakdownAfter, afterPick}));
         'placeholder': 'Choose a person',
         'value': '',
         'disabled': True,
-        'describedBy': 'export-why-personal-calendar',
+        'describedBy': 'export-why-one-person-s-duties',
         'whyText': 'Choose a person to download.',
         'groupingHasPopup': 'dialog',
         'personHasPopup': 'dialog',
@@ -968,17 +968,19 @@ def test_refused_insights_download_reaches_the_button_error_handler(client_modul
 const {exportDownloadRow} = await import(MODULE_URL + 'fairness.js');
 const {ApiError} = await import(MODULE_URL + 'api.js');
 const refusal = new ApiError('RATE_LIMITED', 'Too many reports or exports', 429);
-const row = exportDownloadRow('Workload CSV', '', 'workload.csv', () => '/api/reports/report',
-  async () => { throw refusal; });
+let asked = 0;
+const row = exportDownloadRow('Hours per person', '', 'workload.csv', () => '/api/reports/report',
+  async () => { asked++; throw refusal; });
 document.body.append(dom.el('div', {id:'toast-tray'}), row);
-const go = row.querySelector('button');
-const click = go.listeners.get('click')[0].fn();
-const pending = go.disabled;
-await click;
-console.log(JSON.stringify({pending, error: document.querySelector('.toast.error')?.textContent}));
+const go = row.querySelector('button'), press = () => go.listeners.get('click')[0].fn();
+press(); press();
+const pending = go.getAttribute('aria-busy') === 'true', once = asked;
+await new Promise(done => setTimeout(done));
+console.log(JSON.stringify({pending, once, busy: go.getAttribute('aria-busy') === 'true', error: document.querySelector('.toast.error')?.textContent}));
 process.exit(0);
 """)
-    assert out['pending'] is True
+    assert out['pending'] is True and out['once'] == 1  # a second press never asks for the same file again
+    assert out['busy'] is False
     assert 'Too many reports or exports' in out['error']
 
 

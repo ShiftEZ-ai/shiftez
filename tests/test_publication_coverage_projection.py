@@ -250,7 +250,9 @@ def test_coverage_projection_reuses_across_apps_and_invalidates_inputs(pg, monke
             stored.status = 'published'
             publication = m.Publication(workspace_id=stored.id, department_id=stored.department_id, sequence=1,
                 starts_on=stored.starts_on, ends_on=stored.ends_on, current=True, published_by=stored.created_by,
-                snapshot=data, validation={'contracts': check_contracts()}, fingerprint=data['fingerprint'])
+                snapshot=data, fingerprint=data['fingerprint'], validation={'contracts': check_contracts(), 'coverage': [
+                    {'shift_id': s['id'], 'start': s['start'], 'end': s['end'], 'required': 1, 'scheduled': len(s['participants']),
+                     'status': 'covered'} for s in data['shifts']]})
             db.add(publication)
             db.flush()
             path = f'/api/publications/{publication.id}/coverage'

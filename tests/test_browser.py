@@ -1567,7 +1567,8 @@ def test_no_code_category_location_type_publish_second_account_and_absence(brows
     dialog.get_by_label("Reason", exact=True).fill("Private synthetic evidence, not patient data")
     save_dialog(dialog,"Record leave")
     navigate(staff,"schedule/week/2026-10-04")
-    expect(staff.locator(".pchip.gap").first).to_be_visible(timeout=16000)  # open place on the read-only week grid
+    # Their own absence stands on their duty.
+    expect(staff.locator("#schedule-view").get_by_role("button",name=re.compile("Your duty overlaps unavailability$")).first).to_be_visible(timeout=16000)
     assert "Private synthetic evidence" not in staff.locator("body").inner_text()
     staff.set_viewport_size({"width":390,"height":844});staff.screenshot(path=str(evidence/"staff-mobile-absence.png"),full_page=True)
     assert staff.evaluate("document.documentElement.scrollWidth<=window.innerWidth+2")

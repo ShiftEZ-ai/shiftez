@@ -2645,7 +2645,7 @@ def watch_agreed_swaps(engine):
                 require_current_schema(db)
                 bind_organisation(db, organisation_id)
                 step = swaps.watch_agreed(db, swap_id)
-                if step in {"end", "renew", "prepare_again"}:
+                if step in {"end", "unavailable", "renew", "prepare_again"}:
                     department_id = db.get(m.SwapRequest, swap_id).department_id
                     live.signal(db, department_id, scope="swaps")
                     live.signal(db, department_id, scope="requests")

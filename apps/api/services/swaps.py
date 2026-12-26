@@ -66,6 +66,7 @@ ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **
                **dict.fromkeys(("SUPERVISION_GAP", "SUPERVISION_PAIRING"), NO_SUPERVISOR)}
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 NOT_DECIDED = "It was not approved and published before its first duty began."
+NOT_READY = "No rota change was ready for approval before its first duty began."
 STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
 ENDED_FOR_THE_OTHER = "This swap can't go ahead any more. Please ask your coordinator."
 BEING_PREPARED = ("Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: "
@@ -1106,6 +1107,22 @@ def unavailable_parties(db, row):
             if identity and not staff_identity(db, identity, person, row.department_id)]
 
 
+def without_access(db, rows):
+    """Those of these agreed swaps that one of the two people can no longer take part in: a few reads for each department."""
+    found = set()
+    for department_id in {row.department_id for row in rows}:
+        here = [row for row in rows if row.department_id == department_id]
+        cache = {model: {one.id: one for one in db.scalars(select(model).where(model.id.in_(ids)))} for model, ids in (
+            (m.Identity, {i for row in here for i in (row.proposer_id, row.recipient_id) if i}),
+            (m.Person, {p for row in here for p in (row.proposer_person_id, row.recipient_person_id) if p}))}
+        cache |= {m.Department: {department_id: db.get(m.Department, department_id)},
+                  "roles": department_roles(db, department_id), "today": _local_today(db, department_id)}
+        found |= {row.id for row in here for identity, person in (
+            (row.proposer_id, row.proposer_person_id), (row.recipient_id, row.recipient_person_id))
+            if identity and not staff_identity(db, identity, person, department_id, cache)}
+    return found
+
+
 def reason_for(reason, detail, person_id, reviewer):
     """The end of a swap as this reader gets it: a reason about the rota as it is, one about a person for that person and
     for whoever plans or decides, and one common sentence for everybody else."""
@@ -1125,7 +1142,9 @@ def end_swap(db, row, reason, *, about=None):
     row.status, row.revision = "withdrawn", row.revision + 1
     archive_amendment(db, row)
     drop_unsent(db, row)
-    event(db, system_actor(db, row.department_id), row, "ended", reason, detail, extra={**extra, "duty_start": starts.isoformat()})
+    if starts > m.now():
+        extra["duty_start"] = starts.isoformat()  # sent after that moment, it says that the swap ended before (ended_words)
+    event(db, system_actor(db, row.department_id), row, "ended", reason, detail, extra=extra)
 
 
 def drop_unsent(db, row):
@@ -1177,11 +1196,16 @@ def undecided():
 
 def end_undecided(db, row):
     """An agreed swap that nobody approved in time: its rota change is archived, and both people and whoever decides swaps
-    hear it once. Its state is "expired" by the clock already."""
+    hear it once, with the reason why nobody could if there is one. Its state is "expired" by the clock already."""
+    if about := unavailable_parties(db, row):
+        end_swap(db, row, PERSON_UNAVAILABLE, about=about)
+        return
+    reason = NOT_READY if (being_checked(db, row) or cannot_be_approved(db, row)
+                           or row.workspace_id is None and prepare_refusal(db, row)) else NOT_DECIDED
     archive_amendment(db, row, "Automatic archive: the swap this rota change carried was not approved before its first duty began")
     db.flush()
     drop_unsent(db, row)
-    event(db, system_actor(db, row.department_id), row, "expired", NOT_DECIDED, extra=ending(db, row, NOT_DECIDED))
+    event(db, system_actor(db, row.department_id), row, "expired", reason, extra=ending(db, row, reason))
 
 
 def _agreed_ahead(db):
@@ -1204,8 +1228,8 @@ def agreed_to_watch(db, organisation_id):
     """One organisation's agreed swaps that need something now: a change made anew, their reminder, or their end."""
     rows = list(db.scalars(_agreed_ahead(db).where(m.Department.organisation_id == organisation_id)
                            .order_by(m.SwapRequest.created_at, m.SwapRequest.seq)))
-    outdated = outdated_changes(db, rows)
-    return [row.id for row in rows if watched_step(db, row, outdated)]
+    outdated, lost = outdated_changes(db, rows), without_access(db, rows)
+    return [row.id for row in rows if watched_step(db, row, outdated, lost)]
 
 
 def outdated_changes(db, rows):
@@ -1250,7 +1274,7 @@ def renewable(db, row, begins, lead):
             and not lost_adjustments(workspace, publication))
 
 
-def watched_step(db, row, outdated=None):
+def watched_step(db, row, outdated=None, lost=None):
     begins, now = first_start(db, row), m.now()
     if not all(in_force(db, db.get(m.Publication, row.publication_id), db.get(m.Assignment, a))
                for a in (row.first_assignment_id, row.second_assignment_id) if a):
@@ -1261,7 +1285,10 @@ def watched_step(db, row, outdated=None):
     leads = [timedelta(hours=hours) for hours in db.get(m.Department, row.department_id).cover_alert_lead_hours]
     if being_checked(db, row):
         return None  # its change is prepared in a moment (settle_agreed): then it is clear whose step is next
-    if not waits(db, row):
+    waiting = waits(db, row)
+    if (waiting or aware(row.expires_at) > now) and row.id in (without_access(db, [row]) if lost is None else lost):
+        return "unavailable"
+    if not waiting:
         if aware(row.expires_at) > now:
             return "prepare_again" if cannot_be_approved(db, row) else "record"
         return "renew" if renewable(db, row, begins, max(leads)) else None
@@ -1293,8 +1320,9 @@ def being_checked(db, row):
 
 
 def watch_agreed(db, swap_id):
-    """Remind whoever has the next step of an agreed swap once, or end it when its first duty has begun. One agreed under
-    the earlier release is recorded as waiting: quietly while its offer still runs, else with one notice to all (renew)."""
+    """Remind whoever has the next step of an agreed swap once, or end it when its first duty has begun or one of the two
+    people can no longer take part. One agreed under the earlier release is recorded as waiting: quietly while its offer
+    still runs, else with one notice to all (renew)."""
     row = bound_swap(db, swap_id)
     if row is None or row.status not in AGREED_STATES or not is_current(db, db.get(m.Publication, row.publication_id)):
         return None
@@ -1303,6 +1331,8 @@ def watch_agreed(db, swap_id):
         if db.scalar(select(m.SwapRequest.id).where(m.SwapRequest.id == row.id, undecided())) is None:
             return None
         end_undecided(db, row)
+    elif step == "unavailable":
+        end_swap(db, row, PERSON_UNAVAILABLE, about=unavailable_parties(db, row))
     elif step == "prepare_again":
         prepare_again(db, row)
     elif step in {"record", "renew"}:
@@ -1319,6 +1349,18 @@ def watch_agreed(db, swap_id):
                {"swap_id": row.id, "person_ids": [], "notice": "approval_due", "duty_start": live_until(db, row).isoformat(),
                 **ending(db, row, None)})
     return step
+
+
+def watch_before_publication(db, department_id):
+    """What the worker's next look would do for an agreed swap whose first duty has begun, or which was agreed before the
+    update and whose offer deadline has passed (renew). On the version that is replaced now, nobody would look at it any
+    more, and why it could not be approved would be asked against the new one."""
+    S, P, now = m.SwapRequest, m.Publication, m.now()
+    for swap_id in list(db.scalars(select(S.id).join(P, P.id == S.publication_id).where(
+            S.department_id == department_id, P.current.is_(True), or_(undecided(), and_(
+                S.status.in_(AGREED_STATES), S.expires_at <= now, first_start_clause() > now, ~waits_clause()))
+            ).order_by(S.created_at, S.seq))):
+        watch_agreed(db, swap_id)
 
 
 def last_prepared(db, row):

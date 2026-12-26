@@ -5315,12 +5315,15 @@ class QuotaProration(Schema):
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    # A line that counts on some days only, of which another line took some over: its own days left, of all it had.
+    kept_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    counted_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     # Explicit policy only. `status`: full (amount unchanged), prorated, zero (a verified zero-day period) or fixed
     # (this bound is not prorated by the policy). Unknown inputs never reach a row: they stay unresolved findings.
     status: QuotaProrationStatus | None = Field(default=None, exclude_if=lambda value: value is None)
     bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_mode: QuotaWorkloadMode | None = Field(default=None, exclude_if=lambda value: value is None)
-    # configured_amount × working_days / full_working_days, exactly, before rounding.
+    # configured_amount × working_days / full_working_days (× kept_days / counted_days), exactly, before rounding.
     numerator: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     denominator: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     unrounded_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)

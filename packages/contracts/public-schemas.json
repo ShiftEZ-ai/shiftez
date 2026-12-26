@@ -31446,6 +31446,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -89471,6 +89497,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -90767,6 +90819,32 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
           },
           "status": {
             "anyOf": [
@@ -92556,6 +92634,32 @@
             "default": null,
             "title": "Window Days"
           },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
+          },
           "status": {
             "anyOf": [
               {
@@ -93585,6 +93689,32 @@
             ],
             "default": null,
             "title": "Window Days"
+          },
+          "kept_days": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kept Days"
+          },
+          "counted_days": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Counted Days"
           },
           "status": {
             "anyOf": [

@@ -291,6 +291,12 @@ def publication_audience(db, publication, roles, identities=None, *, event, excl
     return PublicationAudience({identity_id: reasons[identity_id] for identity_id in filtered})
 
 
+def named_audience(db, publication, roles, people, identities, *, event, audit=True):
+    """Only the people whose duties these are, whoever published them: a rota that was archived, or one that is back."""
+    named = {iid: identity for iid, identity in identities.items() if identity.person_id in people}
+    return publication_audience(db, publication, roles, named, person_changes=set(people), event=event, audit=audit).identities
+
+
 def preview(db, actor, publication, *, person_changes=None):
     """Project a bounded, privacy-filtered in-app publication audience."""
     roles = department_roles(db, publication.department_id)

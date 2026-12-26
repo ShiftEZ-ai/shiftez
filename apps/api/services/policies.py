@@ -990,13 +990,10 @@ def require_context_receipts(db, actor, pending, decisions, *, source_records=No
     source_hashes = {p.id: snapshot_hash(source_records[p.id] if source_records is not None else record(p)) for p in policies}
     checked_hashes = {p.id: snapshot_hash(checked_records[p.id] if checked_records is not None else {**record(p), 'status': 'active'})
                       for p in policies}
-    safety_ids = {p.id for p in policies if s.safety_rule(
-        (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {})}
-    safety_selectors = {}
-    if safety_ids:
-        from apps.api.workspace_baselines import safety_selector_currency
-        selector_currency = safety_selector_currency(db, actor)
-        safety_selectors = dict.fromkeys(safety_ids, selector_currency)
+    from apps.api.workspace_baselines import safety_selector_currencies
+    safety_selectors = safety_selector_currencies(db, actor, {
+        p.id: (checked_records[p.id].get('definition', p.definition) if checked_records is not None else p.definition) or {}
+        for p in policies})
     jobs = [scoped(db, m.Job, ident, actor, options=CHECK_RECEIPT) for ident in {i for d in decisions for i in d.check_job_ids}]
     from apps.api.snapshots import FEASIBILITY_RECEIPT_MANIFEST
     receipt_rows = db.execute(select(m.Job.id, m.Job.seq, *FEASIBILITY_RECEIPT_MANIFEST)

@@ -51,7 +51,7 @@ export const SESSION_GUIDANCE:Record<RotaCommand|'import.preview'|'import.refere
   'bulk.stage':p=>bulkSession((p.payload??{}) as Record<string,unknown>)?checkSchedule:null,
   // The rota itself: its review, dates, settings and sharing.
   ...keepsRefusal('workspace.submit','workspace.approve','workspace.publish','workspace.validate','workspace.reopen','workspace.archive',
-    'workspace.restore','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
+    'workspace.restore','workspace.worked','workspace.delete_draft','workspace.archive_due','workspace.designate','workspace.share','workspace.baseline.capture',
     'workspace.baseline.refresh.preview','workspace.baseline.refresh.apply','workspace.rule_adjust','workspace.target_override',
     'workspace.resolve_overlap','workspace.context','workspace.input.preview','workspace.input.use_default','workspace.input.keep',
     'workspace.input.use_all_defaults'),
@@ -1141,7 +1141,9 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     // the newer version gets its own check, so no conflict message and no "Not saved" (walk AUTOSCHED-UX: Undo right after Apply).
     if(!own&&e instanceof ApiError&&e.code==='STALE_REVISION')throw e;
     if(!sameSession)throw e;  // session transition already converted pending saves to unconfirmed; do not overwrite with "Not saved"
-    if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0}}));
+    if(e instanceof ApiError&&e.code.startsWith('STALE_'))window.dispatchEvent(new CustomEvent('rota-conflict',{detail:{code:e.code,kind,current:(e.details as {current?:unknown}|undefined)?.current,owned:owning>0,
+      // A swap's change is made anew by itself: the server's own words, not the advice to reopen it.
+      ...((e.details as {swap_id?:unknown}|undefined)?.swap_id?{said:e.message}:{})}}));
     // The footer's save icon turns red until the next save goes through; a refused rota decision says so once, itself.
     const message=current&&staleSessionInputs(e,expected_fingerprint)||(e as Error).message;
     if(!(e instanceof ApiError&&(e.details as {current?:unknown}|undefined)?.current))window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind,payload,target_id,rotas,code:(e as ApiError).code,message}}));throw e;}
@@ -1226,6 +1228,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'series.expand':draftEdit('Sessions added'),'series.reconcile':draftEdit('Recurring sessions updated'),'import.apply':draftEdit('Import applied'),
   // A recurring session's date not on any rota yet: the server returns the series edit that brings it back.
   'series.occurrence.cancel':(_,x)=>({said:'Occurrence cancelled',undo:x?.undo_command?.kind?[x.undo_command as Command]:[]}),
+  'workspace.worked':(p,x)=>({said:p.worked?'Its duties count':'Its duties count nowhere',undo:back('workspace.worked',{worked:!p.worked,reason:'Undo'},x?.workspace)}),
   'workspace.archive':(_,x)=>({said:'Rota archived',undo:back('workspace.restore',{reason:'Undo archive'},x?.workspace)}),
   // A baseline-backed draft uses the delete command as a recoverable archive; legacy untouched drafts still have no reverse.
   'workspace.delete_draft':(_,x)=>deleteWasRecoverable(x)

@@ -713,8 +713,8 @@ def _baseline_inputs_view(payload):
             for key, value in payload.items()}
 
 
-DRAFT_POLICY_BASIS = 'live_mandatory_with_resolved_zero_limits_and_catalogue_safety'
-REVIEW_POLICY_BASIS = 'current_mandatory_with_captured_and_live_catalogue_safety'
+DRAFT_POLICY_BASIS = 'live_mandatory_on_todays_lists_with_resolved_zero_limits_and_catalogue_safety'
+REVIEW_POLICY_BASIS = 'current_mandatory_on_todays_lists_with_captured_and_live_catalogue_safety'
 
 
 def draft_policy_hint(workspace, *, current_mandatory=False):
@@ -1617,8 +1617,8 @@ def _snapshot_inputs(db, org, *, rotation_period=None):
 
 def external_schedule(db, workspace, department_ids, lo, hi, zone, *, context_draft=None):
     """Neighbouring duties, with the selected draft replacing matched published duties."""
-    from .services.schedule import current_publications, in_force_clause, until
-    publications = [p for p in current_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
+    from .services.schedule import counted_publications, in_force_clause, until
+    publications = [p for p in counted_publications(db, department_ids, *overlap_dates(lo, hi, zone), light=True)
                     if p.workspace_id != workspace.id and p.id != workspace.base_publication_id]
     clauses = {p.workspace_id: in_force_clause(p, zone, workspace.starts_on if p.id == workspace.replaces_publication_id else None)
                for p in publications}
@@ -1762,7 +1762,8 @@ def has_overtime_offers(snapshot):
 
 
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
-                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      current_scheduling=False, current_safety=False,
+                      mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
@@ -1784,8 +1785,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     baseline = None
     policies_captured = False
     projected_overrides = set()
-    prospective_facts = None
-    captured_locations = {}
+    prospective_facts = todays_lists = None
+    captured_locations, booked = {}, ((), ())
     if shared_inputs is None and not current_scheduling:
         if coverage_window is None:
             shared_inputs = _fingerprint_shared_inputs(db, workspace)
@@ -1797,7 +1798,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if not current_scheduling:
         from .workspace_baselines import (CAPTURED_GENERATION_STATES, LIVE_VALIDITY_SOURCES,
                                           _OPENING_KEYS, _current_safety_inputs, follow_uncaptured_inputs,
-                                          live_safety_inputs, prospective_safety_policies, projection as baseline_projection)
+                                          live_safety_inputs, moved_places, prospective_safety_policies, projection as baseline_projection)
         baseline, verified_inputs = draft_inputs or _verified_baseline(db, workspace)
         if baseline is not None:
             # Keep the verified payload memo immutable; overlay work receives
@@ -1821,6 +1822,7 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
             # catalogue rows needed to interpret that local content. The captured
             # policy/configuration is the basis for the overlay below.
             type_ids, location_ids, service_ids = draft_refs or _draft_catalogue_refs(db, workspace, window=coverage_window)
+            booked = location_ids, service_ids
             if type_ids or location_ids:
                 # Baselines freeze governed inputs, not only people already assigned in a draft.
                 # The prepared phase payload already contains every organisation person.
@@ -1871,9 +1873,12 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
                                               validity_baseline=validity_baseline,
                                               policies_captured=policies_captured, operational=operational,
                                               prospective_policies=prospective, prospective_facts=prospective_facts)
+            todays_lists = shared_inputs.pop('_todays_lists', None)
             if draft_capacity:
                 _complete_draft_location_ancestry(shared_inputs['locations'], captured_locations,
                                                   live_inputs['locations'], location_ids)
+                if places := moved_places(shared_inputs, live_inputs, workspace.department_id):
+                    shared_inputs['_duty_places'] = places
                 shared_inputs['_captured_locations'] = captured_locations
                 shared_inputs['_current_locations'] = live_inputs['locations']
                 # New occurrences must pass the writer's current type checks even in an empty draft.
@@ -1923,6 +1928,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if result['organisation']['id'] != org.id:
         raise ValueError('Snapshot inputs belong to another organisation')
     department_ids = result.pop('department_ids')
+    if current_safety:
+        # Also a department that did not exist yet when the rota was published: people can have a duty there now.
+        department_ids = snapshot_department_ids(db, org.id)
     result.update({"workspace": record(workspace, exclude=("validation",)), "department": record(department),
                    "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
@@ -2125,8 +2133,8 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     mixed_draft = policies_captured and workspace.status in CAPTURED_GENERATION_STATES
     if current_openings and not operational and workspace.status == 'approved':
         # The publish check: what it uses is what the publication keeps.
-        from .publication_rules import checked_sources
-        result['_checked_rules'] = checked_sources(result, captured=mixed_draft)
+        from .publication_rules import checked_sources, moved_lists
+        result['_checked_rules'] = {**checked_sources(result, captured=mixed_draft), 'lists': moved_lists(todays_lists, result, workspace.department_id)}
 
     def resolve(policies, quality, context=result):
         policies = bound_policies(checked_policy_shapes(policies), context, read_quality=quality,
@@ -2142,6 +2150,15 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     original_policies = result["policies"]
     result["policies"] = resolve(original_policies, read_quality)
     result["_catalogue_v2_materialized"] = True
+    if todays_lists is not None:
+        from .workspace_baselines import bind_todays_lists
+        bind_todays_lists(result, todays_lists)
+    if workspace.status in ('published', 'superseded') and not current_scheduling:
+        from .publication_rules import bind_checked_lists
+        kept_lists = m.Publication.snapshot['fairness_qualification']['checked_lists']
+        bind_checked_lists(result, (own_publication.snapshot.get('fairness_qualification') or {}).get('checked_lists') if own_publication
+                           else db.scalar(select(kept_lists).where(m.Publication.workspace_id == workspace.id)),
+                           operational=operational, booked=booked, live=live_inputs)
     if explain_rules:
         current_tags = (live_inputs or {}).get('tags') or {}
         # Older captures omit tag ownership. Resolve it without taking the live name.
@@ -2151,6 +2168,13 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         with_tags(result, explain=True)
     else:
         with_tags(result)
+    if current_safety and own_publication:
+        # Back in force today (restore_check): today's safety rules in place of those it was published with.
+        from .workspace_baselines import with_safety_rules
+        today = with_tags({'policies': resolve(live_inputs['policies'], {}, live_inputs), 'tags': live_inputs.get('tags'),
+                           '_catalogue_v2_materialized': True})['policies']
+        result['policies'] = with_safety_rules(result['policies'], today)
+        result['type_lead_ownership'] = json_value(live_inputs.get('type_lead_ownership') or [])
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2254,8 +2278,8 @@ def line_trial_snapshot(before, workspace, policy, zone, current, *, planned_pub
             or any(p['id'] in predecessors and p['status'] == 'active' for p in before['policies'])):
         return None
     if before.get('baseline'):
-        from .workspace_baselines import prospective_safety_policies
-        if prospective_safety_policies(before, current, [policy])[1]:
+        from .workspace_baselines import prospective_safety_policies, reads_todays_lists
+        if reads_todays_lists(before, current, policy) or prospective_safety_policies(before, current, [policy])[1]:
             return None  # A changed safety scope must use the same catalogue overlay as activation.
     previous = [p for p in before['policies'] if p['id'] == ident]
     after = DomainSnapshot(before, read_quality=dict(getattr(before, 'read_quality', {})))
@@ -2342,7 +2366,8 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
 
 def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
-                    current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_scheduling: bool = False, current_safety: bool = False,
+                    mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_openings: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
@@ -2360,7 +2385,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     include_external: bool = True) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
-                   current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
+                   current_scheduling=current_scheduling, current_safety=current_safety, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
@@ -2395,7 +2420,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                    "complete": True, "limit_exceeded": len({p['id'] for p in quota_policies}) > policy_limit or len(quota_policies) > MAX_ROWS}
     if include_fairness:
         from .services.fairness import prepare_history_window
-        prepare_history_window(db, result)
+        prepare_history_window(db, result, archived=True)
     availability_lo = lo
     offer_start = workspace.starts_on
     if include_fairness:
@@ -2823,6 +2848,8 @@ def _publication_cover(data, department_id, shifts, person_ids, starts_on, ends_
                 if ident in ids and row['department_id'] == department_id}
 
     authority = {key: scoped(data[key], references) for key in COVER_DUTY_AUTHORITY_KEYS if key in data}
+    if authority.get('_duty_programmes') == scoped(data['programmes'], references):
+        authority.pop('_duty_programmes', None)  # An earlier release takes the evidence only without a key it does not know.
     if safety and any((p['definition'].get('scope') or {}).get('_current_safety_scope') for p in policies):
         # The resolved cover lines already carry expanded tag selectors.
         scope = {key: scoped(safety[key], references) for key in (*COVER_CATALOGUE_KEYS, 'date_sets') if key in safety}
@@ -2907,6 +2934,13 @@ def publication_snapshot(db, workspace, evaluation: dict | None = None, *, own_s
     result['fairness_history_start'] = data.get('fairness_history_start')
     # Frozen dated qualifications let future supervision shares read issued opportunities.
     result['fairness_qualification'] = json_value({key: data.get(key, []) for key in FAIRNESS_QUALIFICATION_KEYS})
+    from packages.domain.validation import duty_places
+    lists = (data.get('_checked_rules') or {}).get('lists')
+    if places := duty_places(data, [row for row in data['shifts'] if row['workspace_id'] == workspace.id]):
+        # The rooms and pools a duty type of this rota read otherwise than the draft had them; an earlier release ignores them.
+        lists = {**(lists or {'lists': {}, 'moved': {}}), 'places': json_value(places)}
+    if lists:
+        result['fairness_qualification']['checked_lists'] = lists
     # Keep amendment comparison facts private with the frozen fairness evidence.
     person_ids = {p['person_id'] for shift in result['shifts'] for p in shift['participants']}
     result['fairness_qualification']['cover'] = json_value(_publication_cover(

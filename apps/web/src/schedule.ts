@@ -490,5 +490,7 @@ function markNow(grid:HTMLElement,key:Legend,day:string,zone:string,from:number,
   const timer=window.setInterval(()=>{if(grid.isConnected)place();else window.clearInterval(timer);},60_000);
 }
 // ---- Overlap: where a draft fits beside the published rotas (GET /api/schedule/overlaps) ----
-export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];conflict:boolean;options:Row[]};
+/** `archived`: archived published rotas that keep some of the days (rota_lifecycle.ts archivedHolds). `takes`: those that
+ *  lose days for good when this rota is published (archivedTaken). */
+export type Overlaps={starts_on:string;ends_on:string;publications:Row[];drafts:Row[];archived?:Row[];takes?:Row[];conflict:boolean;options:Row[]};
 export type OverlapValue={choice:'start_after'|'replace_from'|'amend';starts_on:string;publication_id?:string};

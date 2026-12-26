@@ -186,8 +186,8 @@ def test_lifecycle_check_does_not_stamp_inputs_committed_after_its_reads(pg, mon
     original = planning.swaps.validate_publication
     person_id = h.seed['people'][-1]
 
-    def save_input(db, candidate):
-        result = original(db, candidate)
+    def save_input(db, candidate, data=None):
+        result = original(db, candidate, data)
         # Commit from a separate PostgreSQL writer after the check and before the currency mark.
         with transaction(engine, write=True, serialize=False) as writer:
             writer.get(m.Person, person_id).active = False

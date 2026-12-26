@@ -441,6 +441,7 @@ export function draftImpact(form:HTMLFormElement,ctx:Context,read:(comparingRefu
       // itself (the clash sits on the other duty of the person moved), they are still the change's own checks.
       const ids=focus(),near=findings.filter(f=>ids.includes(f.shift_id)||ids.includes(f.detail?.overlap?.other_shift_id)),touching=near.length?near:findings;
       if(said&&!checkAccess(error,body))refused=body;
+      if(said)form.dispatchEvent(new CustomEvent('impact-refused',{detail:error}));
       // The server's refusal as sent (it names the blocker first); who and when are in the checks under it.
       const missing=error instanceof ApiError&&error.code==='SERVICE_REQUIRED'&&!form.querySelector('.missing-setup')?missingSetup(ctx,'services'):null;
       paint(refusalNote(error),...(missing?[missing]:[]),...leftOutOf(error),...saveWithout(error),...(touching.length?[previewFindings(ctx,touching,['draft.swap','draft.move'].includes(JSON.parse(body).kind))]:[]));

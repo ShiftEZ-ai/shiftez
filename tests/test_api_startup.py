@@ -153,8 +153,8 @@ def test_two_apps_start_with_empty_history_and_reject_retired_listener_callbacks
             assert live.sequence() == 0
             retired = live._stop
             live._bump('old', {'scope': 'rules', 'id': None})
-            live._bump('evict-old', {'scope': 'jobs', 'id': None})
-            assert live._evicted_version > 0
+            live._bump(live.job_topic('old', 'evict-old'), {'scope': 'jobs', 'id': None})
+            assert live._evicted and live._held
             waiter = asyncio.create_task(live.wait('pending', live.version('pending'), 60))
             ready = loop.create_future()
             loop.call_soon(ready.set_result, None)
@@ -163,6 +163,7 @@ def test_two_apps_start_with_empty_history_and_reject_retired_listener_callbacks
             live.changed('queued-before-shutdown', scope='rules')
         assert retired.is_set()
         assert live.sequence() == live._evicted_version == 0
+        assert not live._evicted and not live._held and not live._organisations
         assert not live._changes and not live._versions and not live._events and not live._waiters
         async with second.router.lifespan_context(second):
             assert live._stop is not retired and not live._stop.is_set() and retired.is_set()

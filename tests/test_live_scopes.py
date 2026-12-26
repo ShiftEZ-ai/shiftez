@@ -171,7 +171,7 @@ def test_eviction_reconnect_and_scope_wide_changes(history):
     history.invalidate()
     assert history.changes_since('department', seen) is None
     for index in range(6):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert len(history._changes) == len(history._versions) == history._history_topics
     history._bump('department', {'scope': 'inbox', 'id': None})
     assert history.changes_since('department', seen) is None
@@ -181,9 +181,88 @@ def test_first_event_evicted_before_stream_read_is_not_silently_lost(history):
     seen = history.version('department')
     history._bump('department', {'scope': 'jobs', 'id': None})
     for index in range(history._history_topics):
-        history._bump(str(index), {'scope': 'inbox', 'id': None})
+        history._bump(f'job:department:{index}', {'scope': 'inbox', 'id': None})
     assert history.version('department') != seen
     assert history.changes_since('department', seen) is None
+
+
+def test_one_organisation_drops_nothing_of_another(history):
+    """Each has its own limit. An open page of a quiet department does not even see its counter move."""
+    rota, job = {'scope': 'workspace', 'id': 'rota'}, {'scope': 'jobs', 'id': 'job'}
+    history._bump('quiet', rota, None, 'one')
+    topics = ('quiet', 'job:quiet:1')
+    seen = history.version(topics)
+    history._bump('busy', rota)  # a server of an earlier version names no organisation
+    for index in range(3 * history._history_topics):
+        history._bump(f'job:busy:{index}', job, None, 'other')
+        assert history.version(topics) == seen
+    assert history.changes_since('quiet', 0) == [rota]
+    assert len(history._changes) == len(history._versions) == 1 + history._history_topics
+    # What was dropped is still noticed, by the busy department only.
+    assert history.version('job:busy:0') > 0 and history.changes_since('job:busy:0', 0) is None
+    assert history.changes_since('busy', 0) is None
+
+
+def test_where_all_together_are_too_much_the_largest_organisation_starts_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    history._bump('quiet', change, None, 'quiet')
+    for number in range(history.FULL_ORGANISATIONS):
+        for index in range(history._history_topics):
+            history._bump(f'department-{number}-{index}', change, None, f'organisation-{number}')
+    assert history.changes_since('quiet', 0) == [change]
+    kept = [[history.changes_since(f'department-{number}-{index}', 0) == [change] for index in range(history._history_topics)]
+            for number in range(history.FULL_ORGANISATIONS)]
+    assert sorted(map(set, kept), key=list) == [{False}] + [{True}] * (history.FULL_ORGANISATIONS - 1)
+    assert len(history._changes) <= history.FULL_ORGANISATIONS * history._history_topics
+
+
+def test_a_topic_has_one_owner_whatever_a_notification_names(history):
+    """A department named for another organisation moves there with all its topics. Whichever then overflows, each topic is
+    let go once, and who waits for one is woken."""
+    change, topics = {'scope': 'workspace', 'id': 'rota'}, ('b', 'job:b:1', 'generation:b:rota')
+
+    def owners():
+        held = [topic for topics in history._held.values() for topic in topics]
+        assert sorted(held) == sorted(history._changes) == sorted(history._versions) and all(history._held.values())
+        return {topic: owner for owner, topics in history._held.items() for topic in topics}
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, 'B')
+        history._bump('job:other:1', change, None, 'B')
+        history._bump('b', change, None, 'A')
+        assert owners() == {**dict.fromkeys(topics, 'A'), 'job:other:1': 'B'}
+        for organisation, department in (('A', 'a'), ('B', 'c'), ('B', 'b'), ('A', 'a')):
+            for index in range(2 * history._history_topics):
+                topic = f'job:{department}:{index}'
+                waiting = asyncio.create_task(history.wait(topic, history.version(topic), 30))
+                await drain_callbacks()
+                history._bump(topic, change, None, organisation)
+                await asyncio.wait_for(waiting, 5)
+                owners()
+        assert history.changes_since('b', 0) is None and history.version('b') > 0
+
+    asyncio.run(scenario())
+
+
+def test_a_connection_that_is_back_starts_every_history_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    topics = [f'department-{number}-{index}' for number in range(history.FULL_ORGANISATIONS) for index in range(history._history_topics)]
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, topic.rpartition('-')[0])
+        seen = {topic: history.version(topic) for topic in topics}
+        waiting = [asyncio.create_task(history.wait(topic, seen.get(topic, history.version(topic)), 30)) for topic in (topics[0], 'nothing heard yet')]
+        await drain_callbacks()
+        history.invalidate()
+        await asyncio.wait_for(asyncio.gather(*waiting), 5)
+        assert not history._changes and not history._versions and not history._held and not history._events
+        assert all(history.changes_since(topic, seen[topic]) is None for topic in topics)
+
+    asyncio.run(scenario())
 
 
 async def drain_callbacks():
@@ -225,7 +304,7 @@ def test_signal_carries_contract_scope_in_compact_notify(scope):
     db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope=scope, id=None)
-    assert calls[0][0] == 'SELECT pg_notify(:channel, :payload)'
+    assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its organisation and commit added by PostgreSQL
     assert calls[0][1]['channel'] == live.CHANNEL
     value = json.loads(calls[0][1]['payload'])
     assert value == {'department_id': 'department', 'scope': scope, 'id': None}
@@ -360,6 +439,8 @@ def test_command_emission_and_pulse_compatibility(h, history, monkeypatch, reque
                 payload = json.loads(note.payload)
                 if payload.get('department_id') == department:
                     live.receive(note.payload)
+                    assert payload.pop('commit').isdecimal()  # beside the change itself only its commit's number
+                    assert payload.pop('organisation_id') == h.seed['organisation_id']  # and whose department it is
                     return payload
         finally:
             notes.close()

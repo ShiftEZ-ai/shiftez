@@ -1458,6 +1458,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
                                                        **({"person_id": fact.get("person_id"), "fact_revision": fact["revision"],
                                                            "replaces_id": fact.get("replaces_id"), "subject_kind": fact["kind"]} if fact else {}),
                                                        **({"catalogue": listed} if isinstance(listed, str) else {}),
+                                                       **({'workload_limit_warnings': [warning for warning in result['check']['warnings']
+                                                                                        if warning.get('kind') == 'workload_weaker']
+                                                           } if command.kind in {'rule.propose', 'rule.catalogue.check'}
+                                                           and isinstance(result.get('check'), dict)
+                                                           and any(w.get('kind') == 'workload_weaker'
+                                                                   for w in result['check'].get('warnings', ())) else {}),
+                                                       **({'workload_limit_warnings': result['workload_limit_warnings']}
+                                                          if result.get('workload_limit_warnings') else {}),
                                                        **({"source_date_set_id": command.target_id}
                                                           if command.kind == 'date_set.copy_next_year' else {}),
                                                        **({"leave_balance_overdrawn": True} if result.get("leave_balance_overdrawn") else {}),

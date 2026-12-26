@@ -224,6 +224,31 @@ def test_workload_parameters_reuse_only_the_same_measure_and_session_view(monkey
         assert f.workload_parameters(view, goal) == f.workload_parameters(uncached(view), goal)
 
 
+def test_workload_keeps_an_assigned_person_who_cannot_take_another_duty():
+    clinic = uid(70)
+    data = modern(world([duty(1, 5, [A]), duty(2, 6, [B], services=[clinic])]))
+    data['eligibilities'] = [{'person_id': A, 'service_id': clinic, 'starts_on': '2020-01-01', 'ends_on': None}]
+    goal = policy({'metric': 'workload', 'aim': 'workload_spread', 'share_by': 'equal',
+                   'tolerance_percent': 0, 'tolerance_units': 0})
+    data.update(policies=[goal], generation_options={'balance_measure': 'duties'})
+
+    report = f.goal_report(data, goal)
+
+    assert {row['person_id'] for row in report['people']} == {A, B}
+    assert {row['person_id']: row['actual'] for row in report['people']} == {A: 1, B: 1}
+
+
+def test_workload_report_is_reproducible_when_snapshot_order_changes():
+    data = modern(world([duty(1, 5, [A]), duty(2, 6, [B])]))
+    goal = policy({'metric': 'workload', 'aim': 'workload_spread', 'share_by': 'equal',
+                   'tolerance_percent': 0, 'tolerance_units': 0})
+    data.update(policies=[goal], generation_options={'balance_measure': 'duties'})
+    reordered = {**data, 'people': dict(reversed(list(data['people'].items()))),
+                 'shifts': list(reversed(data['shifts'])), 'focus_ids': list(reversed(data['focus_ids']))}
+
+    assert f.goal_report(reordered, goal) == f.goal_report(data, goal)
+
+
 @pytest.mark.parametrize('measure', ['duties', 'reserved_hours'])
 @pytest.mark.parametrize('cached', [False, True])
 def test_fixed_usual_workload_keeps_its_audience_without_adding_a_singleton_score(measure, cached):

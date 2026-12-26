@@ -780,12 +780,21 @@ def review(db, actor, policy_id, *, decision=None):
     replaces_ids = decision.replaces_ids if decision is not None else ()
     predecessors = predecessor_rows(db, actor, [policy], replaces_ids=replaces_ids)
     weakens = policy.status == 'proposed' and activation_weakens_safety(db, actor, policy, replaces_ids, predecessors=predecessors)
+    from .scoring_defaults import seeded_rows
+    from packages.domain.rule_lines import workload_limit_loosening
+    workload_warnings = workload_limit_loosening(
+        seeded_rows(db, [record(row) for row in predecessors if row.status == 'active']),
+        [{**record(policy), 'status': 'active', 'active': True}],
+    )
     protection = {'policy_id': policy.id}
     if decision is not None:
         waiting = sorted(deferred_activation_retirements(db, actor, policy, replaces_ids, predecessors=predecessors))
-        return {**protection, 'weakens_safety': weakens, **({'pending_retirement_ids': waiting} if waiting else {})}
+        return {**protection, 'weakens_safety': weakens, 'workload_limit_warnings': workload_warnings,
+                'weakens_workload': bool(workload_warnings), **({'pending_retirement_ids': waiting} if waiting else {})}
     if weakens:
         protection['weakens_safety'] = True
+    if workload_warnings:
+        protection.update(workload_limit_warnings=workload_warnings, weakens_workload=True)
     safety = touches_safety_rules(db, actor, [policy], predecessors=predecessors)
     skipped_people = {}
     periods = changed_periods(db, actor, [policy], skipped_people=skipped_people, predecessors=predecessors)

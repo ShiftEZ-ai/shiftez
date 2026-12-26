@@ -2126,7 +2126,8 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
            strength_context=None):
     from pydantic import ValidationError
     from packages.domain.rule_conflicts import cannot_be_met
-    from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when
+    from packages.domain.rule_lines import (_overlap, contradictions, counting_attention, inherited, ending_facts,
+                                            ends_after_block_year, measure, outranking_by_number, tier, weaker_lines, when)
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2239,6 +2240,10 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             from packages.domain.rule_map import reach
             details = reach(data, [row], a, b, details=True)['details'].get(row['id'], {'lines': []})
         rule, tagged = row["definition"]["rule"], row["definition"]["rule"]["lines"]
+        if current:
+            from packages.domain.rule_lines import workload_limit_loosening
+            proposed = {**row, 'status': 'active', 'active': True, 'definition': definition}
+            warnings.extend(workload_limit_loosening(record(current), proposed))
         if defaults_changed:
             would, _ = _reach(data, [row], a, b, include_held=False)
         if strength_day is not None:
@@ -2342,8 +2347,45 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.append({"kind": "weaker", "line": n, "line_id": lines[n]["id"], "broader": k, "other": k, "other_id": lines[k]["id"],
                              "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
                                         f"safety lines all apply, so line {k + 1} still binds"})
+        # Workload limits are not safety lines, but a narrower line that permits more
+        # capacity still needs an explicit warning so the extra capacity is auditable.
+        workload_warning_pairs = set()
+        if entry["safety"] or any(
+                slot_for_number(entry, key, rule, line, line['numbers'])['kind'] in {'max_duties', 'max_hours', 'block_quota'}
+                for line in tagged for key in line['numbers'] if key in ('min', 'max')):
+            measures = [measure(rule, line) for line in tagged]
+            keys = [(s.line_key(catalogue_id, {**line, "who": None}), json.dumps(m, sort_keys=True, default=str))
+                    for line, m in zip(tagged, measures)]
+            limit_kinds = [{key: slot_for_number(entry, key, rule, line, line['numbers'])['kind']
+                            for key in line['numbers'] if key in ('min', 'max')} for line in tagged]
+            dates, tiers, same = [when(rule, line) for line in tagged], [tier(line) for line in tagged], {}
+            for n, key in enumerate(keys):
+                same.setdefault(key, []).append(n)
+            for n, line in enumerate(lines):
+                for k in same[keys[n]]:
+                    other = lines[k]
+                    if (tiers[n] <= tiers[k] or not _overlap(dates[n], dates[k])
+                            or not (would.get(line['id'], set()) & would.get(other['id'], set()))):
+                        continue
+                    weaker = []
+                    for key, kind in limit_kinds[n].items():
+                        if kind not in {'max_duties', 'max_hours', 'block_quota'} or kind != limit_kinds[k].get(key):
+                            continue
+                        value, broader = line['numbers'][key]['value'], other['numbers'][key]['value']
+                        if value is None or broader is None:
+                            continue
+                        if (key == 'min' and value < broader) or (key == 'max' and value > broader):
+                            weaker.append(key)
+                    if weaker:
+                        workload_warning_pairs.add((n, k))
+                        warnings.append({"kind": "workload_weaker", "line": n, "line_id": line["id"],
+                                         "broader": k, "other": k, "other_id": other["id"],
+                                         "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
+                                                    "the broader workload limit still binds; review the extra capacity"})
         # A line that a must of the same rule always comes before, such as an exception that never helps.
-        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
+        said = {(w['line'], w['other']) for w in warnings
+                if w['kind'] in {'weaker', 'workload_weaker'} and 'line' in w and 'other' in w} | workload_warning_pairs
+        said |= {pair for k, n, _ in both for pair in ((k, n), (n, k))}
         for at, found in without_effect(once, lambda: _on_every_day(db, actor, once, today),
                                         {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
             n, first = compared[at], {key: [compared[k] for k in ks] for key, ks in found.items()}

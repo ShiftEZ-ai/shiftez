@@ -1425,6 +1425,16 @@ def activate_policies(db, actor, commands, require_checks=False):
             pending.append((policy, value.reason))
             decisions.append(value)
         _require_catalogue_predecessors(db, actor, pending, decisions)
+    from .rule_effects import predecessor_rows
+    from .scoring_defaults import seeded_rows
+    from packages.domain.rule_lines import workload_limit_loosening
+    workload_limit_warnings = []
+    for (policy, _), decision in zip(pending, decisions):
+        previous = predecessor_rows(db, actor, [policy], replaces_ids=decision.replaces_ids)
+        workload_limit_warnings.extend(workload_limit_loosening(
+            seeded_rows(db, [record(row) for row in previous if row.status == 'active']),
+            [{**record(policy), 'status': 'active', 'active': True}],
+        ))
     check_ids = sorted({ident for decision in decisions for ident in decision.check_job_ids})
     if prepared is not None:
         require([p.id for p, _ in pending] == prepared['policy_ids'], 'STALE_INPUTS',
@@ -1520,6 +1530,7 @@ def activate_policies(db, actor, commands, require_checks=False):
         outbox(db, actor, f"rule:{policy.id}:{policy.revision}", "rule", {"policy_id": policy.id})
     bump_inputs(db, actor)
     return {"records": [record(p) for p, _ in pending], "impact": [], "replaced": [record(p) for p in replaced],
+            **({"workload_limit_warnings": workload_limit_warnings} if workload_limit_warnings else {}),
             **({"pending_retirements": pending_retirements} if pending_retirements else {}),
             "context_checks": check_ids,
             "context_check_evidence": evidence,

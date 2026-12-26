@@ -289,6 +289,18 @@ def test_safety_weaker_warning_requires_shared_people(h):
         ('weaker', tagged['id'], everyone['id']), ('weaker', own['id'], everyone['id'])]
 
 
+def test_workload_limit_weaker_warning_names_the_extra_capacity(h):
+    a = h.seed['people'][0]
+    everyone = line(numbers=most(5), settings={'max_duties': {'window': 'week'}})
+    own = line(who=person(a), numbers=most(8), settings={'max_duties': {'window': 'week'}})
+
+    found = check(h, 'duties_per_week', [everyone, own])
+
+    [warning] = [item for item in found['warnings'] if item['kind'] == 'workload_weaker']
+    assert warning['line_id'] == own['id'] and warning['other_id'] == everyone['id']
+    assert 'broader workload limit still binds' in warning['message']
+
+
 def test_approvers_see_the_check_of_the_waiting_version_and_the_page_reads_what_the_check_said(h):
     a, b, _ = h.seed['people']
     everyone, mine = line(numbers=most(5)), line(who=person(a), numbers=most(3))

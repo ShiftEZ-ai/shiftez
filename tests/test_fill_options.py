@@ -1049,22 +1049,6 @@ def test_late_zero_duty_cap_appears_once_in_fill_options(h):
     assert (row['status'], finding['code'], finding['severity']) == ('blocked', 'MAX_DUTIES', 'error')
 
 
-def test_full_session_reason_is_only_for_additions(h):
-    incumbent, candidate = h.seed['people'][:2]
-    w = fast_shift(h, fast_workspace(h), people=[incumbent])['workspace']
-    h.policy({'kind': 'maximum_participants', 'maximum': 1})
-    shift = h.detail(w)['shifts'][0]
-
-    added = next(row for row in options(h, w, shift['id'])['candidates'] if row['person_id'] == candidate)
-    assert added['status'] == 'blocked'
-    assert any(finding['code'] == 'SESSION_FULL' for finding in added['findings'])
-
-    replaced = next(row for row in options(
-        h, w, shift['id'], replace_assignment_id=shift['participants'][0]['id'])['candidates']
-                    if row['person_id'] == candidate)
-    assert not any(finding['code'] == 'SESSION_FULL' for finding in replaced['findings'])
-
-
 def test_late_weekly_hours_cap_blocks_fill_and_save_and_checks_retained_duty(h):
     from tests.test_assignment_override_reason import payload
 

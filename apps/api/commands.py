@@ -19,7 +19,7 @@ from .serialization import bulk_result_rows, compact_reply, json_value, without_
 from .snapshots import snapshot_hash, fingerprint
 from .services import table_views, availability_patterns, request_batches
 from .services import duty_staffing, former_staff, staff_import
-from .services import planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
+from .services import billing, planner_tools, catalogue, planning, policies, availability, access, imports, jobs, reviews, swaps, rule_catalogue
 from .services.common import scoped, expected, PROGRAMME_CATALOGUES, is_department_content_write
 
 
@@ -31,6 +31,8 @@ COMMAND_PERMISSIONS = {
     "department.create": "department.create",
     "branding.update": "branding.configure",
     "branding.undo": "branding.configure",
+    "billing.plan.save": "billing.plans",
+    **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),
     **dict.fromkeys(('score.settings', 'score.settings.rollback'), 'planning.configure'),
@@ -358,6 +360,8 @@ def dispatch(db, actor, command, settings, *, github_check=None, github_export=N
     if kind in {'branding.update', 'branding.undo'}:
         from .services import branding
         return branding.change(db, actor, command)
+    if kind.startswith('billing.'):
+        return billing.command(db, actor, command)
     if kind in {'department.display', 'department.display.restore'}:
         return access.display_settings(db, actor, command)
     if kind == 'department.sessions':
@@ -1409,11 +1413,14 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
             made = {'id': (result.get('group') or {}).get('group_id')}
         if command.kind == 'department.create':
             made = result['department']
+        if command.kind.startswith('billing.'):
+            made = result.get('record') or result['subscription']
         if command.kind.startswith('planning.settings') or command.kind == 'department.leave_balance_settings':
             made = {'id': actor.department_id}
         listed = command.payload.get("catalogue")
         from .services.audit_log import command_event
         db.flush()
+        billing.require_room(db, actor)
         automatic_check = command.payload.get('automatic') is True and (command.kind == 'workspace.validate'
             or command.kind == 'job.create' and command.payload.get('kind') == 'validation')
         # The grant service already writes a single audit event for its actual revocation.

@@ -1,5 +1,5 @@
 import {overflowMore,el,icon,hoverCard,popover,button,badge,type IconName,type Legend} from './dom.js';
-import {ISSUE_LIST_LIMIT} from './generated.js';
+import {ISSUE_LIST_LIMIT,SESSION_STATE_LABELS} from './generated.js';
 import {findingMessage,issueKey,leavePill,sinceBadge,type Leave,type Since} from './findings.js';
 import type {Row} from './types.js';
 
@@ -21,7 +21,7 @@ export type Issue={severity:Severity;words:string;/** Where it is, when the mark
  *  facts; its own `actions`; the leave `pill`; the server's `cause`; and for a proposal, `since` (draftComparison). */
 export type IssueCard={pill?:Leave;session?:string;detail?:string;rule?:{name:string;mandatory:boolean};reason?:string;fold?:boolean;more?:string[];
   whyTitle?:string;why?:{who:string;reason:string}[];actions?:(HTMLElement|null|undefined|false)[];cause?:string;since?:Since;sinceCount?:number};
-export const SEVERITY_WORDS:Record<Severity,string>={error:'Must fix',warning:'Could improve'};
+export const SEVERITY_WORDS:Record<Severity,string>={error:SESSION_STATE_LABELS.must,warning:'Could improve'};
 /** "2 must fix · 1 could improve": each level's count, said only when above 0 ('' when both are 0). */
 export const levelCounts=(must:number,could:number)=>[must?`${must} ${SEVERITY_WORDS.error.toLowerCase()}`:'',could?`${could} ${SEVERITY_WORDS.warning.toLowerCase()}`:''].filter(Boolean).join(' · ');
 /** The same two words keyed by a Fix list cause's level (one map: SEVERITY_WORDS). Never "Blocking", "Rule issue",
@@ -81,7 +81,7 @@ export type MarkerOptions={
 };
 const data=new WeakMap<HTMLElement,{xs:readonly Issue[];o:MarkerOptions}>();
 const card=(xs:readonly Issue[],o:MarkerOptions)=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},o.title),el('small',{},xs.length>1?`${xs.length} issues`:SEVERITY_WORDS[xs[0].severity]))),
-  issueList(xs,{limit:ISSUE_LIST_LIMIT,interactive:false,expand:true})];
+  issueList(xs,{limit:ISSUE_LIST_LIMIT,interactive:false})];
 /** Where an activated issue goes, registered once by the app (setIssueNav): `go` shows its session (moving to its week or
  *  day when needed), focused and highlighted; `fixList` opens the Fix list at exactly the causes holding these issues;
  *  `canFix` says whether this reader has a Fix list for them here. Without it the list reads only. */
@@ -140,7 +140,7 @@ function cardItem(i:Issue):HTMLElement{
  *  as chips (the Fix list's cause and chips model); an item with card fields is one card. An item on one session, and each
  *  chip, is a button that shows its session; the list ends with "Open all in Fix list (N)" when the reader has one.
  *  `limit`: items before "Show all N" ("N more" where Open all has the rest, or `expand` is false); `label`: the list's accessible name;
- *  `done`: runs before an action (a popover closes); `interactive:false`: no session navigation (a hover card may still expand). */
+ *  `done`: runs before an action (a popover closes); `interactive:false`: words only (a hover card). */
 export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;label?:string;interactive?:boolean;done?:()=>void;
   /** Where the list stands for a whole Fix list (the footer's Rota health, a run's review): "Open all in Fix list (count)"
    *  opens it whole, instead of at these causes. */openAll?:{count:number;go:()=>void}}={}):HTMLElement{

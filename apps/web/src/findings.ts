@@ -21,14 +21,10 @@ export const plainCode=(code:unknown)=>PLAIN[String(code)]||'';
 /** A closed day carries the calendar's reason and the owning place in the server's words. */
 export function findingMessage(f:Finding):string{
   const closure=f.code==='CALENDAR_CLOSED'&&f.display?.closed_days?.length;
-  const q=(f as Row).detail as Row|undefined;
-  const programme=f.code==='NOT_ELIGIBLE'&&(
-    String(f.message||'')===PLAIN.PROGRAMME_MISSING ||
-    Array.isArray(q?.qualification_failures)&&q.qualification_failures.includes('PROGRAMME_MISSING'));
-  return (closure?String(f.message||''):'')||(programme?PLAIN.PROGRAMME_MISSING:'')||plainCode(f.code)||String(f.message||f.code||'');
+  return (closure?String(f.message||''):'')||plainCode(f.code)||String(f.message||f.code||'');
 }
 /** A finding code in a person's words (the planner's session panel, and a refused edit): what is wrong. */
-export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.',PROGRAMME_MISSING:PLAIN.PROGRAMME_MISSING,SESSION_FULL:PLAIN.SESSION_FULL};
+export const FINDING_WORDS:Readonly<Record<string,string>>={SUPERVISOR_REQUIRED:'Needs a named supervisor on this duty before their supervision limit can be checked.',SUPERVISION_PAIRING:'This session has no named, qualified supervisor.',ATTACHMENT_PAIRING:'A trainee in this session isn’t paired with the supervisor they’re attached to.',TIME_OVERLAP:'Already working another duty at this time.',UNAVAILABLE:'Recorded leave or unavailability at this time.'};
 /** One finding of someone who could take a place, in words. */
 export const sayFinding=(f:Row)=>f.leave?leaveText(f.leave as Leave):FINDING_WORDS[f.code]||String(f.message||'');
 export type ReasonLine={finding:Row;text:string};
@@ -386,7 +382,7 @@ export const sinceLabel=(since:Since,count?:number)=>count!=null?`${count} new o
 export const sinceBadge=(since:Since,count?:number)=>badge(sinceLabel(since,count),since==='draft'?'neutral':'warn','issue-since');
 /** What fixes an open place's main reason: add a free person, ask for an exception, or give people eligibility, a skill
  *  or a rank (People), reactivate people, or change a rule. */
-export type PlaceFix='free'|'exception'|'eligibility'|'programme'|'skill'|'rank'|'inactive'|'rule'|'';
+export type PlaceFix='free'|'exception'|'eligibility'|'skill'|'rank'|'inactive'|'rule'|'';
 // People who are not in the department now: never the main reason while anyone else is ruled out for something fixable.
 const OUTSIDE=new Set(['marked inactive','without current department membership']);
 /** The one reason that decides an open place, from the server's reasons (solver_summary.py: `people` could have worked it

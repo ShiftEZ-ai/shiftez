@@ -81,7 +81,7 @@ assert.match(words,/08:00.*10:15/);assert.doesNotMatch(words,/06:00/);
 def test_their_workflow_records_open_on_the_collections_first_statuses(client_modules, child):
     """Proposed, Active, Approved…: never Current / Future, and counted as the list's own filter, not as one the reader set."""
     run(client_modules, FORM + f"const child={json.dumps(child)};" + r"""
-const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated.js');
+const {relatedPage}=await mod('bulk_children.js'),{BULK_COLLECTIONS}=await mod('generated_tables.js');
 const status=BULK_COLLECTIONS[child].status,first=status.defaults.map(v=>status.options.find(o=>o.value===v).label);
 let asked;globalThis.fetch=async(path,options)=>{if(!path.includes('/bulk/rows'))return json({views:[],defaults:{},tokens:[]});
   asked=JSON.parse(options.body).selection.where;return json({count:2,rows:status.defaults.map(v=>({id:v,revision:1,person_id:'p',status:v}))});};

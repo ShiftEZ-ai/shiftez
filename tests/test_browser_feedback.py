@@ -486,8 +486,11 @@ def test_a_long_table_is_copied_row_by_row_only_where_it_is_in_view(browser, liv
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_capture_cpu_budget(department_scale_capture):
+@pytest.mark.both_looks
+def test_department_scale_capture_cpu_budget(department_scale_capture, record_property):
     _, took, copied, total, key_ms = department_scale_capture
+    record_property('capture_ms', took)
+    record_property('key_ms', round(key_ms))
     scale = 3 if os.getenv('CI') else 1
     assert took < 1500 * scale, f'capture took {took} ms ({copied} of {total} elements copied)'
     assert key_ms < 150 * scale, f'the shortcut held the key press for {key_ms:.0f} ms'

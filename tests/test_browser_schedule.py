@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from .browser_seed import seeded
 from .governance_support import identity
-from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout  # noqa: F401
+from .test_browser import browser, live_server, sign_in, toolbar, close_popover, wait_held, view_settings, choose_radio, choose_layout, expect_schedule_view  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -146,7 +146,7 @@ def show(page, route):
         expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
         settled(page)
     elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
+        expect_schedule_view(page, parts[1].capitalize())
         settled(page)
 
 
@@ -880,15 +880,15 @@ def department_scale_schedule_views(browser, live_server, h):
         timings = {}
         for name, route, ready in (
                 ('Week', 'schedule/week/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Week view').get_by_role('grid')).to_be_visible(timeout=30000)),
-                # Month draws a month of sessions (about 500 at department scale) as week bands.
-                ('Month', 'schedule/month/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Month view').locator('.wk-grid.mo .mo-wk')).not_to_have_count(0, timeout=30000)),
+                # Month draws a month of sessions (about 500 at department scale) as week bands, the new page as days with a line for each duty.
+                ('Month', 'schedule/month/2026-10-14?edit=none', lambda: expect(page.get_by_role('region', name='Month view').locator('.wk-grid.mo .mo-wk, .wl-month .wl-line')).not_to_have_count(0, timeout=30000)),
                 ('People', 'schedule/people/2026-10-14?edit=none', lambda: expect(page.get_by_role('columnheader', name=f'{count} people', exact=True)).to_be_visible(timeout=30000)),
-                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026: Big October, published, 16 sessions'))).to_be_visible(timeout=30000))):
+                ('Year', 'schedule/year/2026-10-14?edit=none', lambda: expect(page.get_by_role('button', name=re.compile(r'^14 Oct 2026(: Big October, published, 16 sessions|, (today, )?published, )'))).to_be_visible(timeout=30000))):
             began = time.perf_counter()
             show(page, route)
             ready()
             timings[name] = time.perf_counter() - began
-            expect(view_button(page)).to_have_accessible_name(f'View settings: {name}')
+            expect_schedule_view(page, name, drafts='Off')
         print('schedule page timings: ' + ', '.join(f'{k} {v * 1000:.0f} ms' for k, v in timings.items()))
         yield page, count, timings, errors
     finally:
@@ -930,7 +930,8 @@ def test_department_scale_month_builds_only_the_chips_it_shows(browser, live_ser
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views):
+@pytest.mark.both_looks
+def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_scale_schedule_views, record_property):
     """Perf SC-03 / PL-06: Week → Month at department scale has no main-thread task over 200 ms (it was 225-387 ms,
     most of it building chips the cells never show)."""
     from .test_schedule_window import _budget
@@ -940,13 +941,17 @@ def test_department_scale_month_opens_without_a_long_task_cpu_budget(department_
         .observe({type: 'longtask'});}""")
     show(page, 'schedule/month/2026-10-14?edit=none')
     longest = max(page.evaluate('window.__long') or [0])
+    record_property('longest_task_ms', round(longest))
     assert longest < _budget(0.2) * 1000, longest
 
 
 @pytest.mark.wall_benchmark
-def test_department_scale_schedule_views_cpu_budget(department_scale_schedule_views):
+@pytest.mark.both_looks
+def test_department_scale_schedule_views_cpu_budget(department_scale_schedule_views, record_property):
     from .test_schedule_window import _budget
     _, _, timings, _ = department_scale_schedule_views
+    for name, elapsed in timings.items():
+        record_property(name + '_seconds', round(elapsed, 2))
     for name, elapsed in timings.items():
         assert elapsed < _budget(8.0), (name, elapsed)
 

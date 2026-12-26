@@ -90,9 +90,12 @@ def test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whol
 
 @pytest.mark.browser
 @pytest.mark.wall_benchmark
-def test_the_planner_first_open_bytes_wall_budget(browser, live_server, h):
+@pytest.mark.both_looks
+def test_the_planner_first_open_bytes_wall_budget(browser, live_server, h, record_property):
     state = test_the_planner_draws_a_department_week_before_the_whole_rota_and_then_whole(browser, live_server, h)
-    assert sum(r[2] for r in state['before']) < 1_000_000
+    before = sum(r[2] for r in state['before'])
+    record_property('first_open_bytes', before)
+    assert before < 1_000_000
 
 
 # Each day's header (filled/needed, short of staff) and each session's open places, as drawn.

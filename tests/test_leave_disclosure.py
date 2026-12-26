@@ -11,12 +11,146 @@ import pytest
 from sqlalchemy import text
 from apps.api import models as m
 from apps.api.db import make_engine, transaction
-from apps.api.services.leave_disclosure import disclose_leave, leave_wording, overlap_labels
+from apps.api.services.leave_disclosure import (bulk_overlap_labels, disclose_leave, disclosure_scope, leave_wording,
+                                                overlap_labels, with_leave_wording)
 from packages.contracts.schemas import ABSENCE_CATEGORIES, ABSENCE_CATEGORY_LABELS, ABSENCE_REPORT_LABEL
 from packages.domain.time import aware, now as clock_now
 from .test_planner_why import why
 
 NOTE = 'Synthetic conference leave'
+
+
+def _programme_scope_fixture(h):
+    """Create two programmes and dated memberships for a lead and one colleague."""
+    from .governance_support import identity
+
+    lead, colleague = h.seed['people'][:2]
+    lead_identity = identity(h, 'dated_programme_lead', ['programme_lead'], person=lead)
+    with transaction(h.app.state.engine, write=True) as db:
+        first = m.Programme(department_id=h.seed['department_id'], name='Programme A',
+                            starts_on=date(2026, 1, 1), owner_identity_id=lead_identity)
+        second = m.Programme(department_id=h.seed['department_id'], name='Programme B',
+                             starts_on=date(2026, 1, 1))
+        db.add_all([first, second])
+        db.flush()
+        db.add_all([
+            m.ProgrammeMembership(department_id=h.seed['department_id'], programme_id=first.id,
+                                  person_id=lead, starts_on=date(2026, 1, 1), ends_on=date(2026, 12, 31)),
+            m.ProgrammeMembership(department_id=h.seed['department_id'], programme_id=first.id,
+                                  person_id=colleague, starts_on=date(2026, 10, 5), ends_on=date(2026, 10, 8)),
+            m.ProgrammeMembership(department_id=h.seed['department_id'], programme_id=second.id,
+                                  person_id=colleague, starts_on=date(2026, 1, 1), ends_on=date(2026, 12, 31)),
+        ])
+        db.flush()
+        for day, kind in (('2026-10-06', 'recorded_leave'), ('2026-10-09', 'approved_leave')):
+            db.add(m.Availability(department_id=h.seed['department_id'], person_id=colleague, kind=kind,
+                                  start=aware(f'{day}T00:00:00+00:00'), end=aware(f'{day}T23:59:59+00:00'),
+                                  leave_type='Annual leave' if day.endswith('06') else 'Sick leave',
+                                  private_reason=NOTE, recorded_by=h.seed['identities']['coordinator']))
+        db.flush()
+        return lead_identity, colleague
+
+
+def _programme_actor(h, identity_id, *, extra=()):
+    return SimpleNamespace(identity_id=identity_id, department_id=h.seed['department_id'],
+                           organisation_id=h.seed['organisation_id'], person_id=h.seed['people'][0],
+                           permits=lambda *roles: bool(set(('programme_lead', *extra)) & set(roles)))
+
+
+def test_programme_lead_leave_details_follow_the_duty_date_and_keep_unavailability(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    body = [
+        {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-06T08:00:00+00:00',
+         'end': '2026-10-06T12:00:00+00:00', 'message': 'Duties during approved leave'},
+        {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-09T08:00:00+00:00',
+         'end': '2026-10-09T12:00:00+00:00', 'message': 'Duties during approved leave'},
+    ]
+    with transaction(h.app.state.engine) as db:
+        actor = _programme_actor(h, identity_row)
+        result = disclose_leave(db, actor, body)
+    assert result[0]['leave']['type'] == 'Annual leave'
+    assert result[0]['leave']['note'] == NOTE
+    assert 'leave' not in result[1]
+    assert result[1]['code'] == 'UNAVAILABLE'
+
+
+def test_programme_lead_neutral_shape_matches_none_for_all_leave_kinds(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    actor = _programme_actor(h, identity_row)
+    findings = [
+        {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': f'2026-10-{day}T08:00:00+00:00',
+         'end': f'2026-10-{day}T12:00:00+00:00', 'message': message,
+         'classification': 'duties_during_approved_leave', 'leave_shift_ids': ['shift']}
+        for day, message in (('09', 'Sick leave'), ('10', 'Annual leave'), ('11', 'Unavailable'))
+    ]
+    with transaction(h.app.state.engine) as db:
+        lead = disclose_leave(db, actor, copy.deepcopy(findings))
+        department = db.get(m.Department, h.seed['department_id'])
+        department.leave_reason_display = 'none'
+        neutral = disclose_leave(db, actor, copy.deepcopy(findings))
+    assert lead == neutral
+    assert [row['code'] for row in lead] == ['UNAVAILABLE'] * 3
+
+
+def test_programme_lead_scope_is_loaded_once_for_a_response(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'type')
+    statements = []
+    from sqlalchemy import event
+
+    body = [{'code': 'UNAVAILABLE', 'person_id': colleague, 'start': f'2026-10-{day}T08:00:00+00:00',
+             'end': f'2026-10-{day}T12:00:00+00:00'} for day in ('06', '09', '10')]
+    with transaction(h.app.state.engine) as db:
+        actor = _programme_actor(h, identity_row)
+        def capture(_c, _cu, statement, *_):
+            statements.append(statement)
+        event.listen(h.app.state.engine, 'before_cursor_execute', capture)
+        try:
+            disclose_leave(db, actor, body)
+        finally:
+            event.remove(h.app.state.engine, 'before_cursor_execute', capture)
+    membership_reads = [sql for sql in statements if 'select programme_memberships.person_id' in sql.lower()]
+    assert len(membership_reads) == 1
+
+
+def test_multi_role_programme_lead_keeps_department_wide_leave_details(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    body = [{'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-09T08:00:00+00:00',
+             'end': '2026-10-09T12:00:00+00:00'}]
+    with transaction(h.app.state.engine) as db:
+        actor = _programme_actor(h, identity_row, extra=('auditor',))
+        assert disclose_leave(db, actor, body)[0]['leave']['type'] == 'Sick leave'
+
+
+def test_every_shared_findings_exit_helper_uses_the_same_dated_scope(h):
+    identity_row, colleague = _programme_scope_fixture(h)
+    setting(h, 'details')
+    outside = {'code': 'UNAVAILABLE', 'person_id': colleague, 'start': '2026-10-09T08:00:00+00:00',
+               'end': '2026-10-09T12:00:00+00:00', 'message': 'Sick leave',
+               'classification': 'duties_during_approved_leave', 'leave_shift_ids': ['shift'],
+               'detail': {'leave': {'type': 'Sick leave', 'note': NOTE}}}
+    body = {'findings': [copy.deepcopy(outside)], 'validation': [copy.deepcopy(outside)],
+            'fix_list': [copy.deepcopy(outside)], 'overlap_conflicts': [copy.deepcopy(outside)]}
+    with transaction(h.app.state.engine) as db:
+        actor = _programme_actor(h, identity_row)
+        scope = disclosure_scope(db, actor, [(colleague, outside['start'])])
+        answers = [
+            disclose_leave(db, actor, [copy.deepcopy(outside)]),
+            overlap_labels(db, actor, [copy.deepcopy(outside)]),
+            bulk_overlap_labels(db, actor, copy.deepcopy(body)),
+            with_leave_wording(db, actor, copy.deepcopy(body), scope=scope),
+            leave_wording(db.get(m.Department, h.seed['department_id']), actor,
+                          SimpleNamespace(kind='recorded_leave', person_id=colleague,
+                                          private_reason=NOTE, leave_type='Sick leave'),
+                          'Sick leave', scope=scope, on=outside['start']),
+        ]
+    for answer in answers[:-1]:
+        assert 'Sick leave' not in json.dumps(answer)
+        assert 'leave_shift_ids' not in json.dumps(answer)
+    assert answers[-1] == {'label': 'On leave or away', 'leave_type_id': None, 'leave_type_name': None}
 
 
 def rota(h, day=None):

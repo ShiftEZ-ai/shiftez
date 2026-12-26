@@ -55,6 +55,7 @@ const gridLook=(b:Board|null):GridLook=>{
     summary:cell=>b?.view.closed==='off'&&cell.shut?[]:b?.view.closed==='counts'?summaryNodes({...cell,shut:false}):summaryNodes(cell,b?.view.closed==='marks'),
     folded:()=>page?.keep(),
     groups:sessions=>b?b.dims.groups(sessions).map(g=>g.name):null,
+    hides:name=>{const by=b?.view.group;return !!b&&!!by&&by!=='none'&&b.view.hiddenGroups.some(k=>b.dims.name(by,k)===name);},
     teamRows:()=>b?.view.teamRows,
     rows:(x,y)=>{if(!b?.view.sort.length)return 0;
       // A row stands where its first session would by the same sort: its worst, its emptiest, its earliest.
@@ -80,7 +81,7 @@ const gridLook=(b:Board|null):GridLook=>{
         const h=b.view.head,bar=n?.need&&h.count?el('span',{class:'wk-bar'+(n.short?' short':n.over?' over':''),'aria-hidden':'true'},el('span',{})):null;
         if(bar)(bar.firstChild as HTMLElement).style.setProperty('width',n!.pct+'%');
         const top=el('div',{class:'wk-day-top'},el('strong',{},weekdayName(day)),el('span',{},dayNumber(day)),n?.fix&&h.trouble?el('span',{class:'wg-fix',role:'img','aria-label':`${n.fix} to fix`,'data-tip':`${n.fix} to fix`},wbIcon('triangle-alert',12),String(n.fix)):null,
-          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null);
+          n?.need&&h.count?el('span',{class:'wk-cov'},`${n.have}/${n.need}`):null,n?.waiting);
         head.classList.toggle('wg-narrow',narrow);head.append(top,...(bar?[bar]:[]));if(!narrow)look.day!(head,day);},
       chip:(chip,s,timed)=>{const at=b.dims.clock(s);
         chip.prepend(wbIcon(b.dims.icon('type',String(s.assignment_type_id))||hourIcon(Number(at.slice(0,2))),12));
@@ -155,7 +156,7 @@ function listLook(b:Board,columns:Column<Row>[],sessions:Row[]):{columns:Column<
 /** The page's sessions as the view keeps them: its quick filters, and no group it hides. */
 export function keptSessions<T>(b:Board,list:T[]):T[]{
   const v=b.view,by=v.group,quick={...v,filter:null};
-  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.isStatus(s,k)):v.status.some(k=>b.dims.isStatus(s,k))))
+  return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
 /** What `keptSessions` leaves out, in words for a printed page. `said`: the quick filters the page's own filter names. */

@@ -5,7 +5,7 @@ import json
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -31,10 +31,10 @@ def table(page, layout='table'):
 
 def restyled(browser, page, act):
     """The most elements one style recalculation touched while `act` ran."""
-    page.wait_for_timeout(300)
+    reads_settled(page)
     browser.start_tracing(page=page, categories=['-*', 'devtools.timeline'])
     act()
-    page.wait_for_timeout(300)
+    reads_settled(page)
     events = json.loads(browser.stop_tracing())['traceEvents']
     return max([e['args'].get('elementCount', 0) for e in events if e['name'] == 'UpdateLayoutTree'] or [0])
 

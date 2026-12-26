@@ -50,6 +50,26 @@ def test_nothing_is_called_staffed_before_a_check(client_modules):
     assert facts(client_modules, data, '[f.of(s[0]).state,f.of(s[0]).known]') == ['unchecked', False]
 
 
+def test_a_session_changed_since_its_check_waits_with_nothing_of_the_old_result(client_modules):
+    """No finding and no place of the old check. Open places come back only where the server counted them after the change."""
+    away = [{'code': 'UNAVAILABLE', 'message': 'On leave', 'severity': 'error', 'shift_id': x, 'person_id': 'p1'} for x in ('still', 'replaced')]
+    data = workspace([session('still', ['p1']), session('replaced', ['p2']), session('open', []), session('advice', ['p3'])],
+                     [*away, {'code': 'REST', 'message': 'Short rest', 'severity': 'warning', 'shift_id': 'advice'}],
+                     [gap('still', 1, 1), gap('replaced', 1, 1), gap('open', 1, 0), gap('advice', 1, 1)])
+    data['workspace']['validation'] |= {'scope': 'command_changes', 'stale_shift_ids': [s['id'] for s in data['shifts']]}
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).trouble&&f.of(x).trouble.kind,f.of(x).old])')
+    assert said == [['unchecked', None, True]] * 4
+    assert facts(client_modules, data, '[f.tally(s).old,f.tally(s).need,f.tally(s).open]') == [4, 0, 0]
+    data['workspace']['validation']['counted_shift_ids'] = [s['id'] for s in data['shifts']]
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).open])')
+    assert said == [['unchecked', 0], ['unchecked', 0], ['open', 1], ['unchecked', 0]]
+    # Reported since, or double-booked as the save itself found: known now, whatever the old check said.
+    data['shifts'][0]['absence_reports'] = [{'person_id': 'p1'}]
+    data['shifts'][1]['double_booking_conflicts'] = [{'code': 'TIME_OVERLAP', 'person_id': 'p2'}]
+    said = facts(client_modules, data, 's.map(x=>[f.of(x).state,f.of(x).trouble&&f.of(x).trouble.kind])')
+    assert said[:2] == [['fix', 'away'], ['fix', 'clash']]
+
+
 def test_paper_from_an_old_check_counts_no_places_and_keeps_what_is_open(client_modules):
     data = {**workspace([session('a', ['p1', 'p2'])], coverage=[gap('a', 2, 1)]), 'old_check': True}
     said = facts(client_modules, data, "[f.of(s[0]).need,f.of(s[0]).have,f.of(s[0]).open,f.tally(s).need,f.tally(s).have,f.tally(s).open]")

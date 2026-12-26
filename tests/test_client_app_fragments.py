@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 

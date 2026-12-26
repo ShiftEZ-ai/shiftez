@@ -205,8 +205,9 @@ def test_people_redrawn_twice_before_a_frame_releases_the_intermediate_table(bro
             const observed = new Set(window.__observed());
             const released = n => !n.isConnected && !observed.has(n);
             const kept = n => n.isConnected && observed.has(n);
+            // The box the table scrolls in is kept across a redraw, or let go: never both watched and gone.
             return {rows: [filtered.rows, restored.rows], watched: [filtered.watched, restored.watched],
-                    releasedScroll: released(filtered.scroll), releasedHeaders: filtered.headers.every(released),
+                    releasedScroll: released(filtered.scroll) || filtered.scroll === restored.scroll, releasedHeaders: filtered.headers.every(released),
                     keptScroll: kept(restored.scroll), keptHeaders: restored.headers.every(kept)};
         }""")
         assert result == {

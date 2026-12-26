@@ -115,6 +115,16 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   (`Tone`: ok, warn, err, info, draft, neutral; `badge()` accepts nothing else, a duty hue aside); a record's state goes
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
+- **A session changed since the last check never looks fine**: until the new check answers, every layout, panel, card and
+  page of paper shows the clock (`waitMark`, "Checking") and none of the old result; beside it only the places still open
+  after the change, which the server counts at the save (`counted_shift_ids`), never "full". A total leaves the rest out
+  and says so ("12 open · 2 being checked"); no action comes from an old result. A check that ended without an answer
+  keeps the clock ("Not checked since the last change") and shows again what was wrong, never what was fine. Read a check
+  only through `findingsNow`, `coverageNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`: `tests/test_client_old_check.py`
+  draws every layout and finds every reader.
+- **A "+N" is never quieter than what it hides**: it carries the worst mark of the people or sessions behind it with the
+  count, the clock of a check under way, and their words in its name; a press on the mark lists them (`carryIssues`;
+  the Schedule's own layouts: `markMore`). `tests/test_client_more_marks.py` draws every one.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the
@@ -272,7 +282,7 @@ is empty unless a draft or an amendment has something to say, then it says that 
 With nothing else for the side column, Notices joins the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
 away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
-Needs you then stands beside both. Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
+By the room it has, not the window's (a side panel takes some): Needs you stands beside both from 1160 px of page, below that the calendar takes the whole width, and a card with less than 100 px a day, where a duty's time would break, shows the same duties and time away as a list (a night with both its ends, time away with its last day; no hatch, as no empty day is drawn). Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
 **Insights**: each tab leads with its answer in one short headline, worked out only from figures the tab already shows; the picture says the rest and a caveat is one help tip away. **Fairness** answers in this order: is it fair, who carries too much or
 too little, by how much, what to do. The first card is the department's own goal most people are outside of (`goalVerdict`, `goalDots`): a headline ("24 of 45 over the limit"), a dot per person over the allowed range with the equal share and **what the goal
 allows** written at their lines (the server's limits, never the share alone: they differ), then who is over or under (top five, **All N** docks the rest), with the
@@ -283,7 +293,7 @@ of their own are placed by the distance from their share, and no single range is
 the expected range, its key says "General guide (not a goal’s)", and it never takes a warning colour in its headline. People with no expected share are said to be not compared, and staff read only their own figure against the same limit. Workload says the lowest and highest scheduled hours; its "?" says they are not adjusted for leave or part-time
 work; its bars start on one line. Fairness's heads and rows share one set of columns, so a column is as wide as its longest words and all bars share one start and end (the score's parts too). An answer loads and leaves with its section. Its rows, bars and key follow **A control is named by the words it shows** through `shownName` ("Dr A, 12, 10.8, +1.2: 12 duties, expected 10.8 …"), as Home's do. **Exports** is one list of what this rota can leave as, an icon, what you get (Hours per person, Every duty, Commitments, One person’s duties, Printed rota, Full report)
 and one short format label (Spreadsheet, Calendar, PDF, JSON); paper and PDF stay the Schedule's own print dialog, one press away. The calendar subscription, the one copy that keeps itself up to date, stands beside it, first for staff.
-A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): today's duty as one quiet card (`--sub`, no border; its team box keeps the team style without a second border unless a problem changes it); every contact the reader may see as one grouped list like a native contact card (`--sub`, hairlines starting at the text, no borders or nested boxes): the type's label over the value in full, then right-aligned icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone; and **More** (a text button, More / Show less) with next duty, hours, fairness, can work, leave and rules, exactly as `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
+A person or a request opens in a side panel with tabs, not a dialog. The person hub (`person_profile.ts`) has the tabs the reader's role may read — Overview, Schedule, Workload, Requests, Rules, Quotas, History and Access — each reading its own permitted source; its sections are a heading with at most one action and compact dated rows (a badge only when a record is not simply current), and a section with nothing to say is left out. Its Overview is the **person card** (`person_card.ts`): everything this reader may see, at once, with no More. Groups with hairlines between them and no boxes, the most asked first: who (rank, programme, rotation, cohort, all tags, since when), **Today** (the duty and its team on a soft accent ground; what the team box means is behind a "?" on the duty, the one place a team has no key line), **Next** (what the shown duties share, their type, clinic or place, once above them; a row says only its own), **Leave**, **Contact**, **Hours**, **Can do** (clinics in their colour, then skills) and **Rules** (how many apply; it opens the Rules tab). An empty group is left out; Open in Schedule and Add leave share the last row; a long list shows the first ones, then "+N", which opens the rest in place. Hours are those of the limit in force today, with its own week or month beside them ("52 / 48 h · this week"); over the limit carries the alert mark and "+4", never colour alone; without a limit the number stands alone. A contact is one line: the type's label and the value in full, then icon buttons, **Copy** on every row and the kind's action from the contract's one mapping `CONTACT_KIND_ACTIONS` (Call `tel:` for phone-like kinds, Email `mailto:` for email) where the server gives that dial target (a type may switch it off); tapping the value copies too, and both say "Copied." through the announced toast; 44px targets and the bottom safe-area inset on a phone. An open card follows changes made elsewhere and the turn of the department's day by itself, on every page: a burst of changes is one read, the old card stands until the new one is there, and focus, scroll place and an opened list stay; when the session changes it is emptied at once and comes back only for the same account. All of it is exactly what `GET /api/people/{id}/card` permits the reader; every person name (`personLink`) opens it in place, for every role. Labels, order, visibility and dialling come from the contact types and the card, never from code. Contact types (Configuration › People) are configuration rows: name, kind, who can see it and one-tap call. Side panels (`sidePanel` in `side_panel.ts`) are
 docked beside the content, which reflows (never floating over it), carry no coloured edge stripe and resize from a grip
 on their left edge (drag, double-click resets, ←/→ when focused; width kept per panel in this browser); narrower screens
 stack them in the flow. Every side panel goes through `sidePanel` (the docked item and task panels, the Schedule's
@@ -372,6 +382,8 @@ and a desktop window narrowed below it gets the same rule at once.
   desktop planning badges while keeping the footer status pill intact. **View settings › Layers › Everyone** shows the
   department’s published duties. An empty own-duty view offers **Show everyone** and **Next duty** when a personal duty
   is ahead.
+  A name in Where is everyone opens that person’s page on a phone too, on its card, as every other name does; its tabs
+  and actions are those the reader has on a phone from any other name.
   A colleague’s card shows today’s duties and up to three upcoming duties, using the existing contact visibility rules.
   **Open in Schedule** shows that colleague’s
   published duties, and Back returns to the previous view.
@@ -470,7 +482,8 @@ and a desktop window narrowed below it gets the same rule at once.
   rota** is its own dock: the check's targets, saved target adjustments with their reasons, Adjust workload target.
 - **The selection panel**: on the
   Schedule, a day, row, group, person or any cell selects (Ctrl/⌘/Shift + click or Shift + Enter adds, Esc clears),
-  shown with the accent ring; the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
+  shown with the accent ring (in the new look a plain press on a person's name opens their details, and chooses them once
+  the rules panel is open); the rules panel follows it: one-line identity, then tabs Details (person card, a cell's
   sessions) or Summary, Rules (This selection | All rules; Change for this rota; Make it the department default…, a
   waiting proposal shown as Proposed), Issues (the one issue list) and a person's Duties. A single session or a person
   on one keeps the session panel (the staffing tool), with the same rule rows.
@@ -1275,8 +1288,10 @@ and a desktop window narrowed below it gets the same rule at once.
   names the step that happens. The sidebar logo is the link Home.
 - **People × Days › Rotations** (Layers, on by default, saved with the view): a day with no duty and no leave names the person's rotation by its type's short name, muted and centred, with no chip or edge mark (a long name ends in …; tip and accessible name "Rotation · name"); protected time is an outlined, unfilled PT chip on any day, under that day's duties, or beside them with Same for every row (Row height below; tip and accessible name "Protected time · reason"). Both come from the person timeline as the server scopes it, are entries in the view's key and print as drawn.
 - Dots (Year, Month): one per day. Fill = state (solid published, hollow draft, half = two
-  rotas on the day); colour = health (green no issues, amber open places, red rule broken,
-  grey not checked); no dot = not planned. Colour by never recolours dots. Every dot has an
+  rotas on the day); colour = health (green a checked draft without issues, amber open places, red rule
+  broken or somebody on duty away, grey not checked or published); no dot = not planned. A published day's numbers
+  are those of the check it was published with, and only who is away is known since: Year and Month say what is
+  wrong with it, and never that nothing is. Colour by never recolours dots. Every dot has an
   accessible name; a month is a group of named day buttons with one tab stop.
 - Week groups sessions into collapsible lanes (Group: service, duty type, location or duty time — a session's own
   start–end, never a named part of the day; Then by nests one more level); day headers show sessions and
@@ -1321,7 +1336,8 @@ and a desktop window narrowed below it gets the same rule at once.
     whole words, on as many lines as it needs, with no …, and a pill is never narrower than its longest word. A
     supervisor is weight 600, everyone else 400, with no SUP/TR badge. On screen, one line per person: the name ends in …, and the
     full name is in its tip and accessible name. A Week chip is the pill dressed on the chip's own button (menu, drag,
-    hover card).
+    hover card). Its ⋯ comes with the pointer or the focus and lies over the end of the item, in every layout: what comes
+    on hover takes no room, so nothing moves away from the pointer.
   - **One team** (`teamView` in `team_view.ts`, one renderer). Pairs use one helper (`pairsOf`/`pairWords` in
     `dom.ts`) and one team order (`teamOrder`/`teamText` in `planner_teams.ts`). The supervisor's pill comes first, then the trainees'
     pills one indent in, then a quiet "+N more" pill after the view's "Trainees per team" (`team_rows`). View ›

@@ -3,7 +3,7 @@ import {issueGlyph,issueList,focusShown,dayLabels,type Issue} from './issue_mark
 import {formatTime,formatDay,needRow,adoptPopover,footerAct,el,button,formButton,badge,icon,plural,popover,menu,menuItem,menuSource,opens,type MenuEntry,notify,download,note,formatDate,departmentDateTime,departmentTimeZone,duration,type Child,needText,legend,type Legend,emptyLine,readFailed,alive,FOCUS_CONTROLS,keepFocus} from './dom.js';
 import {get,keptRead,forgetInflight,downloadBlob,ApiError,onSessionReset,sessionChanged,type KeptReadOptions} from './api.js';
 import {checkRuntimeMs} from './job_state_api.js';
-import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,gateBusy,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
+import {CHECK_AGAIN,CHECK_RESULTS_FOCUS,activeSummaryCheck,summaryWaits,gateBusy,gateWarns,summaryCheckEnd,summaryCheckWords,summaryGateCheck,type FixGateCheck} from './rule_check_api.js';
 import {isClosed} from './planner_logic.js';
 import {issueKey} from './findings.js';
 import {skeleton,swap,clock} from './loading.js';
@@ -475,11 +475,11 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   const active=gateBusy(state.kind);
   const end=summaryCheckEnd(s,state.kind);
   const timing=end?checkTiming(end.failed?'failed':'succeeded',end.started,end.completed,end.failed?'·':undefined):'';
-  const warning=state.kind==='unstarted'||state.kind==='stopped'||state.kind==='stale'||state.kind==='results-failed';
+  const warning=gateWarns(state.kind),idle=!active&&!warning;
   // #3846: a save's check results being read, and their failed read's Retry, share one focus key (Retry hands the focus on).
   const focusKey={'data-focus-key':CHECK_RESULTS_FOCUS+':gate'};
   const results=state.kind==='results'||state.kind==='results-failed'?focusKey:null;
-  const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped?`${s.places_filled} of ${s.places_total} places filled`:'';
+  const blocked=s.must>0||!!s.submission_issue,places=s.places_total&&!scoped&&idle?`${s.places_filled} of ${s.places_total} places filled`:'';
   // SW3-A-22: said in words ("Today: 2 cleared · 1 new"), not a bare "−2 +1".
   const since=s.since&&(s.since.cleared||s.since.new)?el('span',{class:'fix-since'},'Today: ',
     s.since.cleared?el('span',{class:'up'},`${s.since.cleared} cleared`):'',s.since.cleared&&s.since.new?' · ':'',s.since.new?el('span',{class:'down'},`${s.since.new} new`):''):'';
@@ -512,13 +512,14 @@ export function fixGate(s:FixSummary,lead?:Child,scoped?:{count:number;view:stri
   }else if(timing||s.checked_at){
     statusNode=el('span',{class:'muted'},timing||checkedAgo(s.checked_at));
   }
-  const unsure=warning||!!s.rules_note,tone=blocked?'err':unsure?'warn':'ok';
+  // No tick, no "Nothing must be fixed" and no places filled unless the last check still holds: what was wrong stays said.
+  const unsure=warning||!!s.rules_note,tone=blocked?'err':unsure?'warn':active?'waits':'ok';
   return el('div',{class:'fix-gate '+tone,...(active&&s.checking_since?{}:{role:'status'}),
-    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||unsure?'alert':'check'),
-    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:[el('strong',{},'Nothing must be fixed'),step&&!active&&!warning?el('span',{class:'fix-ready'},` · ready to ${step}`):'']),
-      scoped?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
+    ...(check&&!results?{...focusKey,tabindex:'-1'}:{})},icon(blocked||unsure?'alert':active?'clock':'check'),
+    el('span',{class:'grow'},...(lead?[lead]:s.submission_issue?[el('strong',{},s.submission_issue.message)]:blocked?[el('strong',{},mustWords(s.must)),step==='submit'?' before you submit':'']:!idle?[]:[el('strong',{},'Nothing must be fixed'),step?el('span',{class:'fix-ready'},` · ready to ${step}`):'']),
+      scoped&&(blocked||idle)?[' · ',el('strong',{},String(scoped.count)),` in ${scoped.view}`]:'',places?` · ${places}`:'',
       // Who was checked is the server's explanation, not the verdict: contextual help beside it (FIXLIST-UX).
-      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):'',s.rules_note?` · ${s.rules_note}`:''),
+      s.population_note?el('button',{type:'button',class:'icon-button bare page-info fix-population','aria-label':'Who was checked','data-help':'','data-tip':s.population_note},icon('help')):'',s.rules_note?(!idle&&!blocked&&!lead?'':' · ')+s.rules_note:''),
     since,statusNode);
 }
 export const byLevel=(l:FixList,level:FixLevel)=>l.causes.filter(c=>c.level===level);
@@ -566,7 +567,8 @@ export function fixPills(s:FixSummary,o:{load?:()=>Promise<FixList>;held?:()=>Fi
     queueMicrotask(()=>adoptPopover(key,b));
     return b;};
   if(s.must)wrap.append(pill('err','alert',String(s.must),' must fix'+(s.added?` · ${s.added} new`:''),mustWords(s.must)+(s.added?` · ${s.added} new`:'')+(o.lists?'':' · open the fix list')));
-  else if(o.clear!==null){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
+  // While a check runs, or the last one is out of date, nothing says that all is well: whoever draws these says the state.
+  else if(o.clear!==null&&!summaryWaits(s)){const word=o.clear||'Ready',ready=o.clear||(o.step?`Ready to ${o.step}`:'Ready');wrap.append(pill('ok','check','',score!=null?`${word} · score ${score}`:word,score!=null?`${ready} · score ${score}`:ready));}
   // Could improve: the issue marker's gold circle (D78), on a draft and the published rota alike.
   if(s.could)wrap.append(pill('warn could','notice',String(s.could),' could improve',couldWords(s.could)));
   return wrap;

@@ -1518,14 +1518,24 @@ and a desktop window narrowed below it gets the same rule at once.
   none that is open. A trainee without a supervisor says **Needs supervisor** beside the name, in an open place's dashed box, on
   every sheet and in the CSV (`team_view.ts` `teamProblem`, the screen's marker in words); that place is not counted beside it
   again. A session whose places are filled but that lacks a team lead or a skill says so (`ROLE_GAP_WORDS`) wherever an open place is
-  said, with **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
+  said, with **!TL** or **!** where only numbers fit, and its day has no tick. Someone the check lets fill no place (not eligible, a restriction) says **not counted** wherever places are counted, never
   why, and only from a finding this reader's screen marks too: **NC** at the name on a draft (keyed; in words in the CSV), a number
   beside the count on published paper, which may hang on a wall, and nobody's name. That number stands only where more people are
-  named than it counts (one of two, never one of one), and sums add only those. A part of the dates lists who works in it and counts the rest, and a
+  named than it counts (one of two, never one of one), and sums add only those. The Schedule's own views
+  keep the same rule (`publishedPaper`): what the check found stands at the session, never at a person. What scrolls on
+  screen is drawn whole on paper and scaled to the page, and Coverage writes who is absent under its figure. A part of the dates lists who works in it and counts the rest, and a
   picture of one page of several says so at its top. A switch that changes nothing for the sheet and
   format chosen is not offered (`flagsOf`, `usefulFields`). A new switch gets a row in `tests/test_browser_export_switches.py`, which fails until it has one.
+- **A filtered sheet says so**, whatever is off: one short line, "Filtered: Clinic A · 12 of 31 people", on every page and picture,
+  and under the web page's title. Machines read a CSV, so its columns never change with a filter: the window says the line and the file's name ends in "filtered". It
+  stands wherever a filter, a quick filter, the search, *Only my duties* or a hidden group leaves somebody or something out, and counts
+  from the people missing, those without a duty too where the view gives them a row; from the sessions where nobody is
+  missing (`export_filtered.ts`). *Active filters* only writes the filters out. A published sheet names no tag, leave, broken
+  rule, person or word searched for: there the count alone stands.
+  Hidden hours and weekdays count only what is then on no part of the file and shown by nothing on it: "2 sessions outside 07:00–19:00", or in a
+  List and the CSV, which have no day headings, "3 sessions on Sat, Sun".
 - **Every page stands alone.** A later page, and each part of a web page, has one slim line at its top: title and period on the
-  left as far as they are on, the draft mark at the right as large as on the first page; with nothing to say there is none. It
+  left as far as they are on, what is left out, the draft mark at the right as large as on the first page; with nothing to say there is none. It
   stands in the top margin, 5 mm from the edge at the least, so a normal or wide margin loses no row.
 - *Layout*, chosen by a small picture of each in its own hues, with a name and no description: **As on screen** (the default, and what a preset saved before layouts
   reads as), **Services by day**, **Daily rota** (days down, services across), **Calendar** (weeks down; it takes the whole

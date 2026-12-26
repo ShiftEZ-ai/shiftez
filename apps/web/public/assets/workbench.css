@@ -99,7 +99,7 @@
 .wb-page>.wb-b.link{align-self:flex-start}
 .wb-pair{display:grid;grid-template-columns:56px minmax(0,1fr) auto;align-items:center;gap:var(--space-2)}
 .wb-pair>:first-child{color:var(--muted);font-size:var(--text-xs)}
-.wb-pair:has(>.wb-chips)>:is(.wb-pair-name,.wb-ib){align-self:start;margin-top:var(--space-1)}
+.wb-pair:has(>.wb-chips)>:is(:first-child,.wb-ib){align-self:start;margin-top:var(--space-1)}
 .wb-pair:has(>.wb-sample){grid-template-columns:56px auto minmax(0,1fr) auto}
 .wb-sample{color:var(--muted);font-size:var(--text-sm)}
 .wb-axes{display:grid;grid-template-columns:minmax(0,1fr) 26px minmax(0,1fr);align-items:end;gap:var(--space-1-5)}

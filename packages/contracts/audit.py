@@ -34,7 +34,7 @@ _KINDS = {
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),
-    'closure': ('closure', 'closures', 'config', 'warn', 'create'),
+    'closure': ('closure', 'closures', 'config', 'warn', 'create update remove'),
     'tag': ('tag', 'tags', 'config', 'warn', 'members member_add member_remove'),
     'date_set': ('date set', 'date sets', 'config', 'warn', 'adjust copy_next_year delete import entry.create entry.update entry.delete'),
     'staff_import': ('staff import', 'staff imports', 'config', 'warn', 'preview apply undo'),

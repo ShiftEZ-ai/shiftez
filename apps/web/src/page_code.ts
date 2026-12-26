@@ -259,6 +259,10 @@ export const requestsPage=requestsCode.here('requestsPage');
 export const consentPages=lazy(()=>import('./agent_access.js'));
 export const accountPages=lazy(()=>import('./accounts.js'));
 export const changePasswordDialog=accountPages.opens('changePasswordDialog');
+export const eventsCode=lazy(()=>import('./events.js'));
+export const closuresCode=lazy(()=>import('./closures.js'));
+export const emailCode=lazy(()=>import('./email_settings.js'));
+export const monitorCode=lazy(()=>import('./monitor_connection.js'));
 const alerts=lazy(()=>import('./notifications.js'));
 export const notificationsPanel=alerts.opens('notificationsPanel');
 

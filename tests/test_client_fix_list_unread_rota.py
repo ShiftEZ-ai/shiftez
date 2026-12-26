@@ -95,6 +95,21 @@ console.log(JSON.stringify(await draw(failed(500,'INTERNAL_ERROR'),{opened:true,
     assert got['notice'].startswith('Couldn’t refresh') and 'May be out of date' in got['footer'], got
 
 
+def test_a_pill_keeps_its_name_when_the_last_check_is_said_of_it(client_modules):
+    """A pill named by its own words keeps them, a second call says nothing twice, and "Check again" is not from the last check."""
+    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    got = run_node(client_modules, r"""
+const {el}=await loadModule('dom.js');
+""" + cut(source, r'\n(function staleHealth\(pills, check\) \{.*?\n\})\n') + r"""
+const pill=(attrs,...words)=>el('span',{class:'health-pill',...attrs},...words);
+const pills=el('div',{class:'health-pills'},pill({'aria-label':'3 must fix'},'3'),pill({},'No sessions yet'),
+  pill({},el('span',{class:'label','aria-hidden':'true'},'All clear'),el('span',{class:'sr-only'},'All clear')));
+staleHealth(pills,pill({},'Check again'));staleHealth(pills,pill({},'May be out of date'));
+console.log(JSON.stringify([...pills.children].map(b=>b.getAttribute('aria-label')||b.textContent)));""")
+    assert got == ['3 must fix · from the last check', 'No sessions yet · from the last check', 'All clear · from the last check',
+                   'Check again', 'May be out of date']
+
+
 @pytest.mark.parametrize('status,code', [(403, 'FORBIDDEN'), (404, 'NOT_FOUND')])
 def test_a_refused_rota_is_not_drawn_from_the_copy_held(client_modules, status, code):
     got = page(client_modules, f"""

@@ -74,6 +74,13 @@ def slow_fairness(page):
     return early, held, asked
 
 
+def sections_drawn(page):
+    """Every read has its reply and every section shows it: a skeleton that has appeared stays for a moment (loading.ts
+    MIN_SHOWN), so on a slow machine the replies are all here while it still says "Loading…"."""
+    reads_settled(page)
+    expect(page.locator('#main [aria-busy=true]')).to_have_count(0)
+
+
 @pytest.mark.parametrize('since', ['published elsewhere', 'own save', 'too old', 'nothing'])
 def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_server, h, since):
     w = h.workspace('Later rota', '2026-10-18', '2026-10-25')
@@ -96,7 +103,7 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         for route in held:
             route.continue_()
         expect_loaded(page, 'insights')
-        reads_settled(page)
+        sections_drawn(page)
         again = early & {url.removeprefix(live_server) for url in asked}  # the page may also ask for what was not read early
         assert again == (set() if since == 'nothing' else early)
         page.unroute(PUBLICATIONS)
@@ -104,7 +111,7 @@ def test_a_first_page_never_uses_what_was_read_before_a_change(browser, live_ser
         shown = page.locator('#main').inner_text()
         page.reload()
         expect_loaded(page, 'insights')
-        reads_settled(page)
+        sections_drawn(page)
         assert page.locator('#main').inner_text() == shown
     finally:
         page.unroute_all(behavior='ignoreErrors')

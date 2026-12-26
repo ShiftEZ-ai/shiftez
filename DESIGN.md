@@ -279,7 +279,8 @@ on (never their own request, rule or rota to decide); their own waiting requests
 (staff on a phone: **Coming up**, after a hero card for the next duty: when, the place, the duty, who they are with, then Offer swap, Add to calendar and Can’t make it; the colleagues come from one read of that duty's day, which fails and retries on its own line and says when the role may not read it; Add to calendar is drawn once its place is known, on the card, or beside Coming up when the duties could not be read, so it never moves under a tap), **My requests** (own,
 not decided yet: also a swap both people confirmed; "Swap with …", "Give-away to …"), **Away today** (a dot per kind beside its word, so no key; "N people", or "Nobody"; the reason only as Department details allow) and **Notices** (the first four lines as written, **More** when there is more; line breaks kept, web addresses are links, nothing else is markup). Every card loads, fails and retries alone; a planner's footer
 is empty unless a draft or an amendment has something to say, then it says that one line. Staff Home: no screen status in the footer — the hero card already shows the next duty.
-With nothing else for the side column, Notices joins the main column, so no column stands empty.
+**Events** (`events.ts`) stands above Notices while this person is asked to one: what, when, where, the first lines and **More**, then their answer.
+With nothing else for the side column, Events and Notices join the main column, so no column stands empty.
 On a desktop staff Home's **Coming up** is a calendar under the next duty (`home_weeks.ts`), so the same duties are never listed twice: this week and the four after it, from the organisation's first weekday, their own duties and time
 away on their days, and one line for the first duty after them ("Next after this: Tue 10 Nov", never the one the card above names), from two reads of their own calendar (31 days each, the most the server gives; two more, as far as that card looks, when nothing was found and a published rota goes on) and the published rotas; a duty, pressed on any of its days, opens a menu: Offer swap, Can’t make it, Open in Schedule (never Add to calendar, which is for all duties; a duty over or already reported opens there at once). A day no published rota covers for them is hatched, with a key entry, never shown as free; grey is a past day, nothing else, also under the pointer.
 By the room it has, not the window's (a side panel takes some): Needs you stands beside both from 1160 px of page, below that the calendar takes the whole width, and a card with less than 100 px a day, where a duty's time would break, shows the same duties and time away as a list (a night with both its ends, time away with its last day; no hatch, as no empty day is drawn). Rooms that already carry the clinic's name say it for both ("Eye clinic rooms", `dutyPlaceWords`). Rest is a gap in the list; only a short rest is put in words ("Short rest · 11 h before · 40 h after"; "Short rest · 11 h" on the calendar), and a screen reader hears every one, days in a row too (`restWords`). What is short is the server's `tight_turnaround` alone.
@@ -614,6 +615,17 @@ and a desktop window narrowed below it gets the same rule at once.
   (code in its colour, name, one-character code, start, colour, where it ends), the contract's defaults until saved; a name,
   code or start used twice is said on both rows; Save takes a reason, Undo one step. Colour by › Time of day draws each duty
   in the part its local start falls in, with the code on People and schedule chips and each part in the key.
+- Closures (Places & services, `closures.ts`): the periods a location is shut, one row each, whole days unless Whole days
+  is off. Admins and coordinators add, edit and remove them, each with Undo.
+- Events (Messages & alerts, `events.ts`): one row per date. A repeating event is one definition with many dates, so each
+  action names what it changes ("Edit this date", "Edit the whole event"). Who shows answers and reads (`receipts.ts`,
+  shared with announcements, where it also reminds the rest). The people an event is for see and answer it on Home ›
+  Events, which is hidden while there are none; planners manage every event here, and Home shows only their own.
+- Email (Messages & alerts, `email_settings.ts`): admins set how the department sends; each coordinator connects only their
+  own Microsoft mailbox and sees nothing else there. The server's password, client secret and data key have no field: a
+  line says what whoever runs the server must set, only while the setting that needs it is on. These settings keep no
+  shared history (their values are addresses), so the page has Undo but no History. "Email and draft" on an announcement
+  or event date (`email.ts`) says who it reaches, who has no address, what was sent, and downloads the draft.
 - Auto-schedule & scoring (`autoschedule_settings.ts`) opens on Main choices: what an admin decides, as three groups of
   setting rows: What matters most, What it may change, How long it may take. Priorities are chosen by name (Recommended,
   the contract's presets, Your own mix), each card drawn as the bar it makes; the chosen mix is one large bar with each
@@ -621,7 +633,9 @@ and a desktop window narrowed below it gets the same rule at once.
   places). A run's time is drawn to scale with what ends it sooner. The five weights show only for Your own mix; choosing it changes nothing until a number does.
   Weights are relative: any total is fine and is not said; a warning speaks only when they cannot be used, and says why.
   A choice with consequences is a pair of cards that say them (`choiceControl`), never a select. The numbers behind the
-  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed.
+  choices are on Fine tuning, the wish points and kinds on Staff wishes. A save sends only what changed. A kind that may repeat offers Every week in
+  the wish form (weekdays, dates, a limit per points period); a coordinator changes one repeating wish for one draft rota
+  from its menu.
 - Score review (`score_review.ts`): Configuration › Auto-schedule & scoring ›
   Score review lists every soft rule line of a draft (the shared collection table) with its tier, weight and points
   lost (the number and its share, never a coloured bar), sorted by points lost; a tier or a Fair share weight changes

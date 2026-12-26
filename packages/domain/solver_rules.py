@@ -55,6 +55,8 @@ from .rule_serialization import stored_definition
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 95: a kept duty with a typed reason is left out of the limit the reason covers, as in the check (#4934).
+# 95: a neighbouring rota's breach raises a limit only where this rota's kept work already shares it (#4903).
 COMPILER_VERSION = 'cp-sat-95'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 

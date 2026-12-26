@@ -4306,19 +4306,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             def violation(code, message, a, b, chosen=None, detail=None, unsupervised=frozenset()):
                 exc = exception_for(data, policy, pid, a, b)
                 overridden = False
-                if not exc and severity == 'error' and not safety_rule(policy['definition']):
-                    from .assignment_override import has_override_reason, policy_override_allowed
-                    line_meta = policy.get('template_line') or {}
-                    probe_detail = {**(detail or {}),
-                                    **({k: line_meta[k] for k in ('line', 'slot') if k in line_meta})}
-                    if policy_override_allowed(data, {
-                        'code': code, 'severity': 'error', 'person_id': pid,
-                        'start': a.isoformat(), 'end': b.isoformat(),
-                        'rule_id': reported_rule_id(policy), 'detail': probe_detail,
-                    }):
-                        unoverridden = [(s, p, c, d) for s, p, c, d in selected
-                                        if not (isinstance(p, dict) and has_override_reason(p)
-                                                and (s.get('id'), pid) not in overlap_pairs)]
+                if not exc and severity == 'error':
+                    from .assignment_override import limit_excuse
+                    excused = limit_excuse(data, policy, code, overlap_pairs)
+                    if not safety_rule(policy['definition']):
+                        unoverridden = [row for row in selected if not excused(row[0]['id'], row[1])]
                         if len(unoverridden) < len(selected):
                             if kind == 'max_hours':
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
@@ -4341,9 +4333,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
                                                for _, _, c, _ in in_window}
                                     un_wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
-                                                  for s, p, c, _ in in_window
-                                                  if not (isinstance(p, dict) and has_override_reason(p)
-                                                          and (s.get('id'), pid) not in overlap_pairs)}
+                                                  for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
                                     overridden_wks = len(wk_days - un_wk_days)
                                     overridden = (count_wk - overridden_wks) <= rule['maximum']
                                 else:
@@ -4355,9 +4345,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 if counted_days is not None:
                                     in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
                                     all_days = {c.astimezone(tz).date() for _, _, c, _ in in_window}
-                                    un_days = {c.astimezone(tz).date() for s, p, c, _ in in_window
-                                               if not (isinstance(p, dict) and has_override_reason(p)
-                                                       and (s.get('id'), pid) not in overlap_pairs)}
+                                    un_days = {c.astimezone(tz).date() for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
                                     overridden_days = len(all_days - un_days)
                                     overridden = (counted_days - overridden_days) <= rule['maximum']
                                 else:
@@ -4367,10 +4355,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                         for run, ordinary in workload_day_observations(unoverridden, zone))
                             elif kind == 'travel_buffer' and detail:
                                 pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
-                                overridden = any(
-                                    s.get('id') in pair_ids and isinstance(p, dict)
-                                    and has_override_reason(p) and (s.get('id'), pid) not in overlap_pairs
-                                    for s, p, _, _ in selected)
+                                overridden = any(s['id'] in pair_ids and excused(s['id'], p) for s, p, _, _ in selected)
                 out_detail = ({"exception_id": exc["id"]} if exc
                               else ({**(detail or {}), 'override_applied': True} if overridden else detail))
                 add("RULE_EXCEPTION" if exc else code, "Approved exception applies" if exc else message,

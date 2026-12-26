@@ -47,6 +47,7 @@ class OpposingMaximum:
         self.data, self.capacity = data, capacity
         self.zone = ZoneInfo(data['organisation']['timezone'])
         self.maxima, self.quota_rows, self.ceilings, self.applies = {}, {}, {}, {}
+        self.excuses = {}
         self.preparation = {}  # Who each maximum covers, worked out once for everybody.
 
     def find(self, policy, pid, a, b, amount, possible, credits, catalogue=None):
@@ -184,20 +185,32 @@ class OpposingMaximum:
         return max((aware(s['end']) - aware(s['start']) for s in self.capacity.shifts.values()),
                    default=timedelta()) // timedelta(days=1) + 1
 
+    def _excused(self, maximum, row):
+        """Whether this maximum leaves a kept booking out of its count because of its typed reason, as the check does."""
+        from .assignment_override import limit_excuse
+        from .draft_assignment_rules import LIMIT_CODES
+        from .quotas import QUOTA_DEVIATION_CODES
+        if id(maximum) not in self.excuses:
+            kind = maximum['definition']['rule']['kind']
+            self.excuses[id(maximum)] = maximum, limit_excuse(
+                self.data, maximum, QUOTA_DEVIATION_CODES['above_maximum'] if kind == 'block_quota' else LIMIT_CODES[kind],
+                self.data.get('_overlap_pairs') or self.data.get('_kept_overlap_pairs') or ())
+        return self.excuses[id(maximum)][1](row[0]['id'], row[1])
+
     def _credit(self, maximum, pid, shift, lo, hi):
         """What the session uses of this maximum in its period [lo, hi), or None when it may use nothing."""
         from .finding_causes import metric_credit
         rule = maximum['definition']['rule']
         sid = shift['id']
         booked = next((row for row in self.fixed.get(pid, ()) if row[0]['id'] == sid), None)
+        if booked and self._excused(maximum, booked):
+            return None
         if rule['kind'] == 'block_quota':
             return (self._recorded(maximum, pid, booked, lo, hi) if booked else
                     metric_credit(rule['metric'], self.capacity.opportunity(maximum, pid, shift, lo, hi)))
-        from .assignment_override import has_override_reason
         from .validation import policy_applies, workload_matches, workload_windows
-        # A workload ceiling reads no closed session, and lets a booking with an approved reason pass.
-        if booked and (booked[2] or has_override_reason(booked[1])):
-            return None
+        if booked and booked[2]:
+            return None  # A workload ceiling reads no closed session.
         own = self.capacity.booked[pid].get(sid)
         if own and not booked and own.get('segments'):
             return None  # It can stay in its booked form or be placed anew.
@@ -235,7 +248,8 @@ class OpposingMaximum:
             if weekends:
                 # A weekend that fixed work already uses costs the maximum nothing more, also where the minimum
                 # does not count that work.
-                used = [set().union(*(self._recorded(maximum, pid, row, lo, hi) for row in self.fixed.get(pid, ())))
+                used = [set().union(*(self._recorded(maximum, pid, row, lo, hi) for row in self.fixed.get(pid, ())
+                                      if not self._excused(maximum, row)))
                         for maximum, lo, hi, _ in binding]
         except InvalidQuotaPresence:
             return None  # The check of that booking says so itself.

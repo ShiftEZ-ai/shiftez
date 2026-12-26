@@ -225,16 +225,30 @@ def test_a_closed_booking_beside_an_open_session_is_counted_once(cause_data, met
     assert 'MINIMUM_ABOVE_MAXIMUM' not in {row['code'] for row in quota_shortfalls(data)} and feasible(data)
 
 
-def test_a_booking_with_an_approved_reason_passes_a_ceiling(cause_data):
+@pytest.mark.parametrize('kind', ['ceiling', 'duties', 'scheduled_hours', 'weekends'])
+def test_a_kept_booking_with_a_typed_reason_does_not_use_up_the_maximum(cause_data, kind):
+    """The check and Auto-schedule leave it out of the maximum where the rule allows exceptions, so a second duty still fits."""
     data, pid = cause_data
-    sessions(data, *DAYS[:2])
+    sessions(data, '2026-10-09', '2026-10-12')
+    data['workspace']['ends_on'] = '2026-10-18'
+    if kind == 'weekends':
+        data['shifts'][1].update(start='2026-10-16T08:00:00+02:00', end='2026-10-16T12:00:00+02:00')
     booked(data, pid, data['shifts'][0], locked=True)
-    quota(data, pid, amount=2)
-    ceiling = policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid}, name='ceiling')
-    ceiling['definition']['exception_allowed'] = True
-    assert cause_of(data)[0]['code'] == 'maximum_below_minimum'
-    data['shifts'][0]['participants'][0]['override_reason'] = 'Synthetic approved reason'
-    assert cause_of(data)[0]['code'] == 'unfilled'
+    size, period = (4 if kind == 'scheduled_hours' else 1), {'ends_on': '2026-10-18'}
+    if kind == 'ceiling':
+        cap = policy(data, {'kind': 'max_duties', 'maximum': 1, 'window': 'week'}, {'person_id': pid}, name='ceiling')
+        data['shifts'][1].update(start='2026-10-10T08:00:00+02:00', end='2026-10-10T12:00:00+02:00')
+        quota(data, pid, amount=2, **period)
+    else:
+        period.update(metric=kind, **({'weekend_start': 4, 'weekend_days': 2} if kind == 'weekends' else {}))
+        quota(data, pid, amount=2 * size, **period)
+        cap = limit(data, pid, size, **period)
+    cap['definition']['exception_allowed'] = True
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum' and not feasible(data)
+    data['shifts'][0]['participants'][0]['override_reason'] = 'Synthetic typed reason'
+    assert cause_of(data)[0]['code'] == 'unfilled' and quota_shortfalls(data) == [] and feasible(data)
+    cap['definition']['exception_allowed'] = False
+    assert cause_of(data)[0]['code'] == 'maximum_below_minimum' and not feasible(data)
 
 
 def in_programme(data, pid, starts_on, ends_on):

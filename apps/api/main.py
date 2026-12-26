@@ -2538,7 +2538,9 @@ def create_app(settings: Settings | None = None, engine=None):
                                       effective_until=previous.effective_until if previous else None)
             changes = published_changes.personal_changes(db, previous, context) if previous else None
             if replaces is not None:
-                changes = published_changes.replacement_changes(db, replaces, context, workspace.starts_on)
+                changes = published_changes.replacement_changes(
+                    db, replaces, context, workspace.starts_on,
+                    effective_until=replaces.effective_until)
                 new_people = {participant['person_id'] for shift in snapshot.get('shifts', [])
                               for participant in shift.get('participants', []) if participant.get('person_id')}
                 changes = {**changes, **{person_id: {} for person_id in new_people}}

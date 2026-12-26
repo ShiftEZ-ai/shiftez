@@ -582,9 +582,6 @@ def approve_step(db, actor, workspace, value, *, record_decision=True):
         db.add(m.Approval(workspace_id=workspace.id, content_revision=workspace.content_revision,
                           fingerprint=fp, approved_by=actor.identity_id, reason=value.recorded_reason))
         workspace.status = "approved"
-    if workspace.review_snapshot["route_id"]:
-        outbox(db, actor, f"review:{workspace.id}:{workspace.content_revision}:{actor.identity_id}", "review",
-               {"workspace_id": workspace.id})
     return decision
 
 

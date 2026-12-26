@@ -190,7 +190,7 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
         return "Your feedback was updated", message + ". Open My feedback for the details."
     if publication:
         changes = (event.payload.get('person_changes') or {}).get(identity.person_id)
-        if changes:
+        if changes and (changes.get('removed') or not event.payload.get('replaces_publication_id')):
             zone = publication.snapshot.get('timezone', 'UTC')
             was = '; '.join(duty_text(d, zone) for d in changes['removed']) or 'No duty'
             now = '; '.join(duty_text(d, zone) for d in changes['added']) or 'No duty'
@@ -389,6 +389,11 @@ def recipients_of(db, event, publication, roles, identities=None):
         if (access['visibility'] == 'private' or access['purpose'] == 'sandbox') and workspace.created_by != identity.id:
             return set()
         return {identity.id}
+    if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
+        # The author; the coordinators once the author no longer plans here.
+        author = event.payload["recipient_id"]
+        planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
+        return {author} & planners or planners
     if event.kind == "review":
         workspace = _get(db, m.Workspace, event.payload.get("workspace_id"))
         if workspace is None:
@@ -400,11 +405,6 @@ def recipients_of(db, event, publication, roles, identities=None):
         identity_id = event.payload.get("reporter_identity_id")
         identity = db.get(m.Identity, identity_id) if identity_id in roles else None
         return {identity_id} if identity is not None and not identity.disabled else set()
-    if event.kind == "review" and event.payload.get("action") == "changes_overtaken":
-        # The author; the coordinators once the author no longer plans here.
-        author = event.payload["recipient_id"]
-        planners = {iid for iid, held in roles.items() if "coordinator" in held and (identities is None or iid in identities)}
-        return {author} & planners or planners
     if event.kind == "announcement":
         from apps.api.services import audiences
         from apps.api.services.independence import today

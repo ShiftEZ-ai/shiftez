@@ -344,16 +344,20 @@ def test_review_notice_uses_the_pending_route_step_and_excludes_contributors(h):
               {"key": "clinical", "label": "Clinical review", "role": "approver"}])
     w = submitted(h)
     with transaction(h.app.state.engine, write=True) as db:
-        first = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"review:{w['id']}:{w['content_revision']}:programme"))
+        first = db.scalar(select(m.Outbox).where(
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.payload["step_key"].as_string() == "programme"))
         assert first is not None
         deliver_notifications(db, first)
         notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == first.id)))
-    assert {note.identity_id for note in notes} == {h.seed["identities"]["programme"]}
+    assert {note.identity_id for note in notes} == {
+        h.seed["identities"]["admin"], h.seed["identities"]["programme"]}
     w = h.lifecycle(w, "approve", "programme")["workspace"]
     with transaction(h.app.state.engine, write=True) as db:
         old = db.scalar(select(m.Outbox).where(m.Outbox.id == first.id))
         second = db.scalar(select(m.Outbox).where(
-            m.Outbox.event_key == f"review:{w['id']}:{w['content_revision']}:clinical"))
+            m.Outbox.event_key.like(f"review:{w['id']}:%"),
+            m.Outbox.payload["step_key"].as_string() == "clinical"))
         assert old.state == "superseded" and second is not None
         deliver_notifications(db, second)
         notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == second.id)))

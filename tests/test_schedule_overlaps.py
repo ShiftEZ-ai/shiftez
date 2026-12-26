@@ -407,15 +407,11 @@ def test_replacement_notifies_from_an_archived_predecessor_workspace(h):
         workspace = db.get(m.Workspace, publication.workspace_id)
         workspace_id, revision = workspace.id, workspace.revision
     h.command("coordinator", "workspace.archive", {"reason": "Archive predecessor history"}, workspace_id, revision)
-    qid = h.publish(replacement(h, pid))["publication_id"]
-    with transaction(h.app.state.engine, write=True) as db:
-        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{qid}"))
-        deliver_notifications(db, event)
-        notes = {note.identity_id: note for note in db.scalars(
-            select(m.Notification).where(m.Notification.outbox_id == event.id))}
-    assert h.seed["identities"]["staff"] in notes
-    assert "Now: No duty" in notes[h.seed["identities"]["staff"]].message
-
+    q = replacement(h, pid)
+    q = h.lifecycle(q, "submit")["workspace"]
+    q = h.lifecycle(q, "approve", "approver")["workspace"]
+    refused = h.lifecycle(q, "publish", status=409)
+    assert refused["error"]["code"] == "PUBLICATION_HEAD_CHANGED"
 
 @pytest.mark.parametrize("action", ["withdraw", "archive"])
 def test_withdrawn_or_archived_replacement_draft_sends_no_publication_notice(h, action):

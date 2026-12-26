@@ -3781,7 +3781,6 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
     if not claim:
         from apps.api.services.read_projection_warming import warm_one
         warm_one(engine, settings=settings)
-    heartbeat(engine)
     from . import email_delivery
     from packages.contracts.schemas import EmailSettings
     started, dispatched, email_departments = time.monotonic(), 0, set()
@@ -3799,10 +3798,12 @@ def process_one(engine, *, scheduler=None, solver_workers=1, settings=None, reco
             changed = email_delivery.dispatch_one(engine, settings, department_id)
             dispatched += 1
             email_departments |= changed
-            heartbeat(engine)
             if not changed:
                 break
     departments |= email_departments
+    # Only the main loop owns the worker liveness report. The notification thread may
+    # refresh the container file, but it cannot make a stalled main loop look healthy.
+    heartbeat(engine)
     # Projection warming is maintenance, not a claimed job. Callers use this
     # result to assert that cancellation left no runnable work.
     return bool(departments or claim)
@@ -3875,7 +3876,7 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
         while not stopped.is_set():
             if dispatch:
                 try:
-                    worked = process_push_one(engine, settings, record_worker_heartbeat=True)
+                    worked = process_push_one(engine, settings, record_worker_heartbeat=False)
                 except (DatabaseWriteDeferred, DatabaseWriteTimeout, SQLAlchemyError) as exc:
                     log.warning('notification_dispatch_deferred', extra={'error_code': type(exc).__name__})
                     worked = False

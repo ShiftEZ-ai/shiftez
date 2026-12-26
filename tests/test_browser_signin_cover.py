@@ -363,6 +363,44 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         context.close()
 
 
+NO_ANSWER = {'busy': lambda route: route.fulfill(status=503), 'no connection': lambda route: route.abort(),
+             'another page': lambda route: route.fulfill(status=200, content_type='text/html', body='')}
+
+
+@pytest.mark.parametrize(('answer', 'session'), [('busy', 'ended'), ('busy', 'holds'), ('no connection', 'ended'), ('another page', 'holds')])
+def test_the_page_behind_waits_for_an_answer(browser, live_server, h, answer, session):
+    """A read was refused while the page was drawn afresh. The question is asked again until it has an answer."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        shade, again = unchecked(page, lambda: renewed(page))
+        held, asked, question = [], [], re.compile('/auth/session$')
+        page.route('**/api/pulse', lambda route: held.append(route))
+        again()
+        wait_until(page, lambda: held, 'the page was not drawn afresh')
+        reads_settled(page, held=held)
+        if answer == 'no connection':  # the refusal itself is in doubt then
+            renewed(page)
+        if session == 'ended':
+            end_sessions(h, page)
+        page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
+        page.route(question, lambda route: (asked.append(route), NO_ANSWER[answer](route)))
+        for route in held:  # before unroute, which would let them go itself
+            route.fulfill(status=401, json=REFUSED)
+        page.unroute('**/api/pulse')
+        wait_until(page, lambda: len(asked) > 2 or page.evaluate('() => window.__seen'), 'the session was not asked about again')
+        assert page.evaluate('() => window.__seen') == 0
+        expect(shade).to_contain_text('could not be checked')
+        page.unroute(question)
+        if session == 'holds':
+            expect(shade).to_have_count(0, timeout=20_000)
+            assert page.evaluate(FRAME)
+        else:
+            expect(shade).to_contain_text('your session was ended', timeout=20_000)
+            assert page.evaluate('() => window.__seen') == 0
+    finally:
+        context.close()
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize('session', ['holds', 'ended'])
 @pytest.mark.parametrize('answer', ['no connection', 'silence'])

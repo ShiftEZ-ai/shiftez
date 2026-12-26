@@ -1,4 +1,5 @@
-"""Draft working-day settings change only when their captured defaults are refreshed."""
+"""Working-day settings changed after a draft was made: a mandatory number counts today's days at once (#5010), an advice
+the draft's until its baseline is refreshed."""
 import pytest
 
 from apps.api import models as m, snapshots
@@ -10,35 +11,39 @@ from .test_workspace_baselines_live import BACKENDS
 
 
 SETTINGS = pytest.mark.parametrize("setting", ["weekend_days", "operating_calendar_id"])
+STRENGTHS = pytest.mark.parametrize("severity", ["mandatory", "advisory"])
 
 
-def fixture(h, setting):
+def fixture(h, setting, severity="mandatory"):
     replacement = [5, 6] if setting == "weekend_days" else calendar(h, week=[
         {"weekday": 4, "windows": [{"start_time": "00:00", "end_time": "24:00"}]}])["id"]
-    draft, policy, _, _ = partial_rota(h, selected=False)
+    draft, policy, _, _ = partial_rota(h, selected=False, severity=severity)
     return draft, policy, replacement
 
 
 @BACKENDS
 @SETTINGS
-def test_refreshed_working_days_change_the_draft_prorated_minimum(request, backend, setting):
+@STRENGTHS
+def test_refreshed_working_days_change_the_draft_prorated_minimum(request, backend, setting, severity):
     h = request.getfixturevalue(backend)
-    draft, policy, replacement = fixture(h, setting)
+    draft, policy, replacement = fixture(h, setting, severity)
+    today = 3 if setting == "weekend_days" else 6
     settings(h, **{setting: replacement})
     checked = h.lifecycle(draft, "validate")["validation"]
-    assert rows_for(checked, policy)["minimum"]["amount"] == 2
+    assert rows_for(checked, policy)["minimum"]["amount"] == (today if severity == "mandatory" else 2)
     checked = h.lifecycle(h.refresh_draft_baseline(draft), "validate")["validation"]
-    assert rows_for(checked, policy)["minimum"]["amount"] == (3 if setting == "weekend_days" else 6)
+    assert rows_for(checked, policy)["minimum"]["amount"] == today
 
 
 @BACKENDS
 @SETTINGS
-def test_refreshed_working_days_change_the_draft_fingerprint(request, backend, setting):
+@STRENGTHS
+def test_refreshed_working_days_change_the_draft_fingerprint(request, backend, setting, severity):
     h = request.getfixturevalue(backend)
-    draft, _, replacement = fixture(h, setting)
+    draft, _, replacement = fixture(h, setting, severity)
     before = h.detail(draft)["current_fingerprint"]
     settings(h, **{setting: replacement})
-    assert h.detail(draft)["current_fingerprint"] == before
+    assert (h.detail(draft)["current_fingerprint"] == before) is (severity == "advisory")
     assert h.detail(h.refresh_draft_baseline(draft))["current_fingerprint"] != before
 
 
@@ -54,9 +59,10 @@ def test_working_day_defaults_drift_only_in_calendars(request, backend, setting)
 
 @BACKENDS
 @SETTINGS
-def test_refreshed_working_days_make_a_warm_draft_check_stale(request, backend, setting, monkeypatch):
+@STRENGTHS
+def test_refreshed_working_days_make_a_warm_draft_check_stale(request, backend, setting, severity, monkeypatch):
     h = request.getfixturevalue(backend)
-    draft, _, replacement = fixture(h, setting)
+    draft, _, replacement = fixture(h, setting, severity)
     draft = h.lifecycle(draft, "validate")["workspace"]
     assert h.detail(draft)["workspace"]["validation_current"]
     with transaction(h.app.state.engine) as db:
@@ -66,5 +72,5 @@ def test_refreshed_working_days_make_a_warm_draft_check_stale(request, backend, 
             warm.setattr(snapshots, "domain_snapshot", lambda *a, **kw: pytest.fail("Warm check rebuilt its snapshot"))
             assert snapshots.fingerprints(db, [workspace])[workspace.id] == token
     settings(h, **{setting: replacement})
-    assert h.detail(draft)["workspace"]["validation_current"]
+    assert h.detail(draft)["workspace"]["validation_current"] is (severity == "advisory")
     assert not h.detail(h.refresh_draft_baseline(draft))["workspace"]["validation_current"]

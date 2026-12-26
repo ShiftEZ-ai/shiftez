@@ -12,7 +12,7 @@ from .test_approval_completeness import backend, checked_approval, approval_rece
 
 @pytest.mark.parametrize('kind', ['leave', 'person_fact', 'calendar_day', 'clinic_deactivation',
                                   'location_deactivation', 'parent_location_deactivation', 'protected_time',
-                                  'safety_calendar_day'])
+                                  'safety_calendar_day', 'advice_calendar_day'])
 @pytest.mark.parametrize('in_reach', [True, False], ids=['this-rota', 'unrelated'])
 def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
     h = backend
@@ -47,7 +47,7 @@ def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
         {'field': 'date_set_ids', 'values': [calendar_id], 'entry_names': ['Gate day']}]}
     if kind == 'safety_calendar_day':
         h.policy({'kind': 'minimum_cover', 'minimum': 1}, {'conditions': selector})
-    h, workspace, policy, job = checked_approval(h, where=selector)
+    h, workspace, policy, job = checked_approval(h, 'medium' if kind == 'advice_calendar_day' else None, where=selector)
     assert h.get('approver', f"/api/policies/{policy['id']}/review")['ready']
     with transaction(h.app.state.engine, write=True) as db:
         if kind in {'leave', 'protected_time'}:
@@ -57,12 +57,13 @@ def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
                 private_reason='Synthetic receipt currency test', recorded_by=h.seed['identities']['coordinator']))
         elif kind == 'person_fact':
             db.get(m.Person, person_id).active = False
-        elif kind in {'calendar_day', 'safety_calendar_day'}:
+        elif kind in {'calendar_day', 'safety_calendar_day', 'advice_calendar_day'}:
             db.get(m.DateSet, target_calendar).entries = [{**day, 'first_day': '2026-10-05', 'last_day': '2026-10-05'}]
         else:
             db.get(m.Service if kind == 'clinic_deactivation' else m.Location,
                    clinic_id if kind == 'clinic_deactivation' else location_id).active = False
-    stale = in_reach and kind != 'calendar_day'
+    # A mandatory limit reads today's dates; an advice keeps its date set until the draft adopts the new ones (#4592).
+    stale = in_reach and kind != 'advice_calendar_day'
     with transaction(h.app.state.engine) as db:
         current = db.get(m.Workspace, workspace['id'])
         receipt = db.get(m.Job, job['id'])
@@ -73,8 +74,7 @@ def test_live_input_currency_tracks_rota_reach(backend, kind, in_reach):
     effect, = review['effect']
     assert review['ready'] is (not stale)
     assert effect['status'] == ('not_checked' if stale else 'ready')
-    if kind == 'calendar_day' and in_reach:
-        # The ordinary rule keeps its date set until the draft adopts the new dates.
+    if kind == 'advice_calendar_day' and in_reach:
         refreshed = h.refresh_draft_baseline(workspace)
         with transaction(h.app.state.engine) as db:
             current = db.get(m.Workspace, refreshed['id'])

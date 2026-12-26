@@ -176,7 +176,7 @@ def test_a_duty_inside_the_hour_that_comes_twice_keeps_its_rows(starts, ends):
 def test_generated_duties_that_are_longer_than_their_maximum_never_lose_a_minute_silently():
     """A duty that is over its maximum in real time fits by the wall only. It keeps the last minimum it has on the wall until
     its end, and a row beyond the end on the wall is outside. A duty within the maximum does not depend on the maximum."""
-    rng, only_by_the_wall, would_lose, kept_as_stored = Random(45), 0, 0, 0
+    rng, only_by_the_clock, would_lose, kept_as_stored = Random(45), 0, 0, 0
     for _ in range(6000):
         zone = rng.choice(list(AUTUMN))
         local = ZoneInfo(zone)
@@ -186,8 +186,8 @@ def test_generated_duties_that_are_longer_than_their_maximum_never_lose_a_minute
         start = turn - rng.randint(1, rng.choice((12, 12, 90))) * 5 * MINUTE
         end = turn + rng.randint(1, rng.choice((11, 11, 90))) * 5 * MINUTE
         real = (end - start) // MINUTE
-        wall = real - 60
-        maximum = max(15, rng.choice((wall, wall, wall + 5 * rng.randint(0, 11), real, real + 5 * rng.randint(0, 24))))
+        by_clock = real - 60
+        maximum = max(15, rng.choice((by_clock, by_clock, by_clock + 5 * rng.randint(0, 11), real, real + 5 * rng.randint(0, 24))))
         edges = [0, *sorted(rng.sample(range(5, maximum, 5), min(rng.randint(0, 3), len(range(5, maximum, 5))))), rng.choice((None, maximum))]
         rows = [row(a, b, rng.randint(0, 4)) for a, b in zip(edges, edges[1:])]
         if rng.random() < .4:
@@ -198,7 +198,7 @@ def test_generated_duties_that_are_longer_than_their_maximum_never_lose_a_minute
             assert dated == duty_minutes(rows, start, end, zone, 2160)
             inside = start.astimezone(local).replace(fold=1).utcoffset() != start.astimezone(local).utcoffset() and end.astimezone(local).fold
             whole = all(not r['from_minute'] and r['to_minute'] is None for r in rows)
-            assert (dated is rows) == bool(whole or inside or any(r['from_minute'] >= wall for r in rows))
+            assert (dated is rows) == bool(whole or inside or any(r['from_minute'] >= by_clock for r in rows))
             if dated is rows:
                 kept_as_stored += 1
                 continue
@@ -206,13 +206,13 @@ def test_generated_duties_that_are_longer_than_their_maximum_never_lose_a_minute
         reached, expected = 0, []
         for i in range(0, real, 5):  # the latest time that the wall has shown so far, up to the end on the wall
             reached = max(reached, ((start + i * MINUTE).astimezone(local).replace(tzinfo=None) - clock) // MINUTE)
-            minute = max(0, min(reached, wall - 1))
+            minute = max(0, min(reached, by_clock - 1))
             expected.append(max((r['minimum'] for r in rows if r['from_minute'] <= minute < (r['to_minute'] or 9999)), default=0))
         assert floors(dated, start, end) == expected, (start, end, maximum, rows)
-        assert [r['from_minute'] >= real for r in dated] == [r['from_minute'] >= max(wall, 1) for r in rows]
+        assert [r['from_minute'] >= real for r in dated] == [r['from_minute'] >= max(by_clock, 1) for r in rows]
         if real > maximum:
-            only_by_the_wall, would_lose = only_by_the_wall + 1, would_lose + (floors(rows, start, end) != expected)
-    assert only_by_the_wall > 2000 and would_lose > 500 and kept_as_stored > 500
+            only_by_the_clock, would_lose = only_by_the_clock + 1, would_lose + (floors(rows, start, end) != expected)
+    assert only_by_the_clock > 2000 and would_lose > 500 and kept_as_stored > 500
 
 
 def test_a_definition_without_a_maximum_has_the_twelve_hours_of_the_contract():

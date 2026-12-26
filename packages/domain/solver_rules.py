@@ -57,6 +57,7 @@ from .rule_serialization import stored_definition
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
 # 95: a kept duty with a typed reason is left out of the limit the reason covers, as in the check (#4934).
 # 95: a neighbouring rota's breach raises a limit only where this rota's kept work already shares it (#4903).
+# 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 COMPILER_VERSION = 'cp-sat-95'
 PLANNING_LIMITS = {'max_sessions': 1500, 'max_people': 500, 'max_period_days': 31}
 

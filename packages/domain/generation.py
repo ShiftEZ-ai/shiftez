@@ -52,6 +52,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET
 # 74: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 74: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 75: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 76: a night over the week's end counts its hours in each week under that week's strength (#4751).
 ALGORITHM_VERSION = "bounded-greedy-75"
 # Person-level errors that only the person's own duties decide (overlap, rest, travel, transitions, hours and duty limits).
 OWN_DUTY_CODES = {'TIME_OVERLAP', 'MIN_REST', 'TRAVEL_BUFFER', 'FORBIDDEN_TRANSITION', 'MAX_HOURS', 'MAX_DUTIES',

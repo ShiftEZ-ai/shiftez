@@ -22,7 +22,7 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (COUNTED, EvaluationSnapshot, INHERITED_LEVEL, OUTRANKED, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
                          scope_matches_throughout, without_level)
@@ -67,6 +67,7 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
 # 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
 # 95: work a rest limit does not concern no longer hides the duty it names (#4906).
+# 96: a night over the week's end counts its hours in each week under that week's strength (#4751).
 ENGINE_VERSION = "manual-core-95"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
@@ -1224,7 +1225,42 @@ def _policy_scope_key(policy):
             freeze_key(policy['definition']['scope']))
 
 
+def week_parts(data, policy, entries):
+    """Hours a week whose strength can change from week to week: a duty over the week's end is one part for each week.
+
+    Each part is matched by the times of the whole duty and under the strength of its own week, and counts its own hours.
+    Entries are (duty, participation, start, end, ...); any other rule gets them back unchanged."""
+    rule = policy['definition']['rule']
+    if (rule['kind'] != 'max_hours' or rule['window'] != 'week'
+            or not has_session_lines(scope_tree(policy['definition']['scope']), {OUTRANKED, INHERITED_LEVEL})):
+        return entries
+    zone, week_start = data['organisation']['timezone'], data['organisation']['week_start']
+    cache = data.get('_line_index_cache')
+    kept = {} if cache is None else cache.setdefault('week_parts', {})
+    rows, split = [], False
+    for row in entries:
+        shift, participant, a, b, *rest = row
+        weeks = sorted(workload_windows(a, b, rule, zone, week_start)) if a < b else ()
+        if len(weeks) < 2 or COUNTED in shift:
+            rows.append(row)
+            continue
+        split = True
+        for first, last in weeks:
+            lo, hi = max(a, first), min(b, last)
+            # Answers are kept by a duty's identity: the same duty gives the same part again.
+            known = kept.get((shift['id'], a, b, first))
+            if known is None or known[0] is not shift:
+                known = kept[shift['id'], a, b, first] = shift, {
+                    **shift, COUNTED: (lo.astimezone(zone_info(zone)).date(), a, b)}
+            rows.append((known[1], participant, lo, hi, *rest))
+    return sorted(rows, key=lambda row: (row[2], row[3])) if split else entries
+
+
 def policy_applies(data, policy, person_id, shift, a, b):
+    sid = shift['id'] if shift is not None else None
+    if shift is not None and COUNTED in shift:
+        day, a, b = shift[COUNTED]
+        sid = sid, day
     cache = data.get('_policy_applies_cache')
     if cache is None:
         return _policy_applies(data, policy, person_id, shift, a, b)
@@ -1240,7 +1276,7 @@ def policy_applies(data, policy, person_id, shift, a, b):
     # at every trial. The solver asks about everyone everywhere once, where keeping them would only cost memory.
     if not entry[1] and not data.get('_policy_applies_people'):
         return _policy_applies(data, policy, person_id, shift, a, b)
-    key = (shift['id'], a, b, person_id is None) if entry[1] else (shift['id'], a, b, person_id)
+    key = (sid, a, b, person_id is None) if entry[1] else (sid, a, b, person_id)
     if key not in entry[2]:
         entry[2][key] = _policy_applies(data, policy, person_id, shift, a, b)
     return entry[2][key]
@@ -1754,6 +1790,8 @@ def counting_policy(policy):
 def workload_matches(data, policy, person_id, shift, a, b):
     """Known person scope selects institutional work without filtering out other departments."""
     # Greedy trials change participants, while these dated scope facts stay fixed for the run.
+    if shift is not None and COUNTED in shift:
+        _, a, b = shift[COUNTED]
     cache = data.get('_workload_matches_cache')
     # A must counts all work of its line in the window or run it is in force for, also where its strength has changed.
     scope = policy['definition']['scope']
@@ -2797,6 +2835,7 @@ def workload_selected(data, policy, pid, entries):
     """The counted institutional duties and external duties lacking the classification this rule needs."""
     rule, scope = policy['definition']['rule'], policy['definition']['scope']
     kind = rule['kind']
+    entries = week_parts(data, policy, entries)
     if kind == 'min_rest':
         selected = list(entries)
     else:
@@ -4262,7 +4301,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                 focal = observed[0]
             else:
                 focal = [
-                    (s, p, a, b) for s, p, a, b in entries if s["id"] in focus
+                    (s, p, a, b) for s, p, a, b in week_parts(data, policy, entries) if s["id"] in focus
                     and policy_applies(data, policy, pid, s, a, b)
                     and (p_include_ot or not p["overtime"])]
             names = None

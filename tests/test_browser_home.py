@@ -684,7 +684,7 @@ def test_drafts_with_gaps_name_their_open_places(browser, live_server, h):
         expect(month).to_contain_text('3 open')
         expect(month).not_to_contain_text('no places to fill')
         expect(main.locator('.home-month')).to_have_count(4)
-        widths = main.locator('.home-count').evaluate_all('ns => ns.map(n => Math.round(n.getBoundingClientRect().width))')
+        widths = page.evaluate("() => [...document.querySelectorAll('#main .home-count')].map(n => Math.round(n.getBoundingClientRect().width))")  # found and measured in one step
         assert len(set(widths)) == 1, widths
         # A draft edited after its check: the old open places are stale, so the month drops them and the coordinator's
         # footer asks for a check instead (a coordinator's month shows a check's words only while it is current).
@@ -1192,7 +1192,10 @@ def test_home_rota_strip_aligns_columns_and_wraps_without_leading_dot(browser, l
         target = page.locator(f'#main .home-month[data-month="{start.isoformat()[:7]}"]')
         expect(target).to_contain_text('Clinical Department Extended Rota For Review')
         expect(target).to_contain_text('Waiting for approval')
-        layout = months.evaluate_all("""cols => cols.map(col => {
+        # The strip is drawn once more when Needs you has answered: Review stands only on that one.
+        expect(target.get_by_role('button', name='Review Clinical Department Extended Rota For Review', exact=True)).to_be_visible()
+        # Found and measured in one step of the page: evaluate_all finds first and measures later, when a redraw may have come between.
+        layout = page.evaluate("""() => [...document.querySelectorAll('#main .home-month')].map(col => {
             const head = col.querySelector('.home-month-head strong').getBoundingClientRect();
             const bar = col.querySelector('.home-bar').getBoundingClientRect();
             const state = col.querySelector('.home-month-state');

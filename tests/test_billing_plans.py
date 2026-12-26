@@ -187,19 +187,23 @@ def test_an_admin_sees_in_the_audit_log_that_a_plan_was_chosen_but_not_its_price
         assert "1234567" not in json.dumps(h.get("admin", "/api/audit" + group))
 
 
-def test_the_departments_limit_stops_another_department(h):
+def test_the_departments_limit_stops_another_department_in_its_preview_and_its_save(h):
     name_test_administrators(h)
-    plan = save_plan(h, limits={"people": None, "departments": 2})
-    choose(h, plan, trial=True)
+    choose(h, save_plan(h, limits={"people": None, "departments": 2}), trial=True)
+    value = department_payload(h, name="Fictional extra department (test)", reason=REASON)
 
-    def add_department(name, status=200):
-        value = department_payload(h, name=name, reason=REASON)
-        return h.command("operator", "department.create", value, expected_fingerprint=token(h, value), status=status)
+    def refused_preview():
+        reply = h.client("operator").post("/api/commands/preview", json={"kind": "department.create", "payload": value})
+        return reply.status_code, reply.json()["error"]["code"]
 
-    add_department("Second department (test)")
-    assert add_department("Third department (test)", 409)["error"]["code"] == "PLAN_LIMIT_REACHED"
+    seen = token(h, value)
+    with transaction(h.app.state.engine, write=True) as db:  # another department arrives after the preview
+        db.add(m.Department(organisation_id=h.seed["organisation_id"], name="Second department (test)"))
+    refused = h.command("operator", "department.create", value, expected_fingerprint=seen, status=409)
+    assert refused["error"]["code"] == "PLAN_LIMIT_REACHED"
+    assert refused_preview() == (409, "PLAN_LIMIT_REACHED")
     shift_dates(h, 14)
-    assert add_department("Third department (test)", 409)["error"]["code"] == "PLAN_ENDED"
+    assert refused_preview() == (409, "PLAN_ENDED")
     assert h.get("billing", "/api/billing")["usage"]["departments"]["used"] == 2
 
 

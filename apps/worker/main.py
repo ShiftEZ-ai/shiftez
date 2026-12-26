@@ -2956,7 +2956,39 @@ def prepare_deferred_generation(engine, claim, settings, *, cancelled=lambda: Fa
         return True
 
 
+_invoices_issued = WeakKeyDictionary()
+
+
+def issue_invoices(engine):
+    """Issue the invoices of the paid periods that have started, hourly, one organisation in each transaction. A paused
+    organisation's wait until it is reactivated."""
+    from apps.api.services.invoices import issue_for
+    if time.monotonic() - _invoices_issued.get(engine, -3600.0) < 3600:
+        return 0
+    with transaction(engine) as db:
+        if db.scalar(select(m.InvoiceSettings.id)) is None:
+            return 0
+        organisations = list(db.scalars(select(m.Organisation.id).where(m.Organisation.paused_at.is_(None))
+                                        .order_by(m.Organisation.id)))
+    issued = 0
+    for organisation_id in organisations:
+        try:
+            issued += retry_write(organisation_engine(engine, organisation_id), lambda db, own=organisation_id: issue_for(db, own))
+        except Exception as exc:  # one organisation's fault never stops the others' invoices
+            if organisation_faults.database_fault(exc):
+                raise
+            log.warning("invoice_issue_failed", extra={"organisation_id": organisation_id, "error_code": type(exc).__name__})
+    _invoices_issued[engine] = time.monotonic()
+    return issued
+
+
 def housekeeping(engine, settings):
+    try:
+        issue_invoices(engine)
+    except DatabaseWriteDeferred:
+        raise
+    except Exception as exc:  # housekeeping must never stop the work itself
+        log.warning("invoice_pass_failed", extra={"error_code": type(exc).__name__})
     try:
         prune_security_state(engine, settings=settings)
     except DatabaseWriteDeferred:

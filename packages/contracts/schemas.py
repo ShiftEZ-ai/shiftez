@@ -145,6 +145,9 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
     "billing.plans": SYSTEM_ROLES,
+    # The account of invoices and payments: read by both sides, and written only by the side that receives the money.
+    "billing.account": (BILLING_ROLE, *SYSTEM_ROLES),
+    "billing.payments": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),
@@ -4835,6 +4838,115 @@ class BillingOverview(Schema):
     trial_available: bool
     today: date
     plans: list[BillingPlan]
+
+
+INVOICE_LIMITS = {'address': 500, 'tax_number': 40, 'tax_name': 20, 'number_prefix': 12, 'due_days': 365,
+                  'reference': 120}
+InvoiceStatus = Literal['open', 'overdue', 'paid', 'credit']
+Money = Annotated[int, Field(strict=True, ge=-MAX_DB_INT, le=MAX_DB_INT)]
+
+
+class InvoiceParty(Schema):
+    """Who an invoice is from or to, as printed on it."""
+    name: Name
+    address: str = Field(default='', max_length=INVOICE_LIMITS['address'])
+    tax_number: str = Field(default='', max_length=INVOICE_LIMITS['tax_number'])
+
+
+class BillingDetailsInput(InvoiceParty):
+    reason: Reason
+
+
+class BillingDetails(InvoiceParty):
+    id: ID
+    revision: int
+
+
+class InvoiceSettingsInput(InvoiceParty):
+    """The seller on every invoice, and how invoices are numbered, taxed and due. None is issued before these are saved."""
+    tax_name: str = Field(min_length=1, max_length=INVOICE_LIMITS['tax_name'])
+    # Hundredths of a percent, so 15% is 1500.
+    tax_rate_bp: int = Field(strict=True, ge=0, le=10_000)
+    due_days: int = Field(strict=True, ge=0, le=INVOICE_LIMITS['due_days'])
+    number_prefix: str = Field(default='', max_length=INVOICE_LIMITS['number_prefix'], pattern=r'^[A-Za-z0-9/-]*$')
+    reason: Reason
+
+
+class InvoiceSettings(InvoiceParty):
+    id: ID
+    revision: int
+    tax_name: str
+    tax_rate_bp: int
+    due_days: int
+    number_prefix: str
+
+
+class InvoiceSettingsReply(Schema):
+    settings: InvoiceSettings | None
+
+
+class InvoiceLine(Schema):
+    description: str
+    quantity: int
+    unit_minor: int
+    amount_minor: int
+
+
+class Invoice(Schema):
+    """What one paid period costs. It is never edited: a credit or a later invoice corrects it."""
+    id: ID
+    number: str
+    issued_on: date
+    due_on: date
+    period_starts_on: date
+    period_ends_on: date
+    currency: str
+    lines: list[InvoiceLine]
+    subtotal_minor: int
+    tax_name: str
+    tax_rate_bp: int
+    tax_minor: int
+    total_minor: int
+    seller: InvoiceParty
+    buyer: InvoiceParty
+    # Payments and credits settle the oldest invoice first.
+    paid_minor: int
+    status: InvoiceStatus
+
+
+class PaymentInput(Schema):
+    """Money that arrived outside the app; a refund or a correction is negative. The reference is the bank's own, so
+    the same payment cannot be recorded twice."""
+    amount_minor: Money
+    received_on: date
+    reference: str = Field(min_length=1, max_length=INVOICE_LIMITS['reference'])
+    reason: Reason
+
+    @field_validator('amount_minor')
+    @classmethod
+    def _some_money(cls, value):
+        if value == 0:
+            raise ValueError('Enter an amount')
+        return value
+
+
+class Payment(Schema):
+    id: ID
+    received_on: date
+    amount_minor: int
+    source: str
+    reference: str
+
+
+class BillingAccount(Schema):
+    organisation_name: str
+    today: date
+    currency: str | None
+    # What is still owed; negative when the organisation is in credit.
+    balance_minor: int
+    details: BillingDetails | None
+    invoices: list[Invoice]
+    payments: list[Payment]
 
 # Numeric safety limits are combined when a frozen and live revision describe
 # the same obligation.  The direction belongs to the primitive kind, not to

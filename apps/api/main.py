@@ -5137,6 +5137,18 @@ def create_app(settings: Settings | None = None, engine=None):
         with transaction(engine) as db:
             return billing.catalogue(db, actor_for(request, db))
 
+    @app.get("/api/billing/account", response_model=s.BillingAccount)
+    def billing_account(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.account(db, actor_for(request, db))
+
+    @app.get("/api/billing/settings", response_model=s.InvoiceSettingsReply)
+    def invoice_settings(request: Request):
+        from .services import invoices
+        with transaction(engine) as db:
+            return invoices.settings_view(db, actor_for(request, db))
+
     @app.get("/api/organisation", response_model=s.OrganisationOverview)
     def organisation_overview(request: Request):
         from .services import organisation_settings

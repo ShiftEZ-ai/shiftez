@@ -5,7 +5,9 @@
 import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,footerStatus,formButton,formDialog,formatDate,note,notify,opensForm,plural,roleLabel,ruleFacts,sectionHead,select,table,withIcon,type Child} from './dom.js';
 import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
-import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type PlanTerms} from './generated.js';
+import {accountParts,detailsForm,invoiceSettingsForm,lastDay,recordPayment} from './billing_account.js';
+import {digits,money} from './money.js';
+import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
 type Limit=keyof typeof PLAN_LIMITS;
 const LIMITS=Object.keys(PLAN_LIMITS) as Limit[];
@@ -13,9 +15,6 @@ const LIMITS=Object.keys(PLAN_LIMITS) as Limit[];
 const WARN_DAYS=7,DAY=86_400_000;
 const EVERY={month:'a month',year:'a year'} as const;
 
-const digits=(currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency}).resolvedOptions().maximumFractionDigits??2;
-/** "SAR 1,250.00": the code, never a symbol that several currencies share. */
-export const money=(minor:number,currency:string)=>new Intl.NumberFormat('en-GB',{style:'currency',currency,currencyDisplay:'code'}).format(minor/10**digits(currency)).replace(/\u00a0/g,' ');
 /** "SAR 500.00 a month + SAR 15.00 for each active person". */
 export function priceWords(t:PlanTerms):string{
   const person=t.person_price_minor||0;
@@ -37,9 +36,10 @@ function useRow(label:string,used:number,limit:number|null):HTMLElement{
 }
 
 export async function billingPage(target:HTMLElement,current:()=>boolean){
-  let b=await get<BillingOverview>('/api/billing');if(!current())return;
+  const read=()=>Promise.all([get<BillingOverview>('/api/billing'),get<BillingAccount>('/api/billing/account')]);
+  let [b,account]=await read();if(!current())return;
   const body=el('div',{class:'billing'});target.append(body);
-  const reload=async()=>{const next=await get<BillingOverview>('/api/billing');if(!alive(body))return;b=next;draw();};
+  const reload=async()=>{const next=await read();if(!alive(body))return;[b,account]=next;draw();};
   /** What the choice costs now, and that a trial costs nothing. */
   function choose(plan:BillingPlan,trial:boolean){
     const cost=money(priceFor(plan,b.usage.people.used),plan.currency),running=b.status==='trial';
@@ -54,6 +54,10 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
   const change=(kind:'end'|'resume')=>async(reason:string)=>{const row=b.subscription!;
     await command('billing.subscription.'+kind,{reason},row.id,row.revision);notify(kind==='end'?'The plan is set to end.':'The plan continues.');await reload();};
   function notices():HTMLElement[]{
+    const late=account.invoices.filter(i=>i.status==='overdue');
+    return [...late.length?[note(`${late.length===1?`Invoice ${late[0].number} is`:`${late.length} invoices are`} overdue.`,'error')]:[],...planNotices()];
+  }
+  function planNotices():HTMLElement[]{
     const row=b.subscription;if(!row)return [];
     if(b.status==='trial'&&row.trial_ends_on){const left=daysTo(row.trial_ends_on,b.today);
       return left<=WARN_DAYS?[note(`The trial ends in ${plural(left,'day')}. Choose a plan to keep adding people and departments.`,'warning')]:[];}
@@ -69,7 +73,7 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
     if(terms)facts.push(['Price',priceWords(terms)]);
     if(b.status==='trial'&&row)facts.push(['Trial ends',formatDate(row.trial_ends_on!)]);
     if(live&&row&&terms)facts.push([`This ${terms.interval}, with ${plural(b.usage.people.used,'active person','active people')}`,money(priceFor(terms,b.usage.people.used),terms.currency)],
-      ['Current period',factLine([`${formatDate(row.period_starts_on!)} to ${formatDate(row.period_ends_on!)}`])]);
+      ['Current period',factLine([`${formatDate(row.period_starts_on!)} to ${formatDate(lastDay(row.period_ends_on!))}`])]);
     const rows=b.plans.map(p=>{
       const same=!!row&&row.plan_id===p.id,on=same&&(b.status==='trial'||live);
       const tries=(p.trial_days||0)>0&&(b.trial_available||b.status==='trial'&&!same);
@@ -77,27 +81,31 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
         priceWords(p),...LIMITS.map(k=>limitWords(p,k)),
         el('div',{class:'actions'},tries?opensForm(button('Start trial',()=>choose(p,true),'small',{'aria-label':`Start a trial of ${p.name}`})):null,
           same&&live?null:opensForm(button('Choose',()=>choose(p,false),'small',{'aria-label':`Choose ${p.name}`})))];});
-    body.replaceChildren(sectionHead(kindLabel('billing'),'',...actions),...notices(),
+    body.replaceChildren(sectionHead(kindLabel('billing'),'',formButton('Billing details',()=>detailsForm(account,reload)),...actions),...notices(),
       el('section',{class:'panel'},ruleFacts(facts)),
       el('h3',{},'Use'),el('section',{class:'panel plan-uses'},...LIMITS.map(k=>useRow(PLAN_LIMITS[k],b.usage[k].used,b.usage[k].limit)),useRow('Auto-schedule runs this month',b.auto_schedule_runs,null)),
       el('h3',{},'Plans'),rows.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),''],rows)
-        :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'));
+        :empty('No plans to choose yet',`A ${roleLabel(PERMISSIONS['billing.plans'][0])} adds them.`,null,'layers'),...accountParts(account));
   }
   draw();
 }
 
 export async function plansPage(target:HTMLElement,current:()=>boolean){
-  let plans=(await get<BillingPlanList>('/api/billing/plans')).plans;if(!current())return;
+  const read=()=>Promise.all([get<BillingPlanList>('/api/billing/plans').then(x=>x.plans),get<BillingAccount>('/api/billing/account'),
+    get<InvoiceSettingsReply>('/api/billing/settings').then(x=>x.settings)]);
+  let [plans,account,settings]=await read();if(!current())return;
   const body=el('div',{class:'billing'}),count=el('span',{class:'muted'});
-  target.append(sectionHead(kindLabel('billing_plans'),'',withIcon(formButton('Add plan',()=>edit(null),'primary'),'plus')),body,footerStatus(count));
-  const reload=async()=>{plans=(await get<BillingPlanList>('/api/billing/plans')).plans;if(alive(body))draw();};
+  target.append(sectionHead(kindLabel('billing_plans'),'',formButton('Invoice settings',()=>invoiceSettingsForm(settings,reload)),withIcon(formButton('Add plan',()=>edit(null),'primary'),'plus')),body,footerStatus(count));
+  const reload=async()=>{const next=await read();if(!alive(body))return;[plans,account,settings]=next;draw();};
   function draw(){
     count.textContent=plural(plans.length,'plan');
     body.replaceChildren(plans.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),'Trial',''],plans.map(p=>[
       el('span',{class:'plan-name'},el('strong',{},p.name),p.available?null:badge('Not offered','neutral'),p.description?el('span',{class:'muted'},p.description):null),
       priceWords(p),...LIMITS.map(k=>limitWords(p,k)),p.trial_days?plural(p.trial_days,'day'):'None',
       el('div',{class:'actions'},formButton('Edit',()=>edit(p),'small',{'aria-label':`Edit ${p.name}`}))]))
-      :empty('No plans yet','Until an organisation has a plan, nothing is limited.',null,'layers'));
+      :empty('No plans yet','Until an organisation has a plan, nothing is limited.',null,'layers'),
+      ...settings||!plans.length?[]:[note('No invoice is issued until the invoice settings are saved.','warning')],
+      ...account.invoices.length?[sectionHead(el('h3',{},account.organisation_name),'',formButton('Record payment',()=>recordPayment(account,reload)))]:[],...accountParts(account));
   }
   function edit(p:BillingPlan|null){
     formDialog(p?`Edit ${p.name}`:'Add plan',p?'Organisations already on this plan keep the terms they agreed to.':'',form=>{

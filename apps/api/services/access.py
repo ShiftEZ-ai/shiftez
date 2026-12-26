@@ -507,7 +507,7 @@ def require_role_change(db, actor, role, *, grant=False):
             db.flush()
             identity = db.get(m.Identity, actor.identity_id)
             held = current_roles(db, actor.identity_id, actor.department_id) - {role}
-            installation_admin = role in allowed and actor.permits(role) and has_installation_admin(
+            installation_admin = actor.permits(s.INSTALLATION_ADMIN_ROLE) and has_installation_admin(
                 db, actor.identity_id, organisation_id=actor.organisation_id)
             require(identity is not None and not identity.disabled and
                     (installation_admin or bool(held.intersection(allowed, actor.roles))), "INSTALLATION_ADMIN_REQUIRED",

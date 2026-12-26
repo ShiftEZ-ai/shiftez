@@ -1205,9 +1205,15 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
  *  removed it for good (a legacy draft with no baseline); its one signal for both the message and its Undo. No reply
  *  claims neither (rota_lifecycle.ts reads the rota again). */
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
+/** Undo of a record there is only one of, named by its revision alone: its previous values, saved again. */
+const savedAgain=(kind:string,said:string,x:any):Undo=>{const {id:_id,revision:_revision,...before}=x?.previous||{};
+  return {said,undo:x?.previous?[{kind,payload:{...before,reason:'Undo'},expected_revision:x.record.revision}]:[]};};
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'billing.subscription.end':(_,x)=>({said:'The plan is set to end',undo:back('billing.subscription.resume',{reason:'Undo'},x?.subscription)}),
   'billing.subscription.resume':(_,x)=>({said:'The plan continues',undo:back('billing.subscription.end',{reason:'Undo'},x?.subscription)}),
+  // The first save has nothing to go back to. An issued invoice keeps what it said either way.
+  'billing.details.save':(_,x)=>savedAgain('billing.details.save','Billing details saved',x),
+  'billing.settings.save':(_,x)=>savedAgain('billing.settings.save','Invoice settings saved',x),
   // An added plan has nothing to go back to: it stays, and is taken off offer by editing it.
   'billing.plan.save':(_,x)=>{const {id:_id,revision:_revision,...terms}=x?.previous||{};return {said:'Plan saved',undo:x?.previous?back('billing.plan.save',{...terms,reason:'Undo'},x.record):[]};},
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),

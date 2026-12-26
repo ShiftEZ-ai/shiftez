@@ -442,6 +442,28 @@ def _(h, kind):
     return Change('billing', {'reason': REASON}, row)
 
 
+@case('billing.settings.save', 'billing.details.save')
+def _(h, kind):
+    role = 'operator' if kind == 'billing.settings.save' else 'billing'
+    value = {'name': 'Synthetic party', 'reason': REASON}
+    if role == 'operator':
+        value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14}
+    saved = h.command(role, kind, value)['record']
+    return Change(role, {**value, 'address': 'Synthetic street'}, bare(saved['revision']))
+
+
+@case('billing.payment.record')
+def _(h, kind):
+    h.command('operator', 'billing.settings.save', {'name': 'Synthetic seller', 'tax_name': 'VAT', 'tax_rate_bp': 1500,
+                                                    'due_days': 14, 'reason': REASON})
+    plan = h.command('operator', 'billing.plan.save', {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month',
+                                                       'price_minor': 50000, 'available': True, 'reason': REASON})['record']
+    h.command('billing', 'billing.plan.choose', {'trial': False, 'subscription_revision': None, 'reason': REASON},
+              plan['id'], plan['revision'])
+    return Change('operator', {'amount_minor': 57500, 'received_on': h.get('operator', '/api/billing/account')['today'],
+                               'reference': 'SYNTHETIC-1', 'reason': REASON})
+
+
 @case('notification.policy.update')
 def _(h, kind):
     policy = {'department_id': h.seed['department_id'], 'push_enabled': True, 'reason': REASON}

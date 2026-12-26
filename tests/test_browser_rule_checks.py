@@ -38,6 +38,7 @@ def test_rule_editor_checks_before_save_and_recovers_after_correction(browser, l
     navigate(page, 'rules')
     page.get_by_role('button', name='Add rule', exact=True).click()
     dialog = page.get_by_role('dialog')
+    expect(dialog.get_by_label('Rule title', exact=True)).to_be_visible()
     expect(dialog.get_by_role('radio', name='Maximum hours', exact=True)).to_have_count(0)
     dialog.get_by_label('Rule title', exact=True).fill('FM clinic balancing')
     dialog.get_by_label('Policy owner', exact=True).fill('FM coordinator')

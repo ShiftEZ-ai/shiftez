@@ -29,7 +29,7 @@ export function troubleOf(s:Row,f:Pick<SessionFacts,'must'|'away'|'open'>):Troub
 }
 
 export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
-  const cover=coverOf(data),status=data.workspace.status,checked=!!data.workspace.validation;
+  const cover=coverOf(data),status=data.workspace.status,old=!!data.old_check,checked=!!data.workspace.validation&&!old;
   const found=new Map<string,Finding[]>();
   for(const f of (data.workspace.validation?.findings||[]) as Finding[]){
     const shared=Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[];
@@ -40,14 +40,15 @@ export function scheduleFacts(data:WorkspaceData,zone:string):ScheduleFacts{
     const kept=known.get(s);if(kept)return kept;
     const mine=found.get(String(s.id))||[],must=mine.filter(f=>f.severity==='error'),could=mine.filter(f=>f.severity!=='error');
     const closed=isClosed(s),c=closed?undefined:cover.get(s.id),away=absentFrom(s,status,mine),clashes=clashesOf(s).length;
-    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c?Math.max(0,c.available):people(s).length-away.size,need:c?.required||0,known:!!c};
+    const base={day:toLocal(s.start,zone).slice(0,10),must,could,away,clashes,open:c?.open||0,have:c&&!old?Math.max(0,c.available):people(s).length-away.size,need:old?0:c?.required||0,known:!!c&&!old};
     const urgent=must.length||clashes||away.size;
     const state:SessionState=closed?'closed':urgent?'fix':base.open||c?.gap?'open':could.length?'improve':!checked?'unchecked':'ok';
     const facts:SessionFacts={...base,state,trouble:closed?null:troubleOf(s,base)};
     known.set(s,facts);return facts;
   };
   return {of,
-    tally:list=>{const live=list.filter(s=>!isClosed(s));return staffingTally(live.map(s=>cover.get(s.id)),live.length);},
+    tally:list=>{const live=list.filter(s=>!isClosed(s));const t=staffingTally(live.map(s=>cover.get(s.id)),live.length);
+      return old?{...t,have:live.reduce((n,s)=>n+of(s).have,0),need:0,filled:0,over:false,pct:0}:t;},
     byDay:list=>{const out=new Map<string,Row[]>();for(const s of list){const d=of(s).day,l=out.get(d);if(l)l.push(s);else out.set(d,[s]);}return out;},
     toFix:list=>list.reduce((n,s)=>n+Number(of(s).state==='fix'),0)};
 }

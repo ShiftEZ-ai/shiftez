@@ -78,7 +78,7 @@ console.log(JSON.stringify({strict,weighted,before,after,names,text,said,ranked:
 
 
 CATALOGUE = r"""
-const rc=await import(MODULE('rule_catalogue.js')),g=await import(MODULE('generated.js'));
+const rc=await import(MODULE('rule_catalogue.js')),g=await import(MODULE('generated_tables.js'));
 globalThis.fetch=async()=>{const body={definition_schema:p.schema};return {ok:true,status:200,headers:new Map([['content-type','application/json']]),json:async()=>body,text:async()=>JSON.stringify(body)};};
 const ctx={permits:()=>true,me:{candidate_tier_writes:p.writes,supervision_writes:true,overtime_line_limit_writes:true,organisation:{week_start:0},catalogue_version:2},
   catalogues:{people:p.people.map((id,i)=>({id,display_name:'Person '+(i+1)})),services:[{id:p.service,name:'Clinic'}],assignment_types:[],categories:[],locations:[],tags:[],capabilities:[]}};

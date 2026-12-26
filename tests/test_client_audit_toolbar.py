@@ -554,7 +554,7 @@ process.exit(0);
 
 def test_audit_toolbar_state_resets_on_sign_out_and_css_stays_order_free():
     app_src = APP_TS.read_text(encoding='utf-8')
-    forget_block = app_src[app_src.index('function forgetSession('):app_src.index('/** Signed out mid-work')]
+    forget_block = app_src.split('function forgetSession(', 1)[1].split('\n/**', 1)[0]
     for name in ('auditGroup', 'auditSort', 'auditThenSort', 'auditHidden', 'auditWrap'):
         assert re.search(rf'\b{name}\s*=', forget_block), f'forgetSession() must reset {name}'
 

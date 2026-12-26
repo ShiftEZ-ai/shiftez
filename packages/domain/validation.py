@@ -402,7 +402,8 @@ def supervision_scope(supervision):
 
 
 def draft_type_safety_key(shift):
-    return shift["id"], shift["assignment_type_id"], shift["type_revision"]
+    """Text, because a job stores the snapshot as JSON, whose keys are text."""
+    return f'{shift["id"]} {shift["assignment_type_id"]} {shift["type_revision"]}'
 
 
 def prepare_draft_type_safety(data, shifts):
@@ -436,7 +437,7 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
-        prepared[draft_type_safety_key(shift)] = (effective, len(scopes) > 1)
+        prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 
 
@@ -3287,6 +3288,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
                        and (a < rota_start or rota_end < b))
+        if outside and rota_start <= a and shift in focus and shift in shifts_by_id:
+            # A duty belongs to the rota it starts in, also in its hours after the rota's last day.
+            duty = shifts_by_id[shift]
+            outside = not (aware(duty['start']) < rota_end and b <= aware(duty['end']))
         remediation_type = remediation_type_for(
             code, policy=policy, detail=extra, cause=(explanation or {}).get('cause'))
         findings.append({"code": code, "message": message, "severity": severity,

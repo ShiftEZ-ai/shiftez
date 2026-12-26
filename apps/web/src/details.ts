@@ -28,6 +28,10 @@ export type DetailsOptions={
   /** The ids of the list it was opened from, in the order the screen shows them: ↑ ↓ follow it. */siblings?:readonly string[];
   /** Drawn again with fresh data, not opened. */refresh?:boolean};
 
+/** A person's name in a panel: from this reader's lists, else the name that came with the sessions it is about (staff hold
+ *  no lists); nobody the page itself does not name. */
+export const nameIn=(ctx:Context,id:string)=>personName(id,((ctx.catalogues.people||[]) as Row[]).find(p=>p.id===id)?.display_name);
+
 /** The sessions a screen shows, registered once per draw: the panel's counts and lists are about these days. `ctx` also
  *  names people and places a reader without lists only knows from the schedule itself. */
 export type DetailsSource={ctx:Context;shifts:readonly Row[];/** First and last day covered. */from:string;to:string;
@@ -134,13 +138,13 @@ export function refreshDetails(){
 }
 
 /** A name that opens its details: a chip with its hue and mark, or plain text where there is nothing to open. */
-export function detailsChip(ref:DetailsRef,label:string,o:{hue?:string;icon?:IconName|null;siblings?:readonly string[];class?:string}={}):HTMLElement{
+export function detailsChip(ref:DetailsRef,label:string,o:{hue?:string;icon?:IconName|null;siblings?:readonly string[];class?:string;/** A person's name, where the label says more. */name?:string}={}):HTMLElement{
   const cls=['det-chip',o.hue?'duty-'+o.hue:'',o.class||''].filter(Boolean).join(' '),[word]=DETAILS_KINDS[ref.kind];
   const inside=[o.icon===null?null:icon(o.icon||DETAILS_KINDS[ref.kind][2]),bidi(label,{class:'det-name'})];
   if(!canOpenDetails(ref))return el('span',{class:cls,'data-lg-self':''},...inside);
   const b=el('button',{type:'button',class:cls,'data-lg-self':'','data-details':keyOf(ref),'aria-label':`${label}, ${word.toLowerCase()}`},...inside);
   b.addEventListener('click',e=>{e.stopPropagation();openDetails(ref,{siblings:o.siblings});});
-  return ref.kind==='person'?describePerson(b,ref.id,personName(ref.id)):b;  // their main facts on hover and focus
+  return ref.kind==='person'?describePerson(b,ref.id,personName(ref.id,o.name||label)):b;  // their main facts on hover and focus
 }
 /** Several chips on wrapped lines: all of them up to `limit`, then one button for the rest. */
 export function detailsChips(items:HTMLElement[],noun:[string,string],limit=12):HTMLElement{

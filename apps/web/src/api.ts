@@ -1,12 +1,13 @@
 import type {Me,WorkspaceData} from './types.js';
 import {stored,store} from './storage_names.js';
 import type {BulkApply,BulkItem,BulkPreview,BulkPreviewItem,Command,IdentifierResponse,OIDCContinuation,OIDCDepartmentChoice,OIDCDepartmentChoices,OIDCDepartmentSession,LiveScope,LiveChange,CatalogueUpdating,WorkspaceDetailView,WorkspaceUndoInput,UndoEdit} from './generated.js';
-import {BULK_COLLECTIONS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
+import {BULK_ACTION_KINDS,BULK_ITEM_KINDS,AUDIT_ACTION_CATALOGUE,WEB_KEPT_READS,UNAVAILABLE_OUTCOME,GENERATION_TIME_FIELDS,GENERATION_STOP_FIELDS,WISH_PRIORITY_FIELDS,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER} from './generated.js';
 import {CONFIG_KINDS} from './config_kinds.js';
 import {plainFindings,refusalText} from './findings.js';
 import {plural,pluralWord} from './dom.js';
-import {track,setRetryAfresh,readTimeout,timedOutWords} from './loading.js';
+import {track,setRetryAfresh,readTimeout,timedOutWords,READ_TIMEOUT} from './loading.js';
 import {recordError,recordRequest,clearFeedbackContext} from './feedback_context.js';
+import {recoveryAccountKey} from './signin_recovery.js';
 
 export class ApiError extends Error {
   constructor(public code:string,message:string,public status:number,public details?:unknown){super(message);}
@@ -84,12 +85,12 @@ function bulkSession(payload:Record<string,unknown>,index?:number){
   const matches=(item?:BulkItem)=>{
     const collection=String(selection?.collection??source_selection?.collection??item?.payload?.catalogue??common?.catalogue??'');
     if(collection==='sessions')return true;
-    const actions:Record<string,{kind:string}>=(BULK_COLLECTIONS as Record<string,{actions?:Record<string,{kind:string}>}>)[collection]?.actions??{};
+    const actions=BULK_ACTION_KINDS[collection]??{};
     const changesSession=(kind:string|null|undefined,own?:Record<string,unknown>)=>
       !!kind&&!!sessionRecoveryWords(kind,{...common,...item?.payload,...own});
     return changesSession(item?.item_kind||item?.kind||item_kind)
       ||[changes,item?.changes].some(list=>Array.isArray(list)&&list.some(c=>
-        changesSession(c?.item_kind||(c?.action?actions[c.action]?.kind??c.action:null),c?.payload)));
+        changesSession(c?.item_kind||(c?.action?actions[c.action]??c.action:null),c?.payload)));
   };
   return index!==undefined&&items[index]?matches(items[index]):items.length?items.some(matches):matches();
 }
@@ -199,6 +200,7 @@ function notifySession<T>(listeners:Set<(value:T)=>void>,value:T){
 }
 function nextSession(){
   sessionGeneration++;
+  pageAhead.clear();firstReads=null;
   // A fresh account/session must not inherit which rotas an earlier '*' mark had already read.
   unconfirmedWildcardRead.clear();
   confirming=0;
@@ -243,6 +245,9 @@ export const clientHeaders=(init?:HeadersInit)=>{const headers=new Headers(init)
   headers.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);return headers;};
 type SessionBinding={id:string;csrf:string};
 let sessionBinding:SessionBinding|null=null;
+/** Whose session it is, told apart as the sign-in over a kept page does; '' while nobody is known to be signed in. */
+let signedInAs='';
+const accountOf=(me:Me|null)=>me?.identity_id&&me.department?.id?recoveryAccountKey(me):'';
 function sessionLock<T>(run:()=>Promise<T>,signal?:AbortSignal){
   const locks=globalThis.navigator?.locks;
   return locks?Promise.resolve(locks.request(SESSION_LOCK,{signal},run)):run();
@@ -326,6 +331,51 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
     const t=window.setTimeout(end,catalogueRetryDelay(header??String(busy.retry_after_seconds),attempt));
     window.addEventListener('catalogue-changed',end);signal?.addEventListener('abort',end);});
 }
+/** The replies startup.ts asked for before this code was here, each taken once by the first ordinary read of its path.
+ *  The live baseline is the oldest of them, so whatever changed after any of them is news to the live updates that
+ *  follow (app.ts boot, onPulse). That holds only for the start they were asked for. */
+type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController};
+type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
+const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
+/** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
+ *  nobody takes also ends, as an unread answer would hold its connection. */
+export function endEarlyReads(){
+  pageAhead.clear();const early=earlyReplies();if(!early)return;
+  early.taken=true;early.replies.forEach(r=>r.stop.abort());early.replies.clear();
+}
+/** The one place that decides whether an early reply may still be used; in doubt none is, and the server is asked. Not
+ *  after anything was saved, forgotten or changed elsewhere (keptEpoch, which starts at 0), not when any left is older
+ *  than a read may take, and never for another session: only with the cookies they were asked with, and after a sign-in
+ *  or sign-out none but the public sign-in settings. */
+function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
+  const early=earlyReplies();if(!early)return null;
+  early.taken=true;  // from the first read on the app asks
+  if(early.cookies!==document.cookie||(keptEpoch||sessionGeneration)&&path!=='/auth/config'
+    ||[...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT)){endEarlyReads();return null;}
+  const asked=early.replies.get(path);if(!asked)return null;
+  early.replies.delete(path);
+  // The asker's own limit or leaving ends it, as it ends a request of its own.
+  const stop=()=>asked.stop.abort(signal!.reason);
+  if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
+  return asked;
+}
+/** What a start asks for before its first page is drawn, kept on this device for the same account at the same address:
+ *  startup.ts asks for it on the next start while the app's code is still loading. Addresses only (dates, ids, settings),
+ *  never an answer or typed text; forgotten with the account's other device memory (account_memory.ts). */
+const FIRST_READS='rota.first-reads',FIRST_READ_ADDRESSES=6;
+/** Not asked for ahead: the server refuses it once the draft has moved on, which the page knows only from the rota's own read. */
+const DRAFT_ONLY=/\/baseline\/refresh-preview$/;
+let firstReads:Set<string>|null=null;
+export function beginFirstReads(){firstReads=new Set();}
+export function endFirstReads(me:Me,address:string){
+  const reads=firstReads;firstReads=null;if(!reads?.size||[address,...reads].some(a=>/[?&]q=/.test(a)))return;  // no typed text
+  const account=JSON.stringify([me.identity_id,me.department.id,me.roles]),day=new Date().toDateString();
+  try{
+    const known=JSON.parse(localStorage.getItem(FIRST_READS)||'null');
+    const others=Object.entries(known?.account===account&&known.day===day?known.reads as Record<string,string[]>:{}).filter(([a])=>a!==address);
+    localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
+  }catch{/* not kept: the app asks */}
+}
 async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
   const {question,page,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
@@ -340,10 +390,12 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Kept in memory only, cleared on sign-out; nothing is written to the browser's disk cache.
   const cached=!options.method&&!onSession&&kept.get(path),epoch=keptEpoch;
   // A kept reply is as old as its question: one asked before a change made elsewhere can arrive after it, however slow.
-  const asked=Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
+  const early=options.method||onSession?null:earlyReply(path,options.signal);
+  if(!options.method&&!onSession&&!['/api/me','/api/pulse'].includes(path)&&!DRAFT_ONLY.test(path))firstReads?.add(path);
+  const asked=early?.at??Date.now();if(cached){if(cached.tag)headers.set('If-None-Match',cached.tag);kept.delete(path);kept.set(path,cached);}
   let response:Response;
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
-  try {response=await fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'});}
+  try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
@@ -367,7 +419,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   // Only a save's outcome is kept past its session, never its reply.
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
   catch(e){unread(response);throw e;}
-  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'));
+  recordRequest(response.headers.get('X-Correlation-ID'));noteServerTime(response.headers.get('X-Server-Time'),early?.answered||undefined);
   // maintenance: a projection being rebuilt (the rule catalogue after an approval) answers 202 {state:'updating'}: never data.
   if(response.status===202){const text=await response.text().catch(()=>'');let busy:CatalogueUpdating|null=null;
     try{const p=JSON.parse(text);if(p?.state==='updating')busy=p;}catch{/* not the envelope: read below as any 202 */}
@@ -412,7 +464,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const said=list.length&&list.every(own)&&details?details:`${error.message}${details?' '+details:''}`;
     if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-      throw new ApiError(error.code,question?'Your sign-in needs renewing. Sign in again to continue the check.'
+      throw new ApiError(error.code,question&&unsure?RENEWAL_UNAVAILABLE:question?'Your sign-in needs renewing. Sign in again to continue the check.'
         :'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',response.status,error.details);}
     if(!signingOut&&!unsure&&(response.status===401 || (response.status===403 && ['/api/me','/api/pulse'].includes(path))))window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     throw new ApiError(error.code,(reading&&READ_PLAIN[error.code])||PLAIN[error.code]||`${refusalText(said,error.details)}${error.code==='INTERNAL_ERROR'&&payload.correlation_id?` Reference: ${payload.correlation_id}`:''}`,response.status,error.details);
@@ -421,7 +473,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     const id=response.headers.get(SESSION_HEADER),token=id?csrf():'';
     const current=id&&token?{id,csrf:token}:null;
     if(onSession)onSession(current);
-    else if(!sessionBinding&&current)sessionBinding=current;
+    else{if(!sessionBinding&&current)sessionBinding=current;signedInAs=accountOf(payload);}
   }
   const tag=response.headers.get('ETag')||undefined;
   // A reply without an ETag that reads the same as the one kept is the kept one (as a 304 is): a page shown from it
@@ -786,17 +838,17 @@ export const clearUnconfirmedSave=(rotaId?:string,since=unconfirmedMarks)=>{
 };
 /** Per rota, the newest revision for which an own edit was sent whose outcome is unknown (Infinity: sent without one). It
  *  outlasts the hold above: that ends once the page has read the rota again, while a form opened before still shows the
- *  rota from before. */
-const maybeSavedAt=new Map<string,number>();
-const noteMaybeSaved=(kind:string,payload:Record<string,unknown>,rotas:string[],revision=Infinity)=>{
+ *  rota from before. Kept by the account that sent it: an edit may end after a sign-out, and only that person is told. */
+const maybeSavedAt=new Map<string,number>(),noteOf=(account:string,rota:string)=>account+' '+rota;
+const noteMaybeSaved=(account:string,kind:string,payload:Record<string,unknown>,rotas:string[],revision=Infinity)=>{
   if(!DRAFT_EDITS.has(kind)&&kind!=='workspace.undo'&&kind!=='workspace.redo')return;
   if(kind==='bulk.apply'&&!rotas.length&&!bulkSession(payload))return;  // people, rules or settings: no rota can lack it
-  for(const r of rotas.length?rotas:[UNCONFIRMED_ALL])maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
+  for(const r of (rotas.length?rotas:[UNCONFIRMED_ALL]).map(r=>noteOf(account,r)))maybeSavedAt.set(r,Math.max(maybeSavedAt.get(r)??0,rotas.length===1?revision:Infinity));
 };
 /** Whether the rota as it was at `revision` may lack an own edit that is stored all the same. A later revision either shows
  *  that edit or proves that it can no longer be stored. */
 export const mayLackOwnSave=(rotaId:string,revision:number)=>ownUnconfirmedNow(rotaId)
-  ||[rotaId,UNCONFIRMED_ALL].some(r=>(maybeSavedAt.get(r)??-1)>=revision);
+  ||[rotaId,UNCONFIRMED_ALL].some(r=>(maybeSavedAt.get(noteOf(signedInAs,r))??-1)>=revision);
 /** What a long save says beside the steps it holds, and how to end it there (a merge job). */
 export type WayOut={words:string;label:string;run:()=>unknown};
 const pendingWay=()=>[...pendingSaves.values()].find(p=>p.way)?.way;
@@ -974,7 +1026,7 @@ export function command<T=any>(kind:string,payload:Record<string,unknown>={},tar
   });
 }
 async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_id?:string,expected_revision?:number,expected_fingerprint?:string,current?:()=>boolean,token?:symbol|null):Promise<T> {
-  const generation=sessionGeneration;
+  const generation=sessionGeneration,sender=signedInAs;
   // Re-check send boundary right before dispatch (in case state moved before entering sendCommand).
   if(STEP_DECISIONS.has(kind)){
     const blocked=stepDecisionBlock(kind,payload,target_id,token);
@@ -1052,7 +1104,7 @@ async function sendCommand<T>(kind:string,payload:Record<string,unknown>,target_
     const sameSession=generation===sessionGeneration;
     // Mark unconfirmed BEFORE removing token / decrementing ownInFlight / firing rota-save-settled so Submit never unlocks.
     if(blocks&&sameSession&&(caught instanceof UnconfirmedSave||(caught as ApiError)?.code==='SAVE_UNCONFIRMED'))markUnconfirmed(rotas,{key,sentAt,confirm:found});
-    if(mayBeSaved(caught))noteMaybeSaved(kind,payload,rotas,expected_revision);
+    if(mayBeSaved(caught))noteMaybeSaved(sender,kind,payload,rotas,expected_revision);
     if(sameSession){
       if(checking&&own)confirming--;
       inFlight=Math.max(0,inFlight-1);
@@ -1154,6 +1206,10 @@ export const APPLY_CONFIRMED={reconciliation:{status:'applied'},confirmed:true} 
  *  claims neither (rota_lifecycle.ts reads the rota again). */
 export const deleteWasRecoverable=(reply:unknown)=>reply!=null&&(reply as {deleted?:unknown}).deleted!==true;
 const UNDO:Record<string,(payload:any,result:any)=>Undo>={
+  'billing.subscription.end':(_,x)=>({said:'The plan is set to end',undo:back('billing.subscription.resume',{reason:'Undo'},x?.subscription)}),
+  'billing.subscription.resume':(_,x)=>({said:'The plan continues',undo:back('billing.subscription.end',{reason:'Undo'},x?.subscription)}),
+  // An added plan has nothing to go back to: it stays, and is taken off offer by editing it.
+  'billing.plan.save':(_,x)=>{const {id:_id,revision:_revision,...terms}=x?.previous||{};return {said:'Plan saved',undo:x?.previous?back('billing.plan.save',{...terms,reason:'Undo'},x.record):[]};},
   'shift.create':draftEdit('Session added'),'shift.update':draftEdit('Session saved'),'shift.action':(p,x)=>draftEdit(p?.action==='cancel'?plural(p.shift_ids.length,'session')+' closed':p?.action==='reopen'?plural(p.shift_ids.length,'session')+' reopened':'Sessions updated')(p,x),
   'shift.copy':draftEdit('Sessions copied'),'issues.resolve':draftEdit('Issues resolved'),'draft.swap':draftEdit('Assignments exchanged'),'draft.move':draftEdit('Assignment moved'),
   // A retained or refused proposal offers no Undo (it would undo the edit before).
@@ -1190,6 +1246,10 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
     ...(p.catalogue==='tags'&&(x.removed?.length||x.added?.length)?{members:{add:x.removed||[],remove:x.added||[]}}:{}),reason:'Undo'},x.record):[]}),
   // Many records: one bulk command puts them all back (one transaction, one rate-limit hit, refused as a whole if any
   // record changed since).
+  'closure.create':(_,x)=>({said:'Closure added',undo:back('closure.remove',{reason:'Undo'},x?.record)}),
+  'closure.update':(_,x)=>({said:'Closure saved',undo:x?.previous_value?back('closure.update',x.previous_value,x.record):[]}),
+  'closure.remove':(_,x)=>({said:'Closure removed',undo:x?.previous_value?[{kind:'closure.create',payload:x.previous_value}]:[]}),
+  'event.occurrence.update':(_,x)=>({said:'Event saved',undo:x?.previous_value?back('event.occurrence.update',{value:x.previous_value,overridden:x.previous_overridden,reason:'Undo'},x.occurrence):[]}),
   'catalogue.bulk_update':(_,x)=>({said:'Saved',undo:served(x)}),
   // Scheduling groups and their settings (maintenance): versioned rows; the server returns the version-appending reverse.
   'planning_group.create':(_,x)=>({said:'Scheduling group added',undo:served(x)}),'planning_group.update':(_,x)=>({said:'Scheduling group saved',undo:served(x)}),
@@ -1225,6 +1285,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   'trainee_note.delete':(_,x)=>({said:'Note deleted',undo:back('trainee_note.restore',{},x?.record)}),
   'role.grant':(_,x)=>({said:'Role granted',undo:back('role.revoke',{reason:'Undo'},x?.record)}),
   'identity.disable':(_,x)=>({said:'Sign-in disabled',undo:back('identity.enable',{reason:'Undo'},x?.record)}),
+  'email.settings':(_,x)=>({said:'Email settings saved',undo:x?.previous_value?back('email.settings',{value:x.previous_value,reason:'Undo'},x.department):[]}),
   'organisation.settings':(_,x)=>({said:'Organisation settings saved',undo:x?.previous?back('organisation.settings',{...x.previous,reason:'Undo'},x.organisation):[]}),
   'department.sessions':(_,x)=>({said:'Session settings saved',undo:x?.previous?back('department.sessions',{...x.previous,reason:'Undo'},x.department):[]}),
   // Application branding: the server keeps the version before the latest change and puts it back (revision-bound).
@@ -1265,6 +1326,7 @@ const UNDO:Record<string,(payload:any,result:any)=>Undo>={
   // Restore the same wish so recurrence and linked overrides survive Undo; admission is checked again.
   'wish.create':(_,x)=>({said:'Wish saved',undo:back('wish.withdraw',{reason:'Undo'},x?.wish)}),
   'wish.update':(_,x)=>({said:'Wish saved',undo:x?.previous?back('wish.update',x.previous,x.wish):[]}),
+  'wish.override':(_,x)=>({said:'Wish changed for this rota',undo:x?.previous?back('wish.override',x.previous,x.wish):[]}),
   'wish.withdraw':(_,x)=>({said:'Wish withdrawn',undo:back('wish.restore',{reason:'Undo withdrawal'},x?.wish)}),
   'wish.restore':(_,x)=>({said:'Wish restored',undo:back('wish.withdraw',{reason:'Undo restoration'},x?.wish)}),
   'policy.create':(p,x)=>({said:'Rule proposed',done:p?.definition?.replaces_id?'Change withdrawn.':'Proposal withdrawn.',undo:back('policy.decline',{reason:WITHDRAWN},x?.record)}),
@@ -1553,7 +1615,17 @@ export const SLOW_READ_MS=10_000;
 let slowBackground=0;
 export const updatingNow=()=>slowBackground>0&&!ownSavingNow()&&!confirming;
 const sayUpdating=()=>{if(typeof window!=='undefined')window.dispatchEvent(new CustomEvent('reads-updating',{detail:slowBackground>0}));};
+/** The first page's reads, asked beside the shared lists (app.ts boot) instead of after them. Each is an app read (the
+ *  first page change must not abort it) that the page takes once, so it is asked for once; one from before a change or
+ *  another session is not taken. */
+const pageAhead=new Map<string,{read:Promise<unknown>;epoch:number}>();
+export function readPageAhead(paths:string[]){
+  pageAhead.clear();
+  for(const path of paths){const ahead=background(path);ahead.catch(()=>{/* said by the card that takes it */});pageAhead.set(path,{read:ahead,epoch:keptEpoch});}
+}
 function read<T>(path:string,scope:'page'|'app',quiet=false,fresh=false):Promise<T>{
+  const ahead=scope==='page'?pageAhead.get(path):undefined;
+  if(ahead){pageAhead.delete(path);if(ahead.epoch===keptEpoch)return ahead.read as Promise<T>;}
   // A kept reply (keptReads) answers at once: no wait for the person, so never part of the opening's top bar.
   const shown=scope==='page'&&!fresh?keptReply<T>(path):null;if(shown)return shown;
   // The same read already on its way is shared across scopes: a page joins an app read (never aborted); an app read joins
@@ -1794,21 +1866,37 @@ export const oidcDepartments=(continuation:string)=>request<OIDCDepartmentChoice
 export const oidcChoose=(continuation:string,department_id:string)=>startSession<OIDCDepartmentSession>('/auth/oidc/department',JSON.stringify({continuation,department_id} satisfies OIDCDepartmentChoice));
 export const oidcCancel=(continuation:string)=>request<{cancelled:boolean}>('/auth/oidc/cancel',{method:'POST',body:JSON.stringify({continuation} satisfies OIDCContinuation)});
 export const ROTATED='rota.rotated';
+const RENEWAL_UNAVAILABLE='Your sign-in could not be renewed just now. Try again in a moment.';
 const ROTATE_MS=12*3_600_000;
 const rotatedNow=()=>{try{localStorage.setItem(ROTATED,String(Date.now()));}catch{/* storage unavailable */}};
 
-/** The caller holds the session lock while the server replaces the pair and the browser installs it. */
+/** The server's own refusal of a renewal: the session, its key or its access no longer holds. Anything else (busy, down, no
+ *  answer, a network's own page) says nothing about the session. */
+const renewalRefused=(e:unknown):e is ApiError=>e instanceof ApiError&&[401,403].includes(e.status)&&e.code!=='UNEXPECTED_RESPONSE';
+/** The caller holds the session lock while the server replaces the pair and the browser installs it. Throws when the server
+ *  does not renew, and keeps the reason for a diagnostic report; ROTATED then stays, so the next open asks again. */
 async function refreshSession(expected:string|null,signal:AbortSignal){
   const token=csrf();if(!token||signal.aborted)return;
   const headers=clientHeaders({'X-CSRF-Token':token,Accept:'application/json'});
   if(expected)headers.set(SESSION_HEADER,expected);
-  const response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});
+  let response:Response;
+  try{response=await fetch('/auth/refresh',{method:'POST',signal,headers,credentials:'same-origin',cache:'no-store'});}
+  catch{recordError('POST /auth/refresh · no response','network');throw new ApiError('RENEWAL_UNAVAILABLE',RENEWAL_UNAVAILABLE,0);}
+  recordRequest(response.headers.get('X-Correlation-ID'));
+  if(!response.ok){
+    const said=(await response.json().catch(()=>null))?.error,code=typeof said?.code==='string'?said.code:'UNEXPECTED_RESPONSE',now=csrf();
+    recordError(`POST /auth/refresh · ${response.status} ${code}`,'network');
+    if(now&&now!==token)return;  // another tab renewed meanwhile (no locks here): the refusal was for the key before
+    throw new ApiError(code,PLAIN[code]||RENEWAL_UNAVAILABLE,response.status);
+  }
   unread(response);  // its headers say everything
   const id=response.headers.get(SESSION_HEADER),current=csrf();
-  if(response.ok&&id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
+  if(id&&(!expected||id===expected)&&current&&current!==token)rotatedNow();
 }
 
-/** Recheck the rotation clock under the origin-wide lock. Tabs that arrive during renewal wait for that attempt. */
+/** Recheck the rotation clock under the origin-wide lock. Tabs that arrive during renewal wait for that attempt.
+ *  Throws only the server's own refusal, which the start shows as the sign-in with its reason. A server that is busy or
+ *  down leaves the present session in use: it still holds, and the next open tries again. */
 export async function rotateIfDue(){
   const generation=sessionGeneration;
   try{await sessionDeadline('/auth/refresh',async signal=>{
@@ -1825,7 +1913,7 @@ export async function rotateIfDue(){
       await rotate();return true;
     });
     if(!tookLock)await sessionLock(async()=>{},signal);
-  });}catch{/* the next ordinary read reports an ended session */}
+  });}catch(e){if(renewalRefused(e)&&generation===sessionGeneration&&!signingOut)throw e;}
 }
 
 /** While the server cannot say whether the session still holds, the page stays open only for a moment: until a check sent
@@ -1865,9 +1953,12 @@ async function recoverRotation(before:SessionBinding,generation:number,owner?:Ab
 async function proves(id:string,token:string,signal:AbortSignal){
   const proof=await fetch('/auth/session',{method:'HEAD',signal,credentials:'same-origin',cache:'no-store',
     headers:clientHeaders({[SESSION_HEADER]:id,'X-CSRF-Token':token})});
-  if(proof.status===429||proof.status>=500)throw new Error('not checked');
+  // Nor has a network's own page, which names no session.
+  if(proof.status===429||proof.status>=500||proof.ok&&!proof.headers.get(SESSION_HEADER))throw new Error('not checked');
   return proof.ok&&proof.headers.get(SESSION_HEADER)===id;
 }
+/** A read was refused, and whether the session still holds is not known yet. */
+export const sessionInDoubt=()=>doubt?.generation===sessionGeneration;
 /** Whether this page's own session still holds, or the one named. null: it could not be asked. */
 export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;
@@ -1888,7 +1979,7 @@ async function askRotation(before:SessionBinding,generation:number,owner?:AbortS
       if(!await proves(before.id,token,signal)||!currentSession()||csrf()!==token)return false;
       sessionBinding={id:before.id,csrf:token};return true;
     },signal);
-  });}catch{return csrf()===before.csrf?false:null;}
+  });}catch(e){return csrf()===before.csrf&&(!renew||renewalRefused(e))?false:null;}
 }
 /** A stream holds the credentials it opened with, even if a later read has already reconciled this tab. */
 export function sessionRecovery(){
@@ -1908,6 +1999,7 @@ export async function probeSession<T>(signal?:AbortSignal):Promise<{account:T;id
     if(changed)signedIn(null);
     else{nextSession();inflight.clear();}
     if(next)sessionBinding=next;
+    signedInAs=accountOf(account as Me);
     notifySession(sessionChanges,account as Me);
   }};
 }
@@ -1986,7 +2078,7 @@ export async function downloadBlob(path:string,options:BinaryDownloadOptions={},
     recordError(`${method} ${path.split('?')[0]} · ${response.status} ${error.code}`,'network');
     if(csrfFailed&&!path.startsWith('/auth/')&&!signingOut){
       if(!unsure)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
-      throw new ApiError(error.code,'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
+      throw new ApiError(error.code,unsure?RENEWAL_UNAVAILABLE:'Your sign-in needs renewing. Sign in again to continue the download.',response.status,error.details);
     }
     if(!signingOut&&!unsure&&response.status===401)window.dispatchEvent(new CustomEvent('session-expired',{detail:{code:error.code}}));
     const retryAfter=response.headers.get('Retry-After');
@@ -2010,4 +2102,4 @@ export async function download(path:string,filename=''){
  *  registers how to forget it, and a sign-out or account switch forgets it all with the rest of the session. */
 const sessionResets=new Set<()=>void>();
 export const onSessionReset=(forget:()=>void)=>{sessionResets.add(forget);return ()=>{sessionResets.delete(forget);};};
-export function clearSessionState(){nextSession();ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}
+export function clearSessionState(){nextSession();signedInAs='';ownUnconfirmedRotas.clear();unconfirmedKeys.clear();foundKeys.clear();maybeSavedAt.clear();const settled=settlePendingOnSessionChange(false);sessionBinding=null;for(const c of latestControllers.values())c.abort();latestControllers.clear();pageReads.abort();pageReads=new AbortController();pageUndo=null;clearFeedbackContext();pending.clear();storePending();ownKeys.clear();kept.clear();keptChars=0;forgetKept();revisions.clear();draftWrites.clear();inflight.clear();undoBatch=[];window.clearTimeout(undoTimer);undoing=false;notifySession(sessionResets,undefined);announceSessionPendingSettlement(settled);}

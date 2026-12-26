@@ -915,7 +915,6 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
   const leave:Leave=next=>{if(typed().length)panelGuard!.tryCloseThen(()=>{typed().forEach(f=>f.remove());next();});else next();};
   // Published renderers keep their read-only opener and never consume planner panel state.
   if(hooks.open)return {root,redraw,openPanel,rulesFor};
-  openCurrent={open:openPanel,close:leavePanel,leave,root};hearEscape();setSessionOpener(openSession);
   if(panel&&panel.workspace!==w.id){panel=null;panelOpener='';}
   function rulesFor(s:Row){
     const key=`${w.id}:${held().workspace.revision}:${s.id}`;
@@ -976,7 +975,12 @@ export function plannerPanels(ctx:Context,data:WorkspaceData,period:Period,hooks
     document.querySelector<HTMLButtonElement>('.planner-bar button[aria-label="How to read this schedule"]')?.setAttribute('aria-pressed',String(helpOpen()));
   }
   drawPanels();
-  redrawCurrent=redraw;
+  // Drawn off screen: the page still shown keeps its panel until this one takes its place, with what was opened meanwhile.
+  const drew=panel;
+  whenPageMounts(root,()=>{
+    openCurrent={open:openPanel,close:leavePanel,leave,root};redrawCurrent=redraw;hearEscape();setSessionOpener(openSession);
+    if(panel!==drew){if(document.activeElement===document.body)redraw(undefined,true);else drawPanels();}
+  });
   return {root,redraw,openPanel,rulesFor};
 }
 /** Sessions by their local day, in the list's order: built once per draw, so a day's header or cell reads its bucket

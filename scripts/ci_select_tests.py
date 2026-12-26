@@ -522,12 +522,13 @@ def is_backend_only_source(path):
 
 
 def is_backend_only_companion(path):
-    """Non-source paths (Python tests/helpers, non-infra docs) allowed beside backend-only critical sources."""
+    """Non-source paths (non-browser Python tests/helpers, non-infra docs) allowed beside backend-only sources."""
     if ".." in Path(path).parts:
         return False
     if path.startswith("tests/") and path.endswith(".py"):
         name = Path(path).name
         return (path != CONFTEST
+                and not is_browser(path)
                 and not name.startswith(("browser_", CLIENT_TEST, "cross_browser_", "ui_coverage_")))
     return path.endswith(".md") and not path.startswith((".github/", WEB, "packages/contracts/", "infra/"))
 
@@ -562,7 +563,10 @@ def select_backend_critical_browser_tests(changed, repository, history):
     recorded_browser = {test for tests in sources.values() for test in tests if test in all_browser}
     if not recorded_browser:
         return None, "test history has no recorded browser test dependencies"
-    missing = sorted({path for path in backend_sources if not sources.get(path)})
+    missing = sorted({
+        path for path in backend_sources
+        if not any(test in all_browser for test in sources.get(path, ()))
+    })
     if missing:
         shown = ", ".join(missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
         return None, f"test history has no recorded dependencies for {shown}"

@@ -1070,8 +1070,9 @@ def test_backend_web_asset_paths_exist():
 
 @pytest.mark.parametrize("changed,expected", [
     (["packages/domain/fairness.py"], True),
+    (["packages/domain/fairness.py", "tests/test_browser_fairness.py"], False),
     (["packages/domain/conditions.py", "tests/test_condition_cases.py"], True),
-    (["apps/api/services/access.py", "tests/test_browser_access_page.py"], True),
+    (["apps/api/services/access.py", "tests/test_browser_access_page.py"], False),
     (["apps/api/auth.py", "README.md"], True),
     (["migrations/env.py"], True),
     (["packages/domain/fairness.py", "apps/api/services/fairness.py"], True),
@@ -1109,8 +1110,7 @@ def test_backend_only_critical_escalation_classification(changed, expected):
 def test_backend_only_critical_pr_narrows_browser_with_populated_history(
         planned, repository, seed, tmp_path, capsys, api_calls):
     affected = ["tests/test_browser_fairness.py", "tests/test_browser_fairness_dashboard.py"]
-    changed_browser = "tests/test_browser_access_page.py"
-    changed = ["packages/domain/fairness.py", "tests/test_fairness.py", changed_browser]
+    changed = ["packages/domain/fairness.py", "tests/test_fairness.py"]
     known = {**seed, "sources": {"packages/domain/fairness.py": ["tests/test_fairness.py", *affected]}}
     (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
     summary, output = tmp_path / "summary.md", tmp_path / "output"
@@ -1122,7 +1122,7 @@ def test_backend_only_critical_pr_narrows_browser_with_populated_history(
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
     browser_invariants = {path for path in all_browser if invariant_guards(repository.text[path]) is not None}
     direct_importers = {path for path in all_browser if repository.imports[path] & set(changed)}
-    expected_browser = {(path, "full") for path in browser_invariants | {changed_browser, *affected} | direct_importers}
+    expected_browser = {(path, "full") for path in browser_invariants | set(affected) | direct_importers}
 
     assert not seen and "changed" not in plan and "web_blast_radius" not in plan
     assert SMOKE in browser_invariants
@@ -1149,7 +1149,7 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     all_browser = {path for path in repository.tests if ci_select_tests.is_browser(path)}
     direct_cp_sat = {path for path in all_browser if "packages/domain/cp_sat.py" in repository.imports[path]}
     assert direct_cp_sat  # Real browser tests directly importing packages/domain/cp_sat.py.
-    known = {**seed, "sources": {"packages/domain/cp_sat.py": ["tests/test_cp_sat_generation.py"],
+    known = {**seed, "sources": {"packages/domain/cp_sat.py": ["tests/test_cp_sat_generation.py", "tests/test_browser_cp_sat.py"],
                                  "packages/domain/fairness.py": ["tests/test_browser_fairness.py"]}}
     selected, reason = ci_select_tests.select_backend_critical_browser_tests(
         ["packages/domain/cp_sat.py"], repository, known)
@@ -1165,6 +1165,17 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     assert selected_with_helper == {SMOKE, "tests/test_browser_fairness.py", "tests/test_browser_schedule.py"} | schedule_users
 
 
+def test_backend_only_critical_selection_requires_browser_history_per_source(repository):
+    known = history({
+        "packages/domain/fairness.py": ["tests/test_fairness.py"],
+        "packages/domain/conditions.py": ["tests/test_browser_fairness.py"],
+    }, files=repository.tests)
+    selected, reason = ci_select_tests.select_backend_critical_browser_tests(
+        ["packages/domain/fairness.py", "packages/domain/conditions.py"], repository, known)
+    assert selected is None
+    assert reason == "test history has no recorded dependencies for packages/domain/fairness.py"
+
+
 @pytest.mark.parametrize("changed,sources,expected_fragment", [
     # Cold cache / empty sources (SEED only).
     (["packages/domain/fairness.py"], {}, "no recorded source dependencies"),
@@ -1178,10 +1189,16 @@ def test_backend_only_critical_selection_includes_static_importers_and_test_help
     (["packages/domain/fairness.py", "apps/api/services/fairness.py"],
      {"packages/domain/fairness.py": ["tests/test_browser_fairness.py"]},
      "apps/api/services/fairness.py"),
+    # A migration without browser history also fails safe when another backend source has browser history.
+    (["migrations/env.py", "packages/domain/conditions.py"],
+     {"migrations/env.py": ["tests/test_migration.py"],
+      "packages/domain/conditions.py": ["tests/test_browser_fairness.py"]},
+     "migrations/env.py"),
 ])
 def test_backend_only_critical_pr_falls_back_to_full_browser_when_history_is_incomplete(
         planned, recorded, tmp_path, capsys, changed, sources, expected_fragment):
-    add(recorded, {"tests/test_browser_fairness.py": "", "tests/test_browser_other.py": "", "tests/test_fairness.py": ""})
+    add(recorded, {"tests/test_browser_fairness.py": "", "tests/test_browser_other.py": "",
+                   "tests/test_fairness.py": "", "tests/test_migration.py": ""})
     known = history(sources, files=recorded.tests)
     (tmp_path / "history.json").write_text(json.dumps(known), encoding="utf-8")
     summary = tmp_path / "summary.md"

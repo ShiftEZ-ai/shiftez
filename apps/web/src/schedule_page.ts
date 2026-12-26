@@ -2,7 +2,7 @@
  *  and draws it, with no other source: nothing is fetched, and every name is put in as text. The build bundles this
  *  module and csv_text.ts into the one script the file carries, so it imports values from there alone. What is not in the object is
  *  not offered: no people, no Staff; no places counted, no Coverage. */
-import type {PageData,PageSession,PageSeat} from './page_data.js';
+import type {PageData,PageSession,PageSeat,PageSpan} from './page_data.js';
 import {csvText} from './csv_text.js';
 
 type Kid=Node|string|number|null|undefined|false|Kid[];
@@ -41,20 +41,24 @@ const collate=new Intl.Collator(undefined,{numeric:true});
 const kindOf=(s:PageSession)=>s.k===undefined?undefined:D.kinds[s.k];
 const duty=(s:PageSession)=>kindOf(s)?.n||kindOf(s)?.c||'Session',code=(s:PageSession)=>kindOf(s)?.c||duty(s).slice(0,2),service=(s:PageSession)=>s.s===undefined?'':D.services[s.s].n,place=(s:PageSession)=>s.l===undefined?'':D.places[s.l];
 const hue=(s:PageSession)=>U.colour==='service'&&s.s!==undefined?D.services[s.s].h:kindOf(s)?.h||'slate';
-const time=(s:PageSession)=>s.a?`${s.a}–${s.b}`:'';
+/** A person's own times and hours on a session where they are not there for all of it, else the session's. */
+const spansOf=(s:PageSession,w?:PageSeat):PageSpan[]=>w?.v||(s.a?[s as PageSpan]:[]),hoursOf=(s:PageSession,w?:PageSeat)=>w?.h??s.h??0,nightOf=(s:PageSession,w:PageSeat)=>w.i===undefined?!!kindOf(s)?.night:!!w.i;
+const time=(s:PageSession,w?:PageSeat)=>spansOf(s,w).map(x=>`${x.a}–${x.b}${x.z?` +${plural((x.e||0)-(x.f||0),'day')}`:''}`).join(', ');
+/** The date so many after a day of the page; the last day somebody is still on a duty (one that ends at midnight is over). */
+const dateOf=(d:number,on=0)=>new Date(Date.parse(D.days[d]+'T12:00:00Z')+on*864e5).toISOString().slice(0,10),lastDay=({s,w}:Duty)=>s.d+Math.max(0,...spansOf(s,w).map(x=>(x.e||0)-(x.b==='00:00'?1:0)));
 const MARKS:Record<string,[string,string]>={L:['TL','Team lead'],S:['Sup','Supervisor'],T:['Tr','Trainee'],O:['OT','Overtime'],E:['E','External'],A:['absent','Absent on this duty'],N:['NC','Not counted: does not fill a place']};
 const folds=new Map<string,string>(),fold=(s:string)=>{let f=folds.get(s);if(f===undefined)folds.set(s,f=s.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase());return f;};
 /** Assigned and not there: marked wherever they stand, and not counted as working. */
 const gone=(w:PageSeat)=>!!w.m?.includes('A'),goneFrom=(s:PageSession,p:number)=>!!s.w?.some(w=>w.p===p&&gone(w)),working=(s:PageSession)=>(s.w||[]).filter(w=>!gone(w)).length;
-/** What is wrong with who supervises them there, in the app's words. */
-const needOf=(s:PageSession,p:number)=>s.w?.find(w=>w.p===p&&w.n)?.n||'';
 /** Who is on a session, in words: as a tip, for a screen reader and in the CSV. */
 const whoWords=(s:PageSession,of:(w:PageSeat)=>string,between:string)=>[...(s.w||[]).map(of),s.more?`+${plural(s.more,'other')}`:'',s.u?`${s.u} not counted`:'',s.kept?NOT_SHOWN:''].filter(Boolean).join(between);
 /** Everyone needed is there, and still a team lead or a skill is missing: never drawn as full, and counted in words. */
 const GAPS=[...new Set(D.sessions.map(s=>s.g||'').filter(Boolean))].sort(),lacks=(s:PageSession)=>!!s.o||!!s.g;
 const gapWords=(xs:PageSession[])=>GAPS.flatMap(g=>{const n=xs.filter(s=>s.g===g).length;return n?[`${n} ${(n===1?g:g.replace('Needs','Need')).toLowerCase()}`]:[];});
 const NOT_SHOWN='People not shown';
-const byPerson:PageSession[][]=D.people.map(()=>[]);for(const s of D.sessions)for(const w of s.w||[])byPerson[w.p].push(s);
+/** A person's duties: a session and their own seat on it, from which everything said of them is read. */
+interface Duty{s:PageSession;w:PageSeat}
+const byPerson:Duty[][]=D.people.map(()=>[]);for(const s of D.sessions)for(const w of s.w||[])byPerson[w.p].push({s,w});
 const awayOf=new Map<number,[number,number][]>(),rotOf=new Map<number,NonNullable<PageData['rot']>>(),goalOf=new Map((D.goal||[]).map(g=>[g[0],g]));
 for(const [p,a,b] of D.away||[])awayOf.set(p,[...(awayOf.get(p)||[]),[a,b]]);
 for(const r of D.rot||[])rotOf.set(r[0],[...(rotOf.get(r[0])||[]),r]);
@@ -103,7 +107,7 @@ const marks=(w:PageSeat)=>[...[...(w.m||'')].filter(m=>MARKS[m]).map(m=>el('em',
 function names(s:PageSession,max:number):Kid[]{const q=fold(U.q.trim()),own=!!q&&!finds(s,q),all=s.w||[];
   // Found people come first, so a match is never behind "+2".
   const list=own?[...all].sort((a,b)=>Number(hit(b.p,q))-Number(hit(a.p,q))):all;
-  return [...list.slice(0,max).map(w=>el('span',{class:own&&!hit(w.p,q)?'dim':gone(w)?'gone':undefined},name(w.p),marks(w))),
+  return [...list.slice(0,max).map(w=>el('span',{class:own&&!hit(w.p,q)?'dim':gone(w)?'gone':undefined},name(w.p),w.v?el('small',{},time(s,w)):null,marks(w))),
     all.length+(s.more||0)>Math.min(max,all.length)?el('span',{class:'more'},'+'+(all.length+(s.more||0)-Math.min(max,all.length))):null,
     s.kept?el('span',{class:'more'},NOT_SHOWN):s.x==='none'?el('span',{class:'more'},'No one'):s.x==='closed'?el('span',{class:'more'},'Closed'):s.x==='published'?el('span',{class:'more'},'Published'):null,s.o?el('b',{class:'open'},`${s.o} open`):s.g&&!s.gs?el('b',{class:'open'},s.g):null,s.u?el('span',{class:'more','data-tip':'On duty without filling a place'},`${s.u} not counted`):null];}
 const tone=(s:PageSession)=>s.x==='closed'?'slate off':hue(s);
@@ -122,7 +126,7 @@ const groupKey=(s:PageSession):[string,string]=>U.group==='service'?[service(s)|
 let rows=new Map<string,HTMLElement[]>(),rowsOf='';const numberOf=new Map(D.sessions.map((s,i)=>[s,i]));
 const row=(id:string,make:()=>HTMLElement[]):HTMLElement[]=>{let r=rows.get(id);if(!r){if(rows.size>3000)rows.clear();rows.set(id,r=make());}return r;};
 /** A month's square: how many work on it, or its code where nothing is said of people. */
-const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[gone(w)?' (absent)':'',w.m?.includes('N')?' (not counted)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
+const square=(s:PageSession,d:number):HTMLElement=>{const n=working(s),off=(s.w||[]).some(gone),who=s.x==='closed'?'Closed':whoWords(s,w=>label(w.p)+[w.v?` (${time(s,w)})`:'',gone(w)?' (absent)':'',w.m?.includes('N')?' (not counted)':'',w.n?` (${w.n})`:''].join(''),', ')||'No one',open=s.o?`${s.o} open`:s.g&&!s.gs?s.g:'';
   return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${lacks(s)?' lacks':''}${off?' part':''}`,'data-of':d,'data-tip':[duty(s),has.who?who:'',open].filter(Boolean).join(' · '),
     'aria-label':`${duty(s)}, ${fmt(d,{day:'numeric',month:'long'})}`+(has.who?`: ${who}`:'')+(open?`, ${open}`:''),on:{click:()=>sessionWindow(s)}},!has.who?code(s):s.kept||s.more?(n||'')+'+':n||(s.o||off?'0':'–'));};
 function grid():HTMLElement{
@@ -141,13 +145,13 @@ function grid():HTMLElement{
   return all.length?g:nothing();}
 
 interface Load{h:number;n:number;parts:{k:string;h:string;hours:number;n:number;note:string}[];goal?:NonNullable<PageData['goal']>[number]}
-function loadOf(p:number):Load{const m=new Map<string,Load['parts'][number]>();let h=0,n=0;for(const s of byPerson[p]){if(s.x==='closed'||goneFrom(s,p))continue;n++;h+=s.h||0;const k=duty(s)+'|'+service(s),x=m.get(k)||{k:duty(s),h:hue(s),hours:0,n:0,note:service(s)};x.hours+=s.h||0;x.n++;m.set(k,x);}
+function loadOf(p:number):Load{const m=new Map<string,Load['parts'][number]>();let h=0,n=0;for(const {s,w} of byPerson[p]){if(s.x==='closed'||gone(w))continue;n++;h+=hoursOf(s,w);const k=duty(s)+'|'+service(s),x=m.get(k)||{k:duty(s),h:hue(s),hours:0,n:0,note:service(s)};x.hours+=hoursOf(s,w);x.n++;m.set(k,x);}
   return {h,n,parts:[...m.values()].sort((a,b)=>b.hours-a.hours||b.n-a.n),goal:goalOf.get(p)};}
 function mix(l:Load):HTMLElement{const sum=l.parts.reduce((a,x)=>a+(has.hours?x.hours:x.n),0)||1,have=l.goal?l.goal[1]:sum,top=Math.max(have,l.goal?.[2]||0)*1.04||1;
   return el('div',{class:'mix','aria-hidden':'true'},l.parts.map(x=>el('i',{class:x.h,vars:{'--w':(has.hours?x.hours:x.n)/sum*have/top*100+'%'}})),l.goal?el('u',{vars:{left:l.goal[2]/top*100+'%'}}):null);}
 const over=(l:Load)=>!!l.goal&&l.goal[1]-l.goal[2]>1e-9,round=(n:number)=>String(Math.round(n*10)/10);
 function staffList():[string,number[]][]{const q=fold(U.q.trim()),ds=new Set(shownDays()),narrowed=!!U.quick||Object.keys(U.on).length>0,by=new Map<string,number[]>(),hours=D.people.map((_,p)=>U.sort==='hours'?loadOf(p).h:0);
-  D.people.forEach((x,p)=>{if(q&&!hit(p,q)&&!byPerson[p].some(s=>ds.has(s.d)&&finds(s,q)))return;if(narrowed&&!byPerson[p].some(s=>ds.has(s.d)&&passes(s)))return;
+  D.people.forEach((x,p)=>{if(q&&!hit(p,q)&&!byPerson[p].some(({s})=>ds.has(s.d)&&finds(s,q)))return;if(narrowed&&!byPerson[p].some(({s})=>ds.has(s.d)&&passes(s)))return;
     const k=U.people==='rank'?x.r||'No rank':U.people==='programme'?x.g||'No programme':'';by.set(k,[...(by.get(k)||[]),p]);});
   return [...by].sort((a,b)=>collate.compare(a[0],b[0])).map(([k,ps])=>[k,ps.sort((a,b)=>hours[b]-hours[a]||collate.compare(label(a),label(b)))]);}
 function staff():HTMLElement{
@@ -156,11 +160,11 @@ function staff():HTMLElement{
   for(const [k,ps] of list){if(U.people!=='none'){g.append(band(k,k,String(ps.length)));if(folded.has(U.view+k))continue;}
     const make=(p:number)=>{const out:HTMLElement[]=[],l=loadOf(p),rots=(rotOf.get(p)||[]).filter(r=>r[1]<=end&&r[2]>=first),skip=new Set<number>();
       out.push(el('button',{type:'button',class:'r',on:{click:()=>personWindow(p)}},el('b',{},name(p)),rots.map(r=>el('small',{class:'where '+r[4]},el('i'),r[3]))));
-      for(const d of ds){if(skip.has(d))continue;const xs=byPerson[p].filter(s=>s.d===d),z=(awayOf.get(p)||[]).find(([a,b])=>d>=a&&d<=b),ro=rots.find(r=>d>=r[1]&&d<=r[2]);
-        if(z&&!xs.length){let e=d;while(e<Math.min(z[1],end)&&!byPerson[p].some(s=>s.d===e+1))e++;for(let i=d;i<=e;i++)skip.add(i);
+      for(const d of ds){if(skip.has(d))continue;const xs=byPerson[p].filter(x=>x.s.d===d),z=(awayOf.get(p)||[]).find(([a,b])=>d>=a&&d<=b),ro=rots.find(r=>d>=r[1]&&d<=r[2]);
+        if(z&&!xs.length){let e=d;while(e<Math.min(z[1],end)&&!byPerson[p].some(x=>x.s.d===e+1))e++;for(let i=d;i<=e;i++)skip.add(i);
           out.push(el('div',{class:'c',role:'cell',vars:{'grid-column':'span '+(e-d+1)}},el('div',{class:'rib','data-tip':'Away',role:'img','aria-label':`Away, ${fmt(d,{day:'numeric',month:'long'})} to ${fmt(e,{day:'numeric',month:'long'})}`},e-d>(mo?1:-1)?'Away':'')));continue;}
         out.push(el('div',{class:'c'+(weekend(d)?' we':'')+(ro?` ro${d===Math.max(first,ro[1])?' from':''}${d===Math.min(end,ro[2])?' to':''}`:''),role:'cell'},ro?el('i',{class:'line '+ro[4],'data-tip':ro[3]}):null,
-          xs.map(s=>{const off=goneFrom(s,p),said=[off?MARKS.A[1]:'',s.w?.some(w=>w.p===p&&w.m?.includes('N'))?MARKS.N[1]:'',needOf(s,p)];return el('button',{type:'button',class:`k ${tone(s)}${kindOf(s)?.night?' night':''}${off?' gone':''}${needOf(s,p)?' need':''}${narrowed&&!passes(s)?' dim':''}`,'data-of':d,'data-tip':[duty(s),service(s),time(s),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s),fmt(d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},el('bdi',{},mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,needOf(s,p)&&!mo?el('em',{},needOf(s,p)):null);})));}
+          xs.map(({s,w})=>{const off=gone(w),said=[off?MARKS.A[1]:'',w.m?.includes('N')?MARKS.N[1]:'',w.n||''];return el('button',{type:'button',class:`k ${tone(s)}${nightOf(s,w)?' night':''}${off?' gone':''}${w.n?' need':''}${narrowed&&!passes(s)?' dim':''}`,'data-of':d,'data-tip':[duty(s),service(s),time(s,w),...said].filter(Boolean).join(' · '),'aria-label':[duty(s),service(s),time(s,w),fmt(d,{day:'numeric',month:'long'}),...said].filter(Boolean).join(', '),on:{click:()=>sessionWindow(s)}},el('bdi',{},mo?code(s):duty(s)),off&&!mo?el('em',{},MARKS.A[0]):null,w.n&&!mo?el('em',{},w.n):null);})));}
       out.push(el('div',{class:'load',role:'cell'},mix(l),el('b',{class:over(l)?'over':undefined,'data-tip':l.goal?`${round(l.goal[1])} of ${round(l.goal[2])} h · ${l.goal[3]}`:undefined},over(l)?icon('warn'):null,round(l.goal?l.goal[1]:has.hours?l.h:l.n))));return out;};
     for(const p of ps)g.append(...(narrowed?make(p):row(String(p),()=>make(p))));}
   return g;}
@@ -221,16 +225,16 @@ function open(cls:string,...kids:Kid[]):void{hideTip();dialog.className=cls;dial
 const tag=(t:string,h:string)=>el('span',{class:'tag '+h},el('bdi',{},t));
 function sessionWindow(s:PageSession):void{open('side',el('header',{},el('div',{},el('h2',{},duty(s)),el('p',{},[fmt(s.d,{weekday:'long',day:'numeric',month:'long'}),time(s)].filter(Boolean).join(' · ')),service(s)?tag(service(s),D.services[s.s!].h):null,s.x==='closed'?tag('Closed','slate'):s.x==='published'?tag('Published','slate'):null),closeButton()),
   place(s)||s.q||lacks(s)?el('div',{class:'sec facts'},place(s)?el('div',{},el('small',{},'Location'),el('bdi',{},place(s))):null,s.q?el('div',{},el('small',{},'Places filled'),`${s.q[0]} of ${s.q[1]}`):null,s.o?el('div',{},el('small',{},'Open'),el('b',{class:'open'},String(s.o))):null,s.g?el('div',{},el('small',{},'Also needed'),el('b',{class:'open'},s.g.replace(/^Needs (.)/,(_,c:string)=>c.toUpperCase()))):null):null,
-  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n)),el('small',{},[D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?' (absent)':'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
+  has.who?el('div',{class:'sec'},(s.w||[]).map(w=>el('button',{type:'button',class:'up'+(w.s!==undefined?' under':'')+(gone(w)?' gone':''),on:{click:()=>personWindow(w.p)}},el('span',{},el('b',{},el('bdi',{},D.people[w.p].n)),el('small',{},[w.v?time(s,w):'',D.people[w.p].r,...[...(w.m||'')].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(' · '),w.s!==undefined?[' · with ',el('bdi',{},D.people[w.s].n),goneFrom(s,w.s)?' (absent)':'']:null)),icon('right'))),s.more?el('p',{class:'more'},'+'+plural(s.more,'other')):null,s.kept?el('p',{class:'more'},NOT_SHOWN):!s.w?.length&&!s.more&&s.x!=='closed'?el('p',{class:'more'},'No one'):null):null);}
 function personWindow(p:number):void{const o=D.people[p],l=loadOf(p),mine=byPerson[p],ds=shownDays(),month=months[Math.max(0,months.findIndex(([a,b])=>ds[0]>=a&&ds[0]<=b))],pad=(weekday(month[0])-D.week+7)%7;
-  const by=new Map<number,PageSession[]>();for(const s of mine)by.set(s.d,[...(by.get(s.d)||[]),s]);const next=mine.filter(s=>s.d>=Math.max(ds[0],today));
+  const by=new Map<number,Duty[]>();for(const x of mine)by.set(x.s.d,[...(by.get(x.s.d)||[]),x]);const next=mine.filter(x=>lastDay(x)>=Math.max(ds[0],today));
   open('side',el('header',{},el('div',{},el('h2',{},el('bdi',{},o.n)),o.r||o.g?el('p',{},[o.r,o.g].filter(Boolean).join(' · ')):null,(o.t||[]).map(([t,h])=>tag('#'+t,h))),closeButton()),
     el('div',{class:'sec'},el('div',{class:'nums'},el('b',{class:over(l)?'over':undefined},round(l.goal?l.goal[1]:has.hours?l.h:l.n)),el('span',{},l.goal?`of ${round(l.goal[2])} h · ${l.goal[3]}`:has.hours?'h':l.n===1?'duty':'duties'),over(l)?el('strong',{class:'warn'},icon('warn'),`${round(l.goal![1]-l.goal![2])} h over`):null,has.hours||l.goal?el('span',{class:'right'},plural(l.n,'duty','duties')):null),mix(l),
       el('div',{class:'leg'},l.parts.map(x=>[el('i',{class:x.h}),el('span',{},x.k,x.note?[' ',el('small',{},x.note)]:null),el('small',{},x.n+' ×'),el('b',{},has.hours?round(x.hours)+' h':'')]))),
     el('div',{class:'sec'},el('div',{class:'cal'},Array.from({length:7},(_,i)=>el('span',{},new Intl.DateTimeFormat('en-GB',{weekday:'narrow',timeZone:'UTC'}).format(new Date(Date.UTC(2024,0,1+(D.week+i)%7))))),Array.from({length:pad},()=>el('span')),
-      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0])},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(s=>duty(s)+(goneFrom(s,p)?' (absent)':'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0])}${kindOf(xs[0])?.night?' night':''}${goneFrom(xs[0],p)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0])),xs.length>1?'+':''):null);}))),
-    el('div',{class:'sec'},next.slice(0,6).map(s=>el('button',{type:'button',class:'up'+(goneFrom(s,p)?' gone':''),on:{click:()=>sessionWindow(s)}},el('time',{},el('b',{},fmt(s.d,{day:'numeric'})),fmt(s.d,{weekday:'short'})),el('span',{},el('b',{},el('bdi',{},duty(s))),el('small',{},[time(s),service(s),goneFrom(s,p)?MARKS.A[1]:''].filter(Boolean).join(' · '))))),!next.length?el('p',{class:'more'},'No duties from here on'):null),
-    el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine,o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
+      Array.from({length:month[1]-month[0]+1},(_,i)=>{const d=month[0]+i,xs=by.get(d)||[],away=(awayOf.get(p)||[]).some(([a,b])=>d>=a&&d<=b);return el(xs.length?'button':'div',{...(xs.length?{type:'button',on:{click:()=>sessionWindow(xs[0].s)},'aria-label':`${fmt(d,{day:'numeric',month:'long'})}: ${xs.map(({s,w})=>[duty(s),time(s,w)].filter(Boolean).join(' ')+(gone(w)?' (absent)':'')).join(', ')}`}:{}),class:xs.length?`on ${tone(xs[0].s)}${nightOf(xs[0].s,xs[0].w)?' night':''}${gone(xs[0].w)?' gone':''}`:away?'away':undefined},fmt(d,{day:'numeric'}),xs.length?el('b',{},el('bdi',{},code(xs[0].s)),xs.length>1?'+':''):null);}))),
+    el('div',{class:'sec'},next.slice(0,6).map(({s,w})=>el('button',{type:'button',class:'up'+(gone(w)?' gone':''),on:{click:()=>sessionWindow(s)}},el('time',{},el('b',{},fmt(s.d,{day:'numeric'})),fmt(s.d,{weekday:'short'})),el('span',{},el('b',{},el('bdi',{},duty(s))),el('small',{},[time(s,w),service(s),gone(w)?MARKS.A[1]:''].filter(Boolean).join(' · '))))),!next.length?el('p',{class:'more'},'No duties from here on'):null),
+    el('div',{class:'acts'},el('button',{type:'button',class:'btn',on:{click:()=>{dialog.close();input.value=o.n;set({q:o.n});}}},icon('filter'),el('span',{},'Show only')),el('button',{type:'button',class:'btn',on:{click:()=>csv(mine.flatMap(({s,w})=>spansOf(s,w).length?spansOf(s,w).map(x=>({s,x})):[{s}]),o.n)}},icon('save'),el('span',{},'Calendar (CSV)'))));}
 
 // ---- Menus ----
 const choice=(label_:string,k:keyof State,o:[string|number,string][])=>o.length<2?null:el('div',{class:'field'},el('small',{},label_),el('div',{class:'seg',role:'radiogroup','aria-label':label_},o.map(([v,t])=>el('button',{type:'button',role:'radio','aria-checked':U[k]===v,on:{click:(e:Event)=>{set({[k]:v} as Partial<State>);for(const b of (e.currentTarget as HTMLElement).parentElement!.children)b.setAttribute('aria-checked',String(b===e.currentTarget));}}},t))));
@@ -245,14 +249,15 @@ function viewMenu():void{const text=el('input',{type:'text',maxlength:40,placeho
     bands?el('div',{class:'two'},el('button',{type:'button',class:'btn edge',on:{click:()=>{all().forEach(k=>folded.add(k));draw();}}},'Collapse all'),el('button',{type:'button',class:'btn edge',on:{click:()=>{folded.clear();draw();}}},'Open all')):null),
     el('div',{class:'sec save'},text,el('button',{type:'button',class:'btn main',on:{click:save}},'Save view')),
     el('div',{class:'sec rows'},...actions()));text.addEventListener('keydown',e=>{if(e.key==='Enter')save();});}
-const actions=()=>[el('button',{type:'button',class:'row',on:{click:()=>csv(D.sessions.filter(s=>shownDays().includes(s.d)&&passes(s)),'schedule')}},icon('save'),'Save what is shown (CSV)'),el('button',{type:'button',class:'row',on:{click:()=>{dialog.close();setTimeout(()=>print());}}},icon('print'),'Print'),el('button',{type:'button',class:'row',on:{click:turn}},icon('theme'),'Light or dark')];
-/** The rows shown, through the app's one CSV writer: what a spreadsheet would run stays text. A draft says so in its name. */
-function csv(list:PageSession[],what:string):void{
-  const cols:[string,boolean,(s:PageSession)=>string][]=[['Date',true,s=>D.days[s.d]],['Start',has.time,s=>s.a||''],['End',has.time,s=>s.b||''],['Duty',D.kinds.length>0,duty],['Service',D.services.length>0,service],['Location',D.places.length>0,place],
-    ['People',has.who,s=>whoWords(s,w=>D.people[w.p].n+(w.m||w.n?` (${[...[...w.m||''].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(', ')})`:''),'; ')],['Open places',has.open,s=>s.o?String(s.o):''],['Also needed',has.gap,s=>s.g||''],
+const actions=()=>[el('button',{type:'button',class:'row',on:{click:()=>{const ds=shownDays(),all=D.sessions.filter(s=>ds.includes(s.d)),list=all.filter(passes);csv(list.map(s=>({s,x:spansOf(s)[0]})),'schedule',list.length<all.length);}}},icon('save'),'Save what is shown (CSV)'),el('button',{type:'button',class:'row',on:{click:()=>{dialog.close();setTimeout(()=>print());}}},icon('print'),'Print'),el('button',{type:'button',class:'row',on:{click:turn}},icon('theme'),'Light or dark')];
+/** The rows shown, through the app's one CSV writer: what a spreadsheet would run stays text. Each row is a stretch of time with its
+ *  own dates; beside a session's, whoever is there for a part of it has theirs. A draft, and what is left out here or before, are in its name. */
+function csv(list:{s:PageSession;x?:PageSpan}[],what:string,fewer=false):void{
+  const cols:[string,boolean,(s:PageSession,x?:PageSpan)=>string][]=[['Date',true,(s,x)=>dateOf(s.d,x?.f)],['Start',has.time,(_,x)=>x?.a||''],['End date',has.time,(s,x)=>x?dateOf(s.d,x.e):''],['End',has.time,(_,x)=>x?.b||''],['Duty',D.kinds.length>0,duty],['Service',D.services.length>0,service],['Location',D.places.length>0,place],
+    ['People',has.who,s=>whoWords(s,w=>D.people[w.p].n+(w.v||w.m||w.n?` (${[w.v?time(s,w):'',...[...w.m||''].map(m=>MARKS[m]?.[1]),w.n].filter(Boolean).join(', ')})`:''),'; ')],['Open places',has.open,s=>s.o?String(s.o):''],['Also needed',has.gap,s=>s.g||''],
     // A closed session has no one on it, and would else read as one nobody works.
     ['Status',D.sessions.some(s=>s.x==='closed'||s.x==='published'),s=>s.x==='closed'?'Closed':s.x==='published'||!D.draft?'Published':'Draft']],on=cols.filter(c=>c[1]);
-  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(s=>on.map(c=>c[2](s)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}${D.left?' filtered':''}.csv`}) as HTMLAnchorElement;
+  const url=URL.createObjectURL(new Blob(['\uFEFF'+csvText([on.map(c=>c[0]),...list.map(({s,x})=>on.map(c=>c[2](s,x)))])],{type:'text/csv;charset=utf-8'})),a=el('a',{href:url,download:`${what.replace(/[\\/:*?"<>|\p{C}]/gu,'-').slice(0,80)}${D.draft?' (draft, not published)':''}${D.left||fewer?' filtered':''}.csv`}) as HTMLAnchorElement;
   a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
 // ---- Tips: one, on hover, on focus and on a tap that opens nothing ----

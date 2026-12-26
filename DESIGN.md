@@ -1598,7 +1598,8 @@ and a desktop window narrowed below it gets the same rule at once.
 - **The interactive page** is the web page without a sheet chosen (*Interactive*): Grid, Staff and Coverage by week or month, a
   window for each person and session, search, filters, quick and saved views, CSV, light and dark, a phone's day list, A4
   landscape on paper, always light. One file with no address in it: its data, one program allowed by its hash, one stylesheet
-  on the app's tokens (`schedule_page.css`) and the font.
+  on the app's tokens (`schedule_page.css`) and the font. Whoever is there for a part of a session has their own times and hours, from the
+  functions the sheets use, wherever the page says something of a person; its CSV has the date each stretch ends on.
   - *In the page* says what goes in. What says most of a person (leave, tags, programme, overtime, rotations, targets) is off
     until it is ticked, and a part a role may not see is not offered. `page_data.ts` copies field by field, so what is off is
     not in the file; the window names what is before it is saved. Leave days say *Away* and no more.

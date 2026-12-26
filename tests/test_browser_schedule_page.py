@@ -61,7 +61,7 @@ def test_the_page_is_chosen_saved_and_read_from_disk_with_no_network(browser, li
         view.on('pageerror', lambda e: faults.append(str(e))); view.on('console', lambda m: faults.append(m.text) if m.type in ('error', 'warning') else None)
         view.on('request', lambda r: asked.append(r.url) if not r.url.startswith(('file:', 'data:', 'blob:')) else None)
         view.goto(path.as_uri())
-        expect(view.locator('.bar .draft')).to_have_text('Draft, not published')
+        expect(view.locator('.bar .draft')).to_have_text('QA planner · Draft, not published')  # the draft's own name goes with Status
         expect(view.locator('.g.grid .s').first).to_be_visible()
         # What is chosen is marked, in the row of quick views and in the View window.
         expect(view.locator('.quick .q[aria-pressed=true]')).to_have_text('Everything')
@@ -270,6 +270,82 @@ def test_someone_absent_on_a_duty_never_reads_as_working(browser, client_modules
         assert [(r['Date'], r['Duty'], r['Status'], r['People']) for r in rows] == [
             (period[0], 'Hidden duty', 'Draft', 'People not shown'), (period[1], 'Missed duty', 'Draft', 'Person 018 Sample (Absent on this duty); Person 019 Sample'),
             (period[2], 'Shut duty', 'Closed', ''), (period[3], 'Kept duty', 'Draft', 'Person 018 Sample; Person 019 Sample (Trainee, Needs supervisor)'), (period[8], 'Duty 0', 'Draft', 'Person 018 Sample')]
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def csv_of(page, name):
+    """The CSV a button gives: its file name and its rows."""
+    with page.expect_download() as got:
+        page.get_by_role('button', name=name, exact=True).click()
+    return got.value.suggested_filename, list(csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'))))
+
+
+def test_whoever_is_there_for_a_part_has_their_own_times_wherever_a_time_is_said(browser, client_modules, tmp_path):
+    """Grid, Staff, a session's and a person's window, a month's square, the totals, the calendar and a phone. The data is that of
+    tests/test_client_page_data.py, which compares it with the app's own sheet."""
+    from .test_client_page_data import partly_there
+    url = made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0]
+    context, page = read_page(browser, url)
+    window, row = page.get_by_role('dialog'), lambda who: page.locator('.g.staff > .r', has_text=who)
+    tips = lambda who: row(who).evaluate("n => {const out = []; for (let x = n.nextElementSibling; x && !x.matches('.r,.band'); x = x.nextElementSibling) for (const k of x.querySelectorAll('.k')) out.push([k.dataset.tip.split(' · ').at(-1), k.matches('.night')]); return out;}")
+    hours = lambda who: row(who).locator('xpath=following-sibling::*[contains(@class,"load")][1]').inner_text().strip()
+    try:
+        view_as(page, 'Grid')
+        first = page.locator('.s', has_text='Person 021').first
+        assert [' '.join(x.split()) for x in first.locator(':scope > span').all_inner_texts()] == ['Person 018 Sample 08:00–12:00', 'Person 019 Sample 08:00–10:00, 14:00–16:00', 'Person 021 Sample']
+        first.click()
+        assert [x.split(' · ')[0] for x in window.locator('.up small').all_inner_texts()][:2] == ['08:00–12:00', '08:00–10:00, 14:00–16:00']
+        page.keyboard.press('Escape')
+        view_as(page, 'Staff')
+        # Who leaves a night before midnight does not work the night.
+        assert tips('Person 018') == [['08:00–12:00', False], ['08:00–08:00 +1 day', True], ['20:00–23:00', False]]
+        assert tips('Person 019') == [['08:00–10:00, 14:00–16:00', False], ['08:00–08:00 +2 days', True]]
+        assert tips('Person 020') == [['02:00–08:00', True], ['23:00–04:00', True]]
+        assert [hours(f'Person 0{n}') for n in (18, 19, 20, 21)] == ['31', '52', '12', '33']
+        row('Person 019').click()
+        expect(window.locator('.nums > b')).to_have_text('52')
+        assert window.locator('.leg b').all_inner_texts() == ['48 h', '4 h']
+        assert [x.split(' · ')[0] for x in window.locator('.up small').all_inner_texts()] == ['08:00–10:00, 14:00–16:00', '08:00–08:00 +2 days']
+        name, rows = csv_of(page, 'Calendar (CSV)')
+        # A row for each stretch, so a calendar has the gap free, with the date each ends on.
+        assert name == 'Person 019 Sample (draft, not published).csv'
+        assert [(r['Date'], r['Start'], r['End date'], r['End']) for r in rows] == [('2026-10-20', '08:00', '2026-10-20', '10:00'), ('2026-10-20', '14:00', '2026-10-20', '16:00'), ('2026-10-22', '08:00', '2026-10-24', '08:00')]
+        page.keyboard.press('Escape')
+        row('Person 020').click()
+        assert [(r['Date'], r['Start'], r['End date'], r['End']) for r in csv_of(page, 'Calendar (CSV)')[1]] == [('2026-10-24', '02:00', '2026-10-24', '08:00'), ('2026-10-24', '23:00', '2026-10-25', '04:00')]
+        page.keyboard.press('Escape')
+    finally:
+        context.close()
+    assert page.faults == []
+    context, page = read_page(browser, url, 'Date.now = () => Date.parse("2026-10-24T09:00:00Z"); {const D = Date; window.Date = class extends D {constructor(...a) {super(...(a.length ? a : [D.now()]));}};}')
+    try:  # Today is the 24th, 10:00: the duty of 48 hours, over since 08:00, is still one of today; the one of the 20th is not.
+        view_as(page, 'Staff')
+        page.locator('.g.staff > .r', has_text='Person 019').click()
+        assert page.get_by_role('dialog').locator('.up span > b').all_inner_texts() == ['Duty 2']
+    finally:
+        context.close()
+    assert page.faults == []
+
+
+def test_a_csv_with_fewer_rows_than_the_days_shown_is_named_filtered(browser, client_modules, tmp_path):
+    """A search or a filter inside the page, as the app's own files say it; whole, the name says nothing."""
+    from .test_client_page_data import partly_there
+    context, page = read_page(browser, made(client_modules, tmp_path, partly_there(), filters=[], left=None)[0])
+    save = lambda: (page.get_by_role('button', name='View', exact=True).click(), csv_of(page, 'Save what is shown (CSV)'), page.keyboard.press('Escape'))[1]
+    try:
+        name, rows = save()
+        assert (name, len(rows)) == ('schedule (draft, not published).csv', 5)
+        assert rows[0]['People'] == 'Person 018 Sample (08:00–12:00); Person 019 Sample (08:00–10:00, 14:00–16:00); Person 021 Sample' and [r['End date'] for r in rows[1:3]] == ['2026-10-22', '2026-10-24']
+        page.get_by_role('button', name=re.compile('^Nights')).click()
+        name, rows = save()
+        assert name == 'schedule (draft, not published) filtered.csv' and len(rows) < 5
+        page.get_by_role('button', name='Everything', exact=True).click()
+        page.locator('input[type=search]').fill('Person 020')
+        expect(page.locator('.chip')).to_have_count(1)
+        name, rows = save()
+        assert (name, len(rows)) == ('schedule (draft, not published) filtered.csv', 2)
     finally:
         context.close()
     assert page.faults == []

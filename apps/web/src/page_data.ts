@@ -8,6 +8,7 @@ import {fullNameOf} from './person_label.js';
 import type {Row} from './types.js';
 import {PRINT_PAGE_PARTS} from './generated.js';
 import {ROLE_GAP_WORDS} from './planner_logic.js';
+import {timeParts,workedHours,workedSpans} from './export_layout.js';
 
 /** Each part that can be switched off: the page's own, and those it has in common with paper (Include). */
 export const PAGE_PARTS=['title','period','status','printed_by','filters',...Object.keys(PRINT_PAGE_PARTS) as (keyof typeof PRINT_PAGE_PARTS)[]] as const;
@@ -32,9 +33,13 @@ export interface PageSource{
 }
 export interface PagePerson{n:string;r?:string;g?:string;t?:[string,string][]}
 export interface PageKind{n?:string;c?:string;h:string;night?:1}
-/** One person on a session: their place in `people`, their marks, their supervisor's place, and what is said of it (Needs supervisor). */
-export interface PageSeat{p:number;m?:string;s?:number;n?:string}
-export interface PageSession{d:number;k?:number;s?:number;l?:number;a?:string;b?:string;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;/** Everyone needed is there, but not a team lead or a skill; `gs`: its people's own words say so. */g?:string;gs?:1;/** On published paper: how many fill no place, for no name says it. */u?:number;q?:[number,number];x?:'closed'|'published'|'none'}
+/** From `a` to `b`; `f`, `e`: how many dates after the session's own day it begins and ends; `z`: it runs a day or more. */
+export interface PageSpan{a:string;b:string;f?:number;e?:number;z?:1}
+/** One person on a session: their place in `people`, their marks, their supervisor's place, and what is said of it (Needs supervisor).
+ *  Who is not there for all of it has their own times (`v`), hours (`h`) and whether they work the night (`i`): what is said of a
+ *  person is read from here, never from the session. */
+export interface PageSeat{p:number;v?:PageSpan[];h?:number;i?:0|1;m?:string;s?:number;n?:string}
+export interface PageSession extends Partial<PageSpan>{d:number;k?:number;s?:number;l?:number;h?:number;w?:PageSeat[];more?:number;kept?:1;o?:number;/** Everyone needed is there, but not a team lead or a skill; `gs`: its people's own words say so. */g?:string;gs?:1;/** On published paper: how many fill no place, for no name says it. */u?:number;q?:[number,number];x?:'closed'|'published'|'none'}
 /** `zone`: whose clock says which day is today. `store`: a one-way mark of the department, so a view saved in one department's page never shows in another's. */
 export interface PageData{v:1;store?:string;draft:boolean;made:string;rev?:number;title?:string;dept?:string;period?:string;status?:string;by?:string;/** What is left out, in the line every file says it in. */left?:string;note?:string;
   /** The draft's own name, and what the check of a draft or of published cover is worth where that is not current. */plan?:string;check?:string;
@@ -51,7 +56,12 @@ export function pageParts(chosen:Iterable<PagePart>,team:boolean):Set<PagePart>{
 function numbered<T>(){const at=new Map<string,number>(),rows:T[]=[];
   return {rows,at,of:(key:string,make:()=>T)=>{let n=at.get(key);if(n===undefined){n=rows.length;at.set(key,n);rows.push(make());}return n;}};}
 /** Works on into the next morning, by the department's clock. */
-const isNight=(s:PrintSession,zone:string)=>{const end=toLocal(s.end,zone);return end.slice(0,10)>s.day&&end.slice(11)>='03:00';};
+const isNight=(s:PrintSession,ends:string,zone:string)=>{const end=toLocal(ends,zone);return end.slice(0,10)>s.day&&end.slice(11)>='03:00';};
+/** In words of the day the session is on: a person may begin it after midnight. */
+function spanOf(s:PrintSession,x:{start:string;end:string},zone:string):PageSpan{
+  const t=timeParts(x.start,x.end,zone),f=Math.round((Date.parse(toLocal(x.start,zone).slice(0,10))-Date.parse(s.day))/864e5),e=f+t.days;
+  return {a:t.from,b:t.to,...(f?{f}:{}),...(e?{e}:{}),...(t.long?{z:1 as const}:{})};}
+const rounded=(h:number)=>Math.round(h*100)/100;
 
 export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):PageData{
   const on=pageParts(chosen,team),has=(k:PagePart)=>on.has(k),data=src.schedule,zone=data.timezone;
@@ -69,15 +79,18 @@ export function pageData(src:PageSource,chosen:Iterable<PagePart>,team:boolean):
     // Without its status a closed session would read as one that is on; the line below counts it.
     if(s.closed&&!has('status'))continue;
     const context=!!s.context,out:PageSession={d};
-    if(named){const hue=has('duty')||!has('service')?s.hues?.type||s.colour:'slate',night=timed&&isNight(s,zone);
+    if(named){const hue=has('duty')||!has('service')?s.hues?.type||s.colour:'slate',night=timed&&isNight(s,s.end,zone);
       out.k=kinds.of(JSON.stringify([has('duty')?s.type_id||s.type_name:'',has('code')?s.type_code:'',night]),()=>({...(has('duty')?{n:s.type_name}:{}),...(has('code')&&s.type_code?{c:s.type_code}:{}),h:hue,...(night?{night:1 as const}:{})}));}
     if(has('service')&&s.service_name)out.s=services.of(s.service_ids.join('+')||s.service_name,()=>({n:s.service_name,h:s.hues?.service||'slate'}));
     if(has('location')&&s.location_name)out.l=places.of(s.location_id||s.location_name,()=>s.location_name);
-    if(timed){out.a=toLocal(s.start,zone).slice(11);out.b=toLocal(s.end,zone).slice(11);}
-    if(has('hours'))out.h=Math.round((Date.parse(s.end)-Date.parse(s.start))/36e5*100)/100;
+    if(timed)Object.assign(out,spanOf(s,s,zone));
+    if(has('hours'))out.h=rounded(workedHours(s,null));
     if(has('people')&&!s.closed){
       // The draft as it is: a suggestion no one has accepted does not travel in a file.
-      const list=s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...(m?{m}:{})};});
+      const own=(p:PrintParticipant):Partial<PageSeat>=>{const spans=workedSpans(s,p),x=spans[0];if(spans.length===1&&Date.parse(x.start)===Date.parse(s.start)&&Date.parse(x.end)===Date.parse(s.end))return {};
+        const night=spans.some(y=>isNight(s,y.end,zone));
+        return {...(timed?{v:spans.map(y=>spanOf(s,y,zone)),...(named&&night!==isNight(s,s.end,zone)?{i:night?1 as const:0 as const}:{})}:{}),...(has('hours')?{h:rounded(workedHours(s,p))}:{})};};
+      const list=s.participants,seats:PageSeat[]=list.map(p=>{const m=marks(p,context);return {p:person(p),...own(p),...(m?{m}:{})};});
       if(has('supervisor')&&!context)list.forEach((p,i)=>{const n=p.supervisor_person_id&&list.some(x=>x.person_id===p.supervisor_person_id)?people.at.get(p.supervisor_person_id):undefined;if(n!==undefined)seats[i].s=n;if(p.team_problem)seats[i].n=p.team_problem.words;});
       // Beside a count of places, who fills none says so: the reason stays in the app.
       if(counted&&!context){list.forEach((p,i)=>{if(p.uncounted)seats[i].m=(seats[i].m||'')+'N';});if(s.uncounted_people)out.u=s.uncounted_people;}

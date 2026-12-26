@@ -286,3 +286,43 @@ def test_a_published_file_says_that_its_cover_is_not_of_today(client_modules):
     code = """const src = check => ({schedule: {...input, checked: !check}, name: id => id, title: '', department: '', period: '', draft: false, status: 'Published', by: '', made: 'now', check});
         return [PUBLICATION_CHECK, ''].map(c => { const page = pageData(src(c), ['open', 'places'], true); return [page.check || '', !!page.sessions[0].q, page.sessions[0].o]; });"""
     assert run(client_modules, code, data, pageData='page_data', PUBLICATION_CHECK='export_render') == [['Showing the check from publication', False, 2], ['', True, 2]]
+
+
+def part_of(person, *spans):
+    """Someone who is there for a part of a session: from the first moment to the last, and, with several, only in these."""
+    return {'person_id': person, 'start': spans[0][0], 'end': spans[-1][1], **({'segments': [{'start': a, 'end': b} for a, b in spans]} if len(spans) > 1 else {})}
+
+
+def partly_there():
+    """One session each: a part and a day in two parts; 24 and 48 hours; a night that one leaves early and one begins after
+    midnight; and the night the clocks go back in London, of which one works 23:00 to 04:00, six hours. The last is there for all of it."""
+    zone, at = 'Europe/London', lambda day, clock: f'2026-10-{day}T{clock}:00Z'
+    return schedule([
+        session(0, '2026-10-20', [part_of('p018', (at(20, '07:00'), at(20, '11:00'))), part_of('p019', (at(20, '07:00'), at(20, '09:00')), (at(20, '13:00'), at(20, '15:00'))), 'p021'], hours=8, zone=zone),
+        session(1, '2026-10-21', ['p018'], hours=24, zone=zone, kind=1), session(2, '2026-10-22', ['p019'], hours=48, zone=zone, kind=2),
+        session(3, '2026-10-23', [part_of('p018', (at(23, '19:00'), at(23, '22:00'))), part_of('p020', (at(24, '01:00'), at(24, '07:00'))), 'p021'], start='20:00', hours=12, zone=zone, kind=3),
+        session(4, '2026-10-24', [part_of('p020', (at(24, '22:00'), at(25, '04:00'))), 'p021'], start='20:00', hours=13, zone=zone, kind=4)], people(22), days('2026-10-20', 6), zone=zone)
+
+
+def test_who_is_there_for_a_part_has_their_own_times_and_hours_as_on_the_apps_own_sheet(client_modules):
+    """Hours and times of every person, against the layout the app prints; and the page keeps the dates a calendar needs."""
+    code = """const page = pageData({...input.src, name: pageNames(input.src.schedule)}, input.parts || PAGE_PARTS, true), span = x => `${x.a}–${x.b}${x.z ? ` +${(x.e || 0) - (x.f || 0)}` : ''}`;
+        const own = page.people.map((p, i) => { const mine = page.sessions.flatMap(s => (s.w || []).filter(w => w.p === i).map(w => [s, w])); return [p.n, {hours: mine.reduce((a, [s, w]) => a + (w.h ?? s.h), 0), times: mine.map(([s, w]) => (w.v || [s]).map(span))}]; });
+        const sheet = buildLayout(input.src.schedule, normaliseLayout({...LAYOUTS.find(l => l.key === 'people').layout, group_by: 'none'})).groups[0].lines;
+        return {page, own: Object.fromEntries(own), sheet: Object.fromEntries(sheet.map(l => [l.name, {hours: l.hours, times: [...l.cells.values()].flat().map(i => i.facts.find(f => f.key === 'time').text)}]))};"""
+    src = {**source()['src'], 'schedule': partly_there(), 'rotations': [], 'targets': []}
+    uses = {'pageData': 'page_data', 'pageNames': 'page_data', 'PAGE_PARTS': 'page_data', 'buildLayout': 'export_layout', 'normaliseLayout': 'export_layout', 'LAYOUTS': 'export_layout'}
+    out = run(client_modules, code, {'src': src}, **uses)
+    assert {n: x['hours'] for n, x in out['own'].items()} == {n: x['hours'] for n, x in out['sheet'].items()} == {'Person 018 Sample': 31, 'Person 019 Sample': 52, 'Person 020 Sample': 12, 'Person 021 Sample': 33}
+    # One stretch reads as on the sheet, which has a day or more in words; several are said each, where the sheet has the first and the last.
+    for name, x in out['own'].items():
+        assert [t[0] if len(t) == 1 else f'{t[0][:5]}–{t[-1][-5:]}' for t in x['times']] == [re.sub(r' days?$', '', t) for t in out['sheet'][name]['times']], name
+    seats = [[{k: v for k, v in w.items() if k != 'p'} for w in s['w']] for s in out['page']['sessions']]
+    assert seats[0] == [{'v': [{'a': '08:00', 'b': '12:00'}], 'h': 4}, {'v': [{'a': '08:00', 'b': '10:00'}, {'a': '14:00', 'b': '16:00'}], 'h': 4}, {}]
+    assert [(s['a'], s['b'], s.get('e'), s.get('z'), s['h']) for s in out['page']['sessions'][1:3]] == [('08:00', '08:00', 1, 1, 24), ('08:00', '08:00', 2, 1, 48)] and seats[1:3] == [[{}], [{}]]
+    # Who leaves before midnight does not work the night; who begins after it has the next day's date.
+    assert seats[3] == [{'v': [{'a': '20:00', 'b': '23:00'}], 'h': 3, 'i': 0}, {'v': [{'a': '02:00', 'b': '08:00', 'f': 1, 'e': 1}], 'h': 6}, {}]
+    assert seats[4] == [{'v': [{'a': '23:00', 'b': '04:00', 'e': 1}], 'h': 6}, {}]
+    # Switched off, neither is in the file by another way.
+    bare = run(client_modules, code.split('const own')[0] + 'return page;', {'src': src, 'parts': ['people', 'duty']}, **uses)
+    assert not re.search(r'"[vhiabefz]":', json.dumps(bare['sessions']))

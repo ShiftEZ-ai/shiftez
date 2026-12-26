@@ -191,15 +191,20 @@ export function dayAt(iso:string,from:string,zone:string):number{
   const local=toLocal(iso,zone);
   return Math.round((Date.parse(local.slice(0,10))-Date.parse(from))/DAY)+(Number(local.slice(11,13))*60+Number(local.slice(14,16)))/1440;
 }
+/** A stretch of time by the department's clock: when it begins and ends, how many dates later that is, and whether it runs a day or more. */
+export function timeParts(start:string,end:string,zone:string):{from:string;to:string;days:number;long:boolean}{
+  const a=toLocal(start,zone),b=toLocal(end,zone),days=Math.round((Date.parse(b.slice(0,10))-Date.parse(a.slice(0,10)))/DAY);
+  return {from:a.slice(11),to:b.slice(11),days,long:days>0&&Date.parse(end)-Date.parse(start)>=DAY};
+}
 /** "20:00–08:00"; a duty of a day or more says how much longer it runs ("08:00–08:00 +1 day"). */
 export function timeWords(start:string,end:string,zone:string):string{
-  const a=toLocal(start,zone),b=toLocal(end,zone),days=Math.round((Date.parse(b.slice(0,10))-Date.parse(a.slice(0,10)))/DAY),long=Date.parse(end)-Date.parse(start)>=DAY;
-  return `${a.slice(11)}–${b.slice(11)}${long&&days>0?` +${plural(days,'day')}`:''}`;
+  const t=timeParts(start,end,zone);return `${t.from}–${t.to}${t.long?` +${plural(t.days,'day')}`:''}`;
 }
 export const hoursWords=(h:number)=>`${Math.round(h*10)/10} h`;
 
-/** The hours worked: a person's recorded segments when they have them (a gap between two is not worked), else their span. */
-const workedHours=(s:PrintSession,p:PrintParticipant|null):number=>(p?.segments?.length?p.segments:[{start:p?.start||s.start,end:p?.end||s.end}]).reduce((a,x)=>a+(Date.parse(x.end)-Date.parse(x.start))/HOUR,0);
+/** When it is worked: a person's recorded segments when they have them (a gap between two is not worked), else their span. */
+export const workedSpans=(s:PrintSession,p:PrintParticipant|null):readonly {start:string;end:string}[]=>p?.segments?.length?p.segments:[{start:p?.start||s.start,end:p?.end||s.end}];
+export const workedHours=(s:PrintSession,p:PrintParticipant|null):number=>workedSpans(s,p).reduce((a,x)=>a+(Date.parse(x.end)-Date.parse(x.start))/HOUR,0);
 
 const PSEUDO={open:['~open','Open places'],lead:['~role-lead',ROLE_GAP_WORDS.lead],role:['~role-role',ROLE_GAP_WORDS.role],none:['~none','No one assigned'],closed:['~zclosed','Closed']} as const;
 type Unit={s:PrintSession;p:PrintParticipant|null;state:Item['state']};

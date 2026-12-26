@@ -822,15 +822,45 @@ def _safety_scope_values(key, row):
     return tuple(row.get(field) for field in fields)
 
 
-def safety_selector_currency(db, actor):
-    """Bind prospective selectors before an inactive proposal can affect a baseline check token."""
+WORKING_DAYS_READ = ((), ("department",), ("department", "clinics"))
+
+
+def safety_selector_currency(db, actor, days=()):
+    """Bind prospective selectors before an inactive proposal can affect a baseline check token.
+
+    `days`: whose working days size the proposal, one of ``WORKING_DAYS_READ``. Today's belong to the token then.
+    """
     from .snapshots import activation_shared_inputs
 
     current = activation_shared_inputs(db, db.get(m.Organisation, actor.organisation_id))
-    return snapshot_hash({key: {
+    lists = {key: {
         ident: _safety_scope_values(key, row) for ident, row in current[key].items()
         if row.get("department_id") == actor.department_id
-    } for key in {*SAFETY_SCOPE_DEFINITIONS.values(), "tags"}})
+    } for key in {*SAFETY_SCOPE_DEFINITIONS.values(), "tags"}}
+    if days:
+        lists["working_days"] = _working_days(current, actor.department_id,
+                                              _rotation_clinics(current, actor.department_id) if "clinics" in days else ())
+    return snapshot_hash(lists)
+
+
+def safety_selector_currencies(db, actor, definitions):
+    """The one place that says what a trial's token holds, by the id of its rule. Whoever writes, reviews or activates a
+    trial asks here: it is current only while the lists and days that its rule reads are. Advice has no token."""
+    def days(definition):
+        return next((read for read in reversed(WORKING_DAYS_READ) if read and sized_by_working_days({"definition": definition}, read[-1:])), ())
+    read = {ident: days(definition) for ident, definition in definitions.items() if binds_on_todays_lists(definition)}
+    tokens = {part: safety_selector_currency(db, actor, part) for part in set(read.values())}
+    return {ident: tokens[part] for ident, part in read.items()}
+
+
+def trial_lists_current(db, actor, bindings, definitions):
+    """Whether each rule that a trial names would get the token it holds, by `definitions`. A temporary change is not in
+    `definitions`, because the trial does not keep its text: any token of today will do, and it never authorises anything."""
+    expected = safety_selector_currencies(db, actor, definitions)
+    held = {row["policy_id"]: row.get("safety_selector_currency") for row in bindings}
+    temporary = {token for ident, token in held.items() if ident not in definitions} - {None}
+    return (all(held[ident] == expected.get(ident) for ident in definitions)
+            and (not temporary or temporary <= {safety_selector_currency(db, actor, days) for days in WORKING_DAYS_READ}))
 
 
 def _scope_revision(row):
@@ -878,9 +908,13 @@ def _working_days(data, department_id, clinics):
             "department_calendar": kept({own} - {None}), "clinics": held, "clinic_calendars": kept(set(held.values()) - {None})}
 
 
+def _rotation_clinics(current, department_id):
+    return {row["service_id"] for row in current.get("rotations") or () if row["department_id"] == department_id and row.get("service_id")}
+
+
 def _moved_working_days(frozen, current, department_id, date_sets):
     """Today's working days of the department, and which part of them moved; None where they are as the draft has them."""
-    clinics = {row["service_id"] for row in current.get("rotations") or () if row["department_id"] == department_id and row.get("service_id")}
+    clinics = _rotation_clinics(current, department_id)
     before, after = (_working_days(data, department_id, clinics) for data in (frozen, current))
 
     def moved(*keys, calendars):

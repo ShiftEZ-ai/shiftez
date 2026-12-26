@@ -4,7 +4,7 @@ import re
 
 import pytest
 from fastapi import Request
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import authenticate, held_roles
@@ -15,6 +15,7 @@ from tests.clock_support import freeze_clock
 from tests.governance_support import identity
 from tests.test_backend_scale import scale_department
 from tests.test_planning_groups_drafts import private
+from . import once_a_minute
 
 
 @pytest.fixture(params=['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -172,7 +173,7 @@ def test_department_workspace_list_reads_visibility_from_each_selected_row(backe
             references.append(len(re.findall(r'\bFROM workspaces\b', statement)))
 
     engine = h.app.state.engine
-    event.listen(engine, 'before_cursor_execute', count)
+    once_a_minute.listen(engine, count)
     try:
         for role, private_id in (('coordinator', own_private), ('second_coordinator', other_private),
                                  ('approver', None), ('coordinator', own_private)):
@@ -182,6 +183,6 @@ def test_department_workspace_list_reads_visibility_from_each_selected_row(backe
             assert public['id'] in visible
             assert visible & {own_private, other_private} == ({private_id} if private_id else set())
     finally:
-        event.remove(engine, 'before_cursor_execute', count)
+        once_a_minute.remove(engine, count)
     # The list still checks the publication change-list and access-version rows.
     assert references and max(references) <= 3, references

@@ -13,6 +13,7 @@ from packages.contracts import schemas as s
 from packages.domain.rotation_swap import swapped_dates
 from tests.governance_support import identity
 from tests.test_residency import other_programme, setup_residency
+from . import once_a_minute
 
 
 REASON = "Synthetic rotation date exchange"
@@ -324,7 +325,6 @@ def test_swap_request_scope_keeps_department_scale_read_budget(h):
     import coverage
     import time
     from datetime import datetime, timezone
-    from sqlalchemy import event
 
     _, _, cohort, types, people, _ = setup_residency(h)
     rows = [h.configure("rotations", {"person_id": people[0], "cohort_id": cohort["id"],
@@ -344,7 +344,7 @@ def test_swap_request_scope_keeps_department_scale_read_budget(h):
         if statement.lstrip().upper().startswith("SELECT"):
             selects.append(statement)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", count_sql)
+    once_a_minute.listen(h.app.state.engine, count_sql)
     try:
         h.get("programme_lead", "/api/requests/all?limit=1")
         small = len(selects)
@@ -356,4 +356,4 @@ def test_swap_request_scope_keeps_department_scale_read_budget(h):
         assert len(selects) <= small + 2, (small, len(selects))
         assert elapsed < 2 * (3 if coverage.Coverage.current() else 1), elapsed
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", count_sql)
+        once_a_minute.remove(h.app.state.engine, count_sql)

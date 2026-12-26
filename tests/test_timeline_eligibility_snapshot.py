@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import PASSWORDS
@@ -21,6 +21,7 @@ from tests.test_organisation_isolation import second_organisation
 from tests.test_series_overlap_api import candidate, reviewed
 from tests.test_series_reconciliation import materialise
 from tests.test_timeline_data import rota_eligibility_fixture
+from . import once_a_minute
 
 
 pytestmark = pytest.mark.parametrize(
@@ -83,13 +84,13 @@ def read(h, monkeypatch, path, **forced):
         return data
 
     client = h.client("coordinator")
-    event.listen(engine, "before_cursor_execute", listener)
+    once_a_minute.listen(engine, listener)
     try:
         with monkeypatch.context() as patch:
             patch.setattr(timeline, "domain_snapshot", recorded)
             response = client.get(path)
     finally:
-        event.remove(engine, "before_cursor_execute", listener)
+        once_a_minute.remove(engine, listener)
     assert response.status_code == 200, response.text
     snapshot, = snapshots
     return response.content, snapshot

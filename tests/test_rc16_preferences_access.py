@@ -1,10 +1,11 @@
 """Standing-first allocation, default-point admission, historical reads and date-set read authority."""
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_date_sets_api import date_set, value
 from .test_staff_wishes import department_settings
 from .test_standing_wishes import configure, expanded, standing
@@ -118,12 +119,12 @@ def test_fairness_reads_live_wish_rows_only_for_legacy_publications(h, monkeypat
     def count(conn, cursor, statement, parameters, context, executemany):
         if 'from staff_wishes' in ' '.join(statement.lower().split()):
             reads.append(statement)
-    event.listen(h.app.state.engine, 'before_cursor_execute', count)
+    once_a_minute.listen(h.app.state.engine, count)
     try:
         detail = h.get('coordinator', f'/api/fairness/sessions?person_id={wish["person_id"]}'
             '&metric=wishes_declined&starts_on=2026-10-01&ends_on=2026-11-01')
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.remove(h.app.state.engine, count)
     assert len(reads) == int(legacy)
     [publication] = detail['publications']
     [historical] = publication['wishes']

@@ -4,7 +4,6 @@ from datetime import date
 from random import Random
 
 import pytest
-from sqlalchemy import event
 from apps.api import models as m
 from apps.api.serialization import record
 from apps.api.snapshots import shift_record
@@ -15,6 +14,7 @@ from packages.domain.validation import check_contracts
 from tests.test_schedule_window import _big_month
 from tests.test_series_overlap_api import candidate, preview, reviewed, apply_action, absence
 from tests.test_series_reconciliation import materialise
+from . import once_a_minute
 
 
 def test_series_preview_finds_overnight_peer_across_the_date_line(h):
@@ -120,13 +120,13 @@ def series_month(h):
         if statement.lstrip().upper().startswith('SELECT'):
             queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', query)
+    once_a_minute.listen(h.app.state.engine, query)
     began = time.process_time()
     try:
         result = client.post('/api/series/preview', json={'value': value})
     finally:
         elapsed = time.process_time() - began
-        event.remove(h.app.state.engine, 'before_cursor_execute', query)
+        once_a_minute.remove(h.app.state.engine, query)
     assert result.status_code == 200, result.text
     return result.json(), len(queries), elapsed
 

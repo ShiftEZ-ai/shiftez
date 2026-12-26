@@ -3,12 +3,13 @@ import time
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.domain.time import aware, now
 from tests.test_series_overlap_api import candidate, preview, state, reviewed
 from tests.test_series_overlap_boundaries import series_month
+from . import once_a_minute
 
 
 @pytest.fixture
@@ -35,7 +36,7 @@ def live_preview(h, series_month):
     def queried(_connection, _cursor, statement, _parameters, _context, _many):
         statements.append(statement.lstrip().split()[0].upper())
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         for _ in range(5):
             before_queries = len(statements)
@@ -46,7 +47,7 @@ def live_preview(h, series_month):
             assert statements[before_queries:].count('SELECT') < 40
             replies.append(response.json())
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert state(h) == before
     return elapsed, statements, replies
 
@@ -84,12 +85,12 @@ def test_series_previews_do_not_write_even_when_session_activity_is_due(h, saved
         if statement.lstrip().split()[0].upper() in {'INSERT', 'UPDATE', 'DELETE', 'REPLACE'}:
             writes.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         response = (client.get(f"/api/series/{row['id']}/preview") if saved else
                     client.post('/api/series/preview', json={'value': value}))
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert response.status_code == 200, response.text
     assert writes == [] and 'set-cookie' not in response.headers
     with transaction(h.app.state.engine) as db:

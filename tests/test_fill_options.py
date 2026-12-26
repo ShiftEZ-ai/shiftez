@@ -7,6 +7,7 @@ from apps.api.services.issues import issue_key
 from packages.contracts import schemas as s
 from pydantic import ValidationError
 from tests.legacy_lead import historical_type
+from . import once_a_minute
 from .unit_seed import SqliteScenarioPool, fast_shift, fast_workspace, restore_scenario
 
 PATH = '/api/planner/fill-options'
@@ -1193,7 +1194,6 @@ def companion_case(h, *, minimum=1, pooled=False):
 
 
 def test_targeted_companion_options_match_full_validator_without_more_candidate_work(h, monkeypatch):
-    from sqlalchemy import event
     w, shift, finding = companion_case(h)
     # This distant duty belongs to someone already on the target: candidate trials should omit it.
     w = fast_shift(h, w, start='2026-10-06T08:00:00+02:00', end='2026-10-06T12:00:00+02:00')['workspace']
@@ -1209,7 +1209,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
         queries.append(1)
 
     monkeypatch.setattr(staffing, 'evaluate', measured)
-    event.listen(h.app.state.engine, 'before_cursor_execute', sql)
+    once_a_minute.listen(h.app.state.engine, sql)
     try:
         options(h, w, shift['id'])  # warm the staffing cache so both measured calls compare warm vs warm
         calls.clear()
@@ -1221,7 +1221,7 @@ def test_targeted_companion_options_match_full_validator_without_more_candidate_
         targeted = options(h, w, shift['id'], finding_key=issue_key(finding))
         assert len(queries) == ordinary_sql, 'Targeting must not add per-candidate SQL'
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', sql)
+        once_a_minute.remove(h.app.state.engine, sql)
     assert calls == ordinary_work, 'A current rota check supplies the finding; only bounded candidate trials run'
     assert set(ordinary_work) == {1, len(source['shifts'])}, \
         'Distant work stays outside reduced candidate trials; the whole quota baseline remains complete'

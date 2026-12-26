@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from time import perf_counter
 
 import pytest
-from sqlalchemy import MetaData, Table, event, select
+from sqlalchemy import MetaData, Table, select
 
 from apps.api import models as m
 from apps.api.auth import Actor, effective_roles
@@ -18,6 +18,7 @@ from packages.contracts import schemas as s
 from tests.governance_support import identity, second_department
 from tests.migration_support import current_seed_columns
 from tests.test_data_safety import session_limits_database
+from . import once_a_minute
 
 pytestmark = pytest.mark.postgres
 
@@ -305,12 +306,12 @@ def test_directory_150_people_uses_batched_contact_queries(pg):
             statements.append(statement)
         with transaction(pg.app.state.engine) as db:
             people = [record(p) for p in db.scalars(select(m.Person).limit(count))]
-            event.listen(pg.app.state.engine, 'before_cursor_execute', listened)
+            once_a_minute.listen(pg.app.state.engine, listened)
             begin = perf_counter()
             try:
                 result = visible_people(db, actor, people)
             finally:
-                event.remove(pg.app.state.engine, 'before_cursor_execute', listened)
+                once_a_minute.remove(pg.app.state.engine, listened)
             print(f'contacts people={count} queries={len(statements)} elapsed={perf_counter()-begin:.4f}s')
         assert len(result) == count
         counts.append(len(statements))

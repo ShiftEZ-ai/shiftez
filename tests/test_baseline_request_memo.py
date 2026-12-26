@@ -3,7 +3,6 @@ from datetime import date
 from dataclasses import replace
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import event
 
 from apps.api import models as m, snapshots, workspace_baselines
 from apps.api.db import transaction
@@ -11,6 +10,7 @@ from apps.api.main import create_app
 from apps.api.settings import Settings
 from tests.conftest import TEST_PASSWORD
 from tests.test_rule_catalogue_api import approve, line, propose
+from . import once_a_minute
 
 
 def _drafts(h, count):
@@ -35,7 +35,7 @@ def _profile_listener(engine):
         if "from workspace_baselines" in statement.lower():
             statements.append(statement)
 
-    event.listen(engine, "before_cursor_execute", listener)
+    once_a_minute.listen(engine, listener)
     return statements, listener
 
 
@@ -91,7 +91,7 @@ def test_draft_list_reads_each_baseline_once(h):
     try:
         actual = read_list()
     finally:
-        event.remove(engine, "before_cursor_execute", listener)
+        once_a_minute.remove(engine, listener)
     assert actual == expected
     assert len(statements) == len(drafts)
 
@@ -141,7 +141,7 @@ def test_catalogue_preview_verifies_each_draft_baseline_once(h, monkeypatch, cou
     try:
         response = h.client("admin").post("/api/catalogue/preview", json=_assignment_type_change(h, "violet"))
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     assert response.status_code == 200, response.text
     assert len(calls) == count and len(set(calls)) == count
     assert len(statements) == count
@@ -206,7 +206,7 @@ def test_rule_review_verifies_each_draft_baseline_once(h, monkeypatch, count):
     try:
         response = h.client("approver").get(f"/api/policies/{pending['id']}/review")
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", listener)
+        once_a_minute.remove(h.app.state.engine, listener)
     assert response.status_code == 200, response.text
     assert calls == []
     assert len(statements) == 1

@@ -6,7 +6,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import Actor
@@ -18,6 +18,7 @@ from packages.domain.quotas import METRIC_VERSION
 from packages.domain.time import local_midnight, now as clock_now
 from packages.domain.whereabouts import project, short_label
 from tests.test_timeline_data import actor_for
+from . import once_a_minute
 
 START, END = date(2026, 10, 1), date(2026, 11, 1)
 PATH = '/api/timeline?start=2026-10-01&end=2026-11-01&bucket=month&layers=none'
@@ -318,12 +319,12 @@ def test_department_year_sql_work_budget(h, monkeypatch, record_property):
         statements.append(statement)
     def read(ids):
         statements.clear()
-        event.listen(h.app.state.engine, 'before_cursor_execute', count)
+        once_a_minute.listen(h.app.state.engine, count)
         try:
             with transaction(h.app.state.engine) as db:
                 body = list_data(db, actor_for(h, db), start, end, person_ids=ids, bucket='month', layers='none', limit=150)
         finally:
-            event.remove(h.app.state.engine, 'before_cursor_execute', count)
+            once_a_minute.remove(h.app.state.engine, count)
         return body, len(statements), list(statements)
     one, one_count, _ = read(person_ids[:1])
     all_people, count_queries, queries = read(person_ids)

@@ -1,6 +1,5 @@
 """Offer sheets read each publication once even when a person has many future duties."""
 import pytest
-from sqlalchemy import event
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -9,6 +8,7 @@ from packages.domain.validation import check_contracts
 from tests.test_backend_scale import measure, scale_department
 from tests.test_performance_budget import python_budget
 from tests.test_staff_swaps import ordered_clock
+from . import once_a_minute
 
 
 @pytest.mark.postgres
@@ -31,11 +31,11 @@ def test_department_swap_options_bound_publication_reads(pg, monkeypatch):
         statements = []
         def read(_connection, _cursor, statement, _parameters, _context, _many):
             statements.append(statement)
-        event.listen(pg.app.state.engine, 'before_cursor_execute', read)
+        once_a_minute.listen(pg.app.state.engine, read)
         try:
             result, measured = measure(pg, 'swap-options', lambda: pg.get('staff', '/api/swaps/options'))
         finally:
-            event.remove(pg.app.state.engine, 'before_cursor_execute', read)
+            once_a_minute.remove(pg.app.state.engine, read)
         assert result['assignments'] == expected and len(expected) == 28
         assert result['assignment_id'] == assignments[0]['id']
         assert not result['assignments_partial']

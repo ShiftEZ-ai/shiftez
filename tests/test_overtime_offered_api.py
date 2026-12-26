@@ -6,7 +6,7 @@ import uuid
 from datetime import date, timedelta
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.auth import authenticate
@@ -17,6 +17,7 @@ from packages.domain.fairness import balance_goals, goal_identity, goal_report, 
 from packages.domain.generation import overtime_cap_ids
 from packages.domain.time import aware
 from tests.test_scheduling_facts_api import decide
+from . import once_a_minute
 
 
 def offer(h, person, first, last, start, end, previous=None, required_policy_ids=()):
@@ -330,13 +331,13 @@ def test_retirement_history_is_opt_in_for_inputs_and_snapshots(h):
         if 'definition_history' in statement.lower():
             history_queries.append(statement)
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         with transaction(h.app.state.engine) as db:
             facts = scheduling_inputs(db, [h.seed['department_id']])['scheduling_facts']
         snapshot = h.snapshot(workspace)
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert not history_queries
     assert 'retired_at' not in next(r for r in facts if r['id'] == row['id'])
     assert 'retired_at' not in next(r for r in snapshot['scheduling_facts'] if r['id'] == row['id'])
@@ -698,11 +699,11 @@ def test_offered_hours_use_the_same_observed_service_sets_as_discovery(h, observ
         if "shift_services" in statement.lower():
             observation_queries.append(statement)
 
-    event.listen(h.app.state.engine, "before_cursor_execute", queried)
+    once_a_minute.listen(h.app.state.engine, queried)
     try:
         discovery = eligibility(h)
     finally:
-        event.remove(h.app.state.engine, "before_cursor_execute", queried)
+        once_a_minute.remove(h.app.state.engine, queried)
     assert len(observation_queries) == 1
     assert discovery["eligible"]
     assert {row["starts_on"] for row in discovery["offers"]} == {

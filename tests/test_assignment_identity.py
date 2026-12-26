@@ -9,6 +9,7 @@ from ortools.sat.python import cp_model
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
+from . import once_a_minute
 from .test_generation_apply_scale import completed_proposal
 from .test_governed_leadership import activate, line, proposal
 from .test_rule_catalogue_api import approve, propose, line as rule_line, person
@@ -71,12 +72,12 @@ def assignment_writes(h):
                 count = cursor.rowcount
             writes.append((statement, deepcopy(context.compiled_parameters), count, removed_ids))
 
-    event.listen(h.app.state.engine, 'before_cursor_execute', before_capture)
+    once_a_minute.listen(h.app.state.engine, before_capture)
     event.listen(h.app.state.engine, 'after_cursor_execute', capture)
     try:
         yield writes
     finally:
-        event.remove(h.app.state.engine, 'before_cursor_execute', before_capture)
+        once_a_minute.remove(h.app.state.engine, before_capture)
         event.remove(h.app.state.engine, 'after_cursor_execute', capture)
 
 

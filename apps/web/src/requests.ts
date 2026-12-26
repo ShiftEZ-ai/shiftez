@@ -1,4 +1,4 @@
-import {keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
+import {bidi,keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -750,6 +750,11 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
+/** The duties a swap names, in reading order; `named` draws a duty's name (on its own, so its letters never move the date). */
+function swapParts<T>(r:Row,zone:string,named:(name:string)=>T):(T|string)[]{
+  const duty=(a:Row|null)=>a?[named(String(a.type)),` ${formatDate(a.start,zone)}`]:['a duty in return'];
+  return [...duty(r.offered_assignment),...(r.kind==='give'?[' given away']:[' for ',...duty(r.counteroffered_assignment)]),...(r.reason?[' · ',named(r.reason)]:[])];
+}
 function detail(r:Row,zone:string,ctx?:Context){
   if(isOvertime(r))return overtimeWords(r);
   if(r.source==='scheduling_fact'){
@@ -758,7 +763,7 @@ function detail(r:Row,zone:string,ctx?:Context){
   }
   if(r.source==='pattern')return `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}${r.note?' · '+r.note:''}`;
   if(r.source==='wish')return `${plural(r.points,'point')}${r.note?' · '+r.note:''}`;
-  if(r.source==='swap'){const duty=(a:Row|null)=>a?`${a.type} ${formatDate(a.start,zone)}`:'a duty in return';return `${duty(r.offered_assignment)}${r.kind==='give'?' given away':' for '+duty(r.counteroffered_assignment)}${r.reason?' · '+r.reason:''}`;}
+  if(r.source==='swap')return swapParts(r,zone,name=>name).join('');
   // Recorded leave: its note when the department shows reviewers the details (the server decides); its type only when
   // the title does not already say it ("Annual" / "Details: Annual" said it twice).
   if(r.source==='availability')return [leaveTypeName(r)===title(r)?'':leaveTypeName(r),r.private_reason].filter(Boolean).join(' · ');
@@ -776,7 +781,7 @@ export function requestDetailNode(r:Row,zone:string,ctx:Context,full=true):(Node
     if(r.proposer_name||r.proposer_person_id)parts.push(...(parts.length?[' · ']:[]),'proposed by ',personRef(r.proposer_person_id,r.proposer_name,ctx.navigate,{full,missing:'Someone'}));
     return parts;
   }
-  return detail(r,zone,ctx);
+  return r.source==='swap'?swapParts<Node>(r,zone,name=>bidi(name)):detail(r,zone,ctx);
 }
 const detailNode=requestDetailNode;
 /** Duties on rotas still being planned that the request overlaps (schedule_impact: sent to coordinators and approvers). */

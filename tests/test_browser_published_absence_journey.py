@@ -226,6 +226,7 @@ def test_staff_own_published_warning_is_private_readonly_on_phone(
         context.close()
 
 
+@pytest.mark.both_looks
 def test_amendment_names_approved_leave_and_open_cover_on_the_unchanged_duty(browser, live_server, h):
     _, amendment = two_person_duty_amendment(h)
     [duty] = h.detail(amendment)['shifts']
@@ -263,9 +264,10 @@ def test_amendment_open_cover_and_person_card_fit_in_the_phone_week(browser, liv
         context.close()
 
 
-@pytest.mark.parametrize('viewport,scheme', [
-    pytest.param({'width': 1440, 'height': 900}, 'light', id='desktop-light'),
-    pytest.param({'width': 390, 'height': 844}, 'dark', id='phone-dark'),
+@pytest.mark.parametrize('schedule_look,viewport,scheme', [
+    pytest.param('default', {'width': 1440, 'height': 900}, 'light', id='default_look-desktop-light'),
+    pytest.param('earlier', {'width': 1440, 'height': 900}, 'light', id='earlier_look-desktop-light'),
+    pytest.param('earlier', {'width': 390, 'height': 844}, 'dark', id='phone-dark'),  # a phone has the earlier page only
 ])
 def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass(
         browser, live_server, h, published_absence_case, viewport, scheme):
@@ -327,6 +329,7 @@ def test_staff_published_duty_panel_keeps_leave_warning_without_false_check_pass
             context.close()
 
 
+@pytest.mark.both_looks
 def test_partial_leave_names_absence_and_broken_rule_in_draft_and_published_week(browser, live_server, h):
     leave_start, duty_end = '2026-10-04T12:00:00+02:00', '2026-10-04T16:00:00+02:00'
     pub, amendment = two_person_duty_amendment(h, end=duty_end)
@@ -415,6 +418,7 @@ def _wait_availability_pulse(page, since):
     page.clock.run_for(1000)
 
 
+@pytest.mark.both_looks
 def test_open_staff_duty_panel_updates_live_on_newly_recorded_leave(browser, live_server, h):
     """Two-session live regression: when a coordinator records new Annual leave covering a published duty,
     an employee's already-open duty panel updates live without a reload (on phone 390px light and desktop

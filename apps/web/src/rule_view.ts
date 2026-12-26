@@ -237,6 +237,15 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
+/** Keep people and session predicates separate when a scope needs its full condition wording. */
+function conditionPart(tree:Conditions, keep:(field:string)=>boolean):Conditions|null{
+  const conditions=tree.conditions.flatMap(c=>{
+    if(!('conditions' in c))return keep(c.field)?[c]:[];
+    const nested=conditionPart(c,keep);
+    return nested?.conditions.length?[{...nested}]:[];
+  });
+  return conditions.length?{match:tree.match,conditions}:null;
+}
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
 const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
 const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,field,v));
@@ -245,7 +254,8 @@ const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,fie
 export function whoShort(scope:Row,name:Name,shown=2):string{
   const parts=simpleScope(scope);
   if(!parts){const tree=scopeAsConditions(scope||{});
-    return conditionsText({match:tree!.match,conditions:tree!.conditions.filter(c=>'conditions' in c||PERSON(c.field))},(f,v)=>valueName(name,f,v))||'Everyone';}
+    const people=conditionPart(tree!,PERSON);
+    return (people&&conditionsText(people,(f,v)=>valueName(name,f,v)))||'Everyone';}
   const all=[...parts].filter(([f])=>PERSON(f)).flatMap(([f,ids])=>names(name,f,ids));
   return !all.length?'Everyone':all.length>shown?`${all.slice(0,shown).join(', ')} +${all.length-shown}`:all.join(', ');
 }
@@ -259,14 +269,16 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   if(!tree)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
   // Conditions too complex for one place phrase are told whole; else only those about people.
-  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):conditionPart(tree,PERSON)?.conditions||[];
   const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
   // A rank's name is never made into a noun or a plural.
   const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
     :` (${(short?conditionsSummary:conditionsText)({match:tree.match,conditions:about},(f,v)=>valueName(name,f,v))})`;
+  const session=parts?null:conditionPart(tree,field=>SESSION_FIELDS.includes(field));
   const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
+  const complexWhere=session?`where ${conditionsText(session,(f,v)=>valueName(name,f,v))}`:'';
   return {who:n=>person(n)+who,
-    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
+    where:complexWhere||[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{
@@ -377,6 +389,8 @@ export function ruleDetails(rule:Row,zone:string):string[]{
 /** Which sessions, short: "Physical UCC, Virtual UCC, together · Day shift · Sun–Thu · 08:00–16:00". */
 export function whereShort(scope:Row,rule:Row,name:Name):string{
   // The rule's sentence already names its clinics and duty types: not again.
+  const complex=simpleScope(scope)===null;
+  if(complex)return [scopeWords(scope,name,true).where,scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):''].filter(Boolean).join(' · ');
   const parts=WHERE_IN_SENTENCE.includes(rule.kind)?new Map():simpleScope(scope)||new Map(),list=(f:string)=>names(name,f,parts.get(f)||[]).join(', ');
   const days=scope?.weekdays&&scope.weekdays.length<7?daysWords(scope.weekdays,true):'';
   const hours=(scope?.start_time||'00:00')!=='00:00'||(scope?.end_time||'24:00')!=='24:00'?`${scope.start_time||'00:00'}–${scope.end_time||'24:00'}`:'';

@@ -108,6 +108,24 @@ export const WAITING='Waiting for approval',ENDS_SOON=`Ends within ${LINE_ENDING
 export const linesOf=(e:Entry):RuleLine[]=>(e.rule?.definition?.rule?.lines||[]) as RuleLine[];
 export const isOn=(e:Entry)=>!!e.rule&&e.rule.definition.rule.on!==false;
 
+const lineScopeKey=(line:RuleLine)=>JSON.stringify({who:line.who||null,where:line.where||null,weekdays:line.weekdays||[]});
+/** A rest-after-run line needs a matching hard cap to make its run end. */
+export const missingRunCap=(rest:Entry,caps:Entry|undefined):RuleLine[]=>{
+  if(rest.id!=='rest_after_duty_run'||!caps||caps.proposed)return [];
+  const capLines=linesOf(caps),missing:RuleLine[]=[];
+  for(const line of linesOf(rest)){
+    const settings=line.settings?.rest_after_duty_run||{},types=(settings.assignment_type_ids||[]) as string[];
+    if(!types.length||!line.numbers?.min?.value)continue;
+    const found=capLines.some(cap=>capScopeMatches(cap,line,types));
+    if(!found)missing.push(line);
+  }
+  return missing;
+};
+const capScopeMatches=(cap:RuleLine,rest:RuleLine,types:string[])=>{
+  const settings=cap.settings?.max_consecutive_duty_days||{},capTypes=(settings.assignment_type_ids||[]) as string[];
+  return cap.numbers?.max?.value!=null&&lineScopeKey(cap)===lineScopeKey(rest)&&capTypes.length===types.length&&capTypes.every(type=>types.includes(type));
+};
+
 // ---- One draft per rule, shared by the Rules database and a rule's page (changes accumulate until proposed) ----
 export type Settings=Record<string,Record<string,any>>;
 /** `seen`: the line ids the draft started from. A default seeded meanwhile keeps the rule's id and revision, so the
@@ -374,7 +392,7 @@ const SIDE_ORDER=['category_ids','programme_ids','tags','capability_ids','rotati
 const PEOPLE_IN_WHERE='usual_assignee_ids';
 function sideCounts(lines:readonly RuleLine[],side:'who'|'where',names:Namer,none:string):string{
   let any=false;const kinds=new Map<string,Set<string>>();
-  for(const l of lines){const v=(side==='who'?[...valuesOf(l.who),...valuesOf(l.where).filter(x=>x.field===PEOPLE_IN_WHERE)]:valuesOf(l.where).filter(x=>x.field!==PEOPLE_IN_WHERE)).filter(x=>x.op!=='none');if(!v.length)any=true;
+  for(const l of lines){const v=(side==='who'?[...valuesOf(l.who),...valuesOf(l.where).filter(x=>x.field===PEOPLE_IN_WHERE)]:valuesOf(l.where).filter(x=>x.field!==PEOPLE_IN_WHERE)).filter(x=>!negativeOp(x.op));if(!v.length)any=true;
     for(const x of v){const k=names.tag(x.value)?'tags':x.field;let set=kinds.get(k);if(!set)kinds.set(k,set=new Set());set.add(x.value);}}
   const at=(k:string)=>{const i=SIDE_ORDER.indexOf(k);return i<0?SIDE_ORDER.indexOf('person_ids')-.5:i;};
   return [...(any?[none]:[]),...[...kinds].sort((a,b)=>at(a[0])-at(b[0])).map(([k,set])=>plural(set.size,...(KIND_NOUN[k]||['value','values'])))].join(', ');
@@ -816,6 +834,15 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // Sent or failed, the page is drawn again then (editable again, or showing the new proposal).
     redrawWhenSettled(target,refresh);}
   const saved=linesOf(e),draft=pageDraft(e),own=new Set([e.rule,e.proposed,...e.also_in_force||[]].map(r=>r?.id)),dateNotices=(data.rule_notices||[]).filter(n=>n.source_kind!=='fact'&&own.has(n.rule_id));
+  const capEntry=data.entries.find(x=>x.id==='consecutive_duty_days'),missingRunLines=missingRunCap(e,capEntry);
+  const runAdvice=editable&&missingRunLines.length&&capEntry?(()=>{
+    const source=missingRunLines[0],types=(source.settings?.rest_after_duty_run?.assignment_type_ids||[]) as string[],days=Number(source.settings?.rest_after_duty_run?.run_days||0);
+    const add=button('Add Duty types in a row',()=>confirmAction('Add Duty types in a row',`Adds a maximum of ${days} ${days===1?'day':'days'} for the same duty types and scope. It applies after approval.`,async reason=>{
+      const capDraft=draftOf(capEntry),line:RuleLine={...newLine(capEntry),...(source.who?{who:clone(source.who)}:{}),...(source.where?{where:clone(source.where)}:{}),...(source.weekdays?{weekdays:clone(source.weekdays)}:{}),starts_on:source.starts_on,ends_on:source.ends_on,
+        numbers:{max:{value:days,level:'mandatory'}},settings:{max_consecutive_duty_days:{assignment_type_ids:types}}};
+      capDraft.on=true;capDraft.lines=[...capDraft.lines,line];await propose(capEntry,capDraft,reason);notify('Duty types in a row proposed. It applies once another authorised person approves it.','success');await refresh();},'Propose'),'secondary small');
+    const box=note('The run continues until a later matching duty stops it. Add a limit on days in a row to end it.','info');box.append(' ',add);return box;
+  })():'';
   learnRunOut(dateNotices,[e],own);
   const rows:LineRow[]=[];
   // The draft's changes are worked out once per change (draftEdits, which changed() moves), not per number cell: every cell
@@ -1075,7 +1102,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     // Person lines go through approval like any line; a safety rule's never weaken it.
     live?el('div',{class:'rc-facts'},ruleFacts([['Person lines',e.safety&&!e.mixed_safety?'Allowed, never weaker, with approval':'Allowed, with approval'],['Checked against','Rotas being planned']])):'',
     canEdit?'':el('p',{class:'hint'},WHO_EDITS_RULES),
-    o.bench?'':movedNote(e,names,()=>void refresh()),waiting||'',  // the new page says it above every view
+    o.bench?'':movedNote(e,names,()=>void refresh()),waiting||'',runAdvice,  // the new page says it above every view
     ...ruleProblemDetails(dateNotices,{openLine:id=>panel.open(id),has:id=>saved.some(l=>l.id===id),settle:()=>{o.setLeave?.(null);o.navigate(ATTENTION_LINK);}}),issues,leaves,
     editable&&e.legacy_leads?leadsNote(e.legacy_leads):'',
     editable?familyNote(e,names,changes,refresh):'',
@@ -1241,9 +1268,13 @@ export function groupings(ctx:Context,names:Namer,today:string){
   const ranks=new Map<string,string[]>();
   for(const m of ctx.catalogues.memberships||[])if(on(m))ranks.set(m.person_id,[...(ranks.get(m.person_id)||[]),names.label('category_ids',m.category_id)]);
   const people=(tag:string)=>membersOf(ctx,tag).filter(m=>m.kind==='people').map(m=>m.id);
-  const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>v.op!=='none');
+  const named=(l:RuleLine)=>valuesOf(l.who).filter(v=>!negativeOp(v.op));
   const places=new Map((ctx.catalogues.locations||[]).map(r=>[r.id,r]));
   const top=(id:string)=>{let r=places.get(id),n=0;while(r?.parent_id&&places.has(r.parent_id)&&n++<20)r=places.get(r.parent_id);return r?labelOf(r):'No building';};
+  const includedOrExcept=(values:{field:string;value:string;op:string}[],label:(v:{field:string;value:string;op:string})=>string,none:string)=>{
+    const positive=values.filter(v=>!negativeOp(v.op)).map(label),negative=values.filter(v=>negativeOp(v.op)).map(label);
+    return positive.length?[...new Set(positive),...(negative.length?[`Except ${[...new Set(negative)].join(', ')}`]:[])]:negative.length?[`Except ${[...new Set(negative)].join(', ')}`]:[none];
+  };
   return {
     kind:(l:RuleLine)=>{const v=named(l);if(!l.who?.conditions.length)return 'Everyone';if(!v.length||l.who.conditions.some(c=>'conditions' in c))return 'Combined filters';if(tier(l)===3)return 'People';
       const k=new Set(v.map(x=>names.tag(x.value)?'Tags':x.field==='category_ids'?'Ranks':x.field==='programme_ids'?'Programmes':x.field==='person_ids'?'People':'Other groups'));
@@ -1252,7 +1283,7 @@ export function groupings(ctx:Context,names:Namer,today:string){
       return [...new Set(v.flatMap(x=>{if(names.tag(x.value)){const r=new Set(people(x.value).flatMap(p=>ranks.get(p)||[]));return r.size===1?[...r]:['Several ranks'];}
         return x.field==='category_ids'?[names.label(x.field,x.value)]:x.field==='person_ids'?ranks.get(x.value)||['No rank']:['Other groups'];}))];},
     person:(l:RuleLine)=>{const v=named(l).filter(x=>x.field==='person_ids'&&!names.tag(x.value));return v.length?v.map(x=>names.label(x.field,x.value)):'Not a person';},
-    tags:(l:RuleLine)=>{const t=[...valuesOf(l.who),...valuesOf(l.where)].filter(x=>names.tag(x.value)).map(x=>names.label(x.field,x.value));return t.length?t:'No tag';},
+    tags:(l:RuleLine)=>includedOrExcept([...valuesOf(l.who),...valuesOf(l.where)].filter(x=>names.tag(x.value)),x=>names.label(x.field,x.value),'No tag'),
     of:(tree:Conditions|null|undefined,fields:string[],none:string)=>{
       const v=valuesOf(tree).filter(x=>fields.includes(x.field)||names.tag(x.value));
       if(!v.length)return none;
@@ -1261,8 +1292,8 @@ export function groupings(ctx:Context,names:Namer,today:string){
       return ['Except '+v.map(x=>names.label(x.field,x.value)).join(', ')];
     },
     clinicType:(l:RuleLine)=>{if(!l.where)return 'All clinics';const services=new Map((ctx.catalogues.services||[]).map(r=>[r.id,r]));
-      return valuesOf(l.where).map(x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places');},
-    building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');return v.length?v.map(x=>top(x.value)):'No building';},
+      return includedOrExcept(valuesOf(l.where),x=>names.tag(x.value)?names.label(x.field,x.value):x.field==='service_ids'?words(String(services.get(x.value)?.mode||'unspecified')):'Other places','All clinics');},
+    building:(l:RuleLine)=>{const v=valuesOf(l.where).filter(x=>x.field==='location_ids');return includedOrExcept(v,x=>top(x.value),'No building');},
   };
 }
 export const levelOf=(l:RuleLine&LineNumbers,applied?:AppliedLine)=>{

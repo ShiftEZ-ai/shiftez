@@ -13882,7 +13882,7 @@ RULE_HELP = {
     'handover_overlap': 'One person from each duty must be present together at the same place for the minimum uninterrupted time. Both must match Who.',
     'team_lead_requirement': 'Sets the minimum and maximum named leaders. Count them per duty or across matching concurrent duties. Whole-duty leaders cover every required interval; continuous cover may pass between qualified leaders.',
     'min_rest': 'After a duty ends, the person is off for at least this many hours before their next duty starts.',
-    'rest_after_duty_run': 'Rest starts when the final duty of the run ends. The person must have this many hours off before starting any duty.',
+    'rest_after_duty_run': 'Rest starts when the run ends. Another matching duty extends it. To end the run, add Duty types in a row.',
     'max_hours': 'Adds up each person’s duty hours in a day, a week or a rolling window, and flags anything over the limit.',
     'max_duties': 'Counts each person’s duties in a day, a week or a rolling window, and flags anything over the limit.',
     'max_consecutive_days': 'Counts the days a person works in a row. A day without a duty starts the count again.',

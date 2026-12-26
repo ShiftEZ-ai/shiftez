@@ -15,7 +15,7 @@ from packages.domain import schedule_export as files
 from packages.domain.time import aware
 from .governance_support import identity
 from .test_series_overlap_publications import imported_publication
-from .test_schedule_export import csv_rows, download, draft_source, issue_rota, published_source, workbook_rows
+from .test_schedule_export import coverage_of, csv_rows, download, draft_source, issue_rota, published_source, workbook_rows
 
 TEAM = ("coordinator", "approver", "admin", "programme_lead", "auditor")
 PRIVATE = "Synthetic private explanation"
@@ -53,11 +53,11 @@ def statuses(h, source, role="coordinator", **scope):
     """{session: ({person: status}, coverage)} of the grouped CSV, which the workbook repeats."""
     rows = csv_rows(download(h, role, source, **scope))
     book = next(iter(workbook_rows(download(h, role, source, format="xlsx", grouping=None, **scope).content).values()))
-    assert sorted((r["Session ID"], r["Person"], r["Status"], r.get("Coverage", "")) for r in rows) == sorted(
-        (r["Session ID"], r["Person"], r["Status"], r.get("Coverage", "")) for r in book)
+    assert sorted((r["Session ID"], r["Person"], r["Status"], coverage_of(r) or "") for r in rows) == sorted(
+        (r["Session ID"], r["Person"], r["Status"], coverage_of(r) or "") for r in book)
     result = {}
     for row in rows:
-        result.setdefault(row["Session ID"], ({}, row.get("Coverage")))[0][row["Person"]] = row["Status"]
+        result.setdefault(row["Session ID"], ({}, coverage_of(row)))[0][row["Person"]] = row["Status"]
     return result
 
 

@@ -55,8 +55,8 @@ def csv_rows(response):
 
 
 def coverage_of(row):
-    """Its head says when the check is not current."""
-    return next(value for name, value in row.items() if name.startswith("Coverage"))
+    """Its head says when the check is not current. None: a file without the column."""
+    return next((value for name, value in row.items() if name.startswith("Coverage")), None)
 
 
 def workbook_rows(content):

@@ -336,7 +336,7 @@ CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     **_names("projection", """
-        fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
+        direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
         summary_check_v2 warm workspace_score
     """, scoped("workspace_read_projections")),

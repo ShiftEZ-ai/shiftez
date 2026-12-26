@@ -215,6 +215,62 @@ process.exit(0);
     assert got['staffUnpublished'] == {'footerNodes': 1, 'footerText': ''}
 
 
+def test_fairness_filtered_empty_row_is_removed_and_recreated_across_filter_changes(client_modules):
+    api_url = json.dumps((client_modules / 'api.js').as_uri())
+    dom_url = json.dumps((client_modules / 'dom.js').as_uri())
+    fairness_url = json.dumps((client_modules / 'fairness.js').as_uri())
+    got = _run_node(FAIRNESS_FOOTER_DOM + f"""
+const api = await import({api_url});
+const dom = await import({dom_url});
+const fx = await import({fairness_url});
+const {{el, CAPABILITY}} = dom;
+const reply = body => new Response(JSON.stringify(body), {{status: 200, headers: {{'content-type': 'application/json'}}}});
+const ws = {{id: 'w-1', name: 'October rota', starts_on: '2026-10-01', ends_on: '2026-11-01', status: 'published'}};
+globalThis.fetch = async path => {{
+  const u = String(path);
+  if (u.startsWith('/api/table-views')) return reply({{views: []}});
+  if (u.startsWith('/api/home/rotas')) return reply({{workspaces: [ws]}});
+  if (u.startsWith('/api/fairness/goals')) return reply({{workspace: ws, schedule: null, score_trend: [], goals: []}});
+  if (u.startsWith('/api/fairness/distribution')) return reply({{metric: 'duties', unit: 'duties', basis: 'reference', share_by: 'available_days', people: []}});
+  if (u.startsWith('/api/fairness/exposure')) return reply({{rows: [], cols: [], cells: []}});
+  return reply({{}});
+}};
+const pageCtx = {{
+  me: {{identity_id: 'u-1', person_id: 'p1', organisation: {{timezone: 'UTC', week_start: 6}}, department: {{name: 'Dept'}}, roles: ['coordinator']}},
+  catalogues: {{people: [{{id: 'p1', display_name: 'Staff 01'}}], assignment_types: [], services: [{{id: 's1', name: 'Clinic Alpha'}}], locations: [], categories: [], capabilities: [], programmes: [], rotation_types: [], cohorts: []}},
+  ready: async () => {{}}, refresh: async () => {{}}, navigate() {{}}, setWorkspace() {{}},
+  permits: (...caps) => caps.includes(CAPABILITY.COORDINATOR),
+}};
+const pane = el('div');
+document.body.append(pane);
+const wait = async () => {{ for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); }};
+const filteredEmpty = () => pane.querySelectorAll('.fx-filtered-empty').length;
+await fx.fairnessPage(pageCtx, pane, {{}});
+await wait();
+const initial = filteredEmpty();
+const filterButton = () => [...pane.querySelectorAll('.dt-tool')].find(b => (b.getAttribute('aria-label') || '').startsWith('Filter'));
+const chooseClinic = () => {{
+  let panel = document.querySelector('.popover[aria-label="Filter"]');
+  if (!panel) {{ filterButton().click(); panel = document.querySelector('.popover[aria-label="Filter"]'); }}
+  const clinic = [...panel.querySelectorAll('.pick-button')].find(b => (b.getAttribute('aria-label') || '').startsWith('Clinics:'));
+  clinic.click();
+  [...document.querySelectorAll('.picker-row')].find(r => r.textContent.trim() === 'Clinic Alpha').click();
+}};
+chooseClinic();
+await wait();
+const filtered = filteredEmpty();
+document.querySelector('.popover[aria-label="Filter"] .dt-clear').click();
+await wait();
+const cleared = filteredEmpty();
+chooseClinic();
+await wait();
+const filteredAgain = filteredEmpty();
+console.log(JSON.stringify({{initial, filtered, cleared, filteredAgain}}));
+process.exit(0);
+""")
+    assert got == {'initial': 0, 'filtered': 1, 'cleared': 0, 'filteredAgain': 1}
+
+
 def test_embedded_wishes_panel_never_replaces_fairness_footer_for_auditor_and_programme_lead(client_modules):
     api_url = json.dumps((client_modules / 'api.js').as_uri())
     dom_url = json.dumps((client_modules / 'dom.js').as_uri())

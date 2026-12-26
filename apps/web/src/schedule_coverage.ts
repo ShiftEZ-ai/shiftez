@@ -77,7 +77,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     if(!sessions?.length){td.append(el('span',{class:'sr-only'},'No session'));return td;}
     const sum=coverSum(b,sessions),title=`${row}, ${c.label}`,away=[...new Set(sessions.map(usualAbsenceWords).filter(Boolean))];
     const written=['closed','unchecked'].includes(sum.tone)?[]:sum.words.filter(w=>w!==READ_ONLY);
-    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
+    const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'data-focus-key':`cell:${row}:${c.key}`,'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
       sum.tone==='bad'?wbIcon('triangle-alert',12):sum.tone==='short'?wbIcon('circle-alert',12):null,sum.tone==='closed'?el('span',{},'Closed'):el('b',{class:'wl-n'},number(sum)),
       written.length?el('small',{class:'wl-cell-word'},written.join(' · ')):null,lockOf(b,sessions),waitOf(b,sum.old));
     counted(btn,sum,sessions);
@@ -103,7 +103,7 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
   for(const {shown:g,sessions} of groups){
     const shut=!!o.shut?.(g.key),grouped=groups.length>1||!!b.groupLabel,byColumn=(list:readonly Row[])=>{const m=new Map<string,Row[]>();for(const s of list){const k=o.columnOf(s),l=m.get(k);if(l)l.push(s);else m.set(k,[s]);}return m;};
     if(grouped){
-      const sums=byColumn(sessions),name=el(o.toggle?'button':'span',{class:'wl-cover-group',...(o.toggle?{type:'button','aria-expanded':String(!shut)}:{})},o.toggle?wbIcon(shut?'chevron-right':'chevron-down',14):null,
+      const sums=byColumn(sessions),name=el(o.toggle?'button':'span',{class:'wl-cover-group',...(o.toggle?{type:'button','aria-expanded':String(!shut),'data-focus-key':'group:'+g.key}:{})},o.toggle?wbIcon(shut?'chevron-right':'chevron-down',14):null,
         g.icon()?el('span',{class:'wl-ico duty-'+g.hue,'aria-hidden':'true'},g.icon()):null,el('b',{},g.name),shut?fixCount(key,facts.toFix(sessions)):null,shut?waitOf(b,sessions):null);
       name.addEventListener('click',()=>o.toggle?.(g.key));
       body.append(el('tr',{class:'wl-cover-head'},el('th',{scope:'rowgroup'},name),...o.columns.map(c=>total(sums.get(c.key),`${g.name}, ${c.label}`,weak(c)?'weekend':'')),o.totals?total(ofDraft(sessions),g.name):null));

@@ -747,12 +747,14 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       const others=o.hidePlanningBadges||isClosed(s)||told?[]:sessionErrs.filter(f=>!(open&&OPEN_PLACE_CODES.has(String(f.code)))&&!(gap&&(gap==='lead'?leadCodes.has(String(f.code)):isCoverCode(f.code)&&!leadCodes.has(String(f.code))))&&!(clashesOf(s).length&&f.code==='TIME_OVERLAP')&&!(teams.some(x=>x.problem)&&BOX_CODES.has(String(f.code))));
       const away=o.hidePlanningBadges?null:awayOn(s,s.publication_id?'published':String(o.data?.workspace.status||''),ofShift.get(s.id)||[],fullName,notice?me:null);
       if(away?.unsaid)others.push({id:'away:'+s.id,revision:0,code:'UNAVAILABLE',severity:'error',message:away.words,shift_id:s.id});
+      // Said where the name stands: "O. Field away". Somebody drawn in a team box keeps the line below.
+      const gone=away&&on('people')&&!dropOwn?rest.filter(p=>away.ids.includes(String(p.person_id))):[],here=gone.length?rest.filter(p=>!gone.includes(p)):rest;
       const boxes=teams.length?el('span',{class:'ag-teams'},...teams.map(x=>teamView(x.t,{density:'card',presentational:true,nameOf:short,fullName,rankOf:rank,problem:x.problem,layout:teamLayout(),hue:dutyColour(s),key})),
         // Coded names: the item's own full line already says everyone in words.
         namesHidden()?null:el('span',{class:'sr-only'},teams.map(x=>teamLabel(x.t,fullName,rank,x.problem)).join('; '))):null;
-      const who=!on('people')?[]:dropOwn?rest.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
+      const who=!on('people')?[]:dropOwn?here.map((p:Row)=>{const sup=showPairs('agenda')&&p.supervisor_person_id;
           return p.person_id===me?(sup?'(with '+nameOf(sup)+')':''):nameOf(p.person_id)+(sup?' (with '+nameOf(sup)+')':'');}).filter(Boolean)
-        :showPairs('agenda')?[teamText(rest,nameOf,tl,s.participants as Row[])].filter(Boolean):s.participants.map((p:Row)=>nameOf(p.person_id)+tl(p));
+        :showPairs('agenda')?[here.length?teamText(here,nameOf,tl,s.participants as Row[]):''].filter(Boolean):here.map((p:Row)=>nameOf(p.person_id)+tl(p));
       // The TL in the line of names: that line is its mark (the names are words, TL the shared tag).
       const led=!dropOwn&&on('lead')&&leadMark.on&&on('people')&&(showPairs('agenda')?rest:s.participants as Row[]).some(p=>p.team_lead);
       // Open places, rule issues and closures are written on the item; the key explains only colours and marks.
@@ -763,17 +765,18 @@ export function sessionItems(ctx:Context,hooks:Pick<WeekHooks,'name'|'details'|'
       // tooltip and accessible name, and the item opens the session with everyone in full.
       const all=s.participants.length?teamText(s.participants as Row[],id=>id===you?'You':fullNameOf(people.get(id))):'';
       const full=namesHidden()?all:'',tip=full||(who.join(', ').length>80?all:'');
-      const named=who.length?who.join(', '):dropOwn||boxes||!on('people')?'':'No one yet';
+      const named=who.length?who.join(', '):dropOwn||boxes||gone.length||!on('people')?'':'No one yet';
       if(named)line.splice(whoAt,0,(n=>{const sw=led?markTag('lead'):null;return sw?key.mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;})(el('span',{class:'ag-part','data-part':'people'},named)));
+      const goneLine=gone.length?el('small',{class:'ag-away',...(full?{'aria-hidden':'true'}:{})},`${gone.map(p=>nameOf(p.person_id)+tl(p)).join(', ')} away`):null;
       const ownTurnaround=own&&!isClosed(s)?o.turnarounds?.get(String(s.id)):null;
       const b=el('button',{type:'button',class:`ag-item${own?' mine':''}${isClosed(s)?' cancelled':''}`,'data-session':s.id,'data-person':s.participants.map((p:Row)=>p.person_id).join(' '),...(own?{'aria-current':'true'}:{}),...(tip?{'data-tip':tip}:{})},
         time?el('span',{class:'ag-time mono','data-part':'time'},time.text):null,
         // What the session is, for a screen reader, when the view hides its time or duty name.
         !time||!head.some(x=>x.key==='duty')?el('span',{class:'sr-only'},`${s.type_snapshot.name}, ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`):null,
-        el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,boxes,
+        el('span',{class:'ag-what'},el('strong',{},...itemNodes(head,key,()=>'ag-part').flatMap((n,i)=>i?[' · ',n]:[n]),isClosed(s)?' · closed':''),line.length?el('small',{class:'clamp-2',...(full?{'aria-hidden':'true'}:{})},...line.flatMap((n,i)=>i?[' · ',n]:[n])):null,goneLine,boxes,
           full?el('span',{class:'sr-only'},[...itemWords(parts.filter(x=>x!==time&&!HEAD.has(x.key))),...(on('people')?[full]:[])].join(' · ')):null,
           turnaroundNode(ownTurnaround,'ag-turnaround'),
-          away?el('small',{class:'ag-leave',...(away.unsaid?{'aria-hidden':'true'}:{})},away.words):null,notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
+          away&&away.count>gone.length?el('small',{class:'ag-leave',...(away.unsaid?{'aria-hidden':'true'}:{})},away.words):null,notice?el('small',{class:'ag-leave'},notice):own&&s.leave_status_unknown?el('small',{class:'ag-leave unknown'},'Leave status unavailable'):null,(n=>n&&key.mark(n,'clash',CLASH_SWATCH(),CLASH_WORDS))(clashTag(s))),
         open?markOpen(key,el('span',{class:'ag-open'},`${open} open`),el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'1 open'))
           :gap?(role=>markRoleGap(key,el('span',{class:'ag-open'},ROLE_GAP_WORDS[role]),role,el('span',{class:'ag-open lg-mark','aria-hidden':'true'},'!')))(gap):null,
         others.length?agIssue(others):null,

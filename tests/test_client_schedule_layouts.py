@@ -34,6 +34,13 @@ def test_a_month_starts_on_the_chosen_weekday_and_steps_over_hidden_ones(client_
     ({'errors': 1, 'sessions_to_fix': 0}, 'fix', False, ['bad', 0, '1 must fix']),  # of the day, on no session
     ({'errors': 0}, 'fix', False, ['ok', 0, 'nothing to fix']),
     ({'errors': 0}, 'fix', True, ['unchecked', 0, 'not checked yet']),
+    # Its last check does not hold (a rule changed since): what that found stays, and nothing is green.
+    ({'errors': 0}, 'fix', 'stale', ['unchecked', 0, 'nothing to fix, from the last check']),
+    ({'errors': 1, 'sessions_to_fix': 1}, 'fix', 'stale', ['bad', 1, '1 to fix, from the last check']),
+    ({'errors': 0, 'places_open': 1}, 'fix', 'stale', ['better', 0, '1 open place, from the last check']),
+    ({'errors': 0, 'sessions_waiting': 1}, 'fix', 'stale', ['unchecked', 0, '1 being checked']),
+    ({'errors': 0, 'places_needed': 4, 'places_filled': 4}, 'fill', 'stale', ['unchecked', 0, '4 of 4 places filled, from the last check']),
+    ({'errors': 0}, 'fill', 'stale', ['unchecked', 0, '3 sessions, from the last check']),
     ({'errors': 0, 'places_needed': 4, 'places_filled': 3}, 'fill', False, ['short', 1, '3 of 4 places filled']),
     ({'errors': 0, 'places_needed': 4, 'places_filled': 4}, 'fill', False, ['ok', 0, '4 of 4 places filled']),
 ])
@@ -42,6 +49,19 @@ def test_a_day_of_the_year_answers_one_question(client_modules, entry, show, unc
                              '(()=>{const d=m.yearDay([input.entry],input.show,0,input.unchecked);return [d.tone,d.count,d.words];})()',
                              {'entry': {'source': 'r', 'sessions': 3, 'warnings': 0, **entry}, 'show': show, 'unchecked': unchecked})
     assert got == said
+
+
+def test_only_a_checked_draft_whose_check_no_longer_holds_is_marked(client_modules):
+    """A rule changed since the check: the draft on screen loses its green days in both looks of Year; what is published
+    keeps its own, and a rota that was never checked still says so."""
+    data = {'sources': [{'id': 'd', 'name': 'Draft', 'kind': 'draft', 'checked': True}, {'id': 'n', 'name': 'New', 'kind': 'draft', 'checked': False},
+                        {'id': 'p', 'name': 'Out', 'kind': 'published', 'checked': True}]}
+    said = """(()=>{const day=(id,holds)=>{const s=m.withStale(input,id,holds).sources.find(x=>x.id===id),e={source:id,sessions:1,errors:0,warnings:0};
+        return [m.dayTone([e],new Map([[id,s]])),m.describeDayEntry(e,s)];};
+        return [day('d',true),day('d',false),day('n',false),day('p',false)];})()"""
+    assert run_with_listeners(client_modules, 'schedule.js', said, data) == [
+        ['', 'Draft, draft, 1 session'], ['unchecked', 'Draft, draft, 1 session, from the last check'],
+        ['unchecked', 'New, draft, 1 session, not checked yet'], ['issued', 'Out, published, 1 session']]
 
 
 AWAY = {'errors': 0, 'sessions_to_fix': 0, 'places_needed': 3, 'places_filled': 3, 'people_on': 4,

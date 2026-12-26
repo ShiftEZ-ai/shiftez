@@ -3702,7 +3702,7 @@ details>summary{padding:var(--space-1-5) 0}
 .ag-time{flex:none;min-width:84px;font-size:var(--text-xs);color:var(--muted);padding-top:var(--space-0-5)}
 .ag-what{display:flex;flex-direction:column;min-width:0}
 .ag-what small{color:var(--muted);font-size:var(--text-xs);overflow-wrap:anywhere}
-.ag-what small.ag-leave{color:var(--amber-ink);font-weight:600}
+.ag-what small.ag-leave{color:var(--amber-ink);font-weight:600}.ag-what small.ag-away{color:var(--err-text);font-weight:600}
 .ag-what small.ag-turnaround{margin-top:var(--space-0-5)}
 .ag-item.mine .ag-what small.ag-turnaround{color:var(--duty-ink,var(--muted))}
 .ag-item.mine .ag-what small.ag-turnaround.tight,.ag-what small.ag-turnaround.tight{color:var(--warn-text);font-weight:600}

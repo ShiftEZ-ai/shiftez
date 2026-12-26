@@ -32,6 +32,10 @@ const BATCH=40;
 type Unit={s:Row;pid:string;day:string};
 type Line={key:string;name:string;colour?:string;pid?:string;units:Unit[]};
 
+/** The group folded or opened last: the grid drawn in its place gives the focus back to that head, now or with a later batch. */
+let refocus='';
+const focusFold=(t:HTMLElement)=>{refocus='';const at=document.activeElement;if(!at||at===document.body)t.focus({preventScroll:true});};
+
 export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:string[],axes:Axes,weekStart:number,hooks:WeekHooks,window?:{start:string;end:string}|null):HTMLElement{
   const zone=ctx.me.organisation.timezone,key=legend('Key'),cover=coverOf(data),checked=weekView.forPrint?paperCounts(data.workspace,hooks.fresh):hasCheck(data.workspace),colours=colourRule(ctx,days,key);
   const people=new Map(ctx.catalogues.people.map(p=>[p.id,p])),locations=new Map((ctx.catalogues.locations||[]).map(l=>[l.id,l]));
@@ -256,13 +260,14 @@ export function scheduleGrid(ctx:Context,data:WorkspaceData,visible:Row[],days:s
   const head=(name:string,id:string,keys:Set<string>,level:number,by:Dim,held:Map<string,Map<string,Line>>)=>{
     const shut=collapsed.has(id),sum=totals?.some(x=>x.key==='hours')?sumHours([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))):null,hours=sum===null?undefined:{at:el('span',{class:'wk-count'},hoursWords(sum)),sum};
     const t=groupToggle(el('strong',{class:'clamp-2',title:name},name),plural(keys.size,rowsWord.one,rowsWord.many),!shut,
-      ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();root.replaceWith(scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window));},
+      ()=>{shut?collapsed.delete(id):collapsed.add(id);look?.folded?.();
+        refocus=id;const next=scheduleGrid(ctx,data,visible,days,axes,weekStart,hooks,window),again=next.querySelector<HTMLElement>(`[data-group="${CSS.escape(id)}"] .group-toggle`);root.replaceWith(next);if(again)focusFold(again);},
       // A Then-by head says which group it is in: a grid's row heading has no level of its own to carry it.
       {cls:'wk-toggle',extra:[...(hours?[hours.at]:[]),...(level?[el('span',{class:'sr-only'},'in '+id.slice(0,-(name.length+3)))]:[])]});
     look?.heading(t,by,!shut,sessionsOf([...held.values()].flatMap(m=>[...m.values()].flatMap(l=>l.units))));
     // The live auto-schedule view counts rows into an open group's chip (a collapsed group adds none, below).
     heads.set(id,{keys,count:t.querySelector<HTMLElement>('.gt-count')!,hours});
-    const row=el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));add(()=>grid.append(row));
+    const row=el('div',{class:'pg-row pg-group'+(level?' sg-sub':''),role:'row','data-group':id},el('div',{class:'pg-group-head wk-group-head',role:'rowheader'},t));add(()=>{grid.append(row);if(refocus===id&&t.isConnected)focusFold(t);});  // a later batch draws it
     return shut;};
   // The places still open each day, above the people: a count opens its sessions (as People's row says, today's look).
   const openCells=new Map<string,HTMLElement>(),openOf=new Map<string,number>();

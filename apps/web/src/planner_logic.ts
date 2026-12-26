@@ -118,10 +118,10 @@ export const absentFrom=(s:Row,status:string,findings:readonly object[]=[])=>{
   return out;};
 /** Who on a session is away (absentFrom), for a view that draws no struck-through name: how many, who in words, and how
  *  many of them no finding names. The server sends absences with every read and save, so this never waits for a check. */
-export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{count:number;short:string;words:string;unsaid:number}|null{
+export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:string)=>string,except?:string|null):{ids:string[];count:number;short:string;words:string;unsaid:number}|null{
   const ids=isClosed(s)?[]:[...absentFrom(s,status,findings)].filter(id=>id!==except);if(!ids.length)return null;
   const said=new Set(findings.filter(f=>ABSENCE_CODES.includes(String(f.code))).map(f=>String(f.person_id)));
-  return {count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
+  return {ids,count:ids.length,short:`${ids.length} away`,words:`${ids.map(name).join(', ')} away`,unsaid:ids.filter(id=>!said.has(id)).length};}
 /** A person's error findings that keep them from filling a place (packages/domain/validation.py rule_coverage_people),
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */

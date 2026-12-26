@@ -1,6 +1,7 @@
 import {el,select,multiPick,iconButton,button,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
-import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {openPicker} from './picker.js';
 import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';

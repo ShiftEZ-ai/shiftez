@@ -1,4 +1,4 @@
-import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,showDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,roleForCapability,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
+import {statusLabel,el,field,area,select,check,button,note,badge,viewOnlyBadge,empty,sectionHead,table,formDialog,confirmAction,notify,dateUnits,formatDate,formatTime,formatDutySpan,toLocal,roleLabel,statusBadge,footerStatus,plural,formatDay,dayRange,moreWords,armed,type Tone,hasAccess,capabilityForRole,CAPABILITY,icon,helpButton,factLine,departmentToday,roleAction,onlyHolders} from './dom.js';
 import {SWAP_KIND_WORDS} from './settings_defs.js';
 import {couldntLoad,formButton} from './dom.js';  // a failed read's words (DL-045)
 import {byLabel,distinct} from './dom.js';  // the one name order and duplicate disambiguation of every list of people
@@ -16,8 +16,9 @@ import {turnaroundNode,turnaroundWords} from './agenda.js';
 import type {DutyTurnaround,ReviewStep,ReviewRouteInput,ReviewDelegationInput,SelfApprovalInput} from './generated.js';
 import {mayDecide} from './independence.js';
 import {ROLE_NAMES,SWAP_LIMITS,SWAP_KINDS,MAX_APPROVALS_REQUIRED} from './generated.js';
+import {swapDeclinedBy,notDecider,APPROVER_ROLE,PROGRAMME_LEAD_ROLE,decidesStep} from './review_facts.js';
+export {swapDeclinedBy,notDecider,decidesStep} from './review_facts.js';
 
-const APPROVER_ROLE=roleForCapability(CAPABILITY.APPROVER),PROGRAMME_LEAD_ROLE=roleForCapability(CAPABILITY.PROGRAMME_LEAD);
 
 const permitted=(ctx:Context,...keys:string[])=>ctx.permits(...keys);
 const zone=(ctx:Context)=>ctx.me.organisation.timezone;
@@ -345,15 +346,6 @@ export function reviewPanel(ctx:Context,data:WorkspaceData):HTMLElement{
       step.complete?'Complete':step.escalated?`Escalated to ${step.escalation_role}`:progress.pending_step?.key===step.key?(progress.stale_inputs?'On hold · needs resubmitting':statusLabel('submitted')):'Not yet open'])));
 }
 
-/** `summary`: the rota as Submit showed it (app.ts rotaReviewSummary, SR-32), drawn into the form, for a whole rota and
- *  a published change alike. It may answer what Approve adds (acknowledged gaps, D3): `gaps` decided, sent as its `payload`; with gaps the
- *  reason is required and Approve says how many and is pressed twice. */
-/** SX-01 (maintenance): the server's decision facts for the reader (`review_progress.can_decide`, the step's
- *  `can_decide_as_self` and the live delegations it may act under), the same ones approve_step enforces. */
-export const decidesStep=(data?:Pick<WorkspaceData,'review_progress'>|null)=>data?.review_progress?.can_decide===true;
-/** Who reviews the pending step, said to someone who does not decide it (never an empty dialog, never silence). */
-export function notDecider(data:WorkspaceData){const pending=data.review_progress?.pending_step;
-  notify(`This step is reviewed by ${roleLabel(String(pending?.role||APPROVER_ROLE))}${pending?.escalation_role?' (or '+roleLabel(String(pending.escalation_role))+' once escalated)':''}.`,'warning');}
 export function approvalDialog(ctx:Context,data:WorkspaceData,summary:(form:HTMLElement)=>void|{gaps:number;payload:()=>Record<string,unknown>;label?:()=>string}){
   const w=data.workspace,pending=data.review_progress?.pending_step;
   if(!decidesStep(data)){notDecider(data);return;}
@@ -573,23 +565,6 @@ function prepareForm(ctx:Context,row:Row){
 }
 
 export type SwapHistoryEvent={action:string;actor?:string|null;actor_person_id?:string|null};
-/** Who declined a swap when the invited colleague closed it instead of the proposer withdrawing it.
- *  Checks server-projected fields when present, else the swap's own history from GET /api/requests/all?id=
- *  where the closing swap.withdraw actor differs from the swap.offered actor. Null on self-withdrawal. */
-export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):string|null{
-  if((r.effective_status||r.status)!=='withdrawn')return null;
-  if(r.declined_by_name)return String(r.declined_by_name);
-  if(r.declined_by&&(r.declined_by===r.recipient_person_id||r.declined_by===r.recipient_id))return String(r.recipient_name||'Colleague');
-  if(r.withdrawn_by&&r.proposer_id&&r.withdrawn_by!==r.proposer_id&&r.withdrawn_by!==r.proposer_person_id)
-    return String(r.withdrawn_by_name||r.recipient_name||'Colleague');
-  if(!history?.length)return null;
-  const closed=[...history].reverse().find(e=>e.action==='swap.withdraw'||e.action==='swap.withdrawn');
-  if(!closed?.actor)return null;
-  const offered=history.find(e=>e.action==='swap.offered');
-  const proposer=offered?.actor||r.proposer_name;
-  if(!proposer||closed.actor===proposer)return null;
-  return String(r.recipient_name||closed.actor);
-}
 /** What happens next on a swap and who it waits on (the status tip and the side panel). */
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);

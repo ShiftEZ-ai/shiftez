@@ -74,6 +74,17 @@ def test_normalized_check_preserves_compact_counts_and_unknown_coverage():
     assert normalized_check({'coverage': [], 'score': {'score': 100}})['score'] is None
 
 
+@pytest.mark.parametrize('coverage', [None, {}, []])
+def test_normalized_check_treats_missing_or_unreadable_coverage_as_empty(coverage):
+    check = normalized_check({'valid': True, 'findings': [], 'coverage': coverage})
+    assert check['coverage'] == []
+
+
+def test_normalized_check_treats_missing_coverage_as_empty():
+    check = normalized_check({'valid': True, 'findings': []})
+    assert check.get('coverage', []) == []
+
+
 @pytest.mark.parametrize('database', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 @pytest.mark.parametrize('field,value,label', [('fixed', True, 'Fixed assignment'), ('overtime', True, 'Overtime'),
     ('start', '2026-10-04T09:00:00+02:00', 'Assignment start')])

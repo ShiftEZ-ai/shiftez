@@ -80,6 +80,23 @@ def _build_issue(h, days=(4, 5, 6)):
     return w, pub, ids
 
 
+def test_publication_read_survives_unreadable_stored_coverage(h, monkeypatch):
+    _, pub, _ = issue(h, days=(4,))
+    from packages.domain import rota_summary
+    original = rota_summary.rota_summary
+
+    def damaged(validation, *args, **kwargs):
+        return original({**validation, 'coverage': None}, *args, **kwargs)
+
+    monkeypatch.setattr(rota_summary, 'rota_summary', damaged)
+
+    response = h.client('coordinator').get(f'/api/publications/{pub}')
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body['summary']['sessions_with_gaps'] == 0
+    assert body['original_validation']['valid'] is True
+
+
 def issue(h, days=(4, 5, 6)):
     return restore_scenario(h, ('issue', tuple(days)), lambda target: _build_issue(target, days=days))
 

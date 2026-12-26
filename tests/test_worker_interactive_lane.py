@@ -659,6 +659,57 @@ def test_edit_check_alternates_with_aged_backlog_and_other_organisations(h, monk
 
 
 @both
+def test_heavy_jobs_prefer_a_waiting_organisation_after_each_turn(h):
+    """A heavy queue gives another organisation its turn before returning to an older backlog row."""
+    from uuid import uuid4
+    from tests.test_organisation_isolation import second_organisation
+
+    engine = h.app.state.engine
+    org_a_workspace = h.workspace('Heavy fairness Org A')
+    drain(h)
+
+    with transaction(engine) as db:
+        other = second_organisation(db, db.get(m.Identity, h.seed['identities']['staff']).password_hash)
+        org_b_department = db.get(m.Department, other['department_id'])
+        org_b_coordinator = next(value for key, value in other['identities'].items() if key.endswith('coordinator'))
+        template = db.get(m.Workspace, org_a_workspace['id'])
+        org_b_workspace = m.Workspace(
+            department_id=org_b_department.id, name='Heavy fairness Org B',
+            starts_on=template.starts_on, ends_on=template.ends_on,
+            created_by=org_b_coordinator, last_edited_by=org_b_coordinator,
+        )
+        db.add(org_b_workspace)
+        db.flush()
+        org_b_department_id, org_b_workspace_id = org_b_department.id, org_b_workspace.id
+
+    def heavy_job(workspace_id, department_id, requester, created_at):
+        return m.Job(
+            department_id=department_id, workspace_id=workspace_id, requested_by=requester,
+            kind='catalogue_proof', input_fingerprint=uuid4().hex * 2,
+            input_snapshot={'validation_request_key': uuid4().hex}, status='queued', created_at=created_at,
+        )
+
+    first_id = None
+    with transaction(engine) as db:
+        first = heavy_job(org_a_workspace['id'], h.seed['department_id'], h.seed['identities']['coordinator'], m.now())
+        db.add(first)
+        db.flush()
+        first_id = first.id
+        claimed = worker.claim_job(db)
+        assert claimed is not None and claimed['id'] == first_id
+        first.status, first.completed_at = 'succeeded', m.now()
+
+    with transaction(engine) as db:
+        older_a = heavy_job(org_a_workspace['id'], h.seed['department_id'], h.seed['identities']['coordinator'],
+                            m.now() - timedelta(seconds=10))
+        newer_b = heavy_job(org_b_workspace_id, org_b_department_id, org_b_coordinator, m.now())
+        db.add_all([older_a, newer_b])
+        db.flush()
+        claimed = worker.claim_job(db)
+        assert claimed is not None and claimed['id'] == newer_b.id
+
+
+@both
 def test_unmarked_and_recovered_aged_checks_of_last_edit_org_are_not_starved(h, monkeypatch):
     """SQL NULL progress on an aged/recovered check of the last edit's org must still evaluate as rank 0, never ~NULL."""
     from uuid import uuid4

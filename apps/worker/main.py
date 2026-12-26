@@ -55,8 +55,8 @@ from apps.api.services.generation_resume import (clear_candidate_evidence, clear
                                                  attempts_left, damaged_search_control,
                                                  generation_search_receipt, search_seconds, checkpoint_belongs, proposal_digest)
 from apps.api.services.generation_scope import require_generation_sessions_in_scope
-from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, check_slot_limit, expire_validation, expired_lease,
-                                         queued_job_admission)
+from apps.api.services.job_slots import (CHECK_KINDS, INTERACTIVE_KINDS, SHORT_KINDS, check_slot_limit,
+                                         expire_validation, expired_lease, queued_job_admission)
 from packages.domain.generation import generate
 from packages.domain.generation_outcome import DIAGNOSTIC_PROPOSAL_MESSAGE, generation_outcome, unvalidated_checkpoint
 from packages.domain.input_manifest import digest
@@ -1431,21 +1431,22 @@ def _claim_fairness_key(db, kinds):
 
 
 def _read_claim_fairness(db, kinds):
-    """Return (prefer_edit_over_aged, last_edit_org) for this lane, validated against committed DB rows."""
+    """Return lane fairness state, validated against committed DB rows."""
     engine, lane = _claim_fairness_key(db, kinds)
     with _CLAIM_FAIRNESS_LOCK:
         state = dict(_CLAIM_FAIRNESS.get(engine, {}).get(lane) or {})
     if not state:
-        return False, None
-    ids = {jid for jid in (state.get('last_id'), state.get('last_edit_id')) if jid}
+        return False, None, None
+    ids = {jid for jid in (state.get('last_id'), state.get('last_edit_id'), state.get('last_heavy_id')) if jid}
     # Ignore rolled-back claims or rows removed between test runs; recovered leases reset to queued too.
     present = set(db.scalars(select(m.Job.id).where(m.Job.id.in_(ids), m.Job.status != 'queued'))) if ids else set()
     prefer_edit = bool(state.get('prefer_edit')) if state.get('last_id') in present else False
     last_edit_org = state.get('last_edit_org') if state.get('last_edit_id') in present else None
-    return prefer_edit, last_edit_org
+    last_heavy_org = state.get('last_heavy_org') if state.get('last_heavy_id') in present else None
+    return prefer_edit, last_edit_org, last_heavy_org
 
 
-def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=None):
+def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=None, was_heavy=False, heavy_org=None):
     engine, lane = _claim_fairness_key(db, kinds)
     with _CLAIM_FAIRNESS_LOCK:
         lanes = _CLAIM_FAIRNESS.setdefault(engine, {})
@@ -1455,6 +1456,8 @@ def _record_claim_fairness(db, kinds, *, job_id, was_aged, was_edit, edit_org=No
             'prefer_edit': bool(was_aged and not was_edit),
             'last_edit_id': job_id if was_edit else prev.get('last_edit_id'),
             'last_edit_org': edit_org if was_edit else prev.get('last_edit_org'),
+            'last_heavy_id': job_id if was_heavy else prev.get('last_heavy_id'),
+            'last_heavy_org': heavy_org if was_heavy else prev.get('last_heavy_org'),
         }
 
 
@@ -1622,14 +1625,15 @@ def claim_job(db, *, kinds=None, first=()):
     # checks never stall behind an aged backlog; within edit checks, avoid claiming the same
     # organisation twice in a row while another organisation is waiting. The mark lives in the
     # small progress column, so claiming never parses a potentially multi-megabyte input snapshot.
-    prefer_edit, last_edit_org = _read_claim_fairness(db, kinds)
+    prefer_edit, last_edit_org, last_heavy_org = _read_claim_fairness(db, kinds)
     aged = m.Job.created_at <= now - timedelta(seconds=30)
     priority_mark = func.coalesce(m.Job.progress[VALIDATION_PRIORITY_KEY].as_string(), '')
     validation_edit = and_(
         m.Job.kind == 'validation',
         priority_mark == 'edit',
     )
-    if last_edit_org is not None:
+    job_org = None
+    if last_edit_org is not None or last_heavy_org is not None:
         job_org = func.coalesce(
             select(m.Department.organisation_id).where(
                 m.Department.id == m.Job.department_id
@@ -1666,7 +1670,16 @@ def claim_job(db, *, kinds=None, first=()):
             (validation_edit, 1),
             else_=2,
         )
-    job = db.scalar(queued.order_by(priority, m.Job.created_at, m.Job.id).limit(1)
+    if last_heavy_org is not None:
+        heavy = ~m.Job.kind.in_(SHORT_KINDS)
+        heavy_priority = case(
+            (and_(heavy, job_org != last_heavy_org), 0),
+            (heavy, 1),
+            else_=2,
+        )
+    else:
+        heavy_priority = 0
+    job = db.scalar(queued.order_by(priority, heavy_priority, m.Job.created_at, m.Job.id).limit(1)
                     .with_for_update(skip_locked=True).execution_options(populate_existing=True))
     if job is None:
         return None
@@ -1735,9 +1748,12 @@ def claim_job(db, *, kinds=None, first=()):
     previous = progress_mapping(job.progress) or {}
     was_edit = job.kind == 'validation' and previous.get(VALIDATION_PRIORITY_KEY) == 'edit'
     was_aged = aware(job.created_at) <= aware(now) - timedelta(seconds=30)
-    edit_org = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
-                if was_edit else None)
-    _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit, edit_org=edit_org)
+    was_heavy = job.kind not in SHORT_KINDS
+    job_org_id = (db.scalar(select(m.Department.organisation_id).where(m.Department.id == job.department_id))
+                  if was_edit or was_heavy else None)
+    _record_claim_fairness(db, kinds, job_id=job.id, was_aged=was_aged, was_edit=was_edit,
+                           edit_org=job_org_id if was_edit else None,
+                           was_heavy=was_heavy, heavy_org=job_org_id if was_heavy else None)
     job.progress = {"stage": initial_stage, "elapsed_seconds": 0,
                     **({key: previous.get(key, default) for key, default in
                         [('events', []), ('solution', None), ('improvements_found', 0), ('precheck_issues', []),

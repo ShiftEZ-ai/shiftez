@@ -191,3 +191,18 @@ def test_every_part_of_such_a_draft_is_stored_as_it_is(h):
     assert len(data['_draft_type_safety']) == 4
     assert sorted(set(unstorable(data))) == []
     assert json.loads(json.dumps(data)) == data
+
+
+def test_a_v015_stored_draft_safety_snapshot_reads_like_a_fresh_one(h):
+    """A v0.1.5 job snapshot keeps the text key and list value expected by the new reader."""
+    from packages.domain.validation import effective_type_definition
+
+    clinic = Clinic(h)
+    duty = clinic.duty('Ward round', places=1)
+    rota = clinic.rota('Older rota', duty)
+    clinic.change(duty, places=2, supervised=True)
+    fresh = h.snapshot(rota)
+    stored = json.loads(json.dumps(fresh))
+    assert all(isinstance(key, str) and isinstance(value, list)
+               for key, value in stored['_draft_type_safety'].items())
+    assert effective_type_definition(stored, stored['shifts'][0]) == effective_type_definition(fresh, fresh['shifts'][0])

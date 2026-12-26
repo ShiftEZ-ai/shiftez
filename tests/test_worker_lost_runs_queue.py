@@ -405,8 +405,9 @@ def test_each_transaction_names_its_organisation_before_it_reads_the_run(lost, m
     for name, replacement in (('bind_organisation', bound), ('lost_job', read), ('recover_job', recovered), ('claim_job', claimed)):
         monkeypatch.setattr(worker, name, replacement)
     assert worker.claim_pending(lost.engine)['id'] == lost.waiting
-    first, second = steps[3], steps[6]
-    assert steps == ['read', 'name', 'read', first, 'name', 'read', second] and first != second
+    first, second = steps[4], steps[7]
+    # Two reads list the queue, then each lost run and at last the claimed job name their organisation.
+    assert steps == ['read', 'read', 'name', 'read', first, 'name', 'read', second, 'name'] and first != second
 
 
 def test_two_workers_recover_a_lost_run_once(lost, monkeypatch):

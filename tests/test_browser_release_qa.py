@@ -144,7 +144,7 @@ def test_rota_title_stays_readable_beside_long_status_badge(browser, live_server
     context, page = sign_in(browser, live_server, 'coordinator', viewport=viewport)
     try:
         page.goto(live_server + f'/#schedule/week/2026-10-05?edit={amend["id"]}')
-        title = page.locator('.topbar .rota-switcher h1')
+        title = page.locator('.topbar .rota-switcher .rota-name')
         badge = page.locator('.topbar .rota-status')
         expect(title).to_be_visible()
         expect(badge).to_contain_text('Amendment · Waiting for approval')
@@ -177,7 +177,7 @@ def test_approver_phone_topbar_keeps_submitted_rota_name_readable(browser, live_
         dialog.get_by_role('button', name='Cancel', exact=True).click()
         expect(dialog).to_have_count(0)
 
-        title = page.locator('.topbar .rota-switcher h1')
+        title = page.locator('.topbar .rota-switcher .rota-name')
         status = page.locator('.topbar .rota-status')
         approve = page.locator('.topbar .planner-bar').get_by_role('button', name='Approve rota', exact=True)
         expect(title).to_be_visible()
@@ -199,7 +199,7 @@ def test_approver_phone_topbar_keeps_submitted_rota_name_readable(browser, live_
             const r = e.getBoundingClientRect();
             return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height};
           };
-          const title = document.querySelector('.topbar .rota-switcher h1');
+          const title = document.querySelector('.topbar .rota-switcher .rota-name');
           const tRect = title.getBoundingClientRect();
           const topbar = document.querySelector('.topbar.has-planner');
           const approve = [...document.querySelectorAll('.topbar .planner-bar button')]

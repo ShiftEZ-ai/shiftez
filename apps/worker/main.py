@@ -67,6 +67,7 @@ from packages.domain.worker_contract import JOB_LEASE_SECONDS
 from packages.contracts import schemas as s
 from packages.contracts.schemas import AutoscheduleBestScore, FEEDBACK_LIMITS, REQUEST_STAGE_LABELS, RecoveryWait
 from apps.process_memory import memory_probe as _memory_probe, release_memory
+from . import organisation_faults
 from .failure_logging import failure_code, job_exception_fields
 from .orderly_stop import HandedOver, OrderlyStop
 
@@ -506,7 +507,8 @@ def due_cover_checks(engine, now, limit):
         return {}
     with transaction(engine) as db:
         organisations = list(db.scalars(select(m.Organisation.id).where(
-            m.Organisation.paused_at.is_(None)).order_by(m.Organisation.id)))
+            m.Organisation.paused_at.is_(None),
+            m.Organisation.id.not_in(organisation_faults.resting(engine, 'notices'))).order_by(m.Organisation.id)))
     found, left = {}, limit
     for organisation_id in organisations:
         with transaction(organisation_engine(engine, organisation_id)) as db:
@@ -566,7 +568,7 @@ def catch_up_dropped_alerts(engine):
 def _catch_up_failed(engine, exc):
     """Log it. Whether the database was busy or away: then nothing was marked, and a minute later it is asked again."""
     log.warning('cover_alert_catch_up_failed', extra={'error_code': type(exc).__name__})
-    away = isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc)
+    away = organisation_faults.database_fault(exc)
     if away:
         _dropped_alerts_looked[engine] -= 540
     return away
@@ -586,7 +588,8 @@ DISPATCH_SECONDS = 30
 def dispatch_due(engine):
     """Deliver the due notices, each organisation's in a transaction of its own that names it.
 
-    A fault of one organisation's notices does not hold up the others. A busy writer or a lost database ends the pass."""
+    A fault of one organisation's notices does not hold up the others: it waits a minute. A busy writer or a lost database
+    ends the pass."""
     limit = (engine.get_execution_options().get("rota_write_settings") or Settings()).worker_batch_size
     now = m.now()
     checks, reminders = due_cover_checks(engine, now, limit), {}
@@ -596,8 +599,10 @@ def dispatch_due(engine):
         for reminder in duty_reminders.due_checks(db, now, limit):
             reminders.setdefault(db.get(m.Department, reminder['department_id']).organisation_id, []).append(reminder)
         organisations = organisations_to_notify(db)
-    departments, started = set(), time.monotonic()
+    departments, started, resting = set(), time.monotonic(), organisation_faults.resting(engine, 'notices')
     for organisation_id in dict.fromkeys([*organisations, *checks, *reminders]):
+        if organisation_id in resting:
+            continue
         _touch_alive_file()
         bound = organisation_engine(engine, organisation_id)
         cover, remind = checks.get(organisation_id, ()), reminders.get(organisation_id, ())
@@ -605,8 +610,9 @@ def dispatch_due(engine):
             departments |= (retry_write(bound, lambda db: dispatch_batch(db, limit, cover_checks=cover, reminders=remind))
                             if cover or remind else retry_write(bound, dispatch_batch))
         except Exception as exc:
-            if isinstance(exc, (DatabaseWriteDeferred, DatabaseWriteTimeout)) or is_transient_database_error(exc):
+            if organisation_faults.database_fault(exc):
                 raise
+            organisation_faults.rest(engine, 'notices', organisation_id)
             log.warning('notice_dispatch_failed', extra={'organisation_id': organisation_id, 'error_code': type(exc).__name__})
         if time.monotonic() - started >= DISPATCH_SECONDS:
             break

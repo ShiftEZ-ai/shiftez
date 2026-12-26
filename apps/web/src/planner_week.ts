@@ -12,7 +12,7 @@ import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMo
 import type {Context} from './forms.js';
 import {ABSENCE_CODES,isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,findingsNow,coverageNow,outOfDate,checkOver,checkWords,waitSays,waitingWords,rangeWords,absentFrom,awayOn,unavailableOnDuty,staffingTally,staffingWords,waitsForCheck,isCoverCode,hasCheck,outsideDraft,outsideWords,publishedOn,ROLE_GAP_WORDS,UNCOUNTED,UNCOUNTED_KEY} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
-import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
+import {setSessionOpener,tag,pinEarly,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
 import {teamView,teamProblem,teamLabel,teamIssue,rankOn,BOX_CODES,statesShortfall,TEAM_LAYOUT_DEFAULT,type TeamProblem,type TeamLayout} from './team_view.js';
 import {personPill} from './person_pill.js';
@@ -1305,11 +1305,17 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // The tallest group head: a narrower grid (a side panel open) wraps some names to two lines, and whichever group is
   // stuck, a row's duty must stick below it.
   const groupHeads=()=>[...grid.querySelectorAll<HTMLElement>(':scope>.wk-group:not(.wk-subgroup)>.wk-group-head')];
+  const stickAt=([h,g]:[number,number])=>{lastTops=[h,g];
+    for(const [k,v] of [['--wk-head-h',h],['--wk-group-h',g],['--wk-group-min',g]] as const)if(grid.style.getPropertyValue(k)!==v+'px')grid.style.setProperty(k,v+'px');};
   const stickTops=()=>{if(!grid.isConnected)return;
-    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min');
-    grid.style.removeProperty('--wk-group-min');const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...groupHeads().map(n=>n.offsetHeight));
-    grid.style.setProperty('--wk-head-h',h+'px');grid.style.setProperty('--wk-group-h',g+'px');grid.style.setProperty('--wk-group-min',g+'px');
-    // Removing --wk-group-min to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
+    const scroller=grid.parentElement,top=scroller?.scrollTop??0,prev=grid.style.getPropertyValue('--wk-group-min'),heads=groupHeads();
+    // The heads alone let go of the kept height to be measured: every cell inherits the grid's variables, so those are
+    // written once, and only when a height changed.
+    if(prev)for(const n of heads)n.style.setProperty('min-height','0');
+    const h=head.querySelector<HTMLElement>(':scope>.wk-corner')?.offsetHeight||0,g=Math.max(0,...heads.map(n=>n.offsetHeight));
+    if(prev)for(const n of heads)n.style.removeProperty('min-height');
+    stickAt([h,g]);
+    // Letting go of the kept height to remeasure can clamp scrollTop near the bottom when no put-back owns the scroller.
     if(scroller&&prev&&!plannerScrollWrites.has(scroller)&&scroller.scrollTop!==top)scroller.scrollTo({top,behavior:'instant'});};
   // Measured once laid out (a grid may be mounted after its build) and again when the header's or a group head's height
   // changes (a side panel opening or closing, a window resize). Rows are `display:contents` (no box, never observed):
@@ -1319,7 +1325,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   let owed=false;const stick=()=>{if(owed)return;owed=true;queueMicrotask(()=>{owed=false;plannerPutBack.fit(stickTops);});};
   const watched=new WeakSet<Element>();  // a head observed once, however often the groups are drawn
   const sizes=!bands&&!weekView.forPrint&&corner?{observe:(n:Element)=>{if(!watched.has(n)){watched.add(n);observeSize(n,stick);}}}:null;
-  sizes?.observe(corner!);
+  if(sizes){sizes.observe(corner!);if(lastTops)stickAt(lastTops);}  // as measured last, most often right already
 
   // Open places are shown where they are (the dashed "+1 needed" chips) and listed by the "need staff" pill; no extra lane.
   // The published-only schedule (no draft) has nothing to check or add to.
@@ -1774,6 +1780,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   // last; Enter opens it; Shift+F10 or the menu key opens its menu (the ⋯ buttons stay for the mouse, out of the tab order).
   for(const n of groupHeads())sizes?.observe(n);
   const scroller=el('planner-scroll-box',{class:'wk-scroller','aria-label':'Week grid · scrollable'},grid);
+  pinEarly(w.id,grid);
   roving(grid,scroller);
   // x ticks the focused session (its name, open place or box); Shift+x ticks every session from the last one ticked, in
   // grid order (SI-13). Esc closes the innermost layer: the help card (dom.ts), the selection (selection_bar.ts), then the
@@ -1797,6 +1804,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   return root;
 }
 
+/** The Week's day header and tallest group head, as measured last: the next grid starts from them. */
+let lastTops:[number,number]|null=null;
 /** The roving item focused last, by its name (focusKey): a grid drawn again gives its Tab stop back to it (maintenance). */
 let lastRoving='';
 /** One tab stop for a grid of controls (S-17, the APG grid's roving tabindex): the item last focused (else today's first
@@ -1810,24 +1819,30 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
   const grip=(n:Element)=>n.classList.contains('dt-resize');
   // In the roving set: not a grip, not a ⋯ (a mouse affordance), not disabled, not inside something hidden.
   const member=(n:HTMLElement)=>!grip(n)&&!n.closest('.wk-more,[hidden]')&&!n.matches(':disabled');
-  const items=()=>[...grid.querySelectorAll<HTMLElement>(focusable)].filter(n=>member(n)&&n.getClientRects().length>0);
   let current:HTMLElement|null=null;
   const settle=()=>{const all=[...grid.querySelectorAll<HTMLElement>(focusable)];
     // The focused item drawn again in place (a live run, a "+N more"): focus goes to its successor, never to the page.
     const lost=!!current&&!current.isConnected&&(!document.activeElement||document.activeElement===document.body);
     // A control the layout hides (People × Days' one-line rows fold a narrow day's chip into its "+n") is never the
     // way in: once the grid is laid out, the first pick is one drawn.
-    const drawn=(n:HTMLElement)=>n.getClientRects().length>0;
-    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),shown=every.filter(drawn),pool=shown.length?shown:every;
-      const cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
-      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool[0]||null;}
-    for(const n of all)n.tabIndex=(grip(n)?n.parentElement===current:n===current)?0:-1;
+    const drawn=(n:HTMLElement)=>grid.isConnected&&n.getClientRects().length>0;
+    if(!current||!grid.contains(current)||!drawn(current)&&all.some(n=>member(n)&&drawn(n))){const every=all.filter(member),any=every.some(drawn);
+      // One at a time, the drawn check last: it lays out a row outside the view (People).
+      const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
+      current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
+    for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
+    // Chrome leaves the cells of a row away from the view out of the accessibility tree until it comes near: each row says
+    // its place among all.
+    if(grid.classList.contains('far-rows')){const rows=[...grid.querySelectorAll(':scope>[role=row]')],set=(n:Element,name:string,v:number)=>{if(n.getAttribute(name)!==String(v))n.setAttribute(name,String(v));};
+      set(grid,'aria-rowcount',rows.length);rows.forEach((n,i)=>set(n,'aria-rowindex',i+1));}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});};
   // Drawn after this returns (the grid is filled in, then mounted): settle once it is in the page, and again on changes.
   // Once per frame however many changes (SI-39/45: a live run or the rule marks change the grid many times a frame).
   // Settles a still-detached grid too: one mounted frames after it was filled gets no later mutation to settle it.
   let queued=false;const later=()=>{if(queued)return;queued=true;requestAnimationFrame(()=>{queued=false;settle();});};
+  // A grid filled already takes its stops now, before it is shown and styled; the frame then changes only what differs.
+  if(!grid.isConnected&&grid.childElementCount)settle();
   later();
   new MutationObserver(later).observe(grid,{childList:true,subtree:true});
   const reveal=(n:HTMLElement)=>scrollPlannerTo(n,{block:'nearest',inline:'nearest'});
@@ -1838,8 +1853,17 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
     lastRoving=focusKey(t);if(t!==current){current=t;settle();}
   });
   const centre=(r:DOMRect)=>[r.left+r.width/2,r.top+r.height/2];
-  const rowOf=(n:HTMLElement)=>{const r=n.getBoundingClientRect();return items().filter(m=>{const q=m.getBoundingClientRect();return q.top<r.bottom-2&&q.bottom>r.top+2;})
-    .sort((x,y)=>x.getBoundingClientRect().left-y.getBoundingClientRect().left);};
+  // The controls by the row they are in, with that row's box (none: the row has no box of its own). A row outside the view
+  // may not be laid out (People): its controls are measured only when its box can hold the answer.
+  const rowsOf=()=>{const rows=new Map<Element|null,{row:Element|null;box:DOMRect|null;list:{n:HTMLElement;i:number}[]}>();
+    [...grid.querySelectorAll<HTMLElement>(focusable)].filter(member).forEach((n,i)=>{const row=n.closest('[role=row]');let at=rows.get(row);
+      if(!at){const box=row?.getClientRects()[0]||null;rows.set(row,at={row,box,list:[]});}at.list.push({n,i});});
+    return [...rows.values()];};
+  const drawnBox=(n:HTMLElement)=>n.getClientRects().length?n.getBoundingClientRect():null;
+  // Its own row's: the heading, which stays put, can lie over a row scrolled under it.
+  const rowOf=(n:HTMLElement)=>{const own=n.closest('[role=row]'),r=n.getBoundingClientRect(),level=(q:DOMRect)=>q.top<r.bottom-2&&q.bottom>r.top+2;
+    return rowsOf().filter(x=>x.row===own).flatMap(x=>x.list).flatMap(({n:m,i})=>{const q=drawnBox(m);return q&&level(q)?[{m,i,left:q.left}]:[];})
+      .sort((x,y)=>x.left-y.left||x.i-y.i).map(x=>x.m);};
   grid.addEventListener('keydown',e=>{
     const from=(e.target as HTMLElement).closest<HTMLElement>('button,[tabindex]');if(!from||grip(from)||from.closest('.wk-more')||!grid.contains(from))return;
     if(e.key==='ContextMenu'||e.key==='F10'&&e.shiftKey){
@@ -1850,14 +1874,22 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
       host.querySelector<HTMLElement>('.wk-more')?.click();return;
     }
     let to:HTMLElement|undefined;
-    if(e.key==='Home'||e.key==='End'){const pool=e.ctrlKey?items():rowOf(from);to=e.key==='Home'?pool[0]:pool.at(-1);}
+    if(e.key==='Home'||e.key==='End'){const home=e.key==='Home';
+      if(e.ctrlKey){const all=[...grid.querySelectorAll<HTMLElement>(focusable)].filter(member);to=(home?all:all.reverse()).find(drawnBox);}
+      else to=rowOf(from).at(home?0:-1);}
     else{
       const dir=({ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]} as Record<string,number[]>)[e.key];if(!dir)return;
-      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity;
-      for(const b of items()){if(b===from)continue;const [bx,by]=centre(b.getBoundingClientRect()),dx=bx-ax,dy=by-ay;
-        const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score){score=d;to=b;}}
+      const [ax,ay]=centre(from.getBoundingClientRect());let score=Infinity,at=Infinity;
+      // Nearest rows first: a row whose box is already further than the best control is not looked into.
+      const rows=rowsOf().map(x=>{const gap=x.box?Math.max(0,x.box.top-ay,ay-x.box.bottom):0;return {...x,least:gap*(dir[0]?3:1)};}).sort((x,y)=>x.least-y.least);
+      for(const {least,list} of rows){if(least>score)break;
+        for(const {n:b,i} of list){const q=b===from?null:drawnBox(b);if(!q)continue;const [bx,by]=centre(q),dx=bx-ax,dy=by-ay;
+          const along=dx*dir[0]+dy*dir[1],across=Math.abs(dx*dir[1])+Math.abs(dy*dir[0]);if(along<=1)continue;const d=along+across*3;if(d<score||d===score&&i<at){score=d;at=i;to=b;}}}
     }
-    if(to&&to!==from){e.preventDefault();to.focus();reveal(to);}
+    // Home and End at the row's end already stay there: the browser's own would scroll the grid away from the row.
+    if(to&&(to!==from||!e.ctrlKey&&(e.key==='Home'||e.key==='End'))){const next=to;e.preventDefault();next.focus();reveal(next);
+      // Rows drawn on the way there can be taller than the room they had: seen to again once they are laid out.
+      requestAnimationFrame(()=>requestAnimationFrame(()=>{if(document.activeElement===next)reveal(next);}));}
   });
 }
 

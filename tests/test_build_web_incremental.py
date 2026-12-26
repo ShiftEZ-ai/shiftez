@@ -67,7 +67,7 @@ class Checkout:
 def checkout(tmp_path):
     root = tmp_path / "checkout"
     for name in (".gitignore", "package.json", "package-lock.json", "apps/web/tsconfig.json", "scripts/build_web.py",
-                 "scripts/bundle_web.mjs", "scripts/preload_web.py", "packages/web_assets.py"):
+                 "scripts/bundle_web.mjs", "scripts/css_lookup.mjs", "scripts/preload_web.py", "packages/web_assets.py"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, root / name)
     # The real check pins the real client's import cycles.

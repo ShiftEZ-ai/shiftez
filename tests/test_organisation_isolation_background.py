@@ -19,7 +19,7 @@ from apps.api.db import DatabaseWriteDeferred, retry_write, transaction
 from apps.api.errors import Problem
 from apps.api.services import announcements, mailboxes, score_check_provider as provider
 from apps.api.settings import Settings
-from apps.worker import email_delivery as email, main as worker, push_delivery as push, score_check as reading
+from apps.worker import cover_alerts, email_delivery as email, main as worker, organisation_faults, push_delivery as push, score_check as reading
 from apps.worker.main import dispatch_batch, dispatch_pending
 from packages.contracts import schemas as s
 from .api_command_cases import DATA_KEY_ATTR
@@ -246,6 +246,9 @@ def test_one_browser_of_a_sign_in_in_both_organisations_gets_each_ones_own_push(
 
     monkeypatch.setattr(push.transport, "encode", keep)
     monkeypatch.setattr(push.transport, "post", lambda *args: (201, None))
+    with transaction(owner) as db:
+        assert set(push.next_batch(db)) == {h.seed["organisation_id"], other["organisation_id"]}
+        assert set(push.next_batch(db, [other["organisation_id"]])) == {h.seed["organisation_id"]}
     push.dispatch_pending(owner, h.settings)  # one batch serves both organisations
     with transaction(owner) as db:
         by_department = {here: [], there: []}
@@ -457,18 +460,56 @@ def test_an_ai_reading_uses_only_its_own_departments_key_and_file(tenants, monke
         assert db.scalar(select(m.AiCall.id)) is None
 
 
-def test_a_push_that_is_claimed_is_sent_although_the_next_organisations_claim_fails(tenants, monkeypatch):
+@pytest.mark.parametrize("fault,served", [(RuntimeError("synthetic fault"), [{"second"}, {"second"}, {"first", "second"}]),
+                                          (DatabaseWriteDeferred(), [None, None, {"first", "second"}])])
+def test_a_push_claim_that_fails_holds_up_no_other_organisation(tenants, monkeypatch, fault, served):
+    """The first of the batch fails. It is left out for a minute; a busy database ends the pass and leaves out nobody."""
     h, owner, other, _ = tenants
-    monkeypatch.setattr(push, "next_batch", lambda db: {h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
+    failing, faults = h.seed["organisation_id"], [fault]
+    batch = {failing: ["first"], other["organisation_id"]: ["second"]}
+    monkeypatch.setattr(push, "next_batch", lambda db, resting: {key: row for key, row in batch.items() if key not in resting})
+
+    def claim(db, settings, event_ids):
+        if event_ids == ["first"] and faults:
+            raise faults[0]
+        return [{"department_id": event_ids[0]}]
+
+    monkeypatch.setattr(push, "claim_batch", claim)
+    monkeypatch.setattr(push, "_send", lambda engine, settings, claim: claim["department_id"])
+    for expected in served:
+        if expected == {"first", "second"}:  # a minute later, and the fault is gone
+            faults.clear()
+            organisation_faults._RESTING.clear()
+        if expected is None:
+            with pytest.raises(DatabaseWriteDeferred):
+                push.dispatch_pending(owner, h.settings)
+        else:
+            assert push.dispatch_pending(owner, h.settings) == expected
+
+
+def test_a_push_already_claimed_is_sent_when_the_database_then_is_busy(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    monkeypatch.setattr(push, "next_batch", lambda db, resting: {
+        h.seed["organisation_id"]: ["first"], other["organisation_id"]: ["second"]})
 
     def claim(db, settings, event_ids):
         if event_ids == ["second"]:
-            raise RuntimeError("synthetic fault")
+            raise DatabaseWriteDeferred()
         return [{"department_id": "first"}]
 
     monkeypatch.setattr(push, "claim_batch", claim)
     monkeypatch.setattr(push, "_send", lambda engine, settings, claim: claim["department_id"])
     assert push.dispatch_pending(owner, h.settings) == {"first"}
+
+
+def test_cover_alerts_that_keep_failing_leave_room_for_the_next_organisations(tenants, monkeypatch):
+    h, owner, other, _ = tenants
+    monkeypatch.setattr(cover_alerts, "due_checks", lambda db, organisation_id, now, limit: [{"event_key": "synthetic"}] * limit)
+    with transaction(owner) as db:
+        first, *others = db.scalars(select(m.Organisation.id).order_by(m.Organisation.id))
+    assert set(worker.due_cover_checks(owner, m.now(), 1)) == {first}
+    organisation_faults.rest(owner, "notices", first)
+    assert set(worker.due_cover_checks(owner, m.now(), 1)) == {others[0]}
 
 
 def test_one_pass_delivers_the_notices_of_every_organisation(tenants):
@@ -495,6 +536,8 @@ def test_an_organisation_whose_notices_fail_does_not_hold_up_the_others(tenants,
         return reconcile(db, organisation_id)
 
     monkeypatch.setattr(announcements, "reconcile", broken)
+    monkeypatch.setattr(worker, "DISPATCH_SECONDS", 0)  # its failure takes the whole of the pass
+    assert dispatch_pending(owner) == set()
     assert dispatch_pending(owner) == {other["department_id"]}
     assert "notice_dispatch_failed" in [record.message for record in caplog.records]
     with transaction(owner) as db:
@@ -503,6 +546,7 @@ def test_an_organisation_whose_notices_fail_does_not_hold_up_the_others(tenants,
     def busy(db, organisation_id):
         raise DatabaseWriteDeferred()
 
+    organisation_faults._RESTING.clear()  # a minute later
     monkeypatch.setattr(announcements, "reconcile", busy)
     with pytest.raises(DatabaseWriteDeferred):
         dispatch_pending(owner)

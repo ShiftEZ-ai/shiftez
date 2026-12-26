@@ -7,12 +7,20 @@
 @layer reset, base, components, screens, states, utilities;
 
 @layer reset {
+/* Read only by the element that sets them: without this, every element inherits them and one change (a panel's width)
+   styles the whole page again. */
+@property --panel-w{syntax:"*";inherits:false}
+@property --wk-head{syntax:"*";inherits:false}
+@property --wk-col{syntax:"*";inherits:false}
 *{box-sizing:border-box}
 /* Platform-required: the HTML hidden attribute must override every author display rule. */
 [hidden]{display:none!important}
 }
 
 @layer base {
+/* A dragged width belongs to its own element: not inherited, a step of the drag styles that element and nothing in it. */
+@property --dt-w{syntax:'*';inherits:false}
+@property --panel-w{syntax:'*';inherits:false}
 /* ---------- Tokens ---------- */
 :root,.export-sheet,.splash-mini.light{
   color-scheme:light;
@@ -148,12 +156,12 @@
 }
 :root{font-family:var(--font);font-size:var(--text-base);color:var(--ink);background:var(--bg);font-synthesis:none;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;caret-color:var(--accent);scrollbar-color:var(--line-2) transparent}
 /* The window scrolls under a sticky top bar and status footer (and action bars): whatever the browser scrolls into view
-   (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter. */
-html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + var(--toast-clearance,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
+   (focus, find, anchors) stops clear of them (WCAG 2.4.11). The heights are measured by dom.ts trackStatusFooter; a message adds its own (stackToasts). */
+html{--scroll-pad-top:calc(var(--topbar-height,var(--top-h)) + 8px);--scroll-pad-bottom:calc(var(--status-footer-height,36px) + var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px);scroll-padding-block:var(--scroll-pad-top) var(--scroll-pad-bottom)}
 /* A control in one of those bars sits in that padding for good: its scroll box is shifted by the padding into the clear
    area, so focusing it (Tab) never scrolls the page to an end; a bar scrolled away is still brought back into view. */
 .topbar *{scroll-margin-block:calc(-1 * var(--scroll-pad-top)) var(--scroll-pad-top)}
-.app-footer *{scroll-margin-block:var(--scroll-pad-bottom) calc(-1 * var(--scroll-pad-bottom))}
+.app-footer *{--pad:calc(var(--scroll-pad-bottom) + var(--toast-clearance,0px));scroll-margin-block:var(--pad) calc(-1 * var(--pad))}
 .page-planner .view-legend:not(.side-panel *,.wk-session-key *) *{scroll-margin-block:calc(var(--bottom-actions-height,0px) + var(--sticky-key-height,0px) + 8px) calc(-8px - var(--bottom-actions-height,0px) - var(--sticky-key-height,0px))}
 /* Not inside a list or panel opened in a bar (the Drafts picker): it scrolls itself and keeps its own margins. */
 :is(.topbar,.app-footer,.page-planner .view-legend) :is(.picker,.popover,[role=listbox],[role=menu],[role=dialog],dialog) *{scroll-margin-block:0}
@@ -826,7 +834,8 @@ details>summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px
 .dialog::backdrop{background:var(--overlay)}
 /* The room kept for a scrollbar lies outside the backdrop: dimmed as the page is, so no bright strip stays at the edge. A browser paints it in
    the root's plain colour alone (never a layer over it): --bg as --overlay leaves it. */
-html:has(dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
+/* Every dialog is a child of body, so the browser need not search the whole page for one. */
+html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .dialog-head{display:flex;justify-content:space-between;align-items:flex-start;gap:var(--space-4);padding:var(--space-5) var(--space-6) var(--space-4);border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--surface);z-index:2}
 .dialog-head h2{font-size:var(--text-xl);margin:0}
 .dialog-head p{font-size:var(--text-sm);max-width:620px;margin:var(--space-1) 0 0}
@@ -949,9 +958,9 @@ p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--spa
 .scheduling-history .actions>span{flex:1;min-width:160px}
 .toolbar{display:flex;justify-content:flex-start;align-items:flex-end;gap:var(--space-2-5);flex-wrap:wrap;margin-bottom:var(--space-4)}
 .toolbar .field{min-width:150px;flex:0 1 260px}
-.toolbar .field:has(>input[type=search])>label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.toolbar .field>label:has(~input[type=search]){position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .toolbar .field:has(>select),.toolbar .field:has(>.date-box){display:flex;flex-direction:row;align-items:center;gap:var(--space-2)}
-.toolbar .field:has(>select)>label,.toolbar .field:has(>.date-box)>label{margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
+.toolbar .field>label:has(~select),.toolbar .field>label:has(~.date-box){margin:0;white-space:nowrap;font-size:var(--text-xs);color:var(--muted)}
 .toolbar{align-items:center;margin-bottom:var(--space-3)}.toolbar .field{flex:0 1 240px}
 .filters{display:flex;gap:var(--space-2-5);flex-wrap:wrap;align-items:flex-end}
 .period-strip{display:flex;align-items:center;justify-content:space-between;gap:var(--space-3-5);padding:var(--space-2-5) var(--space-3-5);margin-bottom:var(--space-3);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
@@ -972,8 +981,6 @@ p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--spa
 .continues{font-size:var(--text-2xs);margin:0 0 var(--space-0-5)}
 
 /* ---------- Planner: compact controls ---------- */
-.page:has(.planner-heading){padding-top:var(--space-4)}
-.page:has(.planner-heading)>.page-head{margin-bottom:var(--space-3)}
 
 .health-pills{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
 .health-pill{display:inline-flex;align-items:center;gap:var(--space-1-5);height:28px;padding:0 var(--space-2-5);border:0;border-radius:var(--r-full);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);font-weight:600;white-space:nowrap;background:var(--sub);color:var(--ink-2)}
@@ -1154,6 +1161,12 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 
 .people-grid{--days:31;--pg-head:var(--sched-head,200px);--pg-col:var(--sched-date,30px);display:grid;grid-template-columns:var(--pg-head) repeat(var(--days),minmax(var(--pg-col),1fr)) repeat(var(--totals,1),96px);min-width:calc(var(--pg-head) + 2px + var(--days)*var(--pg-col) + var(--totals,1)*96px);border:1px solid var(--line);border-radius:var(--r-lg);background:var(--surface);overflow:clip}  /* clip, not hidden: hidden would trap the sticky day header and names */
 .pg-row{display:contents}
+/* People x Days on screen: a person's row is a box of the grid's own columns, styled and laid out only near the view. A
+   live run (aria-busy) flies its chips from row to row, so nothing clips there. --row-h: about its height, until it is drawn. */
+@media screen{.people-grid.far-rows>.person-group{display:grid;grid-column:1/-1;grid-template-columns:inherit;overflow-clip-margin:8px;contain-intrinsic-height:auto var(--row-h,34px)}
+.people-grid.far-rows:not([aria-busy=true])>.person-group{content-visibility:auto}
+/* whole-pixel lines, so whole-pixel rows: a hairline shows between contained rows that end part-way through a pixel */
+.people-grid.far-rows>.person-group>.pg-name>*{line-height:round(up,1.5em,1px)}.people-grid.far-rows .pg-cell .pg-chip{line-height:round(up,1.15em,1px)}}
 .pg-row>*{border-bottom:1px solid var(--line-soft);min-width:0}
 .pg-head>*{position:sticky;top:0;z-index:3;background:var(--subtle);border-bottom:1px solid var(--line);font-size:calc((var(--text-2xs) + var(--text-xs)) / 2);color:var(--muted);font-weight:600}
 .pg-name{display:flex;flex-direction:column;justify-content:center;padding:var(--space-1-5) var(--space-3);position:sticky;left:0;z-index:1;background:var(--surface);border-right:1px solid var(--line)}
@@ -1737,7 +1750,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 .wk-override-error{flex-basis:100%;margin:0;font-size:var(--text-xs);color:var(--err-text)}.wk-override-error:empty{display:none}
 .wk-blocked-text{display:flex;flex-direction:column;gap:var(--space-0-5);flex:1;min-width:0}
 /* A long list of reasons outside the view is laid out when it comes near (150 people on a slow phone); it stays in the
-   page for a screen reader and for Find. `--lines`: how many there are, so the page keeps about its height. */
+   page for Find (Chrome gives its words to a screen reader once it is near). `--lines`: how many there are, so the page keeps about its height. */
 .wk-blocked-text>.wk-blocked-also{flex-direction:column;align-items:flex-start;gap:var(--space-0-5)}
 .wk-blocked-also.long{content-visibility:auto;contain-intrinsic-block-size:auto calc(var(--lines,9) * 1.6 * var(--text-xs))}
 .wk-blocked-text>span{display:flex;align-items:center;gap:var(--space-1-5);flex-wrap:wrap}
@@ -1800,7 +1813,7 @@ tr.dt-linked>td{background:var(--accent-soft)}
 @media print{
   :root{color-scheme:light;--bg:var(--print-bg);--surface:var(--print-bg)}
   body{background:var(--print-bg);font-size:var(--text-xs)}
-  .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.planner-heading,.selection-bar,.popover,.palette{display:none!important}
+  .sidebar,.topbar,.button,.skip-link,#toast-tray,.filters,.review-bar,.toolbar,.page-head .actions,.automatic-scheduling,.planner-secondary,.planner-toolbar,.planner-filters,.selection-bar,.popover,.palette{display:none!important}
   .shell,.shell[data-nav=pinned]{display:block}
   .page{padding:0;max-width:none}
   .week-grid{display:block;min-width:0;border:0}
@@ -2296,7 +2309,7 @@ fieldset.multi-field.set-chips{border:0;padding:0;margin:0}.set-chips .check-gri
 }
 /* A dialog's own scroll never chains to the page behind it; a sheet too short to scroll does not move it either. */
 .dialog{overscroll-behavior:contain}
-html:has(dialog:modal) .page.page-contained{overflow-y:hidden}
+html:has(>body>dialog:modal) .page.page-contained{overflow-y:hidden}
 .rule-text h3{margin:0;font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600}
 .rule-text p{margin:var(--space-px) 0 0;font-size:calc((var(--text-xs) + var(--text-sm)) / 2);color:var(--muted);line-height:1.45}
 .rule-scope{display:flex;flex-wrap:wrap;gap:var(--space-1);margin-top:calc(var(--space-1-5) - var(--space-px))}
@@ -2473,7 +2486,8 @@ html:has(#main.page-planner){overflow-anchor:none}
 @media(max-width:720px){.topbar .planner-bar{flex-wrap:wrap}}
 @container work (max-width:720px){.topbar.has-planner{height:auto;min-height:var(--top-h);flex-wrap:wrap;padding:var(--space-1-5) var(--space-3)}}
 /* The planner's own columns fill the page; anything else on it (an error, Restricted page) keeps its natural height. */
-.page-planner>div:has(.planner-body),.page-planner>div>div:has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
+/* :where() first: the browser reads a compound from the left, and else searches every div of the page for .planner-body. */
+.page-planner>div:where(.page-planner>*):has(.planner-body),.page-planner>div>div:where(.page-planner>*>*):has(.planner-body){display:flex;flex-direction:column;flex:1;min-height:0}
 .topbar .planner-bar .rota-switcher{min-width:160px;flex-shrink:1}
 /* At <=1100px, Schedule views with their own inner scroller (Week/Month grid, People, Coverage, List) stay in one
    viewport-height flex pane so the document never scrolls their sticky day/column heads under the toolbar; views
@@ -2793,7 +2807,7 @@ th .bulk-check,td>.bulk-check,.dt-check-hit>.bulk-check{margin:0}
 .people-grid.uniform .pg-cell>.pg-more{display:flex;align-items:center;justify-content:center;gap:var(--space-px);min-width:var(--target-min);padding:0 var(--space-px);border:1px solid var(--line-2);border-radius:calc((var(--radius-xs) + var(--radius-sm)) / 2)}
 .people-grid.uniform .pg-cell>.pg-rot{flex:0 1 auto;min-width:0}
 .people-grid.uniform .pg-cell>.pg-pt{flex:none;padding:0 calc(var(--space-0-5) + var(--space-px))}
-.people-grid.uniform .pg-cell.two>.pg-chip,.people-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt,.people-grid.uniform .pg-cell:has(>.pg-pt)>.pg-rot,.pg-more>.pg-held{display:none}
+.people-grid.uniform .pg-cell.two>.pg-chip,.people-grid.uniform .pg-cell:has(>.pg-chip)>.pg-pt,.people-grid.uniform .pg-cell>.pg-rot:has(~.pg-pt),.pg-more>.pg-held{display:none}
 .pg-more{font-size:calc(var(--text-3xs) * 0.95);font-weight:700;color:var(--ink-2);text-align:center;line-height:1;padding:0 var(--space-0-5)}
 button.pg-more{min-width:var(--target-min)}
 .pg-fold{min-width:0;overflow:hidden;text-overflow:ellipsis;padding:0 var(--space-px);border-radius:calc(var(--radius-2xs) + var(--space-px));background:var(--duty-bg);color:var(--duty-ink);font-size:calc(var(--text-3xs) * 0.95);line-height:16px;white-space:nowrap}
@@ -2807,7 +2821,7 @@ button.pg-more{min-width:var(--target-min)}
   .people-grid.uniform .pg-cell>.pg-more>:is(.pg-fold,.pg-fold-iss),.people-grid.uniform .pg-cell>.pg-chip>.pg-pt-in{display:none}
   .people-grid.uniform .pg-cell>.pg-more>.pg-held{display:inline-flex}
   .people-grid.uniform .pg-cell:not(.two):has(>.pg-chip)>.pg-pt{display:grid}
-  .people-grid.uniform .pg-cell:has(>.pg-pt)>.pg-rot{display:block}
+  .people-grid.uniform .pg-cell>.pg-rot:has(~.pg-pt){display:block}
 }}
 @media (max-width:720px){
   .people-grid.uniform{--pg-col:max(calc(var(--target) + 5px),var(--sched-date,0px))}
@@ -2903,6 +2917,9 @@ button.pg-more{min-width:var(--target-min)}
 .dt-table{width:100%;border-collapse:separate;border-spacing:0}
 /* Main collections keep their native horizontal scrollbar and sticky headings within reach on long lists.
    Embedded planner, dock and dialog tables retain their host's scrolling. Short collections keep their natural height. */
+/* --dt-top goes from the list down to its scroll box and no further: measuring it does not style every cell. */
+@property --dt-top{syntax:'*';inherits:false}
+.dt :is(.panel,.dt-body,.dt-body>.table-scroll){--dt-top:inherit}
 /* A main collection's table reaches down to the status footer (table_view.ts fitHeight sets --dt-top, where its
    viewport starts in the page's scroll); one viewport scrolls the rows under a sticky heading. Few rows keep their
    natural height; a table far down a page keeps at least 320px. Tables marked data-scroll=page (and cards on a
@@ -2974,10 +2991,12 @@ th:hover>.dt-resize::after{background:var(--control-line)}
 /* A pinned name must not cover the other columns in a phone or narrow dock. Keep headings and checkboxes sticky. */
 @media screen{
   .table-scroll:has(>.dt-table){container:collection/inline-size}
-  /* A composed unwrapped catalogue name can exceed the viewport: scroll it with its row, keeping checkboxes pinned. */
-  .dt-table:has(td:not(.dt-wrap)>.ct-main) :is(td:first-child:not(.dt-check),.dt-check+td){position:relative;left:auto;z-index:auto}
-  .dt-table:has(td:not(.dt-wrap)>.ct-main) :is(th:first-child:not(.dt-check),.dt-check+th){left:auto;z-index:1}
-  .dt-table:has(td:not(.dt-wrap)>.ct-main) .dt-check+:is(td,th){box-shadow:none}
+  /* A composed unwrapped catalogue name can exceed the viewport: scroll it with its row, keeping checkboxes pinned.
+     (table_view.ts marks the table and the rows below: a :has() on the table or its rows, above the cells it styles,
+     would restyle every cell when anything in the table changes.) */
+  .dt-table.dt-composed :is(td:first-child:not(.dt-check),.dt-check+td){position:relative;left:auto;z-index:auto}
+  .dt-table.dt-composed :is(th:first-child:not(.dt-check),.dt-check+th){left:auto;z-index:1}
+  .dt-table.dt-composed .dt-check+:is(td,th){box-shadow:none}
   @container collection (max-width:720px){
     .dt-table td:first-child:not(.dt-check),.dt-table .dt-check+td{position:relative;left:auto;z-index:auto}
     .dt-table th:first-child:not(.dt-check),.dt-table .dt-check+th{left:auto;z-index:1}
@@ -5506,7 +5525,7 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 /* A wrapped scope wraps inside at most 340px; it never forces that width (two forced 340px cells once pushed a rule's
    lines past 1440). */
 .dt-table td.dt-wrap:has(.pill-list){max-width:340px}
-.dt-table tr:has(>td.dt-wrap .pill-list)>td{vertical-align:top}
+.dt-table tr.dt-pills>td{vertical-align:top}
 .dt-wrap .pill-over{display:inline-flex}
 .dt-wrap .pill-more:not(.others){display:none}
 .dt-wrap .pill-list>.pill-item>:is(.rp,.tag-chip){max-width:100%;height:auto;min-height:22px;white-space:normal;overflow-wrap:break-word;border-radius:var(--r-sm)}
@@ -5614,6 +5633,9 @@ tr:is(.is-explained,.is-pointed)>td{background:var(--accent-soft)}
 .rt-lns{grid-column:1/-1;display:grid;grid-template-columns:subgrid;list-style:none;margin:0;padding:0}
 .rt-ln{grid-column:1/-1;display:grid;grid-template-columns:subgrid;align-items:center;min-height:32px;border-top:1px solid var(--line-soft)}
 .rt-ln>.dt-check-hit{justify-self:center}
+/* A line far from the view (rules_tree.ts nearView): not laid out until it comes near. A skipped line cannot share the
+   rule's columns, so it has about the same of its own for the frame before it does. */
+@media screen{.rt-ln.rt-far{content-visibility:auto;contain-intrinsic-block-size:auto 32px;grid-template-columns:24px 3ch minmax(0,320px) auto auto minmax(7rem,1fr) max-content}}
 .rt-ln-who{min-width:0;display:inline-flex;align-items:center;flex-wrap:wrap;gap:var(--space-1) var(--space-1-5)}
 /* a long pill (a rank list) stays inside the Who cell: it ellipsizes, with its full text in its title. It shrinks with
    its pill item, so the shared list's 220px pill cap (.pill-list>.pill-item>.rp) never lets it spill over "+N". */
@@ -6719,6 +6741,7 @@ button.tl-ag-item{cursor:pointer}
 .sp-marks>*+*{margin-inline-start:var(--space-0-5)}
 .sp-grid{font-variant-numeric:tabular-nums}
 .export-body .sp-week{grid-template-columns:var(--wk-head) repeat(var(--days),minmax(min-content,1fr));min-width:min-content;--wk-head:120px;--wk-col:160px;--pill-fs:10.5px;--sp-gap:2px;--pill-pad:3px}
+.export-body .sp-week *{--wk-col:inherit}  /* on paper the cells read it too */
 .export-body .sp-week :is(.wk-day,.sp-cell){min-width:var(--wk-col)}
 .export-body .sp-week .wk-day{padding:calc(var(--space-1) - var(--space-px)) calc(var(--space-1-5) - var(--space-px));font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
 .export-body .sp-week .wk-group-head{padding:var(--space-0-5) var(--space-1-5);font-size:calc((var(--text-3xs) + var(--text-2xs)) / 2)}
@@ -7246,7 +7269,7 @@ table:not(.dt-table) th.dt-drop-target{background:var(--accent-soft);color:var(-
 .wk-rowhead-in{display:flex;flex-flow:row wrap;align-items:baseline;gap:var(--space-px) var(--space-1-5);min-width:0;position:sticky;top:calc(var(--wk-head-h,56px) + var(--wk-group-h,0px))}
 .wk-grid>.wk-head>*{z-index:5}
 .wk-grid>.wk-head>.wk-corner{z-index:6}
-.wk-grid>.wk-group:not(.wk-subgroup)>*{position:sticky;top:var(--wk-head-h,56px);z-index:3;min-height:var(--wk-group-min,0px)}
+.wk-grid>.wk-group:not(.wk-subgroup)>*{position:sticky;top:var(--wk-head-h,56px);z-index:3}.wk-grid>.wk-group:not(.wk-subgroup)>.wk-group-head{min-height:var(--wk-group-min,0px)}
 .wk-grid>.wk-group:not(.wk-subgroup)>.wk-group-head{z-index:4}
 .export-body :is(.wk-rowhead-in,.wk-group>*){position:relative;top:auto}
 @media print{.wk-grid>.wk-group:not(.wk-subgroup)>*,.wk-rowhead-in{position:static}}
@@ -8069,7 +8092,7 @@ input.switch::before{content:'';position:absolute;inset:min(0px,calc(50% - var(-
   :root .wk-cell button.iss-mark::after{inset-inline:min(0px,calc(100% - var(--target))) 0}  /* a week cell's marker sits at its end: its tap area grows inwards, never past the last day's edge into the grid's scroll */
   :root .wk-cell:has(>.wk-cell-mark){--wk-clear:calc(var(--pill-h) + var(--target) - 5px)}  /* so the first line clears that whole inward tap area, and its own marker stays tappable */
   :root .wk-cell:has(>.wk-cell-mark):not(:has(>.wk-check-hit)){--wk-clear:calc(var(--target) - 5px)}
-  :root .wk-cell:has(>.wk-cell-mark)>.wk-first:not(.team-box),:root .wk-cell:has(>.wk-cell-mark)>.team-box.wk-first>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - var(--space-1))}  /* clear the 44 px tap area's bottom edge before line 2 */
+  :root .wk-cell>.wk-first:not(.team-box):has(~.wk-cell-mark),:root .wk-cell>.team-box.wk-first:has(~.wk-cell-mark)>.tm-row:first-child{margin-block-end:calc((var(--target) - var(--pill-h)) / 2 - var(--pill-gap) - var(--space-1))}  /* clear the 44 px tap area's bottom edge before line 2 */
   :root .health-pills:has(>button){row-gap:calc(var(--target) - var(--space-7))}  /* wrapped pills' targets never overlap */
   :root .app-footer{min-height:calc(var(--target) + 1px + env(safe-area-inset-bottom));padding-block:0 env(safe-area-inset-bottom)}
   :root .app-footer>:is(.page-status,.service-status){align-self:stretch}

@@ -497,3 +497,26 @@ def test_a_shared_out_limit_counts_the_whole_month_against_the_share_of_the_whol
     duties = [(day, 'day', 'elsewhere') for first in (0, 7) for day in range(first, first + each)]
     assert [name for name, *_ in reported(rota(duties, limit))] == found
     assert placed(rota(duties, limit, placed=False)) == min(5, len(duties))
+
+
+@pytest.mark.parametrize('late', [True, False], ids=['begins', 'ends'])
+@pytest.mark.parametrize('part', [one_of('service_ids', CLINIC), {'weekdays': [0, 1]}], ids=['at a clinic', 'on Mondays and Tuesdays'])
+def test_a_shared_out_limit_for_a_rank_and_a_part_of_the_work_keeps_the_share_of_the_month(part, late):
+    """The rank begins or ends on the 21st. Its limit counts the work of the whole month, so its share is that of the whole month."""
+    share = {'proration_bounds': 'both', 'proration_basis': 'department_days', 'rounding': 'down'}
+    rank = one_of('category_ids', RANK)
+    scope = {**all_of(rank), **part} if 'weekdays' in part else all_of(rank, part)
+
+    def month(days, **more):
+        limit = limits('hours a month', 100, scope, **share)
+        limit[0]['definition']['rule']['amount'] = 200
+        data = rota([(day, 'day', 'own') for day in days], limit, **more)
+        [mine] = [row for row in data['memberships'] if row['person_id'] == uid('p0')]
+        before, after = (OTHER_RANK, RANK) if late else (RANK, OTHER_RANK)
+        data['memberships'] = [row for row in data['memberships'] if row is not mine] + [
+            {**mine, 'id': uid('until'), 'ends_on': '2027-06-21', 'category_id': before},
+            {**mine, 'id': uid('from'), 'starts_on': '2027-06-21', 'category_id': after}]
+        return data
+    few, many = ([0, 1, 7] if late else [0, 7, 8]), [0, 1, 2, 7, 8, 9]  # 24 hours and 48: the share of 100 is 45
+    assert reported(month(few)) == [] and placed(month(few, placed=False)) == 3
+    assert ('own', 48.0, 'error') in reported(month(many)) and placed(month(many, placed=False)) == 5

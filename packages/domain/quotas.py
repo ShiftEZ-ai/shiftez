@@ -899,8 +899,7 @@ def planned_spans(data, start, stop):
 
 def _explicit_days(data, policy, pid, cache, budget):
     """Counted and full working/session days of a bound's planned period, shared by both bounds of one line."""
-    from .conditions import OVERRIDDEN, quota_day_scope, without_level
-    from .rule_map import session_side
+    from .conditions import quota_day_scope
     rule = policy['definition']['rule']
     first, last = policy.get('_quota_full_window') or (rule['starts_on'], rule['ends_on'])
     start = max(first, rule['starts_on'], policy.get('starts_on') or first)
@@ -908,9 +907,7 @@ def _explicit_days(data, policy, pid, cache, budget):
     basis = rule.get('proration_basis', DEFAULT_QUOTA_PRORATION_BASIS)
     weekdays = rule.get('proration_weekdays')
     if '_counted_scope' in policy:  # a share of the work it counts: what another rule replaces takes no day away
-        definition = policy['definition']
-        policy = {**policy, 'definition': {**definition, 'scope': without_level(definition['scope'], OVERRIDDEN)
-                                           if session_side(definition) else policy['_counted_scope']}}
+        policy = {**policy, 'definition': {**policy['definition'], 'scope': policy['_counted_scope']}}
     scope = quota_day_scope(policy['definition']['scope'])
     spans = planned_spans(data, start, stop)
     session_based = basis in {'countable_session_days', 'eligible_duty_days'}

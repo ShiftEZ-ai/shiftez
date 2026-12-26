@@ -219,7 +219,7 @@ def test_fill_options_reports_first_page_and_stops_before_remaining_candidates(m
     assert envelope.slot == {
         'start': participant['start'] if participant else data['shifts'][0]['start'],
         'end': data['shifts'][0]['end'], 'participation': 'staff',
-        'overtime': participant['overtime'] if participant else False, 'segments': []}
+        'overtime': False, 'segments': []}  # the overtime of the person before is not part of the place
     assert bool(envelope.replace_refusal) is replace
     assert all(isinstance(row['override_allowed'], bool) for row in envelope.candidates)
 

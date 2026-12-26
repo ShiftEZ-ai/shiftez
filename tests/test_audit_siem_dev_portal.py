@@ -572,6 +572,21 @@ def test_agent_calls_scoping_filtering_pagination_and_rbac(h):
     assert [c["id"] for c in page2["calls"]] == [call_1]
     assert page2["total"] == 3 and page2["has_more"] is False
 
+    # Opaque keyset cursors keep the newest-first audit stream stable while new calls arrive.
+    parameter_names = {p["name"] for p in h.app.openapi()["paths"]["/api/agent-calls"]["get"]["parameters"]}
+    assert "cursor" in parameter_names
+    cursor_page1 = h.get("admin", "/api/agent-calls?limit=2")
+    cursor = cursor_page1["next_cursor"]
+    assert cursor and cursor.count(".") == 2
+    cursor_page2 = h.get("admin", f"/api/agent-calls?limit=2&cursor={cursor}")
+    assert [c["id"] for c in cursor_page2["calls"]] == [call_1]
+    assert cursor_page2["has_more"] is False and cursor_page2["next_cursor"] is None
+    # The signed cursor is bound to its filters and cannot be tampered with or reused with an offset.
+    assert h.client("admin").get(f"/api/agent-calls?tool=list_my_duties&cursor={cursor}").status_code == 422
+    assert h.client("admin").get(f"/api/agent-calls?offset=1&cursor={cursor}").status_code == 422
+    tampered = cursor[:-1] + ("A" if cursor[-1] != "A" else "B")
+    assert h.client("admin").get(f"/api/agent-calls?cursor={tampered}").status_code == 422
+
     # Limit > 100 refused
     assert h.client("admin").get("/api/agent-calls?limit=101").status_code == 422
 

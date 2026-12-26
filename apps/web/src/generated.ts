@@ -72,6 +72,7 @@ export type AgentCallList = {
   "limit": number;
   "total": number;
   "has_more": boolean;
+  "next_cursor"?: string | null;
 };
 
 export type AgentCallRow = {

@@ -124076,6 +124076,18 @@
       "has_more": {
         "title": "Has More",
         "type": "boolean"
+      },
+      "next_cursor": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Next Cursor"
       }
     },
     "required": [

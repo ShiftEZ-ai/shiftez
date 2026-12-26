@@ -1,7 +1,75 @@
 """Agent grant audit and revocation shared by account and OAuth flows."""
-from sqlalchemy import select, update
+import base64
+import binascii
+from datetime import datetime, timezone
+import hmac
+import json
+
+from sqlalchemy import and_, or_, select, update
 
 from apps.api import models as m
+from apps.api.data_crypto import configured_data_key
+from apps.api.errors import require
+from packages.domain.time import aware
+
+
+_CALL_CURSOR_VERSION = "v1"
+_CALL_CURSOR_PURPOSE = b"agent-call-cursor:v1"
+
+
+def _call_cursor_key(settings):
+    key = configured_data_key(settings)
+    if key is None:
+        require(settings.environment in {"development", "test"}, "AGENT_CALL_CURSOR_UNCONFIGURED",
+                "Agent call cursor signing is unavailable; contact the administrator", 503)
+        key = b"agent-call-cursor:development:v1"
+    return hmac.digest(key, _CALL_CURSOR_PURPOSE, "sha256")
+
+
+def _b64u_encode(data):
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def _b64u_decode(value):
+    if not value or "=" in value:
+        raise ValueError
+    raw = base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True)
+    if _b64u_encode(raw) != value:
+        raise ValueError
+    return raw
+
+
+def _call_cursor_mac(key, organisation_id, department_id, payload):
+    return hmac.digest(key, _CALL_CURSOR_PURPOSE + b"\x00" + organisation_id.encode()
+                      + b"\x00" + department_id.encode() + b"\x00" + payload, "sha256")
+
+
+def encode_agent_call_cursor(state, organisation_id, department_id, settings):
+    payload = json.dumps(state, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    signature = _call_cursor_mac(_call_cursor_key(settings), organisation_id, department_id, payload)
+    return f"{_CALL_CURSOR_VERSION}.{_b64u_encode(payload)}.{_b64u_encode(signature)}"
+
+
+def decode_agent_call_cursor(token, organisation_id, department_id, settings, filters):
+    try:
+        parts = token.split(".")
+        if len(parts) != 3 or parts[0] != _CALL_CURSOR_VERSION:
+            raise ValueError
+        payload_bytes = _b64u_decode(parts[1])
+        signature = _b64u_decode(parts[2])
+        expected = _call_cursor_mac(_call_cursor_key(settings), organisation_id, department_id, payload_bytes)
+        if not hmac.compare_digest(signature, expected):
+            raise ValueError
+        payload = json.loads(payload_bytes.decode("utf-8"))
+        if (not isinstance(payload, dict) or set(payload) != {"v", "filters", "created_at", "id"}
+                or payload["v"] != 1 or payload["filters"] != filters
+                or not isinstance(payload["created_at"], str) or not isinstance(payload["id"], str)
+                or not 1 <= len(payload["id"]) <= 36):
+            raise ValueError
+        created_at = aware(datetime.fromisoformat(payload["created_at"])).astimezone(timezone.utc)
+        return created_at, payload["id"]
+    except (TypeError, ValueError, UnicodeError, binascii.Error, json.JSONDecodeError):
+        require(False, "INVALID_CURSOR", "Invalid or expired agent call cursor")
 
 
 def lock_agent_identity(db, identity_id):
@@ -81,7 +149,8 @@ def revoke_command(db, actor, command):
     return {"id": grant.id, "revoked": True}
 
 
-def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outcome=None, start=None, end=None):
+def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outcome=None, start=None, end=None,
+                cursor=None, settings=None):
     """Department- and organisation-scoped read-only metadata for recorded agent tool calls."""
     from datetime import datetime, time as clock, timedelta, timezone
     from zoneinfo import ZoneInfo
@@ -107,6 +176,13 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
     cleaned_outcome = (outcome or "").strip()
     if cleaned_outcome:
         filters.append(C.outcome == cleaned_outcome)
+    cursor_filters = {
+        "grant_id": grant_id,
+        "tool": cleaned_tool or None,
+        "outcome": cleaned_outcome or None,
+        "from": start.isoformat() if start else None,
+        "to": end.isoformat() if end else None,
+    }
     if start or end:
         zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
         if start:
@@ -115,8 +191,7 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
             filters.append(C.created_at < datetime.combine(end + timedelta(days=1), clock(), zone).astimezone(timezone.utc))
     base = select(C).join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id)).where(*filters)
     total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
-    rows = db.execute(
-        select(
+    query = select(
             C.id,
             C.created_at,
             C.grant_id,
@@ -126,16 +201,27 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
             C.outcome,
             C.correlation_id,
             func.coalesce(P.display_name, I.display_name).label("identity_display_name"),
-        )
-        .join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id))
-        .outerjoin(CL, CL.id == C.client_id)
-        .outerjoin(I, I.id == G.identity_id)
-        .outerjoin(P, (P.id == G.person_id) & (P.organisation_id == G.organisation_id))
+        ).join(G, (C.grant_id == G.id) & (C.organisation_id == G.organisation_id)) \
+        .outerjoin(CL, CL.id == C.client_id) \
+        .outerjoin(I, I.id == G.identity_id) \
+        .outerjoin(P, (P.id == G.person_id) & (P.organisation_id == G.organisation_id)) \
         .where(*filters)
-        .order_by(C.created_at.desc(), C.id.desc())
-        .offset(offset)
-        .limit(limit)
+    if cursor:
+        before_at, before_id = decode_agent_call_cursor(
+            cursor, actor.organisation_id, actor.department_id, settings, cursor_filters)
+        query = query.where(or_(C.created_at < before_at,
+                                and_(C.created_at == before_at, C.id < before_id)))
+    rows = db.execute(
+        query.order_by(C.created_at.desc(), C.id.desc()).offset(offset).limit(limit + 1)
     ).all()
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cursor = None
+    if has_more:
+        last = page[-1]
+        next_cursor = encode_agent_call_cursor(
+            {"v": 1, "filters": cursor_filters, "created_at": aware(last.created_at).astimezone(timezone.utc).isoformat(),
+             "id": last.id}, actor.organisation_id, actor.department_id, settings)
     return {
         "calls": [
             {
@@ -150,10 +236,11 @@ def agent_calls(db, actor, *, offset=0, limit=50, grant_id=None, tool=None, outc
                 "correlation_id": row.correlation_id,
                 "identity_display_name": row.identity_display_name,
             }
-            for row in rows
+            for row in page
         ],
         "offset": offset,
         "limit": limit,
         "total": total,
-        "has_more": offset + len(rows) < total,
+        "has_more": has_more,
+        "next_cursor": next_cursor,
     }

@@ -1369,3 +1369,42 @@ const known=save(read(3),3),missed=save(read(3),4),again=save(missed,4);
 console.log(JSON.stringify({known:check(known,3),missed:check(missed,4),again:check(again,4),reread:check({...read(4),current_fingerprint:'B'},4)}));
 """)
     assert got == {'known': 'current', 'missed': 'newer', 'again': 'newer', 'reread': 'current'}
+
+
+def test_a_result_read_in_the_form_is_not_asked_for_again_and_keeps_its_open_part(client_modules):
+    """The form checks by itself a moment after an edit: not once the button was pressed meanwhile and the result of exactly
+    these values is there. Whenever a result comes anew, the part that was opened to read stays open."""
+    run(client_modules, r"""
+const {draftImpact}=await mod('draft_impact.js');
+const form=document.createElement('form');main.append(form);
+form.checkValidity=form.reportValidity=()=>true;
+let asked=0,day=1,slow=null;const sent=[];
+for(const list of ['people','locations','services','assignment_types'])ctx.catalogues[list]??=[];
+globalThis.fetch=async(path,opts)=>{
+  if(!String(path).includes('/api/planner/preview'))throw new Error('Unexpected fetch: '+path);
+  asked++;sent.push(JSON.parse(opts.body).payload.day);if(slow)await slow.promise;return json({source_fingerprint:'f1',validation:{valid:false,coverage:[],findings:[{shift_id:'s9',severity:'error',message:'A place is open.'}]},impact:{changes:[]}});};
+draftImpact(form,ctx,()=>({kind:'shift.update',expected_revision:4,payload:{workspace_id:'w1',shift_id:'s1',day}}),true);
+const calculate=form.querySelectorAll('button').find(b=>b.textContent==='Calculate draft impact');
+const answered=async()=>{await settle();while(calculate.disabled)await settle();};
+await tick(50);form.dispatchEvent(new Event('change'));
+calculate.click();await answered();
+const rest=()=>form.querySelector('.fx-rest');
+assert.equal(asked,1);assert.ok(rest(),form.textContent);
+rest().open=true;
+await tick(900);await answered();
+assert.equal(asked,1);assert.equal(rest().open,true);
+calculate.click();await answered();
+assert.equal(asked,2);assert.equal(rest().open,true);
+// The next edit is checked by itself, as before.
+day=2;form.dispatchEvent(new Event('change'));await tick(900);await answered();
+assert.equal(asked,3);assert.equal(rest().open,true);
+// An edit between the press and its answer is checked too: that answer was for the values before it.
+slow=hold();calculate.click();await settle();assert.equal(asked,4);
+day=3;form.dispatchEvent(new Event('change'));slow.send();slow=null;await answered();
+await tick(900);await answered();
+assert.deepEqual(sent,[1,1,2,2,3]);assert.ok(rest(),form.textContent);
+// So are values that changed without a word, once a pending check comes to them.
+form.dispatchEvent(new Event('change'));calculate.click();await answered();
+day=4;await tick(900);await answered();
+assert.deepEqual(sent,[1,1,2,2,3,3,4]);
+""")

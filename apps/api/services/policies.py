@@ -440,9 +440,11 @@ def reads_retired_policies(data):
         if fact.get('status', 'active') == 'active' and fact.get('on', True)))
 
 
-def people_data(db, actor, day, *, last=None):
+def people_data(db, actor, day, *, last=None, whole=None):
     """What the people side of a rule reads (dated ranks, skills, programmes, rotations, cohorts, clinics they can
-    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds."""
+    work at) for people in the department on `day`, its retained duty contexts, and that day's local bounds.
+    `whole`: a person whose dated records are all read. A rule may count a longer period than the day, and the rota check
+    asks what somebody holds at any time in it."""
     from packages.domain.time import local_midnight
     from packages.domain.validation import person_active_on
     from .date_sets import data as date_set_data
@@ -452,7 +454,7 @@ def people_data(db, actor, day, *, last=None):
     organisation = db.get(m.Organisation, department.organisation_id)
     zone = organisation.timezone
     # Dated person records come period-bounded (rotations through the ORM for their mentor); catalogues in one read.
-    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last)})
+    data = DomainSnapshot({"organisation": {"timezone": zone, "week_start": organisation.week_start}, **period_records(db, department.id, day, last, whole)})
     keyed = {"categories": m.Category, "capabilities": m.Capability, "programmes": m.Programme,
              "rotation_types": m.RotationType, "cohorts": m.Cohort, "types": m.AssignmentType,
              "services": m.Service, "locations": m.Location}
@@ -490,10 +492,10 @@ def people_period(db, actor, first, last):
 
 def week_for_person(db, actor, person_id, first, days=7):
     """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
-    `lifted`: an approved exception lifts it that day. What the person holds is read once, two days longer for a duty that
+    `lifted`: an approved exception lifts it that day. The people are read once, two days longer for a duty that
     runs into the next."""
     end = first + timedelta(days=days + 2)
-    loaded = people_data(db, actor, first, last=end)[0], end
+    loaded = people_data(db, actor, first, last=end, whole=person_id)[0], end
     answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
     return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
         {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
@@ -535,7 +537,7 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
     says whom and where the deciding line is for, as written.
-    `loaded`: (people_data, the day it ends before), read once for several days (week_for_person)."""
+    `loaded`: (people_data with all of this person, the day it ends before), read once for several days (week_for_person)."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -545,12 +547,12 @@ def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     person = scoped(db, m.Person, person_id, actor)
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     nights = sessions_past_midnight(db, actor, day, zone)
-    # What the person holds is read to the end of the longest of those duties.
+    # The people are read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
     if loaded is not None and last <= loaded[1]:
         data, a = DomainSnapshot(loaded[0]), local_midnight(day, zone)
     else:
-        data, a, _ = people_data(db, actor, day, last=last)
+        data, a, _ = people_data(db, actor, day, last=last, whole=person.id)
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):

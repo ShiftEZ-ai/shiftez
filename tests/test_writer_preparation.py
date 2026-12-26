@@ -425,6 +425,32 @@ def test_queued_validation_coalesces_without_loading_job_inputs(harness):
         assert db.get(m.Job, replaced).status == 'queued'
 
 
+def test_sqlite_validation_dedup_begins_immediate_transaction_before_read(harness):
+    """SQLite serializes the validation decision before its first request-stamp read."""
+    h = harness
+    if h.app.state.engine.dialect.name != 'sqlite':
+        pytest.skip('SQLite transaction boundary')
+    w = h.shift(h.workspace())['workspace']
+    actor = SimpleNamespace(department_id=h.seed['department_id'], identity_id=h.seed['identities']['coordinator'])
+    statements = []
+
+    def observe(_connection, _cursor, statement, *_):
+        statements.append(statement)
+
+    engine = h.app.state.engine
+    event.listen(engine, 'before_cursor_execute', observe)
+    try:
+        with transaction(engine) as db:
+            workspace = m.Workspace(id=w['id'], department_id=h.seed['department_id'], revision=w['revision'],
+                                    content_revision=w['content_revision'], status=w['status'], archived_at=None,
+                                    context_draft_id=None, input_entries=None)
+            jobs.queue_validation(db, actor, workspace, {'fingerprint': 'i' * 64, 'validation_basis': 'current'})
+    finally:
+        event.remove(engine, 'before_cursor_execute', observe)
+
+    assert statements[0] == 'BEGIN IMMEDIATE'
+
+
 def test_queued_validation_publishes_a_worker_job_wake(harness, monkeypatch):
     """A draft save's deferred validation wakes the check lane without leaking or stranding priority metadata."""
     from apps.api.serialization import job_record

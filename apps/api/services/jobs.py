@@ -412,6 +412,12 @@ def prepare_feasibility(db, actor, command, settings):
 
 def queue_validation(db, actor, workspace, data, automatic=False, *, priority=None):
     """Join matching live checks. A reload observes a missed start until an explicit retry."""
+    # SQLite ignores FOR UPDATE. Start the transaction before reading the request stamp so the
+    # deduplication decision is serialized with another queueing writer, matching PostgreSQL's
+    # locked read while retaining the live unique index as the final race guard.
+    connection = db.connection()
+    if connection.dialect.name == 'sqlite' and not connection.connection.driver_connection.in_transaction:
+        connection.exec_driver_sql('BEGIN IMMEDIATE')
     from .read_projections import input_stamp
     request_key = input_stamp(db, workspace)
     # Compare compact request currencies without loading pending snapshots.

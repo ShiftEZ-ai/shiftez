@@ -15160,7 +15160,9 @@ startWorker(target=>onceUncovered(async()=>{const url=new URL(target,location.or
   const n=me?await alertNotification(url):undefined;
   if(n!==undefined){if(n)openNoteTarget(n as Row);else navigate('inbox');return;}
   if(url.pathname===location.pathname&&url.hash){if(location.hash!==url.hash)location.hash=url.hash;return;}
-  if(leaving(()=>location.assign(url.href)))location.assign(url.href);}));
+  if(leaving(()=>location.assign(url.href)))location.assign(url.href);}),
+// #4699: a kept page that could not start against the newer server reloads onto it (once); one that works asks after sign-in.
+build=>{noticeServerBuild(build);if(document.querySelector('.boot-failed'))updateAfter(true);});
 // Every dropdown in the app opens the one searchable picker (picker.ts).
 enhanceSelects();
 enhanceTooltips();

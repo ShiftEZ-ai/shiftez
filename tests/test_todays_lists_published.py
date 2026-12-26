@@ -215,6 +215,59 @@ def test_the_kept_lists_stay_private_and_with_their_publication(h):
     assert 'checked_lists' not in publication(h, change)[1]['fairness_qualification']
 
 
+# Where a stored publication and its check name people beside the duties: the rows and reports it has always had.
+NAMING = {'snapshot/fairness_qualification/' + rows for rows in ('memberships', 'grants', 'eligibilities', 'rotations', 'programme_memberships', 'cover')} | {
+    'snapshot/quota_report/rows', 'validation/quota_report/rows', 'validation/goals/people', 'validation/goals/pairs',
+    'validation/fix_list_context/people', 'validation/fix_list_context/sources'}
+
+
+def naming(value, idents, at=()):
+    """The places in a stored value that hold one of these ids, three steps deep."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if key in idents:
+                yield '/'.join(at[:3])
+            yield from naming(child, idents, (*at, key))
+    elif isinstance(value, list):
+        for child in value:
+            yield from naming(child, idents, at)
+    elif isinstance(value, str) and any(ident in value for ident in idents):
+        yield '/'.join(at[:3])
+
+
+@both
+@pytest.mark.parametrize('made_on', ['older lists', "today's lists"])
+@pytest.mark.parametrize('moves', ['clinic tag', 'area', 'skill', 'rank', 'pool'])
+def test_the_kept_lists_hold_entries_and_no_people(h, moves, made_on):
+    """A limit for a tag of people names them as the draft held them, whenever it was made."""
+    from .test_duty_type_reads_today import rota, setting
+    on_the_rota, elsewhere = h.seed['people'][:2]
+    group = h.configure('tags', {'name': 'synthetic-group', 'labels': ['people']})['record']
+    h.command('admin', 'tag.members', {'add': [{'kind': 'people', 'id': person} for person in (on_the_rota, elsewhere)], 'reason': 'Synthetic'},
+              group['id'], group['revision'])
+    quota = rule_for(h, {**SEASON, 'comparison': 'maximum', 'amount': 9}, {'conditions': named('person_ids', group['id'])})['id']
+    if moves == 'pool':
+        duty, away, back = setting(h, 'resources.resource_pool_id')
+        away()
+        make, move = (lambda: rota(h, 'Synthetic rota', duty)), back
+    else:
+        scope, move, _ = list_entry(h, moves)
+        rule_for(h, LIMITS['duties'], scope)
+        make = lambda: draft(h, 'Synthetic rota', DAYS)
+    made = make() if made_on == 'older lists' else None
+    move()
+    made = publish(h, made or make())
+    snapshot = publication(h, made)[1]
+    assert ('checked_lists' in snapshot['fairness_qualification']) == (made_on == 'older lists')
+    with transaction(h.app.state.engine) as db:
+        row = db.query(m.Publication).filter_by(workspace_id=made['id']).one()
+        stored = json.loads(json.dumps({'snapshot': row.snapshot, 'validation': row.validation}, default=str))
+        others = {ident for ident, in db.query(m.Person.id)} - {p['person_id'] for shift in snapshot['shifts'] for p in shift['participants']}
+    assert elsewhere in others and set(naming(stored, others)) <= NAMING
+    rows = h.client('coordinator').get(f"/api/workspaces/{made['id']}/quotas?format=json").json()['rows']
+    assert {row['person_id'] for row in rows if row['policy_id'] == quota} == {on_the_rota, elsewhere}
+
+
 @both
 def test_a_list_that_changes_between_approval_and_publishing_is_checked_first(h):
     """The kept lists are the ones the publish check read; a change in between stops the publishing."""

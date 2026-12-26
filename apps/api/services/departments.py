@@ -14,6 +14,7 @@ from .access import live_role_holder, require_sign_in, sign_in_identities
 from .common import history_many
 from .independence import person_key, today
 from .leave_types import seed as seed_leave_types
+from .search import search_lower
 from .test_classification import is_test_identity
 
 
@@ -39,7 +40,7 @@ def possible_first_admins(db, actor, settings):
         .outerjoin(m.Account, m.Account.identity_id == m.Identity.id).where(
             sign_in_identities(actor, settings), is_test_identity(m.Identity), m.Identity.disabled.is_(False),
             or_(m.Account.id.is_(None), m.Account.accepted_at.is_not(None)))
-        .order_by(func.lower(m.Identity.display_name), m.Identity.id)).all()
+        .order_by(search_lower(m.Identity.display_name), m.Identity.id)).all()
     return [{'id': row.id, 'display_name': row.display_name} for row in rows if person_key(db, row.id) != own]
 
 
@@ -60,7 +61,7 @@ def prepare(db, actor, command, settings):
             'The first administrator must accept their existing invitation before department creation', 409)
     departments = list(db.scalars(select(m.Department).where(
         m.Department.organisation_id == actor.organisation_id,
-        func.lower(func.trim(m.Department.name)) == func.lower(func.trim(value.name)))))
+        search_lower(func.trim(m.Department.name)) == search_lower(func.trim(value.name)))))
     require(len(departments) <= 1, 'DEPARTMENT_NAME_CONFLICT', 'More than one department already has this name', 409)
     department, binding = None, None
     if departments:

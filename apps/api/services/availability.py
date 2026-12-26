@@ -1556,10 +1556,17 @@ def _impact(db, actor, items):
     zone = db.get(m.Organisation, actor.organisation_id).timezone
     tz, now = ZoneInfo(zone), m.now()
     end_of_rotas = datetime.combine(horizon, time(), tz)
+    pattern_ids = {i["id"] for i in want if i["source"] == "pattern"}
+    patterns = {row.id: row for row in db.scalars(
+        select(m.AvailabilityPattern).where(m.AvailabilityPattern.id.in_(pattern_ids))
+    )} if pattern_ids else {}
     spans = {}
     for i in want:
         if i["source"] == "pattern":
-            row = db.get(m.AvailabilityPattern, i["id"])
+            row = patterns.get(i["id"])
+            if row is None:
+                spans[i["id"]] = []
+                continue
             spans[i["id"]] = [(a, b) for a, b, _ in occurrences(
                 row, now.astimezone(tz).date(), horizon, tz, bounds=(now, end_of_rotas)) if b > now]
         else:

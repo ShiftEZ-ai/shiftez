@@ -123,3 +123,32 @@ def test_request_detail_has_explicit_zero_impact_without_a_rota(h):
         item = everything(h, role, id=request["id"])["item"]
         assert item["impact"] == [] and item["impact_count"] == 0
         assert item["schedule_impact"] == {"count": 0, "published_count": 0, "draft_count": 0, "duties": []}
+
+
+def test_request_impact_batches_weekly_pattern_reads(h, monkeypatch):
+    from apps.api.services import availability
+
+    h.shift(h.workspace())
+    patterns = [h.command("staff", "availability_pattern.propose", {
+        "person_id": h.seed["people"][0], "weekdays": [6], "start_time": "07:00", "end_time": "13:00",
+        "starts_on": f"2026-09-{day:02d}",
+    })["pattern"] for day in (1, 8, 15)]
+    items = [{"source": "pattern", "id": row["id"], "stage": "waiting", "person_id": h.seed["people"][0],
+              "counts_as_unavailable": True} for row in patterns]
+    with transaction(h.app.state.engine) as db:
+        from apps.api.auth import Actor, current_roles
+        identity = db.get(m.Identity, h.seed["identities"]["coordinator"])
+        actor = Actor(identity.id, h.seed["department_id"], h.seed["organisation_id"], identity.display_name,
+                      current_roles(db, identity.id, h.seed["department_id"]), identity.person_id, "impact-test")
+        gets = 0
+        original = db.get
+
+        def counted(model, ident, *args, **kwargs):
+            nonlocal gets
+            gets += model is m.AvailabilityPattern
+            return original(model, ident, *args, **kwargs)
+
+        monkeypatch.setattr(db, "get", counted)
+        availability._impact(db, actor, items)
+
+    assert gets == 0

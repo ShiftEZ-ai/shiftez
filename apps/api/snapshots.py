@@ -2150,18 +2150,21 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         from .workspace_baselines import bind_todays_lists
         bind_todays_lists(result, todays_lists)
     if workspace.status in ('published', 'superseded') and not current_scheduling:
-        from .publication_rules import bind_checked_lists, bind_issued_places, bind_present_places
+        from .publication_rules import bind_checked_lists, bind_issued_places, bind_issued_tags, bind_present_places
         if own_publication:
             snapshot = own_publication.snapshot
-            issued, checked = snapshot, (snapshot.get('fairness_qualification') or {}).get('checked_lists')
+            private = snapshot.get('fairness_qualification') or {}
+            issued, checked, named = snapshot, private.get('checked_lists'), (private.get('cover') or {}).get('people')
         else:
             stored = m.Publication.snapshot
-            locations, pools, checked = db.execute(select(
-                stored['locations'], stored['resource_pools'], stored['fairness_qualification']['checked_lists'])
-                .where(m.Publication.workspace_id == workspace.id)).one_or_none() or (None, None, None)
+            locations, pools, checked, named = db.execute(select(
+                stored['locations'], stored['resource_pools'], stored['fairness_qualification']['checked_lists'],
+                stored['fairness_qualification']['cover']['people'])
+                .where(m.Publication.workspace_id == workspace.id)).one_or_none() or (None,) * 4
             issued = {'locations': locations, 'resource_pools': pools}
         if not operational:
             bind_issued_places(result, issued)
+            bind_issued_tags(result, named, (live_inputs or {}).get('tags'))
         elif baseline is not None:
             bind_present_places(result, live_inputs['locations'])
         bind_checked_lists(result, checked, operational=operational, clinics=booked_clinics, live=live_inputs)

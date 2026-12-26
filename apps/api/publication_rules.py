@@ -135,6 +135,35 @@ def bind_issued_places(result, issued):
                                    for ident, row in (issued.get(kind) or {}).items() if ident in rows}}
 
 
+def bind_issued_tags(result, people, live):
+    """A published rota is read with the tags that the people on it had when it was published. `people`: the publication's
+    own record of them, with their tags by name; everybody else is read as the draft held them. `live`: today's tags, which
+    know their departments."""
+    if not isinstance(people, dict) or not all(isinstance(row, dict) and isinstance(row.get('tags') or [], list) for row in people.values()):
+        return
+    held, tags = {pid: {name.lower() for name in row.get('tags') or ()} for pid, row in people.items()}, result.get('tags') or {}
+    department = result['workspace']['department_id']
+
+    def members(tag):
+        return (tag.get('members') or {}).get('people') or []
+
+    def others(ident, name):
+        """Who has a tag of the same name in another department: for them the name alone does not say which one they had."""
+        return {pid for rows in (tags, live or {}) for other, tag in rows.items() if other != ident and tag['name'].lower() == name for pid in members(tag)}
+    bound = {}
+    for ident, tag in tags.items():
+        name, before = tag['name'].lower(), members(tag)
+        if (live or {}).get(ident, tag).get('department_id', department) != department:
+            continue
+        unclear = others(ident, name)
+        now = [pid for pid in before if pid not in held or name in held[pid]]
+        now += [pid for pid, names in held.items() if name in names and pid not in before and pid not in unclear]
+        if now != before:
+            bound[ident] = {**tag, 'members': {**(tag.get('members') or {}), 'people': now}}
+    result['tags'] = {**tags, **bound}
+    result['people'] = {pid: {**row, 'tags': list(people[pid].get('tags') or [])} if pid in people else row for pid, row in result['people'].items()}
+
+
 def bind_checked_lists(result, kept, *, operational, clinics=(), live=None):
     """Give a rota that was published the lists its mandatory limits were checked on, as `live_safety_inputs` gave the
     draft. `kept`: its publication's `checked_lists`.

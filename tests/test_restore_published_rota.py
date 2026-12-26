@@ -5,10 +5,11 @@ import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from apps.api import models as m
 from apps.api.db import transaction
+from apps.api.serialization import json_value
 from packages.contracts.schemas import ALWAYS_MANDATORY_KINDS
 from packages.domain.time import aware
 from .governance_support import identity, retire_rule
@@ -785,11 +786,28 @@ def test_a_safety_number_of_the_rule_catalogue_is_read_as_it_is_today(rotas):  #
 
 @pytest.mark.parametrize('minimum, stopped', [(2, False), (3, True)], ids=['same number', 'more people'])
 def test_a_gap_accepted_when_it_was_published_stays_accepted_when_its_rule_is_edited(rotas, minimum, stopped):  # noqa: F811
+    """Submit accepts no missing person under a mandatory rule any more. A rota that an earlier version published with one
+    keeps it in its stored check, which never changes: it is stored here as that version did, while the rota is published."""
+    from apps.api.snapshots import domain_snapshot
+    from packages.domain.validation import evaluate
+    from .test_generated_rota_safety import policy
     h = rotas
-    rule = h.policy({'kind': 'minimum_cover', 'minimum': 2})
     draft = h.shift(h.workspace('October rota'), *NIGHT)['workspace']
-    archived = archive(h, accepted(h, draft, 'Nobody else is free'))
-    edited(h, rule, {'kind': 'minimum_cover', 'minimum': minimum})
+    with transaction(h.app.state.engine) as db:
+        data = domain_snapshot(db, db.get(m.Workspace, draft['id']))
+        rule = {**policy('the rule then', {'kind': 'minimum_cover', 'minimum': 2}), 'department_id': data['department']['id']}
+        old = evaluate({**data, 'policies': [*data['policies'], rule]})
+    assert [f['code'] for f in old['findings'] if f['severity'] == 'error'] == ['SCOPED_COVERAGE_GAP']
+
+    def as_then(mapper, connection, publication):
+        publication.validation = json_value(old)
+    event.listen(m.Publication, 'before_insert', as_then)
+    try:
+        published_then = h.publish(draft)
+    finally:
+        event.remove(m.Publication, 'before_insert', as_then)
+    archived = archive(h, published_then)
+    h.policy({'kind': 'minimum_cover', 'minimum': minimum})  # An edit makes a new record in place of the old one.
     found = effect(h, archived)
     assert found['unchanged'] is False and [c['kind'] for c in found['conflicts']] == ['solve'] * stopped
     restore(h, archived, status=409 if stopped else 200)

@@ -288,7 +288,7 @@ def beside_a_trainee(h):
     start, end = day(5, '08:00', '12:00')
     seat = lambda pid, **more: {'person_id': pid, 'start': start, 'end': end, **more}
     team = lambda supervisor: [seat(old), seat(new), seat(beside), seat(trainee, participation='trainee', supervisor_person_id=supervisor)]
-    rota_with = lambda name, supervisor: h.shift(h.workspace(name, '2026-09-28', '2026-10-14'), start, end, typ=typ, people=team(supervisor))['workspace']
+    rota_with = lambda name, supervisor, first='2026-09-28': h.shift(h.workspace(name, first, '2026-10-14'), start, end, typ=typ, people=team(supervisor))['workspace']
     published = h.publish(rota_with('Running rota', old))
     deliver(h)
     return published, old, new, team, rota_with
@@ -330,8 +330,8 @@ def test_the_same_duty_in_a_new_rota_with_another_supervisor_is_told_as_changed(
     """A rota on the days of an archived one: the very same duty is not gone, but one under somebody else is another one."""
     h = rotas
     published, old, new, _, rota_with = beside_a_trainee(h)
-    draft = rota_with('New rota', new if changed else old)
-    archive(h, published['workspace'])
+    archive(h, published['workspace'])  # first: until then everybody is on their duty there, and it keeps the days worked
+    draft = rota_with('New rota', new if changed else old, '2026-10-04')
     before = {'staff': len(inbox(h))}
     h.publish(draft)
     deliver(h)

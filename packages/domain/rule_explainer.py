@@ -522,12 +522,16 @@ def _period_words(rule, line):
         return 'a month'
     if alignment == 'calendar_week' or window == 'week':
         return 'a week'
-    if alignment == 'day' or window == 'day' or days == 1:
+    if alignment == 'day' or window == 'day' or days == 1 and kind == 'block_quota' and alignment != 'fixed':
+        return 'a calendar day'
+    if days == 1 and window == 'rolling':
+        return 'in any 24 hours'
+    if days == 1:
         return 'a day'
     if alignment == 'fixed' or window == 'fixed':
         return f'per {days}-day block' if days else 'a period'
     if (alignment == 'rolling' or window == 'rolling' or days) and days:
-        return f'in any {days} days'
+        return f"in any {days} {'calendar ' if kind == 'block_quota' else ''}days"  # a quota counts whole calendar days
     if alignment == 'block':
         return 'a period'
     return ''

@@ -7,6 +7,7 @@ OVERFLOW_REPORT=<file>: write every finding there and do not fail (to survey a c
 OVERFLOW_SHOTS=<folder>: a screenshot of each state at each width (to look at a fix)."""
 from .browser_seed import seeded
 from .conftest import sqlite_harness
+import json
 import os
 import re
 from pathlib import Path
@@ -20,7 +21,7 @@ from apps.api.db import transaction
 from .conftest import grant_branding_editor
 from .governance_support import identity
 from .legend_guard import KEY_FITTED
-from .test_browser import browser, live_server, sign_in, navigate, new_context, open_app, fonts_ready  # noqa: F401
+from .test_browser import browser, expect_loaded, live_server, sign_in, navigate, new_context, open_app, fonts_ready, route_fetch  # noqa: F401
 
 from .test_browser import DRAFT_CHIP, draft_chip  # noqa: F401
 pytestmark = pytest.mark.browser
@@ -264,6 +265,8 @@ CHECKING = (
 def wait_for_checks(page):
     """Wait until any active rota read or background check finishes and findings are drawn."""
     expect(page.locator(CHECKING)).to_have_count(0, timeout=20000)
+    # Insights draws its answers after the page counts as loaded: at the first width there were only placeholders to measure.
+    expect(page.locator('#main .fx-section[aria-busy=true]')).to_have_count(0, timeout=20000)
 
 
 def crawl(page, guard, address):
@@ -430,6 +433,59 @@ def test_a_docked_schedule_panel_never_pushes_the_page_sideways(browser, live_se
             view.locator('button.cov-cell').first.click()
             page.locator('.cov-popover .ag-item').first.click(modifiers=['Control'])
         no_sideways(page, '.rk-panel')
+    finally:
+        context.close()
+
+
+def test_an_answers_help_button_stands_beside_its_words(browser, adversarial_server):
+    """Insights leads with the answer and its "?": at phone widths and beside a panel the words wrap, the button keeps its
+    size on their line, and nothing lies over anything, whatever the answer is."""
+    def people(rows, *states, share=False):
+        return [{**rows[0], 'person_id': f'{rows[0]["person_id"][:-4]}{n:04}', 'status': state, 'expected': 4 + n * share} for n, state in enumerate(states)]
+    answers = {'Everyone is within the goal': (['within'] * 3, False), '1 person is within the goal': (['within'], False),
+               '45 of 45 outside the goal: 23 over, 22 under': (['above'] * 23 + ['below'] * 22, False),
+               '44 of 45 under the minimum': (['within'] + ['below'] * 44, True)}  # with a badge: how it is shared
+    now, used = {}, set()
+
+    def answered(route):
+        response = route_fetch(route)
+        body = response.json()
+        goal = next((g for g in body.get('goals') or [] if g.get('people') and not g.get('pairs')), None)
+        if goal is None:  # no rota to answer for yet: the page asks again for the one it finds
+            return route.fulfill(response=response, body=json.dumps(body))
+        states, share = answers[now['text']]
+        goal.update(people=people(goal['people'], *states, share=share), **({'aim': 'equal_share', 'share_by': 'available_days'} if share else {}))
+        body['goals'] = [goal]
+        used.add(now['text'])
+        route.fulfill(response=response, body=json.dumps(body))
+    origin, w, _ = adversarial_server
+    context, page = sign_in(browser, origin, 'coordinator', route='inbox')
+    try:
+        page.route('**/api/fairness/goals?**', answered)
+        for text in answers:
+            now['text'] = text
+            page.set_viewport_size({'width': 1440, 'height': 900})
+            page.evaluate("location.hash = 'inbox'")
+            expect_loaded(page, 'inbox')
+            page.reload()
+            expect_loaded(page, 'inbox')
+            # Nothing is published here: Insights is about the draft last open on the Schedule.
+            navigate(page, f'schedule/week?draft={w["id"]}')
+            wait_for_checks(page)
+            navigate(page, 'insights')
+            wait_for_checks(page)
+            row = page.locator('#main .fx-verdict-words')
+            expect(row).to_be_visible()
+            assert text in used, 'the page shows an answer of its own'
+            expect(row.locator('strong')).to_have_text(text)
+            expect(row.locator('.badge')).to_have_count(int(answers[text][1]))
+            for width in (320, 360, 390, 1024):
+                page.set_viewport_size({'width': width, 'height': 900})
+                found = [f for f in page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': False}) if 'fx-' in f['where'] + f['detail']]
+                assert not found, (text, width, found)
+                words, button = row.locator('strong').bounding_box(), row.get_by_role('button', name='About this goal').bounding_box()
+                assert min(button['width'], button['height']) >= (44 if width < 721 else 24), (text, width, button)
+                assert button['x'] >= words['x'] + words['width'] and button['y'] < words['y'] + words['height'] and words['y'] < button['y'] + button['height'], (text, width, words, button)
     finally:
         context.close()
 

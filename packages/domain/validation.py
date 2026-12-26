@@ -20,10 +20,10 @@ from packages.contracts.schemas import (
     INTERNAL_CHECK_KEYS, TypeDefinition, WORKLOAD_COUNT_KINDS, requirement_key, safety_rule, validate_attributes,
 )
 from .input_manifest import digest
-from .conditions import (OVERRIDDEN, EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
+from .conditions import (EvaluationSnapshot, PERSON_SCOPE_KEYS, SESSION_FIELDS, SESSION_SETUP_FIELDS, active_rules, bound_fact_cache, change_points, conditions_match, freeze_key,
                          has_dated_person_lines, has_session_lines, is_universal_scope, necessary_person_values, own_hours, replacing_rules, scope_tree, selector_sources,
                          counting_key, counting_views, cover_trigger_ids, reported_rule_id, safety_scope_inputs, scope_applies,
-                         scope_matches_throughout, without_level)
+                         scope_matches_throughout, unreplaced, without_level)
 from .patterns import SHAPE_KINDS
 from .weekends import presence_weekends
 from .recurrence import inactive, series_definition, usual_assignee_ids, with_series_state
@@ -1743,7 +1743,7 @@ def _hours_of(data, policy, pid, shift, a, b, whole):
     if entry is None or entry[0] is not policy:
         def for_everybody(rule):
             scope = rule['definition']['scope']
-            return person_free(without_level(scope, OVERRIDDEN)) and all(map(for_everybody, replacing_rules(data, scope)))
+            return person_free(unreplaced(scope)) and all(map(for_everybody, replacing_rules(data, scope)))
         entry = cache['own_hours', id(policy)] = (policy, for_everybody(policy), {})
     if not entry[1] and not data.get('_policy_applies_people'):
         return own_hours(data, policy, pid, shift, a, b, whole=whole)

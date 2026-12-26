@@ -193,6 +193,23 @@ def test_a_rank_decides_which_work_is_judged_and_never_which_hours_count(form, c
     assert placed(case(put=False)) == fit
 
 
+@pytest.mark.parametrize('ranks', ['a rule for the rank', 'a line for each rank'])
+def test_a_clinics_stricter_number_counts_the_days_there_before_a_promotion(ranks):
+    """Everyone 2 days in a row, the higher rank 5 (from Wednesday), the clinic 3; Monday to Thursday at the clinic."""
+    def case(put=True):
+        by_rule = ranks == 'a rule for the rank'
+        limits = rules(DAYS[0], 2, [*([own('rank', 5, all_of(one_of('category_ids', RANK)))] if by_rule else []), own('A', 3)])
+        if not by_rule:
+            limits[0]['definition'].update(listed_only=True, per_person=[{'category_ids': [RANK], 'amount': 5}, {'category_ids': [OTHER_RANK], 'amount': 2}])
+        data = week('AAAA', limits, put)
+        [mine] = [row for row in data['memberships'] if row['person_id'] == uid('p0')]
+        data['memberships'] = [row for row in data['memberships'] if row is not mine] + [
+            {**mine, 'id': uid('until'), 'ends_on': '2027-06-16', 'category_id': OTHER_RANK}, {**mine, 'id': uid('from'), 'starts_on': '2027-06-16'}]
+        return data
+    assert [(row['message'], row['detail']['days']) for row in evaluate(case())['findings'] if row['code'] in CODES] == [('A', 4)]
+    assert placed(case(put=False)) == 3
+
+
 def test_somebodys_own_number_from_a_thursday_leaves_the_days_before_it_their_whole_week():
     """Everyone 40, this person 60 from Thursday, the clinic 48: 24 hours elsewhere before it and 24 at the clinic after it."""
     limits = rules(HOURS[0], 40, [own('A', 48)])

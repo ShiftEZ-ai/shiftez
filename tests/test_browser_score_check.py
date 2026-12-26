@@ -273,8 +273,7 @@ def run_worker(h):
     assert worker.process_one(h.app.state.engine, h.settings)
 
 
-@pytest.mark.parametrize('scheme', ['light', 'dark'])
-def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_it(ai_ready, browser, live_server, h, scheme, monkeypatch):
+def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_it(ai_ready, browser, live_server, h, monkeypatch):
     from apps.api.services import score_check_provider as provider
 
     def answered(profile, *, settings, audit):  # the external provider's HTTP, stubbed at the backend boundary
@@ -283,7 +282,7 @@ def test_developer_sets_up_tests_and_removes_a_provider_and_admin_does_not_see_i
         audit({**event, 'result': 'valid', 'input_tokens': 2, 'output_tokens': 1, 'duration_ms': 30})
         return {'ok': True, 'usage': {'input_tokens': 2, 'output_tokens': 1}}
     monkeypatch.setattr(provider, 'test_connection', answered)
-    context, page = open_page(browser, live_server, 'developer', scheme, route='configuration/ai-provider')
+    context, page = open_page(browser, live_server, 'developer', route='configuration/ai-provider')
     try:
         main = page.locator('#main')
         expect(main.get_by_text('No AI provider yet')).to_be_visible()

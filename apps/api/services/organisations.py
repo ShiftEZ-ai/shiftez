@@ -2,6 +2,7 @@
 from apps.api import models as m
 from apps.api.db import bind_organisation
 from apps.api.settings import new_department_display_settings, new_department_session_limits
+from packages.contracts import schemas as s
 
 
 def provision(db, *, name, timezone, week_start, department_name, organisation_id=None):
@@ -15,7 +16,12 @@ def provision(db, *, name, timezone, week_start, department_name, organisation_i
     bind_organisation(db, organisation.id)
     db.add(organisation)
     db.flush()
+    # Keep the platform setup path aligned with department.create. Explicitly persist the canonical defaults so a
+    # department created with its organisation has the same effective configuration as one added later.
     department = m.Department(organisation_id=organisation.id, name=department_name,
+                              generation_defaults=s.GenerationOptions().model_dump(mode='json'),
+                              wish_settings=s.WishSettings().model_dump(mode='json'),
+                              bulk_settings=s.BulkSettings().model_dump(mode='json'),
                               display_settings=new_department_display_settings(), **new_department_session_limits())
     db.add(department)
     db.flush()

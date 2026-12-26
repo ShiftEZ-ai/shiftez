@@ -217,8 +217,9 @@ def test_a_booking_with_an_approved_reason_passes_a_ceiling(cause_data):
     assert cause_of(data)[0]['code'] == 'unfilled'
 
 
-def test_a_night_that_outlasts_the_maximums_scope_stays_free(cause_data):
-    """The person leaves the programme on the last night. The maximum counts only duties inside it to their end."""
+@pytest.mark.parametrize('ends_on, free', [('2026-10-10', True), ('2026-10-11', False), ('2026-10-20', False)])
+def test_a_maximum_counts_a_night_for_what_the_person_is_at_its_start(cause_data, ends_on, free):
+    """The last night starts on 10 October. Whoever leaves the programme during it is still counted, whoever left before is not."""
     data, pid = cause_data
     sessions(data, '2026-10-05', '2026-10-06', '2026-10-10')
     data['shifts'][2].update(start='2026-10-10T20:00:00+02:00', end='2026-10-11T08:00:00+02:00')
@@ -227,13 +228,11 @@ def test_a_night_that_outlasts_the_maximums_scope_stays_free(cause_data):
     data['programmes'][programme] = {'id': programme, 'name': 'Synthetic programme', 'revision': 1, 'active': True,
                                      'starts_on': '2020-01-01', 'ends_on': None, 'department_id': department}
     enrolled = {'id': uid('enrolled'), 'person_id': pid, 'programme_id': programme, 'starts_on': '2020-01-01',
-                'ends_on': '2026-10-11', 'revision': 1, 'department_id': department}
+                'ends_on': ends_on, 'revision': 1, 'department_id': department}
     data['programme_memberships'].append(enrolled)
     quota(data, pid, amount=3)
     limit(data, pid, 2, scope={'conditions': {'conditions': [{'field': 'programme_ids', 'op': 'any', 'values': [programme]}]}})
-    assert cause_of(data)[0]['code'] == 'unfilled' and feasible(data)
-    enrolled['ends_on'] = '2026-10-20'
-    assert cause_of(data)[0]['code'] == 'maximum_below_minimum' and not feasible(data)
+    assert cause_of(data)[0]['code'] == ('unfilled' if free else 'maximum_below_minimum') and feasible(data) == free
 
 
 def test_the_tightest_maximum_is_named(cause_data):

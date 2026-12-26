@@ -265,12 +265,14 @@ class OpposingMaximum:
             scope = maximum['definition']['scope']
             first = a.astimezone(self.zone).date()
             last = (b - timedelta(microseconds=1)).astimezone(self.zone).date()
-            # A quota counts a duty only where its scope holds to the duty's end, so read on past the last day.
-            days = [first + timedelta(days=n) for n in range((last - first).days + 1 + self.longest)]
+            # A maximum counts a duty for what the person is when it starts. One without a day of its own in the period
+            # counts only duties that are its own to their end (quotas.py, `_throughout`), so read on past the last day.
+            whole = bool(maximum.get('_throughout'))
+            days = [first + timedelta(days=n) for n in range((last - first).days + 1 + (self.longest if whole else 0))]
             dated = ((not maximum.get('starts_on') or maximum['starts_on'] <= first.isoformat())
                      and (not maximum.get('ends_on') or last.isoformat() < maximum['ends_on']))
             self.applies[key] = dated and maximum.get('count_bucket') is None and (
-                scope == policy['definition']['scope'] or not session_prefill_scope(scope) and all(
+                scope == policy['definition']['scope'] and not whole or not session_prefill_scope(scope) and all(
                     scope_applies(self.data, scope, pid, None, local_midnight(day, self.zone.key),
                                   local_midnight(day + timedelta(days=1), self.zone.key)) for day in days))
         return self.applies[key]

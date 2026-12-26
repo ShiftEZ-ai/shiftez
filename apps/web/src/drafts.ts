@@ -7,12 +7,12 @@
  *  - Merge into rota… previews a three-way merge (base, rota now, draft) and applies the chosen changes at once
  *    (`workspace.merge.preview` / `workspace.merge.apply`, P2-BE). Merging shares the draft and archives it. Both run as
  *    worker jobs (PERF-5): waited for in the panel, cancelled with job.cancel; a failed one keeps the draft and choices. */
-import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
+import {el,icon,button,badge,note,plural,notify,confirmAction,rolePlural,reportError,type Child,needText,needCount,needRow} from './dom.js';import {get,background,command,sessionChanged,onSessionChange,onSessionReset,awaitJob,ApiError,stepSaveBlock,beginSaveHold,UNCONFIRMED_MESSAGE} from './api.js';
 import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
 import {issueList} from './issue_marker.js';
-import {CAPABILITIES,type WorkerSummary} from './generated.js';
+import {CAPABILITIES,type LiveChange,type WorkerSummary} from './generated.js';
 import type {Row} from './types.js';
 import type {PlanningSettingsRead} from './scheduling_groups.js';
 
@@ -63,11 +63,13 @@ export function designateDraft(w:Row,done:()=>unknown){
     'Make it the rota',el('p',{class:'span-2'},'Every scheduling group edits its own people in it. Other drafts stay as they are.'));
 }
 let coordinators:Promise<string[]>|null=null;
-/** The configured Rota Coordinators (planning settings), read once per page load; the reply's one type is the contract's.
- *  A failed read rejects and is asked again next time: it never answers "none". */
+/** The configured Rota Coordinators (planning settings), kept until the settings change or the session ends; the reply's
+ *  one type is the contract's. A failed read rejects and is asked again next time: it never answers "none". */
 export const rotaCoordinators=()=>coordinators||=get<PlanningSettingsRead>('/api/planning-settings')
   .then(r=>r.definition.coordinator_identity_ids).catch(e=>{coordinators=null;throw e;});
 window.addEventListener('rota-saved',e=>{if(String((e as CustomEvent).detail?.kind||'').startsWith('planning.settings'))coordinators=null;});
+window.addEventListener('live-changes',e=>{const changes=(e as CustomEvent<LiveChange[]|null>).detail;if(!changes||changes.some(c=>c.scope==='settings'))coordinators=null;});
+onSessionReset(()=>{coordinators=null;});
 
 // ---- maintenance · Merge into rota (P2-BE `workspace.merge.preview` / `.apply`) ----
 type Choice='rota'|'yours'|'left_out'|'not_merged';

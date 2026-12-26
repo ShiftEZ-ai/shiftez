@@ -85,3 +85,32 @@ def test_a_name_in_two_compared_drafts_has_the_persons_own_card(client_modules):
     got = json.loads(run.stdout)
     assert got['read'] == [['who-card', 'p1', 'Synthetic Person One'], ['who-card', 'p2', 'Synthetic Person Two']], got
     assert got['still'] == [None, None], got
+
+
+def test_paper_lists_everybody_as_the_screen_does_and_offers_nothing_to_press(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      let look=pw.weekView.look;const none=[],empty=()=>sg.scheduleGrid(ctx,data,none,days,{rows:'person',columns:'day',group:'none',subgroup:'none',cells:'codes'},0,
+        {...hooks,create:'New rota',onCreate(){},onAddRecurring(){},unfiltered:none});
+      const said=r=>({people:r.querySelectorAll('.pg-row[data-row-person]').length,buttons:r.querySelectorAll('.empty-state button').length,words:r.textContent});
+      pw.weekView.forPrint=true;const listed=said(empty());
+      // A view that hides people with no duty has nobody to list.
+      pw.weekView.look={...look,table:{...look.table,everyone:()=>false}};const paper=said(empty());
+      pw.weekView.forPrint=false;const screen=said(empty());
+      return {listed,paper,screen};""")
+    assert got['listed']['people'] == 160 and 'New rota' not in got['listed']['words'], got['listed']
+    assert got['paper']['buttons'] == 0 and 'No sessions' in got['paper']['words'], got['paper']
+    assert 'Add sessions' not in got['paper']['words'], got['paper']
+    assert got['screen']['buttons'] == 2 and 'New rota' in got['screen']['words'], got['screen']
+
+
+def test_a_hidden_rank_stays_away_on_screen_and_on_paper(client_modules):
+    got = _run_node(client_modules, SETUP + """
+      ctx.catalogues.categories=[{id:'r1',name:'Senior'},{id:'r2',name:'Junior'}];
+      ctx.catalogues.memberships=staff.map(p=>({person_id:p.id,category_id:p.id==='p001'?'r1':'r2',starts_on:'2020-01-01'}));
+      const all=()=>{const g=draw();g.live?.ready();return {people:rows(g),groups:g.querySelectorAll('.pg-group').map(r=>r.dataset.group)};},open=all();
+      pw.weekView.look.hides=n=>n==='Junior';const screen=all();
+      pw.weekView.forPrint=true;const paper=all();pw.weekView.forPrint=false;
+      return {open:[open.people.length,open.groups.sort()],screen,paper};""")
+    assert got['open'] == [160, ['Junior', 'Senior']], got['open']
+    for where in ('screen', 'paper'):  # p002 is on duty with p001, everybody else has none
+        assert got[where] == {'people': ['p001'], 'groups': ['Senior']}, (where, got[where])

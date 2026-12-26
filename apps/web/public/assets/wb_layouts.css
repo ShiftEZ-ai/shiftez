@@ -164,6 +164,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 :is(.wl-yc,.wl-yswatch).better{background:color-mix(in srgb,var(--amber) 22%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).short{background:color-mix(in srgb,var(--amber) 16%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).short:is(.l3,.l4){background:color-mix(in srgb,var(--amber) 38%,var(--surface))}
+:is(.wl-yc,.wl-yswatch).published{background:color-mix(in srgb,var(--slate) 10%,var(--surface));color:var(--ink)}
 :is(.wl-yc,.wl-yswatch).unchecked{border:1px dashed var(--control-line);color:var(--ink-2)}
 :is(.wl-yc,.wl-yswatch).count{background:color-mix(in srgb,var(--slate) 14%,var(--surface));color:var(--ink);font-weight:570}
 :is(.wl-yc,.wl-yswatch).count.l2{background:color-mix(in srgb,var(--slate) 24%,var(--surface))}
@@ -202,6 +203,7 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 .wl-cell{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;column-gap:var(--space-1);width:100%;min-height:var(--space-8);padding:0 var(--space-1);border:1px solid transparent;border-radius:var(--r-sm);font-variant-numeric:tabular-nums}
 .wl-cell b{font-weight:600}
 .wl-cell-word{order:1;max-width:100%;font-size:var(--text-2xs);line-height:1.2;text-align:center;overflow-wrap:break-word}
+.wl-cover td>small{display:block;font-size:var(--text-2xs);overflow-wrap:anywhere}.wl-cell-absent{color:var(--err-text)}
 .wl-cover.compact .wl-cell-word{display:none}
 .wl-cell>.pchip-more{inset-block-end:auto;inset-inline-end:0}  /* the corner: beside the count, above the word */
 .wl-cell:hover{border-color:currentColor}
@@ -247,6 +249,12 @@ button.wl-month-week:hover{background:var(--hover);color:var(--ink)}
 
 /* paper: a name is never cut, and nothing scrolls */
 .wl-paper .wl-hours-scroll{overflow:visible}
+/* What scrolls on screen is whole on paper, so its width is measured and scaled to the page. */
+.wl-paper .wl-cover-scroll{overflow:visible;border:0}
+.wl-paper .wl-cover{min-width:calc(12rem + 3.25rem*(var(--cols) + 1))}
+.wl-paper .wl-cover :is(th,td){min-width:3.25rem}
+.wl-paper .wl-cover :is(th,td):first-child{position:static;width:12rem;min-width:12rem}
+.wl-paper .wl-cover :is(.wl-cell-word,.wk-uncounted,.wl-cover-name small){white-space:normal}
 .wl-board-paper{width:100%;table-layout:fixed;border-collapse:separate;border-spacing:var(--space-1);font-size:var(--text-xs)}
 .wl-board-paper th{padding:var(--space-1) var(--space-2);background:var(--sub);text-align:start;font-weight:620}
 .wl-board-paper th small{color:var(--muted);font-weight:500}

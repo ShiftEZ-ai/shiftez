@@ -5,6 +5,7 @@ import {addDays,isWeekend,waitsForCheck} from './planner_logic.js';
 import {coverOf} from './planner_week.js';
 import {bucketsOf} from './schedule_axes.js';
 import {isTime} from './schedule_dimensions.js';
+import {openPlacesOf} from './schedule.js';
 import {displayName,distinctNames,fullNameOf,paperLabels} from './person_label.js';
 import {wbIcon} from './wb_icons.js';
 import {wbDim,type Dims} from './wb_dims.js';
@@ -102,8 +103,8 @@ export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
       if(i.days.includes(day))return dayNumbers(b,own.get(day)||[]);
       const e=others?.days[day]?.find(x=>x.source===i.week!.source)||others?.days[day]?.find(x=>others!.sources.find(s=>s.id===x.source)?.kind==='published');
       if(!e)return null;
-      const have=e.people_on??e.places_filled??0,need=e.places_needed??0,short=(e.places_open??0)>0||have<need;
-      return {fix:e.sessions_to_fix??0,have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
+      const have=e.away?.people_on??e.people_on??e.places_filled??0,need=e.places_needed??0,short=openPlacesOf(e)>0||have<need;
+      return {fix:(e.sessions_to_fix??0)+(e.away?.to_fix??0),have,need,short,over:!short&&have>need,pct:need?Math.min(100,Math.round(have/need*100)):0,sessions:e.sessions,old:e.sessions_waiting??0};};
     const drawn=hoursLayout(host,b,{window:v.window,props:v.props,still:i.paper,week:i.paper?undefined:weekAround(i.days[0],b.weekStart),numbers,later:i.week?.days.then(d=>{others=d;})});if(none)host.append(none);return drawn;}
   // Coverage and Board: their columns are days, buckets of days (week, weekday, month) or the values of a dimension.
   const by=v.columns==='day'||v.columns==='date'?'day':v.columns,places=new Map((i.ctx.catalogues.locations||[]).map(l=>[String(l.id),labelOf(l)]));

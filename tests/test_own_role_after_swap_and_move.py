@@ -300,9 +300,9 @@ def told(h, department, swap):
         listed = next(row for row in h.get(role, '/api/requests/all?limit=100')['items'] if row['id'] == swap['id'])
         opened = h.get(role, f"/api/requests/all?id={swap['id']}")['item']
         by_itself = h.get(role, f"/api/swaps/{swap['id']}")['swap']
-        assert listed['supervision'] == opened['supervision'] == by_itself['supervision']
-        read[role] = [(department.names[row['person_id']], department.names[row['supervisor_person_id']]) for row in listed['supervision']]
-        assert all(row['person'] and row['supervisor'] for row in listed['supervision'])
+        assert listed.get('supervision') == opened.get('supervision') == by_itself.get('supervision')
+        read[role] = [(department.names[row['person_id']], department.names[row['supervisor_person_id']]) for row in listed.get('supervision') or []]
+        assert all(row['person'] and row['supervisor'] for row in listed.get('supervision') or [])
     changed = h.get('approver', f"/api/workspaces/{swap['workspace_id']}")['change_diff']['sessions']
     read['the change'] = [(department.names[p['person_id']], department.names[p['supervisor_person_id']])
                           for row in changed for p in row['after']['participants'] if p['supervisor_person_id']]

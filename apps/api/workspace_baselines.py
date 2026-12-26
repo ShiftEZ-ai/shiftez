@@ -335,7 +335,33 @@ def _mandatory_recheck_policy(policy):
     return projected
 
 
+def with_safety_rules(policies, today):
+    """These rules with the safety rules (ALWAYS_MANDATORY_KINDS) of `today` in place of their own.
+
+    A catalogue rule can state both kinds of number: each stays with its own side."""
+    def binds(slot):
+        return slot["kind"] in s.ALWAYS_MANDATORY_KINDS and not slot["advisory"]
+
+    def part(policy, safety):
+        definition = policy["definition"]
+        if definition["rule"]["kind"] == "catalogue":
+            return _catalogue_numbers(policy, lambda slot: binds(slot) is safety)
+        advisory = definition["rule"]["kind"] == "minimum_cover" and definition.get("severity") == "advisory"
+        return policy if binds({"kind": definition["rule"]["kind"], "advisory": advisory}) is safety else None
+
+    kept = [row for policy in policies if (row := part(policy, False)) is not None]
+    ids = {row["id"] for row in kept}
+    safety = [row for policy in today if policy.get("status") == "active" and policy.get("active", True)
+              and (row := part(policy, True)) is not None]
+    return kept + [_projected_policy_alias(row, (), role="safety-today") if row["id"] in ids else row for row in safety]
+
+
 def _captured_safety_numbers(policy):
+    return _catalogue_numbers(policy, lambda slot: slot["kind"] in LIVE_SAFETY_KINDS and not slot["advisory"])
+
+
+def _catalogue_numbers(policy, wanted):
+    """The catalogue rule with only the numbers whose slot is `wanted`, or None."""
     from packages.contracts.rule_catalogue import catalogue_entry, slot_for_number
 
     definition = policy["definition"]
@@ -349,7 +375,7 @@ def _captured_safety_numbers(policy):
         kept = {}
         for key, number in numbers.items():
             slot = slot_for_number(entry, key, rule, line, numbers)
-            if slot["kind"] in LIVE_SAFETY_KINDS and not slot["advisory"]:
+            if wanted(slot):
                 kept[key] = number
         if kept:
             projected.append((index, _with_catalogue_numbers(line, kept)))

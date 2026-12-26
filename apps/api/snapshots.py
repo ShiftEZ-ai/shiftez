@@ -1762,7 +1762,8 @@ def has_overtime_offers(snapshot):
 
 
 def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None, fact_overrides=None,
-                      current_scheduling=False, mandatory_rules=True, current_mandatory=False, current_openings=False,
+                      current_scheduling=False, current_safety=False,
+                      mandatory_rules=True, current_mandatory=False, current_openings=False,
                       shared_inputs=None, scope_interval_cache=None, rule_map_bindings=False,
                       current_goals=False, current_generation_defaults=False,
                       draft_inputs=None, draft_refs=None, reuse_catalogue=False, live_memberships=False,
@@ -1923,6 +1924,9 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
     if result['organisation']['id'] != org.id:
         raise ValueError('Snapshot inputs belong to another organisation')
     department_ids = result.pop('department_ids')
+    if current_safety:
+        # Also a department that did not exist yet when the rota was published: people can have a duty there now.
+        department_ids = snapshot_department_ids(db, org.id)
     result.update({"workspace": record(workspace, exclude=("validation",)), "department": record(department),
                    "operational": operational,
                    "quota_policy_limit": quota_policy_limit()})
@@ -2151,6 +2155,13 @@ def _snapshot_context(db, workspace, *, operational=False, policy_overrides=None
         with_tags(result, explain=True)
     else:
         with_tags(result)
+    if current_safety and own_publication:
+        # Back in force today (restore_check): today's safety rules in place of those it was published with.
+        from .workspace_baselines import with_safety_rules
+        today = with_tags({'policies': resolve(live_inputs['policies'], {}, live_inputs), 'tags': live_inputs.get('tags'),
+                           '_catalogue_v2_materialized': True})['policies']
+        result['policies'] = with_safety_rules(result['policies'], today)
+        result['type_lead_ownership'] = json_value(live_inputs.get('type_lead_ownership') or [])
     if workspace.status in CAPTURED_GENERATION_STATES and has_overtime_offers(result):
         from packages.domain.generation import overtime_authority
         if mixed_draft:
@@ -2342,7 +2353,8 @@ def _own_snapshot_shifts(db, workspace, *, window=None):
 
 def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides: list[dict] | None = None, *, wish_debt_cap: float | None = None,
                     lead_balance: str | None = None, fact_overrides: list[dict] | None = None,
-                    current_scheduling: bool = False, mandatory_rules: bool = True, current_mandatory: bool = False,
+                    current_scheduling: bool = False, current_safety: bool = False,
+                    mandatory_rules: bool = True, current_mandatory: bool = False,
                     current_openings: bool = False,
                     current_goals: bool = False, current_generation_defaults: bool = False,
                     own_shifts: list[dict] | None = None, complete_own_shifts: bool = False,
@@ -2360,7 +2372,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                     include_external: bool = True) -> dict:
     current_scheduling = current_scheduling or current_goals
     options = dict(operational=operational, policy_overrides=policy_overrides, fact_overrides=fact_overrides,
-                   current_scheduling=current_scheduling, mandatory_rules=mandatory_rules,
+                   current_scheduling=current_scheduling, current_safety=current_safety, mandatory_rules=mandatory_rules,
                    current_mandatory=current_mandatory, current_openings=current_openings, shared_inputs=shared_inputs,
                    scope_interval_cache=scope_interval_cache, rule_map_bindings=rule_map_bindings,
                    current_goals=current_goals, current_generation_defaults=current_generation_defaults,
@@ -2395,7 +2407,7 @@ def _gather_snapshot(db, workspace, operational: bool = False, policy_overrides:
                                    "complete": True, "limit_exceeded": len({p['id'] for p in quota_policies}) > policy_limit or len(quota_policies) > MAX_ROWS}
     if include_fairness:
         from .services.fairness import prepare_history_window
-        prepare_history_window(db, result)
+        prepare_history_window(db, result, archived=True)
     availability_lo = lo
     offer_start = workspace.starts_on
     if include_fairness:

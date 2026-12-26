@@ -19,6 +19,7 @@ from packages.contracts.schemas import NEVER_OVERRIDDEN
 from packages.domain.assignment_override import assignment_reason_allowed
 from packages.domain.conditions import active_rules, counting_views, reported_rule_id
 from packages.domain.finding_causes import COVERAGE_CODES
+from packages.domain.finding_identity import finding_key
 from packages.domain.proposal_reconciliation import comparison
 from packages.domain.rota_summary import fix_list_context, normalized_check
 from packages.domain.time import aware, local_midnight, overlaps
@@ -29,6 +30,8 @@ from .planning_preparation import command_compute
 
 # Limits that count duties in a window: the check hangs them on the person's first duty in the rota, whichever breaks them.
 COUNTED = frozenset({'MAX_HOURS', 'MAX_DUTIES', 'CONSECUTIVE_DAYS', 'CONSECUTIVE_WEEKENDS'})
+HEADCOUNT = frozenset({'COVERAGE_GAP', 'SCOPED_COVERAGE_GAP'})
+ABSENT = frozenset({'NOT_ELIGIBLE', 'UNAVAILABLE', 'EXTERNAL_ROTATION', 'RESTRICTION'})  # Booked, but no cover.
 REASONED = 'Restored with a reason'  # Stands in for the reasons while the rest of the rota is judged as excused.
 
 
@@ -95,9 +98,30 @@ def words(finding):
     detail = finding.get('detail') or {}
     if finding['code'] == 'MIN_REST' and 'actual_hours' in detail:
         return f"{detail['actual_hours']:g} h of rest, {detail['required_hours']:g} h needed"
+    if finding['code'] == 'NOT_ELIGIBLE':
+        why = detail.get('qualification_failures') or ()
+        return ('No longer active here' if 'PERSON_INACTIVE' in why else
+                'No longer in this department' if 'MEMBERSHIP_MISSING' in why else 'Not cleared for this duty')
     return {'TIME_OVERLAP': 'Double booking', 'UNAVAILABLE': 'On approved leave or away',
-            'PERSON_INACTIVE': 'No longer active here', 'EXTERNAL_ROTATION': 'Away on a rotation'}.get(
+            'EXTERNAL_ROTATION': 'Away on a rotation'}.get(
                 finding['code'], finding['message'])
+
+
+def said_once(solve, reasoned):
+    """`solve` without the cover gaps that only follow from somebody named for the same session, who does not count there."""
+    absent = {}
+    for finding in (*solve, *reasoned):
+        if finding['code'] in ABSENT and finding.get('person_id'):
+            absent.setdefault(finding.get('shift_id'), []).append(finding)
+
+    def explained(gap):
+        detail = gap.get('detail') or {}
+        if not {'required', 'available'} <= detail.keys() or detail.get('derived_findings') or not (gap.get('start') and gap.get('end')):
+            return False
+        people = {f['person_id'] for f in absent.get(gap.get('shift_id'), ())
+                  if overlaps(aware(f['start']), aware(f['end']), aware(gap['start']), aware(gap['end']))}
+        return len(people) >= detail['required'] - detail['available']
+    return [f for f in solve if f['code'] not in HEADCOUNT or not explained(f)]
 
 
 def advice(before, after):
@@ -107,10 +131,10 @@ def advice(before, after):
 
 
 def own_findings(db, workspace, publication):
-    """The rota with today's people, leave and safety rules: (what must be solved, what a reason may excuse, what is only
-    advice, its data)."""
+    """The rota with today's people, leave and safety rules, and its other limits as published: (what must be solved, what a
+    reason may excuse, what is only advice, its data)."""
     from packages.domain.validation import evaluate
-    data = domain_snapshot(db, workspace, operational=True)
+    data = domain_snapshot(db, workspace, operational=True, current_safety=True)
     issued = normalized_check(publication.validation) or {}
     issued = {**issued, 'valid': issued.get('valid', True), 'findings': issued.get('findings', [])}
     budget = {'_check_budget': check} if (check := db.info.get('_check_budget')) else {}
@@ -118,9 +142,14 @@ def own_findings(db, workspace, publication):
     def check(value):
         return evaluate({**value, **budget}, _skip_rounds=True)
 
+    def key(finding):
+        return finding_key({name: value for name, value in finding.items() if name != 'change'})
+
     def new(result):
-        # A gap that was accepted when it was published is no news.
-        return comparison(issued, result)['new_or_worse_findings']
+        # A gap that was accepted when it was published is no news, nor when its rule was edited since: that is a new record
+        # with the same content, so the second comparison leaves out which rule says it.
+        same = {key(f) for f in comparison(issued, result, protect_intervals=False)['new_or_worse_findings']}
+        return [f for f in comparison(issued, result)['new_or_worse_findings'] if key(f) in same]
 
     def compute():
         now = check(data)
@@ -139,9 +168,9 @@ def own_findings(db, workspace, publication):
 def neighbour_findings(db, workspace, neighbour):
     """What a published rota nearby gains when this one counts again, as `own_findings` gives it."""
     from packages.domain.validation import evaluate
-    without = domain_snapshot(db, neighbour, operational=True)
+    without = domain_snapshot(db, neighbour, operational=True, current_safety=True)
     with schedule.counting(db, workspace):
-        data = domain_snapshot(db, neighbour, operational=True)
+        data = domain_snapshot(db, neighbour, operational=True, current_safety=True)
     budget = {'_check_budget': check} if (check := db.info.get('_check_budget')) else {}
 
     def compute():
@@ -174,6 +203,7 @@ def effect(db, actor, workspace, publication):
     names, found, known_sessions = {}, {}, {}
     order = {'solve': 0, 'reason': 1, 'advice': 2, 'over': 3}
     for solve, reasoned, advised, data in checks:
+        solve = said_once(solve, reasoned)
         sessions = {row['id']: row for row in data['shifts']}
         known_sessions.update(sessions)
         rules = cache(partial(active_rules, data['policies'], context=data))
@@ -255,41 +285,39 @@ def require_solved(db, actor, workspace, publication, reasons):
 
 
 def tell(db, actor, workspace, publication):
-    """Who hears that a restored rota is back: exactly the people who were sent that their duties are withdrawn, however
-    soon it came back. It depends on that notice alone, never on a time: whoever was not sent it hears nothing.
+    """Tell whoever's last word no longer holds now that the rota is back (`last_word`); at an Undo that is nobody.
 
-    One more case: the first notice of this publication still waited when the rota was archived, and the worker dropped it.
-    Then nobody knows of the rota yet, and it goes out now."""
+    Asked here and once more when it is sent. One more case: the rota was archived before the notice of this version went
+    out, and the worker dropped it. It goes out now, to the people whom it still concerns."""
+    from . import last_word
     from .archive_effect import withdrawn_key
     from .common import outbox
-    known = 'publication:' + publication.id
-    back_key, O = known + ':restored:', m.Outbox
-    # Every word about this archive, newest first. Locked: a delivery under way ends first, so its people count as told.
-    said = list(db.scalars(select(O).where(O.department_id == workspace.department_id,
-        or_(O.event_key.startswith(withdrawn_key(publication.id)), O.event_key.startswith(back_key)))
+    known, O = 'publication:' + publication.id, m.Outbox
+    back = known + ':restored:'
+    # Every word about this version, newest first. Locked: a delivery under way ends first, so its people count as told.
+    words = list(db.scalars(select(O).where(O.department_id == workspace.department_id,
+        or_(O.event_key == known, O.event_key.startswith(known + ':')))
         .order_by(O.created_at.desc(), O.seq.desc()).with_for_update().execution_options(populate_existing=True)))
-    for event in said:
-        if event.state in ('queued', 'retry', 'failed'):  # A failed one could still be sent by hand.
+    sent = next((event for event in words if event.state == last_word.SENT), None)
+    withdrawn = sent is not None and sent.event_key.startswith(withdrawn_key(publication.id))
+    for event in words:
+        # A failed one could still be sent by hand. The version's own notice is right as long as nobody read of the archive.
+        if event.state in ('queued', 'retry', 'failed') and (withdrawn or event.event_key.startswith((back, withdrawn_key(publication.id)))):
             event.state = 'superseded'
-    # What counts is the last thing they were sent, not what was written: a "back" the worker dropped told nobody.
-    last = next((event for event in said if event.state == 'available_in_app'), None)
-    sent = last is not None and not last.event_key.startswith(back_key)
-    now, end = m.now(), local_midnight(schedule.until(publication), schedule.zone_of(db, workspace.department_id))
-    announced = db.scalar(select(m.Outbox.state).where(m.Outbox.department_id == workspace.department_id,
-        or_(m.Outbox.event_key == known, m.Outbox.event_key.startswith(known + ':announced:')))
-        .order_by(m.Outbox.created_at.desc(), m.Outbox.seq.desc()).limit(1))
-    payload = {'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name)}
-    if announced == 'superseded' and now < end:
-        outbox(db, actor, f'{known}:announced:{workspace.revision}', 'publication', {**payload, 'supersedes_id': None, 'person_changes': {}})
-        return True
-    if not sent:
+    db.flush()
+    own = next((event for event in words if not event.event_key.startswith((back, withdrawn_key(publication.id)))), None)
+    if own is not None and own.state in ('queued', 'retry', 'failed'):
         return False
-    # The duties each of them was told are gone, as far as they are back and still to come.
-    back = {pid: {'removed': [], 'added': duties} for pid, change in last.payload['person_changes'].items()
-            if (duties := [duty for duty in change['removed'] if now < aware(duty['start']) < end])}
-    if not back:
+    if m.now() >= local_midnight(schedule.until(publication), schedule.zone_of(db, workspace.department_id)):
         return False
-    # Only the people named here are told, not everybody on the rota.
-    outbox(db, actor, f'{back_key}{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.id,
-        'person_changes': back, 'back': True})
+    dropped = own is not None and own.state == 'superseded'
+    changes, _ = last_word.differences(db, publication, first=m.now())
+    if not (dropped or changes):
+        return False
+    payload = {'publication_id': publication.id, 'sequence': publication.sequence, 'workspace_name': neutral_rota_name(workspace.name),
+               'person_changes': {}, 'from_told': True, 'upcoming': True}
+    if dropped:
+        outbox(db, actor, f'{known}:announced:{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.supersedes_id})
+    else:  # Only the people named are told, not everybody on the rota.
+        outbox(db, actor, f'{back}{workspace.revision}', 'publication', {**payload, 'supersedes_id': publication.id, 'back': True})
     return True

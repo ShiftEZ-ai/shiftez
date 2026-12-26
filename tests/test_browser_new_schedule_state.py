@@ -10,8 +10,8 @@ from .test_browser_workbench_schedule import CHANGE
 
 pytestmark = pytest.mark.browser
 
-VIEW = """async path=>{const app=document.querySelector('script[type=module][src*="app.js"]').src;
-  const {openPage}=await import(app.replace('app.js','wb_schedule.js'));return path.split('.').reduce((o,k)=>o[k],openPage().store);}"""
+VIEW = """async path=>{const app=document.querySelector('script[type=module][src*="start.js"]').src;
+  const {openPage}=await import(app.replace('start.js','wb_schedule.js'));return path.split('.').reduce((o,k)=>o[k],openPage().store);}"""
 
 
 def show(page, route):
@@ -88,8 +88,8 @@ def test_links_keep_what_they_name_and_the_empty_card_shows_all(browser, live_se
         # Copy link names a ready-made tab and the open rota; followed from another tab, it opens it.
         bar.get_by_role('tab', name=re.compile('^Weekly wall')).click()
         expect(chosen).to_have_text(re.compile('^Weekly wall'))
-        link = page.evaluate("""async()=>{const app=document.querySelector('script[type=module][src*="app.js"]').src;
-          const {openPage}=await import(app.replace('app.js','wb_schedule.js'));return openPage().store.link();}""").split('#')[1]
+        link = page.evaluate("""async()=>{const app=document.querySelector('script[type=module][src*="start.js"]').src;
+          const {openPage}=await import(app.replace('start.js','wb_schedule.js'));return openPage().store.link();}""").split('#')[1]
         assert link.startswith('schedule/v.wall/') and f"edit={d['id']}" in link
         bar.get_by_role('tab', name=re.compile('^Week($|[^l])')).click()
         expect(chosen).to_have_text(re.compile('^Week($|[^l])'))
@@ -168,6 +168,25 @@ def test_staff_are_not_offered_an_empty_filter(browser, live_server, h):
         show(page, 'schedule/week/2026-10-12?look=new')
         expect(page.locator('.wb-tools [data-page=sort]')).to_be_visible()
         expect(page.locator('.wb-tools [data-page=filter]')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_a_link_to_the_week_opens_the_week_after_any_other_layout(browser, live_server, h):
+    """Staff have no tab of their own for these layouts: Week shows them until a link asks for the week again."""
+    from .test_browser_schedule import at
+    rota = h.shift(h.workspace('Synthetic duties'), *at(5), people=h.seed['people'][:2])['workspace']
+    h.publish(h.lifecycle(rota, 'validate')['workspace'])
+    context, page = sign_in(browser, live_server, 'staff', {'width': 1440, 'height': 900})
+    try:
+        chosen, times = page.locator('.wb-bar [role=tab][aria-selected=true]'), page.locator('#schedule-view').get_by_text('08:00')
+        for route, open_tab in (('people', 'week'), ('week', 'week'), ('coverage', 'week'), ('month', 'month'), ('week', 'week'), ('timeline', 'week'), ('week', 'week')):
+            show(page, f'schedule/{route}/2026-10-05?look=new')
+            expect(chosen).to_have_attribute('data-tab', open_tab)
+            if route == 'week':
+                expect(times.first).to_be_visible()
+                assert page.evaluate(VIEW, 'view.layout') == 'grid'
+                assert page.evaluate(VIEW, 'dirty') is False
     finally:
         context.close()
 

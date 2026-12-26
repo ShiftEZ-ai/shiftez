@@ -29,11 +29,16 @@ KNOWN: tuple[frozenset[str], ...] = (
         api config_kinds date_picker dom double_booking findings picker stale_bundle table_menu terms
     """.split()),
     frozenset("""
-        bulk_change bulk_children candidate_review draft_impact duty_staffing fix_list forms groups_view
-        planner_rules planner_week planner_why planning_context quotas record_text recurring_sessions
-        resource_forms rota_availability rule_catalogue rule_review rule_simplify rule_view rules_pack
-        rules_tree schedule schedule_dimensions schedule_export schedule_item schedule_print score
-        setup_guide table_view tags timeline timeline_drag view_settings wishes
+        bulk_children form_facts record_text rule_words table_view tags
+    """.split()),
+    frozenset("""
+        fix_list groups_view
+    """.split()),
+    frozenset("""
+        planner_week schedule
+    """.split()),
+    frozenset("""
+        rule_catalogue rules_pack rules_tree
     """.split()),
     frozenset("""
         person_facts person_profile
@@ -102,8 +107,18 @@ def findings(assets: Path, known: tuple[frozenset[str], ...] = KNOWN) -> list[st
     return out
 
 
+def outdated(modules: Path, sources: Path) -> bool:
+    """A source changed after the last build, which stamps complete.sha256 at its end. CI writes generated.ts again after
+    the build; the contracts check guards that file."""
+    built = modules.parent / "complete.sha256"
+    return built.is_file() and any(path.stat().st_mtime > built.stat().st_mtime for path in sources.rglob("*.ts")
+                                   if path.name != "generated.ts")
+
+
 def main() -> int:
-    errors = findings(Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED)
+    modules = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / COMPILED
+    stale = len(sys.argv) < 2 and outdated(modules, ROOT / "apps/web/src")
+    errors = ["compiled modules older than the sources: build first"] if stale else findings(modules)
     if errors:
         print("Web import-cycle check failed:", file=sys.stderr)
         print("\n".join(errors), file=sys.stderr)

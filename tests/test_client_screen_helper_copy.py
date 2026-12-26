@@ -6,7 +6,7 @@
 3. Schedule, auto-schedule result: no "You can undo" helper text in the panel footer or results dialog, and the
    total change count is not repeated in the Changes heading or row subtitles (Apply carries the total once).
 4. Insights, Exports: Downloads rows show row names and Download actions without second-sentence descriptions, and
-   Personal calendar omits the repeated "Choose a person to download." prompt above the Person control.
+   One person’s duties omits the repeated "Choose a person to download." prompt above the Person control.
 5. Rules, empty list and tree: empty state omits "Filter shows empty types and ended lines." and shows only the
    next step for editors (none for read-only viewers).
 6. Rules Propose and History dialogs and Configuration Name and logo dialog: title and form only, no explanatory
@@ -258,7 +258,7 @@ def test_insights_exports_removes_row_sentences_and_repeated_person_prompt(clien
 const dom = await import({dom_url});
 const {{skeleton}} = await import({loading_url});
 const {{exportDownloadRow, personalCalendarExportRow, EXPORTS_UNLINKED_LINE}} = await import({fairness_url});
-const {{el, select, button, withIcon}} = dom;
+const {{el, icon, iconButton, helpButton, select, button, withIcon}} = dom;
 let me = {{person_id: null}};
 let catalogues = {{people: [{{id: 'p1', display_name: 'Dr Alex'}}]}};
 const holdsLists = () => true;
@@ -289,16 +289,18 @@ const rows = target.querySelectorAll('.export-row').map(li => ({{
 console.log(JSON.stringify({{rows, text: target.textContent, failures}}));
 """)
     assert got['failures'] == [], got
-    assert [r['title'] for r in got['rows']] == ['Workload CSV', 'Duties CSV', 'Commitments CSV', 'Report JSON', 'Personal calendar']
+    assert [r['title'] for r in got['rows']] == ['Hours per person', 'Every duty', 'Commitments', 'One person’s duties', 'Printed rota', 'Full report']
+    # Under each name only what the file is and what it holds: never a sentence.
     for row in got['rows']:
-        assert row['smalls'] == [], row
-    for row in got['rows'][:-1]:
+        [line] = row['smalls']
+        assert not line.endswith('.') and len(line) < 70, row
+    personal = got['rows'][3]
+    for row in got['rows'][:3] + got['rows'][5:]:
         assert row['srOnly'] == [''], row
         assert row['buttonDescribedBy'] == '', row
-    personal = got['rows'][-1]
     assert personal['buttonDisabled'] is True
     assert personal['srOnly'] == ['Choose a person to download.']
-    assert personal['buttonDescribedBy'] == 'export-why-personal-calendar'
+    assert personal['buttonDescribedBy'] == 'export-why-one-person-s-duties'
     for removed in (
         'Duties and hours per person.',
         'Every duty, one row per person.',
@@ -350,7 +352,7 @@ process.exit(0);
 def test_rules_propose_and_history_dialogs_have_no_subtitles_and_branding_says_what_saving_does(client_modules):
     branding_url = json.dumps((client_modules / 'branding_settings.js').as_uri())
     rc_url = json.dumps((client_modules / 'rule_catalogue.js').as_uri())
-    gen_url = json.dumps((client_modules / 'generated.js').as_uri())
+    gen_url = json.dumps((client_modules / 'generated_tables.js').as_uri())
     tree_src = (client_modules / 'rules_tree.js').read_text(encoding='utf-8')
     got = _run_node(BASE_DOM + f"""
 const gen = await import({gen_url});

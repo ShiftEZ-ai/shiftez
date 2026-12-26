@@ -3,7 +3,7 @@
  *  Archive's message offers Undo (api.ts UNDO: it restores); a baseline-backed Delete is a recoverable archive and offers
  *  Undo too, while a legacy no-baseline delete is permanent. The Archived rotas panel lists them with who, when and why,
  *  and the actions available while archived. */
-import {formButton,el,button,icon,empty,plural,area,formDialog,formatDay,formatTime,note,disabledWhy,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentTimeZone,departmentToday,toLocal,statusLabel,type IconName,PAGE_WHY} from './dom.js';
+import {closeDialog,formButton,el,button,icon,empty,plural,area,formDialog,formatDay,formatTime,note,disabledWhy,confirmAction,helpButton,notify,reportError,formatDate,dayRange,departmentDateTime,departmentTimeZone,departmentToday,toLocal,statusLabel,type IconName,PAGE_WHY} from './dom.js';
 import {get,command,rotaMeta,ApiError,deleteWasRecoverable} from './api.js';
 import {dockPanel} from './side_panel.js';
 import type {Row} from './types.js';
@@ -113,7 +113,7 @@ export function askWorked(rows:readonly Row[],done:()=>unknown){
       const li=el('li',{class:'rc-issue'},el('span',{class:'issue-text'},el('strong',{},r.name),el('small',{},dayRange(r.starts_on,lastIncludedDate(r.ends_on)))));
       const answer=(worked:boolean,words:string)=>button(words,async()=>{
         await command('workspace.worked',{worked,reason:worked?'Answered on Home: worked':'Answered on Home: not worked'},r.workspace_id,r.revision);
-        li.remove();if(!list.children.length)dialog.remove();await done();
+        li.remove();if(!list.children.length)closeDialog(dialog);await done();
       },'secondary small',{'aria-label':`${words}: ${r.name}`});
       li.append(answer(true,'Worked'),answer(false,'Not worked'));return li;}));
     form.append(list);
@@ -169,7 +169,7 @@ function restoreDialog(w:Row,effect:RestoreEffect,send:(reasons:{cause_id:string
     // The way out that is always there: this rota as a draft, solved and reviewed like any other, then published in its place.
     if(first)form.append(el('div',{class:'span-2 actions'},button('Change this rota first',async()=>{
       const draft=await changeFirst({name:String(w.name),publication_id:effect.publication_id!,starts_on:effect.starts_on!,ends_on:effect.ends_on!});
-      dialog.remove();await done(draft);
+      closeDialog(dialog);await done(draft);
     },'secondary'),el('small',{},second&&!solve.length?'A second person approves it before it is in force.':'It is checked and approved before it is in force.'),
       helpButton('What happens when I change this rota first?','You get a draft with its sessions and people. Staff see nothing until it is checked, approved and published.')));
     return ()=>send([...reasons].map(([cause_id,f])=>({cause_id,reason:f.value.trim()})));
@@ -206,7 +206,7 @@ export const archivedTaken=(rows:readonly Row[])=>rows.map(r=>note(`${r.left?`Af
 /** Opens the archived rota as a draft, from wherever its days are in the way. */
 const changeHeld=(r:Row)=>button('Change this rota first',async()=>{
   const open=document.activeElement?.closest('dialog'),draft=await changeFirst({name:r.name,publication_id:r.id,...r.change});
-  open?.remove();location.hash=`planner/${draft.id}`;
+  if(open)closeDialog(open);location.hash=`planner/${draft.id}`;
 },'secondary small',{'aria-label':`Change ${r.name} first`});
 const restoreHeld=(r:Row,restored:(w:Row)=>unknown)=>button('Restore',()=>restoreRota({id:r.workspace_id,revision:r.revision,name:r.name,status:'published'},restored).catch(reportError),
   'secondary small',{'aria-label':`Restore ${r.name}`});

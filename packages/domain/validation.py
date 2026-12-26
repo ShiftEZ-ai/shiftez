@@ -3,10 +3,11 @@
 Independent tests provide expected outcomes. Names/labels never select behaviour.
 A supported shared duty is one shift with multiple services, not an overlap waiver.
 """
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left, bisect_right, insort
 from collections import defaultdict
 from copy import deepcopy
 from functools import lru_cache
+from itertools import chain
 import json
 import pickle
 from datetime import date, datetime, timedelta, timezone
@@ -61,8 +62,11 @@ from .staffing_combinations import CODE as STAFFING_COMBINATION_TARGET, membersh
 # 93: only sessions that take place count for a shared team lead, over midnight too (#4837).
 # 93: a rest or next-day limit holds between two rotas (#4798); the release branch has its own number.
 # 93: a person's own quota line with dates takes the broader line away on those dates only (#4887).
-# 94: duties worked before a rota was archived go on counting beside it (#4840).
-ENGINE_VERSION = "manual-core-94"
+# 94: a blank strength is taken for each choice of "Count: Each", from the days that choice counts (#4933).
+# 94: a minimum for some weekdays or dates shrinks by the share of its own days that another line took over (#4754).
+# 94: with "Count: Each", what holds when a night starts is kept apart from what holds for all of it (#5085).
+# 95: work a rest limit does not concern no longer hides the duty it names (#4906).
+ENGINE_VERSION = "manual-core-95"
 STAFFING_RULE_KINDS = frozenset({'minimum_cover', 'maximum_participants'})
 LEAVE_BUFFER_KINDS = frozenset({'approved_leave', 'recorded_leave'})
 OVER_MAXIMUM = {"MAXIMUM_PARTICIPANTS", "SCOPED_PARTICIPANT_LIMIT"}
@@ -398,7 +402,8 @@ def supervision_scope(supervision):
 
 
 def draft_type_safety_key(shift):
-    return shift["id"], shift["assignment_type_id"], shift["type_revision"]
+    """Text, because a job stores the snapshot as JSON, whose keys are text."""
+    return f'{shift["id"]} {shift["assignment_type_id"]} {shift["type_revision"]}'
 
 
 def prepare_draft_type_safety(data, shifts):
@@ -432,7 +437,7 @@ def prepare_draft_type_safety(data, shifts):
         effective = current if operational else issued
         for source in ([issued] if operational else []) + sources:
             effective = effective_issued_definition(effective, source, draft=True)
-        prepared[draft_type_safety_key(shift)] = (effective, len(scopes) > 1)
+        prepared[draft_type_safety_key(shift)] = [effective, len(scopes) > 1]  # a list, as it is read back
     return prepared
 
 
@@ -2660,6 +2665,35 @@ def workload_predecessors(selected):
             previous = current
 
 
+def answers_for_rest(between, one, two, names):
+    """Whether work between two duties that are too close speaks for them, so that a rest limit need not name the pair.
+
+    It does when each of the two is too close to that work as well, in a pair the limit names: the limit names the work
+    itself, or both duties. Work it does not concern (external, of another department, unnamed) hides nothing else.
+    This never depends on which rota is checked: focus only chooses the pairs that are shown."""
+    return names(between) or names(one) and names(two)
+
+
+def hidden_rest_gaps(rule, selected, names):
+    """Pairs too close for a rest limit that stand behind work which does not answer for them (`answers_for_rest`).
+
+    `workload_predecessors` compares each duty with the work that ends last before it. When the limit does not name that
+    work, the walk goes back from it: an unnamed duty meets the last named one, a named duty all since the last named."""
+    recent = []  # Work less than the limit's hours before the current start, by end; equal ends keep start order.
+    for current in selected:
+        while recent and duration_hours(recent[0][3], current[2]) >= rule['hours']:
+            recent.pop(0)
+        if len(recent) > 1 and not names(recent[-1]):
+            named = names(current)
+            for previous in reversed(recent[:-1]):
+                last = names(previous)
+                if last != named:
+                    yield previous, current
+                if last:
+                    break
+        insort(recent, current, key=lambda row: row[3])
+
+
 def workload_gap_blockers(selected, index, *, limit=None):
     """Optional rows that replace this source in the latest-end sweep (equal ends use the later row)."""
     end = selected[index][3]
@@ -2691,7 +2725,10 @@ def workload_gaps(data, rule, selected, focus, names=None):
     """Latest-end rest/travel gaps beside a focus duty, with the scope (`pair_scope`), ancestor and unknown-place gates."""
     kind = rule['kind']
     required = rule['hours'] if kind == 'min_rest' else rule['minutes'] / 60
-    for previous, current in workload_predecessors(selected):
+    pairs = workload_predecessors(selected)
+    if names is not None:
+        pairs = chain(pairs, hidden_rest_gaps(rule, selected, names))
+    for previous, current in pairs:
         s, _, _, b = previous
         t, _, c, _ = current
         if s['id'] not in focus and t['id'] not in focus:
@@ -3251,6 +3288,10 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             added_keys.append(key)
         outside = bool(rule and a is not None and b is not None and rota_start is not None
                        and (a < rota_start or rota_end < b))
+        if outside and rota_start <= a and shift in focus and shift in shifts_by_id:
+            # A duty belongs to the rota it starts in, also in its hours after the rota's last day.
+            duty = shifts_by_id[shift]
+            outside = not (aware(duty['start']) < rota_end and b <= aware(duty['end']))
         remediation_type = remediation_type_for(
             code, policy=policy, detail=extra, cause=(explanation or {}).get('cause'))
         findings.append({"code": code, "message": message, "severity": severity,
@@ -4270,19 +4311,11 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
             def violation(code, message, a, b, chosen=None, detail=None, unsupervised=frozenset()):
                 exc = exception_for(data, policy, pid, a, b)
                 overridden = False
-                if not exc and severity == 'error' and not safety_rule(policy['definition']):
-                    from .assignment_override import has_override_reason, policy_override_allowed
-                    line_meta = policy.get('template_line') or {}
-                    probe_detail = {**(detail or {}),
-                                    **({k: line_meta[k] for k in ('line', 'slot') if k in line_meta})}
-                    if policy_override_allowed(data, {
-                        'code': code, 'severity': 'error', 'person_id': pid,
-                        'start': a.isoformat(), 'end': b.isoformat(),
-                        'rule_id': reported_rule_id(policy), 'detail': probe_detail,
-                    }):
-                        unoverridden = [(s, p, c, d) for s, p, c, d in selected
-                                        if not (isinstance(p, dict) and has_override_reason(p)
-                                                and (s.get('id'), pid) not in overlap_pairs)]
+                if not exc and severity == 'error':
+                    from .assignment_override import limit_excuse
+                    excused = limit_excuse(data, policy, code, overlap_pairs)
+                    if not safety_rule(policy['definition']):
+                        unoverridden = [row for row in selected if not excused(row[0]['id'], row[1])]
                         if len(unoverridden) < len(selected):
                             if kind == 'max_hours':
                                 overridden = workload_actual(rule, unoverridden, a, b, zone)[0][1] <= rule['hours'] + 1e-9
@@ -4305,9 +4338,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                     wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
                                                for _, _, c, _ in in_window}
                                     un_wk_days = {(c.astimezone(tz).date() - timedelta(days=c.astimezone(tz).date().weekday()))
-                                                  for s, p, c, _ in in_window
-                                                  if not (isinstance(p, dict) and has_override_reason(p)
-                                                          and (s.get('id'), pid) not in overlap_pairs)}
+                                                  for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
                                     overridden_wks = len(wk_days - un_wk_days)
                                     overridden = (count_wk - overridden_wks) <= rule['maximum']
                                 else:
@@ -4319,9 +4350,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                 if counted_days is not None:
                                     in_window = [(s, p, c, d) for s, p, c, d in selected if overlaps(a, b, c, d)]
                                     all_days = {c.astimezone(tz).date() for _, _, c, _ in in_window}
-                                    un_days = {c.astimezone(tz).date() for s, p, c, _ in in_window
-                                               if not (isinstance(p, dict) and has_override_reason(p)
-                                                       and (s.get('id'), pid) not in overlap_pairs)}
+                                    un_days = {c.astimezone(tz).date() for _, _, c, d in unoverridden if overlaps(a, b, c, d)}
                                     overridden_days = len(all_days - un_days)
                                     overridden = (counted_days - overridden_days) <= rule['maximum']
                                 else:
@@ -4331,10 +4360,7 @@ def evaluate(data: dict, *, quota_only=False, session_cache=None, explain_findin
                                         for run, ordinary in workload_day_observations(unoverridden, zone))
                             elif kind == 'travel_buffer' and detail:
                                 pair_ids = {detail.get('previous_shift_id'), detail.get('next_shift_id')}
-                                overridden = any(
-                                    s.get('id') in pair_ids and isinstance(p, dict)
-                                    and has_override_reason(p) and (s.get('id'), pid) not in overlap_pairs
-                                    for s, p, _, _ in selected)
+                                overridden = any(s['id'] in pair_ids and excused(s['id'], p) for s, p, _, _ in selected)
                 out_detail = ({"exception_id": exc["id"]} if exc
                               else ({**(detail or {}), 'override_applied': True} if overridden else detail))
                 add("RULE_EXCEPTION" if exc else code, "Approved exception applies" if exc else message,

@@ -365,8 +365,8 @@ def test_the_reason_of_a_person_who_stays_moves_on_to_the_next_publication(rota)
 
 
 def test_a_reason_typed_in_a_reopened_change_is_never_refused_when_another_change_is_published_first(rota):
-    """The waiting change is built again as it was first made; the reopened draft keeps what was typed, until it ends
-    because its published rota was replaced."""
+    """A typed reason was given for the rota as it was: the edited change ends with a word, and neither the person nor the
+    reason comes back. Its draft keeps what was typed."""
     h = rota
     publication_id, one, two = published(h)
     _, other, new = h.seed['people']
@@ -379,11 +379,10 @@ def test_a_reason_typed_in_a_reopened_change_is_never_refused_when_another_chang
     next_id = publish_urgent(h, publication_id, change(h, publication_id, two, 'replace', person=0, after=waiting))
     pending = h.get('coordinator', f'/api/publications/{next_id}/pending-changes')
     day = aware(FIRST[0])
-    assert (day, other) not in seats(h, pending['workspace']) and seats(h, pending['workspace'])[day, new][0] is None
-    draft = h.lifecycle(h.lifecycle(h.detail(draft)['workspace'], 'submit')['workspace'], 'approve', 'approver')['workspace']
-    assert seats(h, draft)[day, other][0] == 'Agreed with this person'
-    assert h.lifecycle(draft, 'publish', status=409)['error']['code'] == 'PUBLICATION_HEAD_CHANGED'
-    h.lifecycle(send(h, next_id, pending)['workspace'], 'approve', 'approver')
+    assert not {(day, other), (day, new)} & seats(h, pending['workspace']).keys()
+    ended = pending['changes'][0]
+    assert (ended['status'], ended['ended']['code']) == ('withdrawn', 'edited')
+    assert h.detail(draft)['workspace']['archived_at'] and seats(h, draft)[day, other][0] == 'Agreed with this person'
 
 
 def test_a_reason_of_unknown_date_stays_in_a_draft_that_no_change_list_touched(rota):

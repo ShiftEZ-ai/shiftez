@@ -1075,6 +1075,8 @@ def _goals_uncached(db, actor, workspace, who, first, last):
             '_person_rows': index_person_rows(data), '_distribution_cache': {},
             '_policy_applies_cache': {}, '_policy_applies_people': True, '_scope_interval_cache': {}}
     reports = f.goal_reports(data, groups=f.goal_groups(data, goals)) + f.quota_goal_reports(data)
+    # How a workload goal shares, said on the page only: the check's own reports stay as they are.
+    shares = {goal['id']: goal['definition']['rule'].get('share_by', 'available_days') for goal in goals}
     trends = defaultdict(list)
     if reports:
         for key, bucket, value in db.execute(select(L.metric_key, L.bucket, L.value).where(
@@ -1087,13 +1089,19 @@ def _goals_uncached(db, actor, workspace, who, first, last):
         people = [r for r in report['people'] if allowed is None or r['person_id'] in allowed]
         pairs = [r for r in report['pairs'] if allowed is None or r['person_id'] in allowed]
         label = names(data, {r['person_id'] for r in people + pairs} | {r['partner_id'] for r in pairs})
-        result.append({**report, 'trend': trend,
+        shared = {'share_by': shares[report['policy_id']]} if report.get('metric') == 'workload' and report['policy_id'] in shares else {}
+        result.append({**report, **shared, 'trend': trend,
                        'people': [{**r, 'name': label[r['person_id']]} for r in people],
                        'pairs': [{**r, 'name': label[r['person_id']], 'partner_name': label[r['partner_id']]} for r in pairs]})
     planner = sees_everyone(actor)
+    # Who can take more: the days each person is here in this rota (a member, not on leave or a rotation elsewhere),
+    # from the facts already loaded. The number only: never why a day is missing.
+    here = {pid: len(f.member_days(data, pid, *f.rota_dates(data)))
+            for pid in {r['person_id'] for report in result for r in report['people']}} if planner else {}
     return {'workspace': {'id': workspace.id, 'name': neutral_rota_name(workspace.name), 'status': workspace.status,
                           'starts_on': workspace.starts_on.isoformat(), 'ends_on': workspace.ends_on.isoformat()},
             'goals': result if planner else personal_goals(result, actor.person_id),
+            'rota_days_available': here,
             'schedule': schedule(db, workspace, focus_ids=data['focus_ids']) if planner else None,
             'score_trend': score_trend(db, actor.department_id, first, last) if planner else []}
 

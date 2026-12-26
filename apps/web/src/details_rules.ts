@@ -31,7 +31,7 @@ function covered(ctx:Context,e:Entry,line?:RuleLine):HTMLElement{
   const day=departmentToday();
   return reading('who it covers',async()=>{const r=await savedReach(ctx,e.rule!.id,day)(line?.id,line);if(!r)throw new Error('Who it covers could not be read.');
       return reachOf(r.lines.filter(x=>!line||x.line_id===line.id),r.counted,r.period);},
-    r=>el('div',{class:'det'},el('p',{class:'det-range'},r.counted?r.period:'Today'),peopleList([...r.people].map(([id,load])=>({id,n:load?.actual??0,...(load?{of:load.limit}:{})})),['counted','counted'],'It covers nobody today',r.counted)));
+    r=>el('div',{class:'det'},el('p',{class:'det-range'},r.counted?r.period:'Today'),peopleList(ctx,[...r.people].map(([id,load])=>({id,n:load?.actual??0,...(load?{of:load.limit}:{})})),['counted','counted'],'It covers nobody today',r.counted)));
 }
 /** The things a line names (its people, ranks, clinics…), each opening. */
 function named(ctx:Context,line:RuleLine,side:'who'|'where'):HTMLElement|null{

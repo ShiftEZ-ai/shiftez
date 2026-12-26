@@ -1,35 +1,39 @@
+import {workspaceForm} from './openers.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
-import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,table,type Child,type Legend,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
+import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
 import {refused,ROLE_REFUSED,alive,readFailed,failedNote,errorWords} from './dom.js';  // a refused read is the role's (maintenance)
 import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLoad: a failed read's words (DL-045)
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
-import {workspaceForm,type Context} from './forms.js';
-import {askWorked} from './rota_lifecycle.js';
-import {turnaroundNode,upcoming,type DutyCalendar} from './agenda.js';
+import {askWorked} from './page_code.js';
+import {type Context} from './forms.js';
+import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
+import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
-import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
+import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
-import {personLink,personRef,nameText,personName} from './person_label.js';
-import {isClosed,addDays} from './planner_logic.js';
+import {todayView} from './home_today.js';
+import {personLink,personRef,personName} from './person_label.js';
+import {addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
-import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
-import {sessionPlace} from './schedule_item.js';
-import {unlinkedStaff} from './terms.js';
+import {dutyPlaceWords,sessionPlace} from './session_place.js';
+import {unlinkedStaff,isAbsenceReport} from './terms.js';
+import {actsOn} from './schedule_data.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
-import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
+import {type ReceiptSends} from './notifications.js';
+import {freshReceiptSends,sendReceipts} from './inbox_alerts.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
-import {menu,opens,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
+import {menu,opens,type MenuItem,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {whenPressEnds} from './dom.js';  // a button held down keeps its place
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {lastIncludedDate} from './date_picker.js';
@@ -107,7 +111,7 @@ function slot(part:string,answer:Promise<HTMLElement|null>){
   waiting(node,answer.then(async card=>{if(card)await unpressed();holdPlace(()=>{const old=node.nextElementSibling;if(old&&partOf(old)===part)old.remove();if(card)node.replaceWith(card);});},()=>{}));
   return node;
 }
-const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero'];
+const PARTS=['setup-card','ov-recent','home-offline','home-grid','home-main','home-side','home-hero','home-today','home-rota'];
 const partOf=(n:Element)=>n.classList.contains('home-slot')?`slot ${(n as HTMLElement).dataset.part}`:PARTS.find(c=>n.classList.contains(c))
   ||[...n.classList].find(c=>c.startsWith('home-')&&c!=='home-card')||n.className||n.tagName;
 /** Nothing to press in it and the same words: the card on screen stays (a selection in it too). One with controls is
@@ -128,7 +132,7 @@ function patch(old:Element,fresh:Element){
 }
 /** Put the page just built (`fresh`) into the one on screen (`shown`), part by part, without moving the reader. */
 export function patchHome(shown:HTMLElement,fresh:HTMLElement){
-  homeStays(shown);const focused=document.activeElement;
+  homeStays(shown);shown.dataset.home=fresh.dataset.home;const focused=document.activeElement;
   holdPlace(()=>keepFocus(shown,()=>{keepWaiting(shown,fresh);patch(shown,fresh);}));
   if(focused instanceof HTMLElement&&shown.contains(focused)&&document.activeElement===document.body)focused.focus({preventScroll:true});  // moved with its card
 }
@@ -139,7 +143,7 @@ function keepWaiting(shown:HTMLElement,fresh:HTMLElement){
     if(n.dataset.part){const old=shown.querySelector(`.${n.dataset.part}`);if(old)n.after(old);continue;}
     const old=shown.querySelector<HTMLElement>(`.${partOf(n)}`);if(!old)continue;
     n.hidden=old.hidden;
-    if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);continue;}
+    if(n.matches('.home-hero')){n.replaceChildren(...old.childNodes);if('none' in old.dataset)n.dataset.none='';continue;}
     for(const at of ['.home-body','.home-aside']){const to=n.querySelector(at),from=old.querySelector(at);
       if(to&&from&&(at==='.home-body'||!to.childNodes.length))to.replaceChildren(...from.childNodes);}
   }
@@ -164,23 +168,43 @@ export function holdPlace(run:()=>void,root=homeRoot){
 }
 const link=(label:string,go:()=>void,attrs:Record<string,unknown>={})=>button(label,go,'',{class:'link-button',...attrs});
 
+/** Which of Home's shared cards this reader gets. */
+function homeParts(ctx:Context,phone:boolean){
+  const can=(...keys:string[])=>!phone&&ctx.permits(...keys);
+  return {team:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR),
+    planner:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD),
+    // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
+    showToday:can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD)||phone&&ctx.permits(CAPABILITY.COORDINATOR)};
+}
+const rotasPath=(today:string)=>'/api/home/rotas?'+new URLSearchParams({start:monthStart(today,-1),end:monthStart(today,3),limit:'100'});
+const todayPath=(today:string)=>'/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const awayPath=(today:string)=>'/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)});
+const NOTICES_PATH=`/api/content?page_size=${CONTENT_PAGE_SIZE}`;
+/** The weeks ahead read the calendar in pairs of windows; `from`: the first window of a pair. */
+const weekPaths=(ctx:Context,today:string,from:number)=>[from,from+1].map(n=>{const start=addDays(weekOf(today,ctx.me.organisation.week_start),n*READ_DAYS);
+  return '/api/calendar?'+new URLSearchParams({start,end:addDays(start,READ_DAYS),person_id:ctx.me.person_id!});});
+/** The reads this reader's Home starts with, most important first. None needs the shared lists, so app.ts asks for them
+ *  beside those at start-up (api.ts readPageAhead). */
+export function homeReads(ctx:Context,phone:boolean,allowed:(page:string)=>boolean):string[]{
+  const today=departmentToday(),{team,planner,showToday}=homeParts(ctx,phone),person=ctx.me.person_id,wide=!team&&!phone&&!phoneQuery.matches;
+  const duties=!person||!allowed('schedule')?[]:wide?[upcomingPaths(person,today)[0],...weekPaths(ctx,today,0),'/api/publications']:upcomingPaths(person,today);
+  return ['/api/home',...duties,...planner?[rotasPath(today)]:[],
+    ...showToday?[todayPath(today),awayPath(today)]:[],NOTICES_PATH];
+}
+
 /** Home: what needs you, the rota months,
  *  today by clinic, your next duties, who is away and the department's notices. Counts come from GET /api/home
  *  (role-scoped COUNT/LIMIT reads); every other section reads one bounded window and loads, fails and retries alone. */
 export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
   const me=ctx.me,zone=me.organisation.timezone,can=(...keys:string[])=>ctx.permits(...keys);
-  greet(ctx);offline.clear();offlineError=null;homeRoot=target;target.setAttribute('data-home','');answers=[];const failed=failures=new Map();
+  greet(ctx);offline.clear();notes.clear();offlineError=null;homeRoot=target;target.dataset.home=departmentToday();answers=[];const failed=failures=new Map();
   // The counts (/api/home) and every card's own read start together (H-09): only Needs you and the setup card wait for
   // the counts. Leaving Home aborts them all (api.ts leavePage).
   const reading=get<HomeData>('/api/home',{fresh:can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.PROGRAMME_LEAD)})
     .then(d=>d,(e:Error)=>e);
   const today=departmentToday();
   const phone=hooks.phone;
-  const team=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.CREDENTIALER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD,CAPABILITY.OPERATOR);
-  const planner=!phone&&can(CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  const glance=!phone&&can(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR,CAPABILITY.APPROVER,CAPABILITY.AUDITOR,CAPABILITY.PROGRAMME_LEAD);
-  // A coordinator's phone keeps Today (a short list) and Away today: who covers what now (B6, D10).
-  const showToday=glance||phone&&can(CAPABILITY.COORDINATOR);
+  const {team,planner,showToday}=homeParts(ctx,phone);
 
   // One primary action: a coordinator starts a rota; anyone who asks for time off starts a request.
   const primary=!phone&&can(CAPABILITY.COORDINATOR)?withIcon(formButton('New rota',()=>workspaceForm(ctx),'primary'),'plus')
@@ -202,14 +226,16 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
 
   // Get the app, then Turn on alerts: offered on a phone until Not now, on this device only (P1–P3, D31).
   if(phone)main.append(offerRow());
-  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team):null;
+  // A staff desktop has the room for the weeks ahead, across the page; a phone keeps to the next duties (DESIGN.md Phone scope).
+  const wide=!team&&!phone&&!phoneQuery.matches;
+  const duties=me.person_id&&hooks.allowed('schedule')?dutyPanels(ctx,hooks,!team,today,wide):null,weeks=wide&&duties?duties.list:null;
   if(duties?.hero)main.append(duties.hero);
   // Whoever watches the service keeps its health one click away, healthy or not.
   const needs=needsCard(ctx,hooks,phone,reading,!phone&&grants(me.roles,'system.operations')?link('Service health',()=>ctx.navigate('system/operations')):null,
     text=>{if(!said)status.replaceChildren(el('span',{class:'truncate'},text));},data=>{
       const review=reviewAttention(data);
       hooks.reviewCount(review?.count??0);rota?.showReviews(review?.rota_ids??[],data.review_rotas??[]);});
-  main.append(needs.node);
+  (weeks?side:main).append(needs.node);  // beside the next duty when the weeks run under both
   // A staff sign-in without a staff profile: say why no duties or requests show, and who links it (SCA-02); after Needs
   // you, never the page's first element (maintenance).
   if(unlinkedStaff(me))main.append(unlinkedEmpty('home-unlinked'));
@@ -218,8 +244,7 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     const counts=data instanceof Error?null:await setupCounts(ctx);if(data instanceof Error||!counts)return null;
     hooks.setupProgress?.(data.rotas,counts);return setupCard(ctx,counts,data.rotas,new Set(data.attention.map(i=>i.key)),hooks.openCatalogue);})));
   const rota=planner?rotaStrip(ctx,today,say):null;
-  if(rota)main.append(rota.node);
-  if(showToday)main.append(todayTable(ctx,today,phone,()=>!!hooks.shown?.querySelector('#home-today-people:not([hidden])')));
+  if(showToday)main.append(todayCard(ctx,hooks));
   // One useful card for the roles whose Home was nearly empty (UX review H-04).
   if(!phone&&can(CAPABILITY.CREDENTIALER))main.append(expiringCard(ctx));
   if(!phone&&can(CAPABILITY.APPROVER)&&!can(CAPABILITY.COORDINATOR)&&hooks.allowed('requests'))main.append(decidedCard(ctx));
@@ -229,14 +254,18 @@ export async function homePage(ctx:Context,target:HTMLElement,hooks:HomeHooks){
     const open=data.my_requests.filter(r=>['waiting','reply','accepted'].includes(r.stage));
     return open.length?myRequests(ctx,open,data.my_requests.length):null;}));
 
-  if(duties)side.append(duties.list);else if(me.person_id)side.append(calendarCard(hooks));
+  // The rota months stand beside the day: the side column always has its card, whoever is away (or nobody).
+  if(rota)side.append(rota.node);
+  if(duties){if(!weeks)side.append(duties.list);}else if(me.person_id)side.append(calendarCard(hooks));
   side.append(mine);
   if(showToday)side.append(awayToday(ctx,today));
   // A notice to acknowledge is work for the reader: Needs you lists it too (H-18).
-  side.append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
+  // With nothing else beside it, all this joins the main column: never an empty column.
+  const beside=!!side.querySelector('.panel');if(!beside)main.append(...side.children);
+  (beside?side:main).append(noticesCard(pending=>needs.notices(pending),()=>!!hooks.shown?.querySelector('.home-notice-list[data-all]')));
 
-  const parts=[main,side].filter(p=>p.childElementCount);
-  target.append(parts.length>1?el('div',{class:'home-grid'},...parts):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
+  const parts=[main,side].filter(p=>p.querySelector('.panel'));
+  target.append(parts.length>1?el('div',{class:'home-grid'},...parts,weeks):parts[0]||empty('Nothing here yet','Your department has nothing for you today.',null,'grid'),status);
   // Cards read before Home's grid exists (H-09): failures that came first are said once it is drawn.
   const early=offlineError;offlineError=null;if(early)showOffline(early);
   // A background redraw: the page on screen stays until the new cards have answered. One slower than this keeps what it
@@ -294,6 +323,7 @@ function card(cls:string,title:string,load:(aside:HTMLElement,newest:()=>boolean
     waiting(node,load(right,newest).then(async content=>{if(!newest())return;recovered(cls);await put(body,content);if(content.every(n=>n.parentNode===body))rendered?.(body);if(retried)heading.focus();},(e:Error)=>{if(sessionChanged(e)||!newest())return;
       node.hidden=false;const again=loadFailed(title,e,retry,cls);void put(body,[again],refused(e));if(retried)again.querySelector('button')?.focus();}));};
   const retry=()=>run(true);
+  node.addEventListener('new-day',()=>{run();closeOrphanPopover();});  // home_today.ts: the day it shows is over
   run();
   return node;
 }
@@ -305,22 +335,24 @@ function loadFailed(title:string,e:Error,retry:()=>void,key:string){
   const name=title.toLowerCase(),box=readFailed(name,e,retry,name);
   if(e instanceof ApiError&&e.code==='READ_TIMEOUT')return box;  // slow, not offline: the shared timeout
   if(!(e instanceof ApiError&&e.status>=500))box.querySelector('.notice-report')?.remove();  // only a server fault is reported
-  box.dataset.offline='';offline.set(key,retry);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
+  box.dataset.offline='';offline.set(key,retry);notes.set(key,box);failures.set(key,e);showOffline(e);if(homeRoot?.querySelector('.home-offline'))quiet(box);
   return box;
 }
 /** Under the one page-wide line a card's own failure is said quietly: one alert, not one per card. */
 const quiet=(n:HTMLElement)=>{n.classList.replace('error','info');n.setAttribute('role','note');n.querySelector('.notice-report')?.remove();};  // the line reports it
 /** The cards whose read failed, by card: a card failing again replaces its own Retry. */
 const offline=new Map<string,()=>void>();
+/** Their notes. One waits for its card's skeleton before it is on the page, so it is kept here, never looked up there. */
+const notes=new Map<string,HTMLElement>();
 let offlineError:Error|null=null;  // a second failure that came before Home's grid was drawn
 // Home's own page: app.ts attaches it to #main only after its skeleton settles, so lookups never go through the document.
 let homeRoot:HTMLElement|null=null;
 /** A read that failed loaded again: once none is left failing, the page-wide line goes too. */
-function recovered(key:string){offline.delete(key);whenFree(()=>{if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();});}
+function recovered(key:string){offline.delete(key);notes.delete(key);whenFree(()=>{if(!offline.size)homeRoot?.querySelector('.home-offline')?.remove();});}
 function showOffline(e:Error){
   const grid=homeRoot?.querySelector<HTMLElement>('.home-grid, .home-main');if(offline.size<2)return;
   if(!grid){offlineError=e;return;}
-  homeRoot!.querySelectorAll<HTMLElement>('[data-offline].notice.error').forEach(quiet);  // the card that failed first
+  for(const key of offline.keys()){const n=notes.get(key);if(n)quiet(n);}  // the card that failed first
   if(homeRoot!.querySelector('.home-offline'))return;
   // A lost connection has nothing to report; a server fault keeps "Report this problem".
   const lost=e instanceof ApiError&&e.status===0,line=note(lost?'Can’t reach the server.':couldntLoad('parts of Home'),'error',lost?undefined:e);line.classList.add('home-offline');
@@ -567,7 +599,7 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   const first=monthStart(today,-1),after=monthStart(today,3);
   let rotas:Row[]|null=null,reviewIds=new Set<string>(),reviewRows:ReviewRota[]=[],reviewKey='',drawnKey='';
   const node=card('rota','Rota',async()=>{
-    rotas=(await get<{workspaces:Row[]}>('/api/home/rotas?'+new URLSearchParams({start:first,end:after,limit:'100'}))).workspaces;
+    rotas=(await get<{workspaces:Row[]}>(rotasPath(today))).workspaces;
     return draw(rotas);
   },'',body=>{if(rotas&&drawnKey!==reviewKey){body.replaceChildren(...draw(rotas));sizeMounted();}});
   const openMonth=(id:string,month:string,proposal='')=>()=>{ctx.setWorkspace(id);
@@ -626,8 +658,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         for(const [a,b] of ranges)barFills.push(key.mark(fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'),'published','lg-rota-published','Published',1));
       }else if(shownRota){
         if(isDraft){
-          if(pct===null)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
-          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+          const emptyDraft=shownRota.health?.fresh&&shownRota.health.summary?.session_count===0;
+          if(pct===null&&!emptyDraft)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
+          else if(pct!==null&&pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
         }else{
           const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
           if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));
@@ -676,8 +709,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
       if(reviewOrApproved)state=outdatedOf(shownRota)?statusBadge('outdated')
         :waitingOnly?badge(statusLabel('submitted'),'info','',{icon:'clock'})
         :statusBadge(shownRota.status);
-      const parts=word?word.split(' · ').filter(Boolean):[];
-      const meta=parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:'home-month-part'},i?el('span',{class:'home-month-sep'},' · '):'',v)))):'';
+      const parts=word?word.split(' · ').filter(Boolean):[],keyed=parts[0]==='Draft'&&parts.length>1&&!!pct;  // the amber bar and its key say Draft
+      const said=parts.length===1&&(shown===length||action&&!shown);  // the bar with its key, or Start, already says it
+      const meta=said?el('span',{class:'sr-only home-month-state'},word):parts.length?el('span',{class:'muted home-month-state'},el('span',{class:'home-month-items'},...parts.map((v,i)=>el('span',{class:keyed&&!i?'sr-only':'home-month-part'},i?el('span',{class:keyed&&i===1?'sr-only':'home-month-sep'},' · '):'',v)))):'';
       return el('div',{class:'home-month','data-month':start.slice(0,7)},el('div',{class:'home-month-head'},el('strong',{},monthName(start)),action),bar,meta,state,isToday?el('span',{class:'sr-only'},'Today, '+shortDay(today)):null);
     });
     // Only whoever plans the draft hears its status (D-099); the others read the months above. No dates in the footer
@@ -698,121 +732,30 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
   }};
 }
 
-// ---- Today by clinic ----
+// ---- Today ----
 
-/** Today's published sessions, including any still running from yesterday: a row per clinic, a column per session time
-/** Today's published sessions, including any still running from yesterday: a row per clinic, a column per session time
- *  as the rota sets it ("08:30–12:00"; one that began yesterday names its day), each cell "N on duty" (owner decision
- *  D14: no ratios), with open places as a dashed "1 open" chip only when it is short; a gap that is not headcount
- *  (a lead, a skill) is named by the check's own finding.
- *  Names, with their TL and OT tags, come behind Show people. On a phone (B6) a short list: every short session, then
- *  what is on now or next, then how many other clinics are all filled. One read of /api/schedule/sessions for today. */
-function todayTable(ctx:Context,today:string,phone=false,unfolded=()=>false){
-  const zone=ctx.me.organisation.timezone;
+/** Today's published sessions, including any still running from yesterday (home_today.ts): one read for one day. What the
+ *  reader opened on it (Show all clinics) stays open across a background redraw. */
+function todayCard(ctx:Context,hooks:HomeHooks){
   return card('today','Today',async()=>{
-    const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:today,end:addDays(today,1)}));
-    const shifts=(data.shifts as Row[]).filter(s=>!isClosed(s)).sort((a,b)=>a.start.localeCompare(b.start)||a.end.localeCompare(b.end));
-    if(!shifts.length)return [emptyLine('No published sessions today.',null,'home-none')];
-    const key=legend('Tags');
-    const name=(id:string)=>data.people[id]?.display_name||'Someone';
-    const clinic=(s:Row)=>(s.service_ids as string[]).map(id=>data.services[id]?.name).filter(Boolean).join(' + ')||data.locations[s.location_id]?.name||s.type_snapshot.name;
-    const weekday=(iso:string)=>new Intl.DateTimeFormat('en-GB',{weekday:'short',timeZone:zone}).format(new Date(iso));
-    const part=(s:Row)=>(toLocal(s.start,zone).slice(0,10)<today?weekday(s.start)+' ':'')+`${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    // Open places are headcount short of the minimum; a gap with enough people (a missing lead or skill) is named by the
-    // check's first blocking finding on that session, never counted as places.
-    const open=new Map<string,number>(),named=new Map<string,string>();
-    for(const c of data.coverage as Row[])if(c.status==='gap'){const short=(Number(c.required)||0)-(Number(c.scheduled)||0);
-      if(short>0)open.set(c.shift_id,Math.max(open.get(c.shift_id)||0,short));else named.set(c.shift_id,'');}
-    for(const f of (data.findings||[]) as Row[])if(named.get(f.shift_id)===''&&f.severity==='error'&&f.message)named.set(f.shift_id,String(f.message));
-    const columns=[...new Set(shifts.map(part))];  // in start order (shifts are sorted)
-    const rows=new Map<string,Row[][]>();
-    for(const s of shifts){const r=rows.get(clinic(s))||columns.map(()=>[]);r[columns.indexOf(part(s))].push(s);rows.set(clinic(s),r);}
-    const where=(s:Row)=>`${s.type_snapshot.name} · ${formatTime(s.start,zone)}–${formatTime(s.end,zone)}`;
-    // The server's staffing per session (maintenance: on_duty, places_open); before it, the stored check's coverage.
-    const short=(s:Row)=>Number(s.staffing?s.staffing.places_open:open.get(s.id)||0);
-    const openChip=(s:Row)=>short(s)>0?el('span',{class:'rp open',title:where(s)},`${short(s)} open`)
-      :named.has(s.id)?el('span',{class:'rp open',title:`${where(s)} · ${named.get(s.id)||'Open place'}`},named.get(s.id)||'Open place'):null;
-    const heads=(list:Row[])=>list.reduce((n,s)=>n+Number(s.staffing?.on_duty??(s.participants as Row[]).length),0);
-    // A short figure for the eye, its words for a screen reader (a span's aria-label is not reliably read).
-    const said=(cls:string,shown:string,words:string)=>el('span',{class:cls,title:words},el('span',{'aria-hidden':'true'},shown),el('span',{class:'sr-only'},words));
-    const isShort=(s:Row)=>short(s)>0||named.has(s.id);
-    const count=(list:Row[])=>{if(!list.length)return el('span',{class:'muted'},'—');const on=heads(list);
-      return el('div',{class:'home-chips'},...list.map(openChip).filter((x):x is HTMLSpanElement=>!!x),said('home-filled mono',String(on),`${on} on duty`));};
-    if(phone){const now=new Date().toISOString();
-      const groups=[...rows].flatMap(([name,cells])=>cells.filter(l=>l.length).map(list=>({name,list,start:String(list[0].start),end:String(list[0].end),
-        open:list.reduce((n,s)=>n+short(s),0),shortList:list.filter(isShort)})));
-      const gaps=groups.filter(g=>g.shortList.length&&g.end>now),shown=[...gaps,...groups.filter(g=>!g.shortList.length&&g.end>now).sort((a,b)=>a.start.localeCompare(b.start))].slice(0,Math.max(3,gaps.length));
-      const rest=new Set(groups.filter(g=>!shown.some(x=>x.name===g.name)).map(g=>g.name)).size;
-      // Tapping a short row opens that published duty directly when one duty is short, or opens that day, time and
-      // service on the published Schedule with every short duty in the group marked.
-      const openShort=(g:typeof groups[number])=>{
-        const first=g.shortList[0],day=toLocal(first.start,zone).slice(0,10);
-        if(g.shortList.length===1){
-          ctx.navigate(`schedule/day/${day}?edit=none&shift=${encodeURIComponent(String(first.id))}&panel=session`);
-          return;
-        }
-        const q=new URLSearchParams({edit:'none'});
-        const services=[...new Set(g.shortList.flatMap(s=>(s.service_ids as string[])||[]))];
-        if(services.length)q.set('service',services.join(','));
-        else{
-          const locations=[...new Set(g.shortList.map(s=>String(s.location_id||'')).filter(Boolean))];
-          if(locations.length===1)q.set('location',locations[0]);
-          else{
-            const types=[...new Set(g.shortList.map(s=>String(s.assignment_type_id||'')).filter(Boolean))];
-            if(types.length===1)q.set('type',types[0]);
-          }
-        }
-        q.set('shifts',g.shortList.map(s=>String(s.id)).join(','));
-        q.set('time',`${formatTime(first.start,zone)}–${formatTime(first.end,zone)}`);
-        ctx.navigate(`schedule/day/${day}?${q.toString()}`);
-      };
-      return [el('ul',{class:'home-duty-list home-today-list'},...shown.map(g=>{
-        const startLabel=part(g.list[0]).split('–')[0];
-        const statusNode=g.open?el('span',{class:'rp open'},`${g.open} open`):g.shortList.length?openChip(g.shortList[0])!:el('span',{class:'muted'},`${heads(g.list)} on duty`);
-        if(!g.shortList.length)return el('li',{},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode);
-        const gapWords=statusNode.textContent||'Open place';
-        const label=g.shortList.length===1
-          ?`Open ${g.name}, ${part(g.list[0])}, ${gapWords}`
-          :`Open ${g.name}, ${part(g.list[0])}, ${gapWords}, ${plural(g.shortList.length,'short session')}`;
-        const rowButton=el('button',{type:'button',class:'home-today-row','aria-label':label},
-          el('span',{class:'home-today-main'},el('span',{class:'home-clinic',title:g.name},g.name),el('span',{class:'mono muted'},startLabel),statusNode),
-          icon('chevronRight'));
-        rowButton.addEventListener('click',()=>openShort(g));
-        return el('li',{class:'home-today-short'},rowButton);
-      }),
-        rest?el('li',{class:'muted home-today-more'},`${plural(rest,'more clinic')} · all filled`):null)];}
-    const people=(list:Row[])=>list.length?el('div',{class:'home-chips'},...list.flatMap(s=>[
-      ...(s.participants as Row[]).slice().sort((a,b)=>name(a.person_id).localeCompare(name(b.person_id))).map(p=>personChip(p.person_id,data.people[p.person_id]?.display_name||'',p,key,`${formatTime(s.start,zone)}–${formatTime(s.end,zone)} · ${s.type_snapshot.name}`,ctx.navigate)),
-      openChip(s)])):el('span',{class:'muted'},'—');
-    const sorted=[...rows].sort(([a],[b])=>a.localeCompare(b)),head=()=>['Clinic',...columns.map(c=>el('span',{class:'mono'},c))];
-    const grid=(fill:(list:Row[])=>HTMLElement)=>table(head(),sorted.map(([name,cells])=>[el('span',{class:'rp place',title:name},name),...cells.map(fill)]));
-    // The names are built when first shown: a department-scale day stays a small table until someone asks.
-    const names=el('div',{class:'home-today-people',id:'home-today-people',hidden:true});
-    const toggle=()=>{const on=names.hidden;if(on&&!names.childElementCount)names.append(grid(people),key.root);
-      names.hidden=!on;show.setAttribute('aria-expanded',String(on));show.textContent=on?'Hide people':'Show people';};
-    const show=button('Show people',toggle,'',{class:'link-button','aria-expanded':'false','aria-controls':'home-today-people'});
-    if(unfolded())toggle();
-    return [grid(count),el('div',{class:'home-today-tools'},show),names];
-  },phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${today}`)));
-}
-
-/** A person on duty: the department's label as a shared person link, with the full name and duty in its tip. */
-function personChip(id:string,known:string,p:Row,key:Legend,tip:string,navigate:(path:string)=>unknown){
-  const link=personRef(id,known,navigate,{class:'rp person',missing:'Someone'});
-  link.replaceChildren(...nameText(id,known,{missing:'Someone'}).childNodes);
-  link.dataset.tip=`${known||'Someone'} · ${tip}`;
-  return el('span',{class:'home-person'},link,p.team_lead?key.tag('lead'):null,p.overtime?key.tag('ot'):null);
+    // The department's day when it is read: a page left open reads the next one, also when midnight passes under the read.
+    let today:string,data:Row;
+    do{today=departmentToday();data=await get<Row>(todayPath(today));}while(today!==departmentToday());
+    return todayView(data,today,ctx.me.organisation.timezone,ctx.navigate,hooks.phone,{hold:run=>whenFree(()=>holdPlace(run)),
+      all:!!hooks.shown?.querySelector('.home-strip[data-all]')});
+  },hooks.phone?'':link('Open in Schedule →',()=>ctx.navigate(`schedule/day/${departmentToday()}`)));
 }
 
 // ---- My next duties (Coming up) and the staff hero ----
 const DUTY_LIST_LIMIT=8;
 
-/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS. */
-export const dutyPlace=(e:Row)=>sessionPlace(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
+/** Place label for a staff duty on Home (hero, Coming up, Can't make it?): shares sessionPlace with Schedule and ICS (dutyPlaceWords). */
+export const dutyPlace=(e:Row)=>dutyPlaceWords(((e.services as Row[])||[]).map(s=>String(s.name||'')),e.location_name?String(e.location_name):'')||String(e.label||'');
 
 /** The person's next duties from one read: staff get the next one as the hero card and up to eight after it as Coming up;
- *  planners get My next duties. No footer status: the hero says it (D-111). */
-function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
+ *  planners get My next duties. With the room for it (`wide`) Coming up is four weeks on a calendar, else a list: the same
+ *  duties are never on the page twice. No footer status: the hero says it (D-111). */
+function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean,today:string,wide:boolean){
   const zone=ctx.me.organisation.timezone;
   const day=(iso:string)=>formatDay(iso,zone);
   const time=(e:Row)=>`${formatTime(e.start,zone)}–${formatTime(e.end,zone)}`;
@@ -820,30 +763,42 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
   const hero=staff?el('section',{class:'panel home-hero','aria-labelledby':'home-hero-title'}):null;
   if(hero)hero.hidden=true;
   // Add to calendar sits on the hero when there is one, else beside All.
-  const subscribe=calendarButton(hooks.subscription,true);
+  // Staff: it is drawn once its place is known (the hero, or here when that read fails), so it never moves under a tap;
+  // a subscription already open keeps its button through a refresh.
+  const subscribe=calendarButton(hooks.subscription,true);subscribe.hidden=staff&&!hooks.subscription.panel;
   const list:HTMLElement=card('duties',staff?'Coming up':'My next duties',async(_,newest)=>{
     const account=ctx.me,generation=offlineDutiesGeneration();
-    const {duties,pairs}=await upcoming(ctx,DUTY_LIST_LIMIT+(staff?1:0),async path=>{
+    const found=upcoming(ctx,wide?1:DUTY_LIST_LIMIT+(staff?1:0),async path=>{
       try{return await hooks.readDutyCalendar(path);}
       catch(error){
         // A later calendar window can be refused even when the first one has duties.
         if(error instanceof ApiError&&[401,403].includes(error.status)){if(hero){hero.hidden=true;hero.replaceChildren();}if(ctx.me===account)clearOfflineDuties();}
         throw error;
       }
-    });
+    }).catch(error=>{
+      // The button comes beside Coming up, which moves what is below it: never under a press.
+      whenFree(()=>{if(!newest())return;subscribe.hidden=!!hero&&!hero.hidden;if(hero?.hidden)hero.dataset.none='';if(list.isConnected)restoreHomeSubscription(hooks.subscription);});throw error;});
+    // The weeks read beside it; they need to know which duty the card above them already names.
+    const weeks=wide?readWeeks(ctx,today,found.then(u=>staff?u.duties[0]:undefined,()=>undefined)):null;weeks?.catch(()=>{/* said below */});
+    const {duties,pairs}=await found;
     if(hooks.phone&&ctx.me===account&&generation===offlineDutiesGeneration())saveOfflineDuties(account,duties);
     const next=duties[0];
-    if(hero){await menuClosed(hero);await unpressed();if(!alive(list)||!newest())return [];if(!next)hero.hidden=true;}
-    if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
+    // A background redraw reads who is on the duty before its card gives way: names already shown never turn into a placeholder.
+    const who=hero&&next?colleaguesLine(ctx,next):null;if(hooks.shown)await who?.read;
+    // That read failed after the page had changed around it: the names shown for this same duty stay, with the failure under them.
+    if(who?.line.querySelector('.read-failed'))who.line.prepend(...[...hero!.querySelector(`.home-hero-with[data-duty="${CSS.escape(String(next.shift_id))}"]`)?.children||[]].filter(n=>!n.matches('.notice,.loading')));
+    if(hero){await menuClosed(hero);await unpressed();if(!alive(list)||!newest())return [];if(!next){hero.hidden=true;hero.dataset.none='';}else delete hero.dataset.none;}
+    if(hero&&next){holdPlace(()=>keepFocus(hero,()=>drawHero(ctx,hooks,hero,next,who!.line,pairs,day(next.start),formatDutySpan(next.start,next.end,zone,{weekday:true,sameDaySep:' · '}),place(next))));subscribe.hidden=true;}
     else if(!next)subscribe.hidden=true;  // L18: nothing to add to a calendar yet
     if(list.isConnected)restoreHomeSubscription(hooks.subscription);
-    const rest=staff?duties.slice(1):duties,key=legend('Tags');  // Coming up takes the column's height (LIVE-53)
+    if(weeks)return await weeks;
+    const rest=staff?duties.slice(1):duties,key=legend('Tags');
     if(!rest.length)return [emptyLine(staff&&next?'No other duties found.':'You have no duties coming up.',null,'home-none')];
     // SW-05: every duty still ahead has the hero's actions behind its ⋯ (one swap-recipient read for the whole list).
     const offerable=staff?canOffer():null;
-    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
+    return [el('ul',{class:'home-duty-list'},...rest.map(e=>{const where=place(e);return el('li',{class:Number(e.turnaround?.rest_before_hours)>=24?'rested':''},el('span',{class:'home-day'},day(e.start)),el('span',{class:'mono muted'},time(e)),
       el('span',{class:'home-clinic',title:[e.label,where].filter(Boolean).join(' · ')},where),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null,
-      offerable?dutyMenu(ctx,e,where,offerable):null,turnaroundNode(e.turnaround,'home-duty-turnaround'));})),key.root];
+      offerable?dutyMenu(ctx,e,where,offerable):null,restNode(e.turnaround,'home-duty-turnaround'));})),key.root];
   },el('span',{class:'home-links'},subscribe,
     // A copy of one published rota as a file, for a calendar app that cannot subscribe (Insights › Exports is desktop).
     ctx.me.person_id&&ctx.permits(...PUBLICATION_READERS)?link('Calendar file',()=>calendarFileDialog(ctx),{'aria-label':'Download my calendar file'}):null,
@@ -851,8 +806,31 @@ function dutyPanels(ctx:Context,hooks:HomeHooks,staff:boolean){
     staff&&hooks.allowed('insights')?link('My hours',()=>ctx.navigate('insights'),{'aria-label':'My hours & fairness'}):null,
     link('All',()=>ctx.navigate(ctx.me.person_id&&(hooks.phone||grants(ctx.me.roles,'ui.staff')&&!grants(ctx.me.roles,'schedule.read_team'))?
       'schedule?duties=mine':'schedule'),{'aria-label':'All my duties'})));
+  if(wide)list.classList.add('home-weeks');
   if(hero)waiting(hero,answers.at(-1)!);  // drawn by the same read as the list
   return {hero,list};
+}
+
+/** The weeks ahead at a glance: the reader's own calendar, and the published rotas they are on (what is known). `card`: the duty
+ *  the next duty's card names. A duty after the weeks is named under them, looked for as far as that card looks (107 days). */
+async function readWeeks(ctx:Context,today:string,card:Promise<Row|undefined>):Promise<Node[]>{
+  const zone=ctx.me.organisation.timezone,start=weekOf(today,ctx.me.organisation.week_start);
+  const windows=(from:number)=>Promise.all(weekPaths(ctx,today,from).map(path=>get<DutyCalendar>(path)));
+  const [near,{publications},next]=await Promise.all([windows(0),get<{publications:Row[]}>('/api/publications'),card]);
+  // One that runs over the seam between two reads is in both.
+  const model=(calendars:DutyCalendar[])=>weeksModel([...new Map(calendars.flatMap(c=>c.events).filter(e=>e.person_id===ctx.me.person_id).map(e=>[JSON.stringify([e.kind,e.source_id,e.id]),e])).values()],
+    publications,today,zone,ctx.me.organisation.week_start,dutyPlace,next);
+  let weeks=model(near);
+  // Nothing after the weeks yet: read on, unless no published rota goes that far (the server lists the newest hundred).
+  const unread=addDays(start,2*READ_DAYS);
+  if(!weeks.later&&(publications.length>=100||publications.some(p=>p.current&&p.ends_on>unread)))weeks=model([...near,...await windows(2)]);
+  const open=(e:Row)=>ctx.navigate(`schedule/day/${toLocal(e.start,zone).slice(0,10)}?edit=none&shift=${encodeURIComponent(String(e.shift_id))}&panel=session`);
+  // The same actions a row's ⋯ has, read when pressed (a duty may have started since); with none left it opens in the Schedule.
+  return weeksView(weeks,zone,(e,b)=>void canOffer().then(ok=>{
+    const items=dutyItems(ctx,e,dutyPlace(e),ok);
+    if(!items.length){open(e);return;}
+    menu(b,`Actions for ${dutyWhen(ctx,e)}`,[...items,{label:'Open in Schedule',icon:'grid' as const,run:()=>open(e)}]);
+  }),e=>dutyItems(ctx,e,dutyPlace(e),true).length>0) as Node[];
 }
 
 /** The disclosure belongs to this reader's Home visit. A refresh replaces its cards, including the one clicked. */
@@ -907,7 +885,7 @@ function calendarCard(hooks:HomeHooks){
   return node;
 }
 
-function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Record<string,string>,day:string,span:string,clinic:string){
+function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,who:HTMLElement,pairs:Record<string,string>,day:string,span:string,clinic:string){
   const zone=ctx.me.organisation.timezone,today=departmentToday();
   const days=Math.round((Date.parse(toLocal(e.start,zone).slice(0,10))-Date.parse(today))/864e5);
   const when=Date.parse(e.start)<=Date.now()?'On duty now':`Next duty · ${days===0?'today':days===1?'tomorrow':`in ${days} days`}`;
@@ -933,14 +911,44 @@ function drawHero(ctx:Context,hooks:HomeHooks,hero:HTMLElement,e:Row,pairs:Recor
     member:x=>{const id=x.p.person_id;return id!==me&&pairs[id]?personPill({base:personLink(id,nameOf(id),ctx.navigate,pairs[id]),label:nameOf(id)}):personPill({label:nameOf(id),full:fullName(id)});}});
   const calendar=calendarButton(hooks.subscription);
   const [offer,cant]=dutyButtons(ctx,e,clinic,canOffer());
-  const facts=el('p',{},...joinNodes([clinic,withWhoNodes.length?withWhoNodes:null]),e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
-  const turnaround=turnaroundNode(e.turnaround,'home-hero-turnaround');
+  // The place first, then the duty's own name when the place does not already say it.
+  const duty=String(e.label||'');
+  const facts=el('p',{class:'home-hero-place'},icon('place'),el('span',{class:'home-hero-where'},el('strong',{},clinic),duty&&duty!==clinic?el('span',{class:'home-hero-duty'},duty):null),withWhoNodes.length?el('span',{},...withWhoNodes):null,e.team_lead?key.tag('lead'):null,e.overtime?key.tag('ot'):null);
+  const turnaround=restNode(e.turnaround,'home-hero-turnaround');
   const reported=e.own_report_status;
   const status=reported==='approved'?'Reported · approved':'Reported · waiting for approval';
   hero.replaceChildren(el('small',{class:'home-hero-when'},reported?`${days===0?'Today':days===1?'Tomorrow':day} · you can’t make it`:when),
-    el('h2',{id:'home-hero-title'},span),facts,...(turnaround?[turnaround]:[]),...(box?[box]:[]),
+    el('h2',{id:'home-hero-title'},span),facts,...(box?[box]:[]),who,...(turnaround?[turnaround]:[]),
     reported?el('div',{class:'home-hero-status'},badge(status,'warn','',{icon:'clock'})):el('div',{class:'actions'},offer,calendar,cant),key.root);
   hero.hidden=false;
+}
+
+/** Who else is on this duty: one read of the duty's own day (the published sessions this person may already open). The
+ *  supervisor and trainees its team box names are not said twice. A read that fails says so here alone; the duty and its
+ *  actions stay. `read`: its first answer, which a background redraw waits for with the duty. */
+function colleaguesLine(ctx:Context,e:Row):{line:HTMLElement;read:Promise<void>}{
+  const zone=ctx.me.organisation.timezone,day=toLocal(e.start,zone).slice(0,10),LIMIT=6,KEY='hero-with',name='who you’re with';
+  const said=new Set([ctx.me.person_id,e.supervisor_person_id,...(e.trainee_ids||[])].filter(Boolean).map(String));
+  const line=el('div',{class:'home-hero-with','data-duty':e.shift_id}),none=()=>{line.replaceChildren();line.hidden=true;};
+  // On the page its answer moves what is below it: it waits for a press to end. A refusal does not wait.
+  const say=(run:()=>void)=>line.isConnected?whenFree(()=>holdPlace(run)):run();
+  const load=async()=>{
+    line.hidden=false;line.replaceChildren(skeleton('line','Loading who you’re with…'));
+    try{
+      const data=await get<Row>('/api/schedule/sessions?'+new URLSearchParams({start:day,end:addDays(day,1)}));recovered(KEY);
+      const shift=(data.shifts as Row[]).find(s=>s.id===e.shift_id),names:Row={...data.people,...data.colleague_people};
+      const ids=[...new Set([...(shift?.participants||[]),...(shift?.colleagues||[])].map((p:Row)=>String(p.person_id)))].filter(id=>!said.has(id));
+      if(!ids.length){say(none);return;}
+      ids.sort((a,b)=>String(names[a]?.display_name||'').localeCompare(String(names[b]?.display_name||'')));
+      const shown=ids.length===LIMIT+1?ids:ids.slice(0,LIMIT);
+      say(()=>line.replaceChildren(icon('people'),el('span',{},'With ',...shown.flatMap((id,i)=>[i?', ':'',personRef(names[id]?id:null,names[id]?.display_name||'',ctx.navigate,{full:true,missing:'a colleague'})]),
+        ids.length>shown.length?` and ${ids.length-shown.length} more`:'')));
+    }catch(err){if(sessionChanged(err as Error))return;
+      if(refused(err as Error)){line.replaceChildren(icon('people'),el('span',{class:'muted'},'Who you’re with: not available for your role.'));return;}
+      // Said quietly: the duty itself is there, so this is no alert.
+      const failed=loadFailed(name,err as Error,()=>void load(),KEY);quiet(failed);say(()=>line.replaceChildren(failed));}
+  };
+  return {line,read:load()};
 }
 
 /** Offer swap is always offered for a duty ahead: whether a colleague can receive it is said by the swap sheet itself
@@ -963,15 +971,20 @@ export function dutyButtons(ctx:Context,e:Row,clinic:string,offerable=canOffer()
   if(!a.cant)return [offer,null];
   return [offer,e.own_report_status?badge('Reported','warn'):button(ABSENCE_REPORT_LABEL,a.cant,'ghost small')];
 }
+const dutyWhen=(ctx:Context,e:Row)=>`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
+/** The same actions as menu items (a row's ⋯, a duty in the calendar): none for a duty already reported or over. */
+function dutyItems(ctx:Context,e:Row,clinic:string,offerable:boolean):MenuItem[]{
+  const a=dutyActs(ctx,e,clinic);if(e.own_report_status||!a.offer&&!a.cant)return [];
+  return [...(offerable&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
+    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])];
+}
 /** A Coming up row's ⋯ with the same actions; a duty already reported says so instead. */
 function dutyMenu(ctx:Context,e:Row,clinic:string,offerable:Promise<boolean>){
   const a=dutyActs(ctx,e,clinic);if(!a.offer&&!a.cant)return null;
   if(e.own_report_status)return badge('Reported','warn');
-  const when=`${formatDay(e.start,ctx.me.organisation.timezone)} ${formatTime(e.start,ctx.me.organisation.timezone)}`;
+  const when=dutyWhen(ctx,e);
   // Whether a swap may be offered is read with Home; the menu opens once it is known (it usually already is).
-  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,[
-    ...(ok&&a.offer?[{label:'Offer swap',icon:'swap' as const,run:()=>a.offer!()}]:[]),
-    ...(a.cant?[{label:ABSENCE_REPORT_LABEL,icon:'leave' as const,run:()=>a.cant!()}]:[])],{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
+  const b=opens(iconButton(`Actions for ${when}`,'dots',()=>void offerable.then(ok=>menu(b,`Actions for ${when}`,dutyItems(ctx,e,clinic,ok),{placement:'below-end'})),{class:'bare home-duty-more'}),'menu');
   return b;
 }
 
@@ -1004,22 +1017,23 @@ function cantMakeIt(ctx:Context,e:Row,span:string,clinic:string){
 function awayToday(ctx:Context,today:string){
   const zone=ctx.me.organisation.timezone;
   return card('away','Away today',async aside=>{
-    const data=await get<Row>('/api/calendar?'+new URLSearchParams({start:today,end:addDays(today,1)}));
+    const data=await get<Row>(awayPath(today));
     const names=new Map((data.people as Row[]).map(p=>[p.id,p.display_name] as [string,string]));
     const seen=new Map<string,Row>();
     for(const e of data.events as Row[])if(e.counts_as_unavailable!==false&&e.kind!=='duty'&&!(e.kind==='rotation'&&e.state==='Assignable')&&!seen.has(e.person_id))seen.set(e.person_id,e);
     const away=[...seen.values()].sort((a,b)=>(names.get(a.person_id)||'').localeCompare(names.get(b.person_id)||''));
     aside.replaceChildren(away.length?plural(away.length,'person','people'):'');
-    if(!away.length)return [emptyLine('Nobody is away today.',null,'home-none')];
+    if(!away.length)return [emptyLine('Nobody',null,'home-none')];
     // The leave type's name and colour where the server sent it (the setting allows it, or it is the reader's own).
     const kind=(e:Row)=>e.kind==='rotation'?'Rotation':e.leave_type_name||(leaveShown()==='none'?'Away':(String(e.label).split(' · ')[1]||String(e.label).replace(/^./,c=>c.toUpperCase())));
     const hue=(e:Row,k:string)=>colourOf(e.leave_type_id?leaveTypes().find(t=>t.id===e.leave_type_id):undefined,k.toLowerCase());
     const last=(e:Row)=>toLocal(new Date(Date.parse(e.end)-1).toISOString(),zone).slice(0,10);
-    const LIMIT=8,key=legend('Key');
-    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e),dot=()=>el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'});
-      return el('li',{},key.mark(dot(),'k:'+k,dot(),k),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
-        el('small',{class:'muted'},`${k} · ${until<=today?'today':'to '+leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
-      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null),key.root];
+    const LIMIT=8;
+    // Each row says its kind in words, so the dot needs no key.
+    return [el('ul',{class:'home-away-list'},...away.slice(0,LIMIT).map(e=>{const k=kind(e),until=last(e);
+      return el('li',{'data-lg-self':''},el('span',{class:`home-dot duty-${hue(e,k)}`,'aria-hidden':'true'}),personRef(e.person_id,names.get(e.person_id),ctx.navigate,{class:'truncate',missing:'Someone'}),
+        el('small',{class:'muted'},until<=today?k:`${k} · to ${leaveDates({type:'',starts_on:until,ends_on:until})}`));}),
+      away.length>LIMIT?el('li',{},link(`and ${plural(away.length-LIMIT,'more person','more people')}`,()=>ctx.navigate(`schedule/people/${today}?leave=1`))):null)];
   });
 }
 
@@ -1066,16 +1080,16 @@ export function noticeText(text:string):Child[]{
   }
   parts.push(text.slice(at));return parts.filter(p=>p!=='');
 }
-/** The notices someone opened with "Read": they stay open when the card is drawn again. */
+/** The notices someone opened with "More": they stay open when the card is drawn again. */
 const openNotices=new Set<string>();
 onSessionReset(()=>openNotices.clear());
-/** A notice's text with its line breaks: the first lines, and "Read" when there is more. Its links are reached by keyboard
+/** A notice's text with its line breaks: the first lines, and "More" when there is more. Its links are reached by keyboard
  *  too, so one that is still hidden opens the text. */
 function noticeBody(item:Row):{text:HTMLElement;more:HTMLElement}{
   const id=`notice-${item.id}`,text=el('p',{class:'home-notice-text',id},...noticeText(String(item.description).trim()));
-  const more=button('Read',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
+  const more=button('More',()=>show(!openNotices.has(id)),'secondary small',{class:'button secondary small home-notice-more','aria-controls':id,hidden:true});
   const show=(open:boolean)=>{if(open)openNotices.add(id);else openNotices.delete(id);text.classList.toggle('folded',!open);
-    more.textContent=open?'Show less':'Read';more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',`${more.textContent}: ${item.name}`);};
+    more.textContent=open?'Show less':'More';more.setAttribute('aria-expanded',String(open));more.setAttribute('aria-label',`${more.textContent}: ${item.name}`);};
   show(openNotices.has(id));
   text.addEventListener('focusin',()=>{if(!openNotices.has(id)&&!more.hidden)show(true);});
   observeSize(text,()=>{if(!openNotices.has(id))more.hidden=text.scrollHeight<=text.clientHeight+1;else if(more.hidden)more.hidden=false;});
@@ -1104,7 +1118,7 @@ function acknowledgeNotice(item:Row,after=()=>{}){
 function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
   const node:HTMLElement=card('notices','Notices',async()=>{
     // One page of the server's largest size: Home shows four, but every pending acknowledgement and "Show all" need the rest.
-    const items=(await get<DepartmentContentPage>(`/api/content?page_size=${CONTENT_PAGE_SIZE}`)).items;
+    const items=(await get<DepartmentContentPage>(NOTICES_PATH)).items;
     node.hidden=!items.length;
     const waiting=()=>pending(items.filter(item=>item.acknowledgement_required&&!item.receipt?.acknowledged_at));waiting();
     // Notices that must be acknowledged come first (the API orders them); the badge says which ask for it (H-17).
@@ -1131,7 +1145,7 @@ function noticesCard(pending:(rows:Row[])=>void,unfolded=()=>false){
 function expiringCard(ctx:Context){
   return card('expiring','Expiring in 30 days',async aside=>{
     const {count,groups}=await get<HomeExpiringCredentials>('/api/home/expiring-credentials');
-    if(!count)return [emptyLine('Nothing ends in the next 30 days.',null,'home-none')];
+    if(!count)return [emptyLine('None',null,'home-none')];
     aside.replaceChildren(count+' ending',' ',link('Open People',()=>ctx.navigate('people')));
     const c=ctx.catalogues;
     const name=(kind:string,id:string|null)=>{
@@ -1153,7 +1167,7 @@ function decidedCard(ctx:Context){
   return card('decided','Decided requests',async()=>{
     const page=await get<RequestListPage>('/api/requests/all?type=leave,other&status=approved,declined&sort_by=decided&sort_direction=desc&limit=20');
     const decided=page.items.filter(r=>r.source==='request'&&r.decided_by).slice(0,5);
-    if(!decided.length)return [emptyLine('No recent decisions to show.',null,'home-none')];
+    if(!decided.length)return [emptyLine('None',null,'home-none')];
     return [el('ul',{class:'home-request-list'},...decided.map(r=>el('li',{},needText([...(r.person_name||r.person_id?[personRef(r.person_id,r.person_name,ctx.navigate),' · ']:[]),requestTitle(r)],requestWhen(r,zone),{cls:'muted'}),statusBadge(r.stage,requestStageWord(r,ctx)))))];
   },link('All requests',()=>ctx.navigate('requests')));
 }

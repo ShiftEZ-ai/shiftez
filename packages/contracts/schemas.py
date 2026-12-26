@@ -95,12 +95,15 @@ SCHEDULE_DETAIL_FIELDS = {
     'coverage': ('availability_basis',),
     'check': (*JOB_PRIVATE_CHECK_FIELDS, 'goals', 'weekly_rounds', 'ranked_turns'),
 }
-WorkspacePart = Literal['shifts', 'validation']
+WorkspacePart = Literal['shifts', 'validation', 'edit']
 
 # Draft edit replies are deliberately bounded.  A command that touches more than
 # these amounts returns ``delta: null`` and the reader performs its normal full
 # workspace read.  The limits are protocol limits, not department assumptions.
 EDIT_DELTA_LIMITS = {'shifts': 100, 'findings': 200, 'coverage': 200}
+# A live message names an edit's sessions up to this many; an open page then reads those alone (`parts?part=edit`), and
+# above it its days as a whole.
+LIVE_EDIT_SESSIONS = 50
 
 
 PeopleCatalogueScope = Literal['active', 'department', 'organisation']
@@ -325,6 +328,13 @@ class JobErrorDetail(Schema):
     total: int = Field(ge=0)
 
 
+class LiveEdit(Schema):
+    """Which sessions of a rota one edit, or edits in a row, changed: their rows, cover or findings. It says nothing of them."""
+    base_revision: int = Field(ge=0)
+    revision: int = Field(ge=1)
+    shift_ids: list[ID] = Field(min_length=1, max_length=LIVE_EDIT_SESSIONS)
+
+
 class LiveChange(Schema):
     scope: LiveScope
     id: str | None
@@ -339,6 +349,8 @@ class LiveChange(Schema):
     validation: dict[str, Any] | None = None
     health: dict[str, Any] | None = None
     fix_list_delta: dict[str, Any] | None = None
+    # For readers of this rota only, as the fields above: what to read again, each with their own rights.
+    edit: LiveEdit | None = None
     # The write's Idempotency-Key is delivered only to its authenticated writer. The sending page can skip a
     # change it has already received in the write reply.
     command: str | None = None
@@ -447,6 +459,11 @@ class WorkspacePartPage(Schema):
     coverage_total: int
     coverage_has_more: bool
     wishes: list[dict[str, Any]] = Field(default_factory=list)
+    # `part=edit` only: every session it speaks for (one not in `items` is not in these days, or gone), the findings that
+    # touch them or belong to no session, and the rota's outline of the same moment.
+    shift_ids: list[ID] | None = None
+    findings: list[dict[str, Any]] | None = None
+    detail: WorkspaceCompactDetail | None = None
 
 
 class DraftEditScope(Schema):

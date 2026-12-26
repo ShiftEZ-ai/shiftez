@@ -27,6 +27,13 @@ def database_template(tmp_path_factory):
         yield conftest.database_template.__wrapped__(tmp_path_factory)
 
 
+@pytest.fixture
+def schedule_look():
+    """The Schedule as a person gets it who chose no look. The browser fixture asks for this one. Said here, not as a word to
+    new_context: these files also capture an earlier commit, whose own browser wrapper refuses a word it does not know."""
+    return "default"
+
+
 def wanted(found, only):
     parts = [part for part in only.split(",") if part]
     return [screen for screen in found if not parts or any(part in screen.name for part in parts)]

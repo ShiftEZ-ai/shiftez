@@ -290,7 +290,7 @@ def test_a_running_auto_schedule_moves_a_month_and_counts_up_coverage(browser, l
     errors = watch(page)
     # One place filled, as the live view draws it, then the same person taken off again.
     fill = """async selector => {
-        const base = document.querySelector('script[src$="app.js"]').src.replace(/app\\.js.*/, '');
+        const base = document.querySelector('script[src$="start.js"]').src.replace(/start\\.js.*/, '');
         const live = await import(base + 'autoschedule_live.js'), grid = document.querySelector(selector);
         const cell = [...grid.querySelectorAll('[data-session]')].find(n => n.matches('.short,.bad') && !n.closest('.wl-out')), s = cell.dataset.session.split(' ')[0];
         const day = cell.closest('.wl-day')?.querySelector('.wl-day-head').dataset.day || '';

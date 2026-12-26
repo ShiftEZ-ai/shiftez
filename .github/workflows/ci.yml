@@ -97,7 +97,7 @@ jobs:
       - name: Verify generated contracts
         run: |
           python scripts/generate_contracts.py
-          git diff --exit-code apps/web/src/generated.ts packages/contracts/public-schemas.json packages/contracts/agent-tools.json
+          git diff --exit-code apps/web/src/generated.ts apps/web/src/generated_tables.ts packages/contracts/public-schemas.json packages/contracts/agent-tools.json
 
       - name: Run repository static checks
         run: |

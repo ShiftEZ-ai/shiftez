@@ -445,6 +445,19 @@ def _condition_text(data, tree, *, restriction_allowed='', complete=False):
     return expression
 
 
+def _scope_has_authored_exceptions(scope):
+    """Whether an authored scope explicitly excludes values or combines alternatives."""
+    def visit(node):
+        if not node:
+            return False
+        if 'conditions' in node:
+            return node.get('match', 'all') == 'any' or any(visit(child) for child in node.get('conditions') or ())
+        if node.get('field') in {OUTRANKED, OVERRIDDEN, OWN_LINE, INHERITED_LEVEL}:
+            return False
+        return node.get('op', 'any') in {'none', 'is_not'}
+    return visit((scope or {}).get('conditions'))
+
+
 def _when_text(copy, workspace, zone, source_line=None, source_rule=None, *, rota=True):
     def day_text(day):
         return f'{day.day} {day.strftime("%B %Y")}'
@@ -735,7 +748,7 @@ def _singular(unit, value):
 
 
 def _text(copy, who, where, when, number, *, audience='', condition='', level='mandatory', weight=None,
-          restriction_allowed='', period=''):
+          restriction_allowed='', period='', exceptions=False):
     kind = copy['definition']['rule'].get('kind')
     subject = who if where == 'All clinics and duties' else f'{who} at {where}'
     if kind in {'restriction', 'workload_limit'} and number == 'no duties':
@@ -759,6 +772,12 @@ def _text(copy, who, where, when, number, *, audience='', condition='', level='m
     if level == 'advisory':
         phrase = f'{phrase} (preference, {weight or "configured weight"})'
     qualifier = f'; {condition}' if condition else ''
+    if exceptions and condition:
+        if ' or ' in condition or '(' in condition:
+            phrase = f'{phrase}, with exceptions'
+        else:
+            phrase = f'{phrase}, except {condition}'
+        qualifier = ''
     return f'{subject}: {phrase} ({when}{qualifier}).'
 
 
@@ -1296,7 +1315,8 @@ def explain_rules(data, *, who=None, where=None, rota=True, permitted_people=Non
             cell, qualified = _cell_text(copy, number, sentence_where, period, display_rule, display_line)
             sentence = {'text': _text(copy, sentence_who, sentence_where, sentence_when, number,
                                       audience=audience, condition=condition, level=level, weight=weight,
-                                      restriction_allowed=restriction_allowed, period=period),
+                                      restriction_allowed=restriction_allowed, period=period,
+                                      exceptions=_scope_has_authored_exceptions(display_scope)),
                         'question_group': question_group, 'who': sentence_who, 'where': sentence_where, 'when': sentence_when,
                         'number': number, 'level': level, 'weight': weight,
                         'cell': cell, 'short': _short_number(line_numbers), 'qualified': qualified,

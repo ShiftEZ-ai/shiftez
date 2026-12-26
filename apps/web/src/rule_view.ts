@@ -3,9 +3,9 @@
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
 import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
-import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
+import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS,type Condition,type Conditions} from './generated.js';
 import {quotaUnits} from './quotas.js';
-import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary} from './conditions.js';
+import {SESSION_FIELDS,RULE_FIELDS,scopeAsConditions,conditionsText,conditionsSummary,negativeOp} from './conditions.js';
 import type {Row} from './types.js';
 import type {PersonAmount} from './generated.js';
 import {bindsNote,type MapRule} from './planner_rules.js';
@@ -237,6 +237,14 @@ function simpleScope(scope:Row):Map<string,string[]>|null{
   for(const c of tree.conditions){if('conditions' in c||c.op==='none'||c.value!=null||c.op==='empty'||c.op==='not_empty')return null;out.set(c.field,[...(out.get(c.field)||[]),...c.values]);}
   return out;
 }
+function conditionPart(tree:Conditions,keep:(field:string)=>boolean):Conditions|null{
+  const conditions:(Condition|Conditions)[]=[];
+  for(const c of tree.conditions){
+    if('conditions' in c){const nested=conditionPart(c,keep);if(nested?.conditions.length)conditions.push(nested);}
+    else if(keep(c.field))conditions.push(c);
+  }
+  return conditions.length?{match:tree.match,conditions}:null;
+}
 /** One value in words. A tag is stored by its id (older rules: by its name) and has no record kind of its own. */
 const valueName=(name:Name,field:string,v:string)=>kindOf(field)||/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(v)?name(kindOf(field),v):v;
 const names=(name:Name,field:string,ids:string[])=>ids.map(v=>valueName(name,field,v));
@@ -251,6 +259,7 @@ export function whoShort(scope:Row,name:Name,shown=2):string{
 }
 /** Up to two names joined ("A & B"), more as "A, B +3"; `all`: every one ("A, B & C"). */
 const few=(xs:string[],all=false)=>xs.length<3?xs.join(' & '):all?`${xs.slice(0,-1).join(', ')} & ${xs[xs.length-1]}`:`${xs.slice(0,2).join(', ')} +${xs.length-2}`;
+const scopeLeaves=(tree:Conditions):Condition[]=>tree.conditions.flatMap(c=>'conditions' in c?scopeLeaves(c):[c]);
 /** Who and where a rule's scope names, for its sentence: "people with rank R1 & R2", any other limit on people in
  *  brackets ("people (Cardiology)"), never a bare "people" for a rule about some of them; and its duty types, clinics or
  *  locations ("on Day shift at Physical UCC & Virtual UCC"). `short`: more than two names are counted. */
@@ -259,14 +268,21 @@ function scopeWords(scope:Row|undefined,name:Name,short=false):{who:(n:unknown)=
   if(!tree)return {who:person,where:''};
   const of=(f:string)=>names(name,f,parts?.get(f)||[]);
   // Conditions too complex for one place phrase are told whole; else only those about people.
-  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):tree.conditions;
+  const nested=tree.conditions.some(c=>'conditions' in c),ambiguous=nested||(tree.match==='any'&&tree.conditions.length>1);
+  if(!parts&&ambiguous)return {who: n=>person(n)+' with exceptions',where:''};
+  const leaves=scopeLeaves(tree),positive=leaves.filter(c=>!negativeOp(c.op)),exceptions=leaves.filter(c=>negativeOp(c.op));
+  const sessionLeaves=positive.filter(c=>SESSION_FIELDS.includes(c.field));
+  const about=parts?tree.conditions.filter(c=>'conditions' in c||PERSON(c.field)):leaves.filter(c=>PERSON(c.field)&&!negativeOp(c.op));
   const one=about.length===1&&!('conditions' in about[0])?about[0]:null;
   // A rank's name is never made into a noun or a plural.
   const who=!about.length?'':parts&&one?.field==='category_ids'&&(one.op!=='all'||one.values.length===1)?` with rank ${few(of('category_ids'),!short)}`
     :` (${(short?conditionsSummary:conditionsText)({match:tree.match,conditions:about},(f,v)=>valueName(name,f,v))})`;
-  const types=of('assignment_type_ids'),clinics=of('service_ids'),places=of('location_ids');
+  const types=parts?of('assignment_type_ids'):names(name,'assignment_type_ids',sessionLeaves.filter(c=>c.field==='assignment_type_ids').flatMap(c=>c.values)),
+    clinics=parts?of('service_ids'):names(name,'service_ids',sessionLeaves.filter(c=>c.field==='service_ids').flatMap(c=>c.values)),
+    places=parts?of('location_ids'):names(name,'locations',sessionLeaves.filter(c=>c.field==='location_ids').flatMap(c=>c.values));
+  const except=exceptions.flatMap(c=>c.values.map(v=>valueName(name,c.field,v)));
   return {who:n=>person(n)+who,
-    where:[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' ')};
+    where:[[types.length?`on ${few(types,!short)}`:'',clinics.length?`at ${few(clinics,!short)}`:places.length?`in ${few(places,!short)}`:''].filter(Boolean).join(' '),except.length?`except ${few(except,!short)}`:''].filter(Boolean).join(', ')};
 }
 /** Where and on which days a rule's scope counts, short ("at Pediatrics & Virtual · Thu, Fri"); '' for everywhere, every day. */
 export function whereWhen(scope:Row|undefined,name:Name):string{

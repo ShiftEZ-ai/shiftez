@@ -184,6 +184,25 @@ def test_negated_scope_and_long_exclusion_headings(client_modules):
     }
 
 
+def test_rule_sentence_keeps_named_clinic_and_adds_authored_exception(client_modules):
+    got = _run_node(
+        client_modules,
+        """
+        const name = (kind, id) => ({s1:'Clinic North',r1:'R1'}[id] || id);
+        const scope = {conditions:{match:'all',conditions:[
+          {field:'service_ids',op:'any',values:['s1']},
+          {field:'category_ids',op:'none',values:['r1']},
+        ]}};
+        console.log(JSON.stringify({
+          restriction:view.ruleSentence({kind:'restriction',weekdays:[1],start_time:'08:00',end_time:'12:00'},{scope},name),
+          cover:view.ruleSentence({kind:'minimum_cover',minimum:1},{scope},name),
+        }));
+        """,
+    )
+    assert got['restriction'] == 'No duties at Clinic North, except R1 on Tuesday, 08:00–12:00.'
+    assert got['cover'] == 'At least 1 person at Clinic North, except R1.'
+
+
 def test_line_facets_keep_positive_groups_and_whole_exclusion_labels(client_modules):
     got = _run_node(
         client_modules,

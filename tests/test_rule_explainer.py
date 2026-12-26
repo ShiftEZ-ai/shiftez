@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 import packages.domain.rule_explainer as rule_explainer
 from packages.domain.rule_explainer import (_condition_text, _number_text, _period_words, _short_number, _summary_short,
-                                             _text, _when_text, explain_rules)
+                                             _scope_has_authored_exceptions, _text, _when_text, explain_rules)
 from packages.contracts.rule_catalogue import (QUESTION_GROUPS, QUESTION_GROUP_ORDER, RULE_CATALOGUE_V2,
                                                 line_comparison, question_group_entry, question_group_for_effective_kind)
 from .test_rule_catalogue_api import approve, line, person, propose
@@ -363,6 +363,22 @@ def test_explainer_short_summary_drops_dates_when_the_condition_has_brackets(con
     assert when in text and condition in text
     assert _summary_short({'text': text, 'when': when, 'number': number, 'cell': 'at most 5 duties a week'}) == \
         'Everyone: at most 5 duties a week'
+
+
+def test_authored_exception_keeps_named_where_and_internal_outrank_is_not_an_exception():
+    authored = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['clinic-north']},
+        {'field': 'category_ids', 'op': 'none', 'values': ['rank-r1']},
+    ]}}
+    internal = {'conditions': {'match': 'all', 'conditions': [
+        {'field': 'service_ids', 'op': 'any', 'values': ['clinic-north']},
+        {'field': 'outranked_by', 'op': 'none', 'values': ['line-1']},
+    ]}}
+    assert _scope_has_authored_exceptions(authored)
+    assert not _scope_has_authored_exceptions(internal)
+    text = _text({'definition': {'rule': {'kind': 'restriction'}}}, 'Everyone', 'Clinic North',
+                 'every day', 'must have no duties', condition='ranks are not R1', exceptions=True)
+    assert text.startswith('Everyone at Clinic North: must have no duties, except ranks are not R1')
 
 
 def test_explainer_renders_usual_assignee_condition_without_placeholder(h):

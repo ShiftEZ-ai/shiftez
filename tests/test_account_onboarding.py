@@ -207,3 +207,14 @@ def test_batch_recovers_between_file_write_and_command_commit(pg, tmp_path, monk
     with transaction(h.app.state.engine) as db:
         assert len(list(db.scalars(select(m.Account)))) == 3
         assert len(list(db.scalars(select(m.CommandReceipt).where(m.CommandReceipt.command_kind == "account.invite")))) == 3
+
+
+def test_preview_flags_an_address_outside_the_organisations_domains(h, tmp_path):
+    h = with_users_file(h, tmp_path)
+    inside, outside = people(h, 2)
+    outside["email"] = "staff2@elsewhere.test"
+    with transaction(h.app.state.engine, write=True) as db:
+        db.add(m.OrganisationSettings(organisation_id=h.seed["organisation_id"], values={"invitation_email_domains": ["example.test"]}))
+    _, review = reviewed(h, payload([inside, outside]))
+    assert review["ledger"] == {inside["person_id"]: {"status": "ready"},
+                                outside["person_id"]: {"status": "conflict", "code": "INVITATION_DOMAIN"}}

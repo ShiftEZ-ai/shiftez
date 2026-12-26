@@ -29,7 +29,7 @@ def _run_node(client_modules, body: str):
         "globalThis.matchMedia=()=>({matches:false,addEventListener(){}});\n"
         f"const cat=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
         f"const view=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});\n"
-        f"const gen=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        f"const gen=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
         f"const findings=await import({json.dumps((client_modules / 'findings.js').as_uri())});\n"
         f"const ui=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         "ui.setWeekStart(6);\n"
@@ -135,11 +135,11 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
     for key, text in got['zeroSentences'].items():
         assert not ZERO_CAP_RE.search(text), f'{key} rendered zero cap: {text!r}'
     assert got['zeroSentences']['max_participants_plain'] == 'No people per session.'
-    assert got['zeroSentences']['max_participants_scoped'] == 'No seniors on Day duty at Clinic A per session.'
+    assert got['zeroSentences']['max_participants_scoped'] == 'No people with rank Senior on Day duty at Clinic A per session.'
     assert got['zeroSentences']['max_participants_service'] == 'No people at Clinic A per clinic at a time.'
     assert got['zeroSentences']['max_participants_overflow'] == 'Normally no people in Main wing per session.'
     assert got['zeroSentences']['max_duties'] == 'No duties per week.'
-    assert got['zeroSentences']['max_hours_day'] == 'No hours per day.'
+    assert got['zeroSentences']['max_hours_day'] == 'No hours per calendar day.'
     assert got['zeroSentences']['max_hours_rolling'] == 'No hours in any 14 days.'
     assert got['zeroSentences']['max_consecutive_days'] == 'No working days.'
     assert got['zeroSentences']['max_consecutive_duty_days'] == 'No Night duty duties.'
@@ -157,7 +157,7 @@ def test_rule_view_zero_max_sentences_pills_ranges_and_non_zero_caps(client_modu
         'max_one_person': 'At most 1 person in Main wing per session.',
         'max_range_str': 'At most 0–3 people at Clinic A per session.',
         'quota_range': 'Between 1 and 2 duties each week.',
-        'max_hours_pos': 'At most 12 hours per day.',
+        'max_hours_pos': 'At most 12 hours per calendar day; a night counts on both days.',
     }
 
     assert got['pills'] == {
@@ -300,3 +300,38 @@ def test_catalogue_zero_max_lint_across_every_applicable_entry(client_modules):
     assert got['rangePps'] == 'between 1 and 2 people per session'
     assert got['overtimeZero'] == 'No overtime duties in this period'
     assert got['overtimeOne'] == 'At most 1 overtime duty in this period'
+
+
+def test_a_rule_about_some_people_says_which(client_modules):
+    """Ranks by name, any other limit in brackets; all of them, or counted (`short`) beside the Who column that lists them."""
+    tag = '00000000-0000-4000-8000-00000000000a'
+    any_of = lambda field, *values, op='any': {'field': field, 'op': op, 'values': list(values)}
+    cases = {
+        'one': [any_of('category_ids', 'r1')], 'two': [any_of('category_ids', 'r1', 'r2')],
+        'three': [any_of('category_ids', 'r1', 'r2', 'r3'), any_of('service_ids', 'a', 'b', 'c')],
+        'gone': [any_of('category_ids', 'r1', 'deleted')], 'all_gone': [any_of('category_ids', 'deleted')],
+        'person': [any_of('person_ids', 'p')], 'programme': [any_of('programme_ids', 'g')],
+        'tag': [any_of('tags', tag)], 'old_tag': [any_of('tags', 'teaching')],
+        'mixed': [any_of('category_ids', 'r1', 'r2'), any_of('programme_ids', 'g')],
+        'except': [any_of('category_ids', 'r1', 'r2', op='none'), any_of('service_ids', 'a')],
+        'place': [any_of('service_ids', 'a')], 'nobody_named': [],
+    }
+    got = _run_node(client_modules, """
+        const names={r1:'R1',r2:'R2',r3:'R3',a:'North',b:'South',c:'West',p:'Dr. Fictional',g:'Teaching year','%s':'#senior'};
+        const name=(_,id)=>names[id]||ui.labelOf(undefined);
+        const say=short=>Object.fromEntries(Object.entries(%s).map(([key,conditions])=>[key,view.ruleSentence(
+          {kind:'minimum_cover',minimum:2},{scope:{conditions:{match:'all',conditions}}},name,short)]));
+        console.log(JSON.stringify([say(false),say(true)]));
+    """ % (tag, json.dumps(cases)))
+    full = {
+        'one': 'with rank R1 per session', 'two': 'with rank R1 & R2 per session', 'three': 'with rank R1, R2 & R3 at North, South & West',
+        'gone': 'with rank R1 & Unavailable record per session', 'all_gone': 'with rank Unavailable record per session',
+        'person': '(Person is Dr. Fictional) per session', 'programme': '(Programme is Teaching year) per session',
+        'tag': '(Tag is #senior) per session', 'old_tag': '(Tag is teaching) per session',
+        'mixed': '(Rank is any of R1, R2 · Programme is Teaching year) per session',
+        'except': '(except rank R1, R2 · Clinic is North) per session', 'place': 'at North', 'nobody_named': 'per session',
+    }
+    short = {**full, 'three': 'with rank R1, R2 +1 at North, South +1', 'person': '(Dr. Fictional) per session',
+             'programme': '(Teaching year) per session', 'tag': '(#senior) per session', 'old_tag': '(teaching) per session',
+             'mixed': '(2 ranks · Teaching year) per session', 'except': '(except 2 ranks · North) per session'}
+    assert got == [{key: f'At least 2 people {words}.' for key, words in want.items()} for want in (full, short)]

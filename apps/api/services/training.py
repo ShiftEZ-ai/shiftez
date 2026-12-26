@@ -315,7 +315,8 @@ def board(db, actor, start, end, programme_id=None):
                        for p in sorted(people.values(), key=lambda p: (p.display_name.casefold(), p.id))],
             "memberships": [record(x) for x in memberships], "rotations": [record(r) for r in rotations],
             "leave": sorted(leave, key=lambda x: (x["starts_on"], x["person_id"])), "changes": changes,
-            "can_plan": actor.permits("admin", "coordinator", "programme_lead"), "can_note": actor.permits("programme_lead"),
+            "can_plan": actor.permits("admin", "coordinator", "programme_lead"),
+            "can_enrol": actor.permits("admin", "coordinator"), "can_note": actor.permits("programme_lead"),
             "note_person_ids": sorted(note_person_ids), "reference_leave_conflicts": reference_conflicts}
 
 
@@ -500,7 +501,7 @@ def copy_forward(db, actor, command):
     require_role(actor, "admin", "coordinator", "programme_lead")
     value = s.RotationCopyInput.model_validate(command.payload)
     target = scoped(db, m.Cohort, value.cohort_id, actor) if value.cohort_id else None
-    from .catalogue import programme_access
+    from .catalogue import membership_covers, programme_access
     if target:
         programme_access(db, actor, target.programme_id)
     if value.programme_id:
@@ -548,7 +549,9 @@ def copy_forward(db, actor, command):
         except (ValueError, OverflowError):
             require(False, "ROTATION_DATES", "The copied rotations exceed the supported date range")
         cohort = target or cohorts[r.cohort_id]
+        programme_membership = context["memberships"].get((r.person_id, cohort.programme_id), ())
         why = ("month_end" if b <= a else "outside_cohort" if a < cohort.starts_on or b > cohort.ends_on
+               or not membership_covers(programme_membership, a, b)
                else "overlap" if any(range_overlaps(x, y, a, b) for x, y in taken.get(r.person_id, ())) else "")
         if why:
             skipped.append({"person_id": r.person_id, "starts_on": a.isoformat(), "ends_on": b.isoformat(), "why": why, "source_id": r.id})

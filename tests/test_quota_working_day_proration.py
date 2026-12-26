@@ -986,3 +986,31 @@ def test_both_schedulers_use_the_shared_prorated_row_amount(working_data, engine
     [row] = result['validation']['quota_report']['rows']
     assert row['amount'] == 4 and row['actual'] == 4 and row['status'] == 'met'
     assert len(result['additions']) == 4
+
+
+def cairo_april(data, pid, start_time):
+    """Half of April 2027 in a department open every day. Cairo's clocks skip 00:00 to 01:00 on 30 April."""
+    data['organisation']['timezone'] = 'Africa/Cairo'
+    data['workspace'].update(starts_on='2027-04-16', ends_on='2027-05-01')
+    data['shifts'][0].update(start='2027-04-20T08:00:00+02:00', end='2027-04-20T12:00:00+02:00')
+    data['quota_context'].update(start='2027-03-01T00:00:00Z', end='2027-06-01T00:00:00Z')
+    calendar = data['operating_calendars'][data['department']['operating_calendar_id']]
+    calendar['definition'].update(timezone='Africa/Cairo', week=[
+        {'weekday': day, 'windows': [{'start_time': start_time, 'end_time': '24:00'}]} for day in range(7)])
+    return add_quota(data, pid, starts_on='2027-04-01', ends_on='2027-05-01', window_alignment='calendar_month', amount=10)
+
+
+def test_opening_all_day_prorates_the_month_whose_clocks_skip_midnight(working_data):
+    data, pid = working_data
+    cairo_april(data, pid, '00:00')
+    _, row = checked_row(data)
+    assert_proration(data, row, days=15, full=30, amount=5, configured=10, first='2027-04-01', last='2027-05-01')
+
+
+def test_opening_at_a_skipped_time_keeps_the_month_unresolved(working_data):
+    data, pid = working_data
+    quota = cairo_april(data, pid, '00:30')
+    checked = evaluate(data)
+    assert checked['valid'] is False and checked['quota_report']['complete'] is False
+    [finding] = [f for f in checked['findings'] if f['code'] == 'QUOTA_PRORATION_UNRESOLVED']
+    assert (finding['rule_id'], finding['person_id']) == (quota['id'], pid)

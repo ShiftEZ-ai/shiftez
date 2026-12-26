@@ -111,6 +111,7 @@ def test_person_display_recovers_the_complete_roster_in_every_view(browser, live
 
 
 @pytest.mark.parametrize('mode', ['person', 'team'])
+@pytest.mark.both_looks
 def test_visible_person_remove_edit_add_and_undo_preserve_hidden_assignment_bytes(browser, live_server, h, mode):
     w, session, people, _ = _fixture(h, lead=True)
     before = encoded(canonical(h, w, session))
@@ -196,6 +197,7 @@ def test_unsupported_person_predicates_keep_the_whole_session(browser, live_serv
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_rules_real_columns_and_schedule_widths_survive_save_reload_and_undo(browser, live_server, h):
     flag(h)
     weekly(h)

@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import and_, delete, func, select, or_
 from packages.contracts import schemas as s
 from packages.domain.time import aware
+from packages.domain.weekends import weekend_shape
 from apps.api import models as m
 from apps.api.auth import require_role, person_access
 from apps.api.errors import require
@@ -95,6 +96,22 @@ def require_wish_person(actor, person_id):
     require(actor.permits("coordinator") or actor.person_id == person_id, "FORBIDDEN", "Staff may add only their own preferences", 403)
 
 
+def unnamed_weekend(db, actor, value, row):
+    """The weekend fields a preference leaves out: a saved weekend preference keeps its own, any other takes the
+    department's. An update that sends null (Undo of an older row) stores null."""
+    keys = ('weekend_start', 'weekend_days')
+    left_out = [key for key in keys if (getattr(value, key) is None if row is None else key not in value.model_fields_set)]
+    if not left_out:
+        return {}
+    minimum = 2 if value.kind == 'whole_weekends' else 1
+    if row is not None and row.kind in s.WEEKEND_WISH_KINDS:
+        own = {'weekend_start': row.weekend_start,
+               'weekend_days': None if row.weekend_days is None else max(row.weekend_days, minimum)}
+    else:
+        own = weekend_shape(db.get(m.Department, actor.department_id).weekend_days, minimum)
+    return {key: own[key] for key in left_out}
+
+
 def save(db, actor, command):
     require_role(actor, "staff", "coordinator")
     restoring = command.kind == "wish.restore"
@@ -164,6 +181,8 @@ def save(db, actor, command):
                 (" on these days" if value.kind in s.PATTERN_WISH_KINDS else " on one of these days") + "; change that one instead", 409)
     fields = value.model_dump()
     fields['repeat'] = value.repeat.model_dump(mode='json') if value.repeat else None
+    if value.kind in s.WEEKEND_WISH_KINDS:
+        fields.update(unnamed_weekend(db, actor, value, row))
     previous = None
     if row is None:
         row = m.StaffWish(department_id=actor.department_id, created_by=actor.identity_id, **fields)

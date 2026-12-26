@@ -187,6 +187,7 @@ def test_an_open_request_form_is_not_reset_by_a_related_live_change(browser, liv
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_your_own_acknowledge_and_undo_never_read_the_rules_again(browser, live_server, h):
     """Issue 2435: the page draws its own write from the reply, so that write's live change reads nothing, whatever order
     or merge it arrives in. Here each write's pulse is applied before its reply (the reply is held until the stream has

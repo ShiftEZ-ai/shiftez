@@ -2,7 +2,7 @@
 
 maintenance: the bell said 525 unread while the inbox menu said 100 (it counted the rows of its one page). The bell, its name
 and tooltip, the menu's header and the inbox page's counts all read the server's unread total through one function,
-`unreadCount` (notifications.ts).
+`unreadCount` (inbox_alerts.ts).
 
 maintenance: while a Configuration section loaded, the whole page kept on screen was inert, its section nav too, so pointer
 clicks on Names & codes did nothing. Only the section left (its pane) may be inert."""
@@ -22,8 +22,8 @@ def body(name):
 
 
 def test_bell_and_inbox_header_read_one_count():
-    notifications = (SRC / 'notifications.ts').read_text(encoding='utf-8')
-    assert re.search(r"export const unreadCount=\(n:number\)=>\(\{text:n>99\?'99\+'", notifications)
+    alerts = (SRC / 'inbox_alerts.ts').read_text(encoding='utf-8')
+    assert re.search(r"export const unreadCount=\(n:number\)=>\(\{text:n>99\?'99\+'", alerts)
     bell, menu, page = body('showUnread'), body('notificationsMenu'), body('inboxPage')
     assert 'navBadges.inbox=unreadCount(' in bell
     assert 'showUnread(' in body('inboxPulse')
@@ -53,7 +53,8 @@ def test_configuration_nav_is_never_inert_while_a_section_loads():
     render = body('drawPage')
     assert 'body.inert=waited' not in render
     assert 'staleShown(body).inert=waited' in render
-    assert re.search(r"const staleShown=\(kept:HTMLElement\)=>kept\.querySelector<HTMLElement>\('\.config-pane'\)\|\|kept;", APP)
+    # What staleShown picks is never the menu: seen on the page, beside a section and beside the first load's grey preview
+    # (test_browser_settings_search.py, test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one).
 
 
 def test_person_label_switch_sits_with_the_names_default():

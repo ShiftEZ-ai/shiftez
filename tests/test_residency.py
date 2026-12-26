@@ -91,7 +91,7 @@ def _build_residency(h):
     people = h.seed["people"][:2]
     for pid in people:
         h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-07-01",
-                                              "ends_on": "2028-07-01"}, role="programme_lead")
+                                              "ends_on": "2028-07-01"}, role="coordinator")
     blocks = [{"rotation_type_id": t["id"], "length": 1, "unit": "months"} for t in types]
     return p, cohort, types, people, blocks
 
@@ -299,6 +299,25 @@ def test_copy_forward_recreates_next_year(r):
     assert {x["cohort_id"] for x in copied["created"]} == {nxt["id"]}
 
 
+def test_copy_forward_skips_a_source_trainee_outside_target_programme(r):
+    h, p, cohort, types, people, blocks = r
+    valid = h.configure("rotations", rotation_value(people[0], cohort, types[0], "2026-10-01", "2026-11-01"))["record"]
+    _, outside_cohort, _ = other_programme(h, h.seed["people"][2])
+    outside = h.configure("rotations", rotation_value(h.seed["people"][2], outside_cohort, types[0],
+                                                       "2026-10-01", "2026-11-01"))["record"]
+
+    copied = h.command("coordinator", "rotation.copy", {
+        "starts_on": "2026-10-01", "ends_on": "2026-11-01", "months": 8,
+        "person_ids": [valid["person_id"], outside["person_id"]], "cohort_id": cohort["id"], "reason": REASON,
+    })
+
+    assert [row["person_id"] for row in copied["created"]] == [valid["person_id"]]
+    assert copied["skipped"] == [{
+        "person_id": outside["person_id"], "starts_on": "2027-06-01", "ends_on": "2027-07-01",
+        "why": "outside_cohort", "source_id": outside["id"],
+    }]
+
+
 def test_copy_limit_rejects_before_creating_any_rotations(r, monkeypatch):
     from apps.api import models as m
     from apps.api.db import transaction
@@ -342,7 +361,7 @@ def test_board_scopes_people_and_shows_leave_and_external(r):
     external = h.seed["people"][2]
     h.configure("programme_memberships", {"person_id": external, "programme_id": p["id"], "starts_on": "2026-10-01",
                                           "ends_on": "2026-12-01", "external": True, "home_programme": "Fictional visiting programme"},
-                role="programme_lead")
+                role="coordinator")
     h.command("staff", "request.create", {"person_id": people[0], "start": "2026-10-20T00:00:00+02:00",
                                           "end": "2026-10-22T00:00:00+02:00", "private_reason": "Fictional private reason",
                                           "leave_type_id": h.get("staff", "/api/leave-types")["leave_types"][0]["id"]})
@@ -945,7 +964,7 @@ def test_external_membership_is_validated_and_never_grants_an_account(r):
     base = {"person_id": pid, "programme_id": p["id"], "starts_on": "2026-10-01", "ends_on": "2026-11-01"}
     h.configure("programme_memberships", {**base, "external": True}, status=422)
     h.configure("programme_memberships", {**base, "home_programme": "Unmarked visitor"}, status=422)
-    h.configure("programme_memberships", {**base, "external": True, "home_programme": "Fictional outside programme"}, role="programme_lead")
+    h.configure("programme_memberships", {**base, "external": True, "home_programme": "Fictional outside programme"}, role="coordinator")
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.Identity).where(m.Identity.person_id == pid)) == 0
     assert h.client("staff").post("/auth/login", json={"username": pid, "password": "fictional"}).status_code == 401
@@ -1287,7 +1306,7 @@ def test_owned_programme_clear_revokes_trainee_scope_and_cached_reads(h, active)
         "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="programme_owner")["record"]
     pid = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": pid, "programme_id": p["id"],
-        "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="programme_owner")
+        "starts_on": "2026-07-01", "ends_on": "2027-07-01"}, role="coordinator")
     rotation_value = {"person_id": pid, "cohort_id": c["id"], "service_id": h.seed["services"][0],
         "starts_on": "2026-10-01", "ends_on": "2026-11-01"}
     rotation = h.configure("rotations", rotation_value, role="programme_owner")["record"]
@@ -1352,7 +1371,7 @@ def test_programme_owner_loses_reads_writes_and_receipts_when_lead_binding_is_re
     p = h.command("programme_owner", "catalogue.create", payload, key=key)["record"]
     trainee = h.seed["people"][0]
     h.configure("programme_memberships", {"person_id": trainee, "programme_id": p["id"],
-        "starts_on": "2026-01-01", "ends_on": "2027-01-01"}, role="programme_owner")
+        "starts_on": "2026-01-01", "ends_on": "2027-01-01"}, role="coordinator")
     note = h.command("programme_owner", "trainee_note.create", {"person_id": trainee, "body": "Owned private note"})["record"]
     fact = propose(h, person=trainee)
     for path in ("/api/catalogues", "/api/catalogues?boot=true", "/api/catalogues?known="):
@@ -1588,3 +1607,61 @@ def test_residency_payload_operations_cannot_spoof_audit_targets(r, kind, envelo
     }
     h.command("programme_lead", kind, payloads[kind], str(uuid.uuid4()) if envelope == "target" else None,
         1 if envelope == "revision" else None, status=422)
+
+
+def test_a_lead_never_starts_their_own_authority_over_a_person(r):
+    h, p, c, types, people, blocks = r
+    outsider = h.configure("people", {"display_name": "Fictional colleague"})["record"]["id"]
+    dates = {"starts_on": "2026-01-01", "ends_on": "2028-01-01"}
+    h.get("programme_lead", f"/api/people/{outsider}/trainee-notes", status=403)
+    own = h.configure("programmes", {"name": "Fictional own programme", "starts_on": "2026-01-01"}, role="programme_lead")["record"]
+    for programme in (p, own):
+        refused = h.configure("programme_memberships", {"person_id": outsider, "programme_id": programme["id"], **dates},
+                              role="programme_lead", status=403)
+        assert "Ask a coordinator" in refused["error"]["message"]
+    # Nor by turning a trainee's record into the other person's, nor by reopening one that has ended.
+    mine = next(x for x in h.get("programme_lead", "/api/catalogues")["programme_memberships"] if x["person_id"] == people[0])
+    value = {key: mine[key] for key in ("person_id", "programme_id", "starts_on", "ends_on")}
+    h.configure("programme_memberships", {**value, "person_id": outsider}, mine["id"], mine["revision"],
+                role="programme_lead", status=403)
+    ended = h.configure("programme_memberships", {"person_id": outsider, "programme_id": p["id"],
+        "starts_on": "2026-01-01", "ends_on": "2026-02-01"}, role="coordinator")["record"]
+    h.configure("programme_memberships", {"person_id": outsider, "programme_id": p["id"], **dates}, ended["id"],
+                ended["revision"], role="programme_lead", status=403)
+    h.get("programme_lead", f"/api/people/{outsider}/trainee-notes", status=403)
+    # Their own trainee's dates and further programmes stay theirs to manage.
+    h.configure("programme_memberships", {**value, "ends_on": "2028-08-01"}, mine["id"], mine["revision"], role="programme_lead")
+    h.configure("programme_memberships", {"person_id": people[0], "programme_id": own["id"], **dates}, role="programme_lead")
+
+
+def test_a_lead_keeps_what_a_coordinator_planned_and_undoes_only_their_own_change(r):
+    h, p, c, types, people, blocks = r
+    pid = h.configure("people", {"display_name": "Fictional future trainee"})["record"]["id"]
+    value = {"person_id": pid, "programme_id": p["id"], "starts_on": "2090-01-01", "ends_on": "2091-01-01"}
+    row = h.configure("programme_memberships", value, role="coordinator")["record"]
+    def save(changes, status=200, role="programme_lead"):
+        nonlocal row
+        saved = h.configure("programme_memberships", {**value, **changes}, row["id"], row["revision"], role=role, status=status)
+        row = saved["record"] if status == 200 else row
+    def step(action, status=200, role="programme_lead"):
+        nonlocal row
+        saved = h.command(role, "programme_membership." + action, {"reason": REASON}, row["id"], row["revision"], status=status)
+        row = saved["record"] if status == 200 else row
+    save({"starts_on": "2026-01-01"}, status=403)
+    save({"ends_on": "2092-01-01"}, status=403)
+    save({"starts_on": "2090-02-01"})
+    save({})  # their own postponement, undone
+    step("withdraw")
+    step("restore")
+    step("withdraw", role="coordinator")
+    step("restore", status=403)
+    h.get("programme_lead", f"/api/people/{pid}/trainee-notes", status=403)
+    # A trainee ended by mistake comes back through Undo, but not once a coordinator has ended them.
+    mine = next(x for x in h.get("programme_lead", "/api/catalogues")["programme_memberships"] if x["person_id"] == people[0])
+    value, row = {key: mine[key] for key in ("person_id", "programme_id", "starts_on", "ends_on")}, mine
+    save({"ends_on": "2026-07-02"})
+    save({"ends_on": "2028-08-01"}, status=403)
+    save({})
+    h.get("programme_lead", f"/api/people/{people[0]}/trainee-notes")
+    save({"ends_on": "2026-07-02"}, role="coordinator")
+    save({}, status=403)

@@ -11,7 +11,8 @@ import {MAX_WISH_POINTS,WISH_KINDS,PATTERN_WISH_KINDS,WISH_RANGE_MAX_DAYS,type W
 import {dateRange,dateValue,setDateValue} from './date_picker.js';
 import {get,command,newest,ApiError,readOutcome,sessionChanged,type ReadOutcome} from './api.js';
 import {dataTable} from './table_view.js';
-import {peopleChoices,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {peopleChoices} from './form_facts.js';
 import type {Row} from './types.js';
 import {isWeekend} from './planner_logic.js';
 

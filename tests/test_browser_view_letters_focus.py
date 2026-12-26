@@ -36,3 +36,26 @@ def test_view_letters_never_drop_the_focus(browser, live_server, h):
         expect(settings).to_be_focused()
     finally:
         context.close()
+
+
+def test_view_letters_keep_the_focus_in_the_new_look(browser, live_server, h):
+    from .test_browser_schedule import october
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    selected = page.locator('.wb-bar [role=tab][aria-selected=true]')
+    try:
+        # The Weekly wall is a week too, so its letter changes the layout and not the page.
+        for start, letter, name in (('Weekly wall', 'w', 'Week'), ('Week', 'm', 'Month'), ('Week', 'd', 'Day')):
+            page.goto(f"{live_server}/#schedule/week/2026-10-14?edit={d['id']}&look=new")
+            expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
+            expect(page.locator('#schedule-view .loading')).to_have_count(0)
+            page.locator('.wb-bar').get_by_role('tab', name=start, exact=True).click()
+            expect(selected).to_have_text(re.compile(f'^{start}'))
+            expect(page.locator('#schedule-view .loading')).to_have_count(0)
+            page.locator('#schedule-view').locator('button:visible, [tabindex="0"]:visible').first.focus()
+            page.keyboard.press(letter)
+            expect(selected).to_have_text(re.compile(f'^{name}'))
+            expect(page.locator('#schedule-view .loading')).to_have_count(0)
+            expect(page.locator(':focus'), f'{letter} from {start}').to_have_count(1)
+    finally:
+        context.close()

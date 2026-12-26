@@ -459,6 +459,7 @@ def test_credentialer_is_refused_the_rules_page(browser, live_server):
         context.close()
 
 
+@pytest.mark.todays_rules
 @pytest.mark.parametrize('width,scheme', VIEWS)
 def test_a_new_line_opens_itself_advisory_and_empty_and_says_what_is_on_screen(browser, live_server, h, width, scheme):
     """Audit H01/H5/M09: + New line opens that line (never the previously open one), with no numbers; a number typed
@@ -503,6 +504,7 @@ def test_a_new_line_opens_itself_advisory_and_empty_and_says_what_is_on_screen(b
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_an_empty_new_line_closes_without_a_trace(browser, live_server, h):
     """A new line without a number is only a draft in the panel: closing drops it, no question, no change counted."""
     _weekly_seed(h)
@@ -522,6 +524,7 @@ def test_an_empty_new_line_closes_without_a_trace(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.todays_rules
 def test_an_excluded_tag_reads_not_and_groups_as_combined_filters(browser, live_server, h):
     """Audit M07/M08: "not #Night" (never a plain #Night chip); a who of a group is "Combined filters", not Everyone."""
     flag(h)

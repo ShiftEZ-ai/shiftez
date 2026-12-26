@@ -103,6 +103,7 @@ DRAWN = """() => ({
     [c.dataset.session, c.querySelectorAll('.pchip.gap').length]))})"""
 
 
+@pytest.mark.both_looks
 def test_the_window_draws_the_same_open_places_and_short_days_as_the_whole_rota(browser, live_server, h):
     """The window's coverage equals the whole rota's after an explicit whole-rota action."""
     from .test_browser_planner import needing_type

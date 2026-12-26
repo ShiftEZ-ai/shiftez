@@ -1,5 +1,6 @@
 import {el,icon,weekOrder,announce,departmentToday} from './dom.js';
-import {dayNumber,dayOf,plusDays,plusMonths,spanWords,lengthWords,type Zoom} from './timeline.js';
+import {type Zoom} from './timeline.js';
+import {dayNumber,dayOf,plusDays,plusMonths,spanWords,lengthWords} from './timeline_dates.js';
 
 /**
  * Planning on a Timeline by hand (approved mockup, 21 Oct 2026): drag a bar to move it, its right edge to resize it,

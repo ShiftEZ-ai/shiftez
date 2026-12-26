@@ -10,6 +10,7 @@ from packages.contracts import schemas as s
 from .governance_support import identity
 from .test_accounts import (BOTH_DATABASES, PASSWORD, accepted, anonymous, invite, outcome, race_link_acceptance, send,
                             sign_in, token_of, users_file, with_users_file)
+from .test_developer_permissions import DEVELOPER_GRANTED
 
 
 REASON = {"reason": "Synthetic explicit-role restore after the dev merge"}
@@ -76,7 +77,7 @@ def restore(h, actor, row, bulk, status=200):
     return h.command(actor, *restore_command(row, bulk), status=status)
 
 
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 @pytest.mark.parametrize("bulk", [False, True])
 def test_explicit_role_restore_requires_developer_not_admin(h, role, bulk):
     row = revoked_binding(h, role)
@@ -90,7 +91,7 @@ def test_explicit_role_restore_requires_developer_not_admin(h, role, bulk):
         assert not restored.revoked and restored.revision == row["revision"] + 1
 
 
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 @pytest.mark.parametrize("bulk", [False, True])
 def test_explicit_role_restore_uses_current_system_permission_map(h, monkeypatch, role, bulk):
     row = revoked_binding(h, role)

@@ -3,15 +3,16 @@
 The PostgreSQL checks run under the production-shaped application and worker roles of a disposable database. They
 enable and force row security on the slice themselves, as the later activation migration will.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
 import importlib
+import re
 import uuid
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 
 from apps.api import models as m
@@ -74,7 +75,7 @@ def _rows(db, organisation):
 
 @pytest.fixture
 def owned(pg, runtime):  # noqa: F811
-    owner = pg.app.state.engine
+    owner = runtime.owner = pg.app.state.engine
     with transaction(owner, write=True) as db:
         other = second_organisation(db, PASSWORDS.hash(TEST_PASSWORD))
     runtime.seed["identities"].update(other["identities"])
@@ -307,6 +308,67 @@ def agent_tool_reads_its_own_organisations_published_rota(h, first, second):
     assert [row[1:3] for row in audit] == [("my_schedule", "OK")]
 
 
+@contextmanager
+def rota_reads_without_an_organisation(engine):
+    """The statements that name a published rota table in a transaction that names no organisation. They find no row."""
+    found, named = [], []
+
+    def before(connection, _cursor, statement, _parameters, _context, _many):
+        current = connection.get_transaction()
+        if statement.startswith("SELECT set_config("):
+            named.append(current)
+        elif re.search(rf"\b({'|'.join(SLICE.TABLES)})\b", statement) and not any(current is one for one in named):
+            found.append(statement)
+    event.listen(engine, "before_cursor_execute", before)
+    try:
+        yield found
+    finally:
+        event.remove(engine, "before_cursor_execute", before)
+
+
+def worker_serves_each_organisation(h, first, second):
+    """Each pass finds, claims and finishes the work of both organisations, and reads every rota under its own one."""
+    from apps.worker.main import due_cover_checks, process_one, switched_off_jobs
+    ids = {}
+    for kind in ("validation", "generation"):
+        for prefix, organisation in (("", first), (OTHER, second)):
+            with h.app.state.engine.connect() as db:
+                db.execute(text("SELECT set_config('rota.organisation_id', :id, true)"), {"id": organisation["id"]})
+                revision = db.scalar(text("SELECT revision FROM workspaces WHERE id = :id"), {"id": organisation["draft"]})
+            reply = h.command(prefix + "coordinator", "job.create",
+                              {"workspace_id": organisation["draft"], "kind": kind}, revision=revision)
+            ids[kind, organisation["id"]] = reply["job"]["id"]
+    with rota_reads_without_an_organisation(h.worker_engine) as unnamed:
+        for _ in range(12):
+            process_one(h.worker_engine, settings=h.settings)
+    assert unnamed == []
+    with transaction(h.worker_engine) as db:
+        found = dict(db.execute(text("SELECT id, status || ' ' || COALESCE(error_code, '') FROM jobs WHERE id = ANY(:ids)"),
+                                {"ids": list(ids.values())}).all())
+        assert found == {job: "succeeded " for job in ids.values()}
+        # The passes left without a job warmed the saved reads of both organisations.
+        warmed = set(db.scalars(text("SELECT workspace_id FROM workspace_read_projections WHERE kind = 'warm'")))
+        assert {first["draft"], second["draft"], first["published"], second["published"]} <= warmed
+        assert db.scalar(text("SELECT current_setting('rota.organisation_id', true)")) in (None, "")
+
+    # A cover check that is due is found in both, each with its own duty. Both rotas are taken as issued long before.
+    with h.owner.begin() as db:
+        db.execute(text("ALTER TABLE publications DISABLE TRIGGER USER"))
+        db.execute(text("UPDATE publications SET created_at = :issued"), {"issued": "2026-09-01T00:00:00+00:00"})
+        db.execute(text("ALTER TABLE publications ENABLE TRIGGER USER"))
+    now = datetime.fromisoformat(START) - timedelta(minutes=30)
+    due = due_cover_checks(h.worker_engine, now, 100)
+    assert {organisation: {check["publication_id"] for check in checks} for organisation, checks in due.items()} == {
+        first["id"]: {first["publication"]}, second["id"]: {second["publication"]}}
+
+    # A benchmark waits while its department has score checks switched off, in each organisation.
+    with h.owner.begin() as db:
+        db.execute(text("UPDATE jobs SET status = 'queued' WHERE id = ANY(:ids)"), {"ids": list(ids.values())})
+        db.execute(text("UPDATE departments SET score_check_enabled = false"))
+        db.execute(text("UPDATE workspaces SET origin = 'auto' WHERE id = :id"), {"id": second["draft"]})
+    assert set(switched_off_jobs(h.worker_engine)) == {ids[kind, second["id"]] for kind in ("validation", "generation")}
+
+
 @pytest.mark.postgres
 def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     # One two-organisation setup serves every check; each check names what it proves.
@@ -317,3 +379,4 @@ def test_published_rotas_under_row_security_with_production_shaped_roles(owned):
     pooled_connections_never_carry_an_organisation_into_the_next_transaction(h, first, second)
     calendar_feed_reads_its_own_organisations_published_rota(h, first, second)
     agent_tool_reads_its_own_organisations_published_rota(h, first, second)
+    worker_serves_each_organisation(h, first, second)

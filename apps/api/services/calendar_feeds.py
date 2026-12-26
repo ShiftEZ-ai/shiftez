@@ -76,13 +76,16 @@ def feed_calendar(db, token):
     require(pwa.system(db)[0].calendar_feeds_enabled, "NOT_FOUND", "Calendar not found", 404)
     feed = db.scalar(select(m.CalendarFeed).where(m.CalendarFeed.token_hash == digest(token), m.CalendarFeed.revoked.is_(False)))
     identity = db.get(m.Identity, feed.identity_id) if feed else None
-    from apps.api.auth import current_roles
+    from apps.api.auth import ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, current_roles
     # The link dies with the person's access to the department, not only with their sign-in.
     require(feed is not None and identity is not None and not identity.disabled and identity.person_id == feed.person_id
             and bool(current_roles(db, identity.id, feed.department_id)),
             "NOT_FOUND", "Calendar not found", 404)
     # The token resolved to one feed row; its department names the organisation every later read runs under.
     department = db.get(m.Department, feed.department_id)
+    # Refused, not empty: a calendar app then keeps the duties it already has.
+    require(db.get(m.Organisation, department.organisation_id).paused_at is None,
+            ORGANISATION_PAUSED, ORGANISATION_PAUSED_MESSAGE, 403)
     bind_organisation(db, department.organisation_id)
     from .schedule import current_publications, zone_of
     zone = zone_of(db, feed.department_id)

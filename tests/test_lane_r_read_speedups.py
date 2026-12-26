@@ -998,9 +998,9 @@ def test_schedule_caches_respect_etag_version_and_4048_staff_finding_allowlist(h
     # Poison the v4 _operational_cache entry with a sentinel so a stale hit would be immediately visible.
     with schedule_view._SCHEDULE_CACHE_LOCK:
         assert schedule_view._operational_cache
-        for k, (projs, created, exp) in list(schedule_view._operational_cache.items()):
+        for k, (projs, *rest) in list(schedule_view._operational_cache.items()):
             poisoned = {pid: {**proj, "fingerprint": "STALE_PRE_4048"} for pid, proj in projs.items()}
-            schedule_view._operational_cache[k] = (poisoned, created, exp)
+            schedule_view._operational_cache[k] = (poisoned, *rest)
 
     # 2. Switch to "v5" (#4048): warm v4 entries in _schedule_etags and _operational_cache must NEVER hit.
     monkeypatch.setattr(schedule_view, "_SESSIONS_ETAG_VERSION", "v5")

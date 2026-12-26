@@ -557,6 +557,20 @@ def test_recipient_directory_never_names_a_private_return_duty(h):
     assert '05 Oct' not in recipient['message']
 
 
+@pytest.mark.parametrize('steps', [('reopen', 'submit', 'approve'), ('archive', 'restore')], ids='-'.join)
+def test_an_absence_change_can_be_approved_again_and_its_person_hears_it_once(h, steps):
+    pub, shifts = issued(h)
+    sent = send(h, pub, change(h, pub, shifts[0], absence_reason='Synthetic sick cover'))
+    workspace = h.lifecycle(sent['workspace'], 'approve', 'approver')['workspace']
+    for step in steps:
+        h.lifecycle(workspace, step, 'approver' if step == 'approve' else 'coordinator')
+        workspace = h.detail(workspace['id'])['workspace']
+    assert workspace['status'] == 'approved' and workspace['archived_at'] is None
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(func.count()).select_from(m.Outbox).where(m.Outbox.kind == 'absence_approved')) == 1
+    h.lifecycle(workspace, 'publish')
+
+
 def test_an_amendment_tells_each_person_once_naming_every_absence(h):
     """SW3-B-08: two changed duties of one person read as two identical "Your absence was approved" (and "recorded")
     notices with no dates. One notice per person per amendment now names each absence with its year."""

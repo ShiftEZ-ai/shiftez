@@ -4,13 +4,13 @@ import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {command,request,sessionRefusal,UnavailableChange,get,undoInPlace,takeUndo,ApiError,rotaWhole,forgetRotaRead,readOutcome,sessionChanged,serverChecking} from './api.js';
 import {scheduleSession} from './edit_delta.js';
 import {savingMark,savedMark,failedMark,conflict} from './loading.js';
-import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey} from './findings.js';
+import {leaveDates,leavePill,issueKind,findingNumbers,alsoShort,causeText,causeHead,issueKey,takesOver,type Taken} from './findings.js';
 import type {FillIssue} from './planner_week.js';
 import {cancelButtons,type Clash} from './double_booking.js';
-import {RULE_KINDS,catalogueEntryOf,allowsException} from './forms.js';
+import {RULE_KINDS,catalogueEntryOf,allowsException} from './form_facts.js';
 import type {Row,WorkspaceData} from './types.js';
 import type {FindingCauseGroup} from './generated.js';
-import {FIX_LIST_PAGE_SIZE} from './fix_list.js';
+import {FIX_LIST_PAGE_SIZE} from './fix_facts.js';
 import {SEVERITY_WORDS,levelCounts} from './issue_marker.js';
 import {personFixMenu,tableKey} from './rule_catalogue.js';
 import type {Context} from './forms.js';
@@ -49,7 +49,7 @@ export interface IssuesHooks{
 export {issueKey};
 
 type Issue={key:string;f:Row;shift?:Row;resolved?:string;saving?:string;failed?:{retry?:()=>void;plan?:Preview}};
-type Preview={plan:Row[];plan_hash:string};
+type Preview={plan:(Row&Taken)[];plan_hash:string};
 
 /** The counts line. A batch's or an Undo's reply can come before its complete check (DESIGN.md: an eligible assignment save
  *  finishes before some limits are checked; the worker runs the rest): its counts are the reply's own, so the line says
@@ -156,7 +156,8 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     if(r.failed)return failedMark(r.failed.retry);
     if(r.resolved)return savedMark(r.resolved);
     const p=planFor(r.key);if(!p)return '';
-    return p.replacement_id?el('strong',{},'→ '+p.replacement_name):el('span',{class:'muted'},p.why||'No one free: stays open');};
+    const also=p.replacement_id?takesOver(p):'';
+    return p.replacement_id?el('div',{class:'issue-reason'},el('strong',{},'→ '+p.replacement_name),also?el('small',{class:'muted'},also):''):el('span',{class:'muted'},p.why||'No one free: stays open');};
 
   // ---- Selection and the one bar of batch actions (selection_bar.ts) ----
   const selected=new Set<string>(),bar=selectionBar({label:'Bulk actions'});
@@ -177,7 +178,7 @@ export async function issuesPage(target:HTMLElement,workspaceId:string,h:IssuesH
     ...(picked().some(r=>r.f.shift_id)?[{label:'Remove sessions',icon:'trash' as const,danger:true,run:()=>resolve('remove',keys(),'Session removed')}]:[]),
   ];};
   const synced=()=>{const n=picked().length,kinds=[...new Set(picked().map(kind))];
-    bar.show(fresh&&n?{count:n,noun:['issue','issues'],detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
+    bar.show(fresh&&n?{count:n,noun:['issue','issues'],key:keys().sort().join(),detail:`issues · ${kinds.length===1?kinds[0]:plural(kinds.length,'reason')}`,clear:clearSelection,actions:actions()}:null);status();};
 
   // ---- Table ----
   const facet=(r:Issue,value:string)=>r.resolved?'Resolved':value;

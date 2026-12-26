@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 import yaml
 
+from packages.web_assets import COMPILED
 from scripts import ci_select_tests, ci_test_history
 from scripts.ci_review_gate import CRITICAL_PATHS, names_on
 from scripts.ci_select_tests import Repository, invariant_guards, select, worker_limit
@@ -22,13 +23,14 @@ ALWAYS = {f"tests/test_{name}.py" for name in (
     "mandatory_safety_rules", "postgres_markers", "mandatory_duty_runs", "golden_coverage", "tenancy_ownership",
     "web_design", "version", "no_control_characters", "route_screens",
     "legacy_prefix_guard")}
-SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py"}
+SOLVER = {"tests/test_cp_sat_generation.py", "tests/test_golden_scenarios.py", "tests/test_cross_rota_scoped_rest_safety.py"}
 ISOLATION, DATA_SAFETY = "tests/test_organisation_isolation.py", "tests/test_data_safety.py"
+ISOLATION_BACKGROUND = "tests/test_organisation_isolation_background.py"
 FEATURE_FLAGS = "tests/test_organisation_feature_flags.py"
 ROTA_SAFETY = "tests/test_generated_rota_safety.py"
 GENERATED = {ROTA_SAFETY, "tests/test_generated_undo.py", "tests/test_generated_condition_parity.py"}
 FIXED_BREACH = "tests/test_fixed_breach_feasibility.py"
-HEAVY = SOLVER | GENERATED | {ISOLATION, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
+HEAVY = SOLVER | GENERATED | {ISOLATION, ISOLATION_BACKGROUND, DATA_SAFETY, FEATURE_FLAGS, FIXED_BREACH}
 # New routes, commands and Undo entries that no sweep covers yet.
 API_DECLARATIONS = {"tests/test_api_declaration_guards.py", "tests/test_bulk_command_permissions.py"}
 UNDO_DECLARATIONS = "tests/test_undo_registry_cases.py"
@@ -817,7 +819,7 @@ def test_the_reach_of_a_web_file_comes_from_the_pages_and_imports_of_this_checko
 def test_every_static_import_of_the_client_is_counted():
     _, importers = ci_select_tests.web_structure(ROOT)
     found = {(path.name, name) for path in (ROOT / "apps/web/src").rglob("*.ts")
-             for name in re.findall(r"""\bfrom\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
+             for name in re.findall(r"""\b(?:from|import)\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
     assert found and found == {(Path(path).name, Path(target).stem) for target, paths in importers.items() for path in paths}
 
 
@@ -1219,12 +1221,13 @@ def test_blast_radius_variables_are_checked_only_for_a_web_change(
     assert not seen and "::warning::" not in capsys.readouterr().out
 
 
-def test_the_workflow_builds_web_assets_only_where_needed_and_reads_jobs_only_in_the_plan():
+def test_the_workflow_fetches_the_web_client_only_where_needed_and_reads_jobs_only_in_the_plan():
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     jobs = workflow["jobs"]
     for job in ("tests", "browser"):
-        steps = {step.get("name") or step["uses"].partition("@")[0]: step for step in jobs[job]["steps"]}
-        assert steps["Build web assets for tests"]["if"] == steps["actions/setup-node"]["if"] == "matrix.needs_web"
+        assert [step.get("name") or step["uses"].partition("@")[0] for step in jobs[job]["steps"]
+                if step.get("if") == "matrix.needs_web"] == [
+            "actions/setup-node", "actions/download-artifact", "Check the shared web client"]
     # The issue line is only for a pull request. Everything else in this job always runs.
     assert [step["if"] for step in jobs["static"]["steps"] if "if" in step] == ["github.event_name == 'pull_request'"]
     assert workflow["env"]["CI_TARGET_SHARD_SECONDS"] == (
@@ -1417,7 +1420,7 @@ def test_workflow_gates_every_job_with_pinned_actions():
     source = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     workflow = yaml.safe_load(source)
     jobs = workflow["jobs"]
-    assert set(jobs["ci-gate"]["needs"]) == {"static", "plan", "tests", "browser"}
+    assert set(jobs["ci-gate"]["needs"]) == {"static", "web-build", "plan", "tests", "browser"}
     assert workflow["permissions"] == {"contents": "read"}
     # PyYAML reads the "on" key as True. Pushes verify main and hotfix branches, and are never cancelled.
     assert workflow[True]["push"]["branches"] == ["main", "release/*"]
@@ -1592,16 +1595,20 @@ def test_a_labelled_pull_request_starts_only_the_jobs_of_a_pull_request(gate):
                 found.add(name)
         return found
 
-    assert started(("full-ci",)) == started(()) == {"static", "plan", "tests", "browser", "ci-gate"}
+    assert started(("full-ci",)) == started(()) == {"static", "web-build", "plan", "tests", "browser", "ci-gate"}
 
 
-def gate_passes(event, *results):
+def gate_passes(event, *results, web_build="success"):
     """Run the real ci-gate script the way GitHub does, with bash -e."""
     step, report = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["ci-gate"]["steps"]
     assert report["continue-on-error"] is True  # Speed never decides the gate.
     names = ("EVENT_NAME", "STATIC_RESULT", "PLAN_RESULT", "TESTS_RESULT", "BROWSER_RESULT", "BROWSER_SHARDS")
-    assert set(step["env"]) == set(names) and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
-    return subprocess.run(["bash", "-e", "-c", step["run"]], env=dict(zip(names, (event, *results), strict=True)),
+    assert set(step["env"]) == {*names, "WEB_BUILD_RESULT"} and step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
+    assert {name: value for name, value in step["env"].items() if name.endswith("_RESULT")} == {
+        f"{job.upper().replace('-', '_')}_RESULT": f"${{{{ needs.{job}.result }}}}"
+        for job in ("static", "web-build", "plan", "tests", "browser")}
+    return subprocess.run(["bash", "-e", "-c", step["run"]],
+                          env={**dict(zip(names, (event, *results), strict=True)), "WEB_BUILD_RESULT": web_build},
                           capture_output=True).returncode == 0
 
 
@@ -1620,6 +1627,83 @@ def gate_passes(event, *results):
 ])
 def test_gate_accepts_an_empty_browser_plan_only_for_a_pull_request(event, results, passes):
     assert gate_passes(event, *results) == (passes is True or passes == event)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push", "schedule", "workflow_dispatch"])
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped", ""])
+@pytest.mark.parametrize("browser,shards", [("success", '[{"shard":1}]'), ("skipped", '[{"shard":1}]'), ("skipped", "[]")])
+def test_static_checks_or_a_web_build_that_did_not_pass_always_fail_the_gate(event, result, browser, shards):
+    # The shards no longer wait for Static checks, so all of them may have passed.
+    for tests in ("success", "skipped"):
+        assert not gate_passes(event, result, "success", tests, browser, shards)
+        assert not gate_passes(event, "success", "success", tests, browser, shards, web_build=result)
+
+
+def test_shards_wait_for_the_plan_and_the_web_build_but_not_for_static_checks():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    for bucket in ("tests", "browser"):
+        assert set(jobs[bucket]["needs"]) == {"plan", "web-build"}
+        # Without a status function in its condition, GitHub skips a job whose needs did not all succeed.
+        assert jobs[bucket]["if"] == f"needs.plan.outputs.{bucket} != '[]'"
+    for name in ("static", "plan", "web-build"):
+        assert not {"needs", "if", "continue-on-error"} & jobs[name].keys()
+    assert jobs["ci-gate"]["if"] == "always()"
+
+
+def test_static_checks_need_no_web_build_and_lose_no_check():
+    static = "\n".join(step.get("run", "") for step in yaml.safe_load(
+        (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]["static"]["steps"])
+    # The cycle check reads the compiled modules, so it runs inside build_web.py (tests/test_build_web.py).
+    assert not re.search(r"npm run build|build_web|compiled_client|check_web_import_cycles", static)
+    assert "npm run typecheck" in static
+    # Every file that generate_contracts.py writes is compared, as its --check in a local build does.
+    written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
+                         (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
+    compared, = re.findall(r"git diff --exit-code (.+)", static)
+    assert len(written) == 4 and set(compared.split()) == set(written)
+
+
+def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():
+    source = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    jobs = yaml.safe_load(source)["jobs"]
+    steps = jobs["web-build"]["steps"]
+    # Nothing else runs here, because every shard waits for it. The build needs no Python package, so none is installed.
+    assert [step.get("name") or step["uses"].partition("@")[0] for step in steps] == [
+        "actions/checkout", "actions/setup-python", "actions/setup-node", "Build the web client", "actions/upload-artifact"]
+    assert not [step for step in steps if {"if", "continue-on-error"} & step.keys()]
+    checkout, python, node, build, upload = steps
+    assert checkout["with"] == {"persist-credentials": False} and "cache" not in python["with"]
+    assert node["with"]["cache"] == "npm"
+    # The stamp is written straight after the build it describes, and checked before the upload.
+    assert build["run"].splitlines() == [
+        "npm ci --ignore-scripts", "python scripts/build_web.py --skip-contracts",
+        "python scripts/compiled_client.py stamp", "python scripts/compiled_client.py"]
+    # Without the hidden .run folder the artifact would hold no compiled modules.
+    assert upload["with"] == {"name": "web-client", "path": f"apps/web/dist\n{COMPILED}\n", "include-hidden-files": True,
+                              "if-no-files-found": "error", "retention-days": 1, "overwrite": True}
+    assert [name for name, job in jobs.items() for step in job.get("steps", [])
+            if step.get("uses", "").startswith("actions/upload-artifact@") and step["with"]["name"] == "web-client"] == ["web-build"]
+    for bucket in ("tests", "browser"):
+        steps = jobs[bucket]["steps"]
+        download, = [step for step in steps if step.get("with", {}).get("name") == "web-client"]
+        check, = [step for step in steps if "compiled_client.py" in step.get("run", "")]
+        run, = [step for step in steps if step.get("name") == "Run shard"]
+        # No path: the files go back to where they were built. Neither step may fail quietly.
+        assert download["uses"].startswith("actions/download-artifact@") and download["with"] == {"name": "web-client"}
+        assert check["run"].splitlines() == ["npm ci --ignore-scripts", "python scripts/compiled_client.py"]
+        assert steps.index(download) < steps.index(check) < steps.index(run)
+        assert not {"continue-on-error"} & (download.keys() | check.keys())
+        assert not [step for step in steps if "build_web.py" in step.get("run", "")]
+    # The red main guard also tests another commit, and the quality lane runs beside this job: both build their own.
+    own = {name for name, job in jobs.items() for step in job.get("steps", []) if "build_web.py" in step.get("run", "")}
+    assert own == {"web-build", "red-main-guard", *(name for name in jobs if name.startswith("quality"))} - {"quality-plan", "quality-report"}
+
+
+@pytest.mark.parametrize("name", ["test_web_tdz_guard.py", "test_build_web_incremental.py", "test_compiled_client.py"])
+def test_a_test_that_runs_the_pinned_compiler_always_gets_a_web_shard(name):
+    assert ci_select_tests.WEB_REQUIRED.search((ROOT / "tests" / name).read_text(encoding="utf-8"))
+    recorded = {"files": {f"tests/{name}": {"web": False, "signature": Repository().signature(f"tests/{name}")}}}
+    assert Repository().needs(recorded)(f"tests/{name}")[1] is True
 
 
 def test_a_markdown_only_plan_passes_the_gate_only_for_a_pull_request(tmp_path):

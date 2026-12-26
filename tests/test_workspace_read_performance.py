@@ -1500,7 +1500,8 @@ def test_home_reads_use_worker_fingerprints_without_building_snapshots(backend, 
             guard.setattr(planning, 'evaluate', forbidden)
             guard.setattr(service, 'domain_snapshot', forbidden)
             guard.setattr(service, 'evaluate', forbidden)
-            guard.setattr(main, 'evaluate', forbidden)
+            from apps.api.services import published_coverage
+            guard.setattr(published_coverage, 'evaluate', forbidden)
             return [item['rota_id'] for item in h.get('approver', '/api/home')['attention'] if item['key'] == 'reviews']
 
     # A cold Home read reaches the same verdict as the workspace list and detail.

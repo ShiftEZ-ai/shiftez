@@ -940,6 +940,8 @@ def apply_generation(db, actor, command):
     require(not any((a["shift_id"], a["participant"]["person_id"]) in unselected_replacements for a in additions),
             "INCOMPLETE_REPLACEMENT", "Select the matching removal before applying a replacement assignment", 422)
     original_shifts = {r['id']: r for r in before['shifts']}
+    from packages.domain.assignment_override import retained_override_reason
+    from packages.domain.proposal_reconciliation import replaced_bookings
     from packages.domain.recurrence import inactive, series_placement_allowed
     proposed_shifts = {r['id']: r for r in job.input_snapshot['shifts']}
     shift_ids = {r['shift_id'] for r in removals} | {a['shift_id'] for a in additions}
@@ -990,7 +992,9 @@ def apply_generation(db, actor, command):
         fields = parsed.model_dump()
         fields["segments"] = json_value(fields["segments"])
         rows.append({'id': plan['assignment_ids'][index],
-                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id)})
+                     'shift_id': shift.id, **fields, **assignment_source(actor, 'auto_schedule', job.id),
+                     'override_reason': retained_override_reason(
+                         replaced_bookings(original_shifts[shift.id], removed), parsed.person_id, parsed.start, parsed.end)})
     # One reviewed edit per changed session, including additions without a removal.
     plain_shift_ids = [shift.id for shift in shifts.values() if not shift.series_id]
     series_shift_ids = [shift.id for shift in shifts.values() if shift.series_id]
@@ -1228,16 +1232,23 @@ def record_supersessions(db, job):
 
 
 def prepare_supersession_backfill(db, *, workspaces=50, rows=200):
-    """Read a bounded supersession batch without opening the global writer."""
+    """Read a bounded supersession batch of one organisation, which the transaction then names, without opening the
+    global writer."""
+    from apps.api.db import bind_organisation
+
     if not 1 <= workspaces or not 1 <= rows:
         raise ValueError('supersession backfill limits must be positive')
     J = m.Job
     pending = (J.kind == 'generation', J.supersedes.is_(None))
-    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
-                          .where(*pending)
-                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
-    if not selected:
+    organisation_id = db.scalar(select(m.Department.organisation_id).join(J, J.department_id == m.Department.id)
+                                .where(*pending).order_by(J.workspace_id, J.created_at, J.id).limit(1))
+    if organisation_id is None:
         return [], False
+    bind_organisation(db, organisation_id)
+    departments = select(m.Department.id).where(m.Department.organisation_id == organisation_id)
+    selected = db.execute(select(J.id, J.workspace_id, J.created_at, J.input_fingerprint, J.status)
+                          .where(*pending, J.department_id.in_(departments))
+                          .order_by(J.workspace_id, J.created_at, J.id).limit(rows)).all()
     rota_ids = []
     for row in selected:
         if row.workspace_id not in rota_ids:

@@ -10,6 +10,7 @@ from ..auth import current_roles, require_permission
 from ..data_crypto import decrypt_secret, encrypt_secret
 from ..errors import Problem, require
 from ..identity_store import IdentityStoreUnavailable, store_for
+from .access import require_shared_settings
 
 SINGLETON = "environment"
 SECRET_CONTEXT = "auth-configuration:oidc-client-secret:v1"
@@ -70,7 +71,7 @@ def require_break_glass(db, settings, *, outage_affected=None):
         .join(m.Department, m.Department.id == m.RoleBinding.department_id)
         .join(m.Organisation, m.Organisation.id == m.Department.organisation_id).where(
         m.RoleBinding.role == "admin", m.RoleBinding.revoked.is_(False), m.RoleBinding.ends_on.is_(None),
-        m.Identity.disabled.is_(False)))
+        m.Identity.disabled.is_(False), m.Organisation.paused_at.is_(None)))
     def recovers(identity):
         if local_password_admin(db, identity, settings):
             return True
@@ -93,7 +94,7 @@ def protect_break_glass(db, settings, *, outage_affected=None):
 
 
 def status(db, actor, settings):
-    require_permission(actor, "access.installation_admin")
+    require_shared_settings(db, actor)
     row = db.get(m.AuthConfiguration, SINGLETON)
     return s.AuthConfigStatus(**current(db, settings).model_dump(), revision=row.revision if row else 0,
                               redirect_uri=settings.public_origin + "/auth/callback",
@@ -164,7 +165,7 @@ def _revision(row, revision):
 
 
 def change(db, actor, value, settings, *, action="update"):
-    require_permission(actor, "access.installation_admin")
+    require_shared_settings(db, actor)
     row = db.scalar(select(m.AuthConfiguration).where(m.AuthConfiguration.id == SINGLETON).with_for_update())
     _revision(row, value.expected_revision)
     previous = {"data": row.data if row else s.AuthSettings().model_dump(mode="json"),
@@ -221,7 +222,7 @@ def change(db, actor, value, settings, *, action="update"):
         identity = db.get(m.Identity, identity_id)
         require(identity is not None, "AUTH_BINDING_INVALID",
                 "Institutional bindings must name an existing sign-in in this department", 422)
-        managed(db, actor, identity.id, need_account=False)
+        managed(db, actor, identity.id, need_account=False, organisation_wide=False)
         # Undo restores the exact snapshot; restoring a link never restores its owner's access.
         if action != "undo" and identity_id in bindings:
             require(current_roles(db, identity_id, actor.department_id), "AUTH_BINDING_INVALID",
@@ -236,19 +237,25 @@ def change(db, actor, value, settings, *, action="update"):
         db.add(row)
     else:
         row.revision += 1
+    # A session made through a link or provider that is gone must not outlive it. The admin saving this stays signed in.
+    from .accounts import end_sessions
+    offered = data.institutional_enabled and data.mode != "password_only"
+    ended = sum(end_sessions(db, identity_id, keep=actor.session_id, actor=actor, method="oidc",
+                             correlation_id=db.info.get("correlation_id"))
+                for identity_id, prior in sorted(prior_bindings.items()) if not offered or bindings.get(identity_id) != prior)
     row.data, row.secret_ciphertext, row.previous = data.model_dump(mode="json"), encrypted, previous
     db.add(m.AuditEvent(department_id=actor.department_id, actor_id=actor.identity_id,
                        action="auth.config." + action, target_id=SINGLETON, reason=value.reason,
                        detail={"revision": row.revision, "mode": data.mode,
                                "changed_fields": sorted(k for k in row.data if previous["data"].get(k) != row.data[k]),
-                               "client_secret_changed": previous["secret_ciphertext"] != encrypted},
+                               "client_secret_changed": previous["secret_ciphertext"] != encrypted, "sessions_ended": ended},
                        correlation_id=db.info.get("correlation_id") or "auth-configuration"))
     db.flush()
     return status(db, actor, settings)
 
 
 def prepare_test(db, actor, value, settings):
-    require_permission(actor, "access.installation_admin")
+    require_shared_settings(db, actor)
     row = db.get(m.AuthConfiguration, SINGLETON)
     _revision(row, value.expected_revision)
     configured = effective(db, settings, secret=True)

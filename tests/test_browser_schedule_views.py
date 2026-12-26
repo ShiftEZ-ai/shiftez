@@ -118,7 +118,7 @@ def test_a_double_booking_is_said_on_both_sessions_everywhere(browser, live_serv
         expect(statuses.filter(has_text='Double-booked')).to_have_count(2)
         expect(statuses.filter(has_text='Covered')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-20?edit={d['id']}")
-        view(page, 'Coverage')
+        cov = view(page, 'Coverage')
         expect(cov.locator('button.cov-cell.issue').first).to_be_visible()
         expect(cov.locator('button.cov-cell.issue').first).to_have_attribute('aria-label', re.compile('must fix'))  # UIUX L5: the shared words
         expect(cov.locator('button.cov-cell.issue .iss-mark.error').first).to_be_visible()  # the shared D78 mark, not a "!"
@@ -587,7 +587,6 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         expect(status).to_contain_text('Not checked yet')
         expect(status.locator('.spinner')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-18?edit={d['id']}")
-        view(page, 'Coverage')
         cell = cover_cells(page, 'issue')  # who is away is known without a check, and named as that
         expect(cell).to_have_count(1)
         expect(cell).to_have_accessible_name(re.compile('1 away'))

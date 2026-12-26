@@ -1253,6 +1253,8 @@ def create_app(settings: Settings | None = None, engine=None):
                 state = await run_in_threadpool(pulse_state, request, workspace_id, changes, job_ids)
                 if changes is None or live_updates.version(topics) == heard:
                     break
+            else:  # changed during each read: the page reads everything, as without a cursor
+                state['changes'] = None
             if (state['department_id'], state['roles']) != (actor_state['department_id'], actor_state['roles']):
                 state['changes'] = None
             # Finished jobs, which are read no more: their rota may be deleted since.

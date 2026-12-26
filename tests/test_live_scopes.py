@@ -49,7 +49,7 @@ def test_a_change_keeps_its_writing_command_and_never_merges_into_another_writer
     its own entry, so a page never drops it as its own echo."""
     monkeypatch.setattr(live, '_schedule', lambda loop, lifetime, callback, *args: callback(*args))  # deliver at once
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append(json.loads(params['payload'])))
     bare = {'scope': 'rules', 'id': None}
     key = 'shared-key-00000001'
@@ -216,6 +216,55 @@ def test_where_all_together_are_too_much_the_largest_organisation_starts_again(h
     assert len(history._changes) <= history.FULL_ORGANISATIONS * history._history_topics
 
 
+def test_a_topic_has_one_owner_whatever_a_notification_names(history):
+    """A department named for another organisation moves there with all its topics. Whichever then overflows, each topic is
+    let go once, and who waits for one is woken."""
+    change, topics = {'scope': 'workspace', 'id': 'rota'}, ('b', 'job:b:1', 'generation:b:rota')
+
+    def owners():
+        held = [topic for topics in history._held.values() for topic in topics]
+        assert sorted(held) == sorted(history._changes) == sorted(history._versions) and all(history._held.values())
+        return {topic: owner for owner, topics in history._held.items() for topic in topics}
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, 'B')
+        history._bump('job:other:1', change, None, 'B')
+        history._bump('b', change, None, 'A')
+        assert owners() == {**dict.fromkeys(topics, 'A'), 'job:other:1': 'B'}
+        for organisation, department in (('A', 'a'), ('B', 'c'), ('B', 'b'), ('A', 'a')):
+            for index in range(2 * history._history_topics):
+                topic = f'job:{department}:{index}'
+                waiting = asyncio.create_task(history.wait(topic, history.version(topic), 30))
+                await drain_callbacks()
+                history._bump(topic, change, None, organisation)
+                await asyncio.wait_for(waiting, 5)
+                owners()
+        assert history.changes_since('b', 0) is None and history.version('b') > 0
+
+    asyncio.run(scenario())
+
+
+def test_a_connection_that_is_back_starts_every_history_again(history):
+    change = {'scope': 'workspace', 'id': 'rota'}
+    topics = [f'department-{number}-{index}' for number in range(history.FULL_ORGANISATIONS) for index in range(history._history_topics)]
+
+    async def scenario():
+        history.attach(asyncio.get_running_loop())
+        for topic in topics:
+            history._bump(topic, change, None, topic.rpartition('-')[0])
+        seen = {topic: history.version(topic) for topic in topics}
+        waiting = [asyncio.create_task(history.wait(topic, seen.get(topic, history.version(topic)), 30)) for topic in (topics[0], 'nothing heard yet')]
+        await drain_callbacks()
+        history.invalidate()
+        await asyncio.wait_for(asyncio.gather(*waiting), 5)
+        assert not history._changes and not history._versions and not history._held and not history._events
+        assert all(history.changes_since(topic, seen[topic]) is None for topic in topics)
+
+    asyncio.run(scenario())
+
+
 async def drain_callbacks():
     done = asyncio.get_running_loop().create_future()
     asyncio.get_running_loop().call_soon(done.set_result, None)
@@ -252,10 +301,10 @@ def test_legacy_and_invalid_notifications_fall_back(history):
 @pytest.mark.parametrize('scope', get_args(s.LiveScope))
 def test_signal_carries_contract_scope_in_compact_notify(scope):
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope=scope, id=None)
-    assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its commit added by PostgreSQL
+    assert calls[0][0] == str(live.NOTIFY)  # the payload below, with its organisation and commit added by PostgreSQL
     assert calls[0][1]['channel'] == live.CHANNEL
     value = json.loads(calls[0][1]['payload'])
     assert value == {'department_id': 'department', 'scope': scope, 'id': None}
@@ -267,7 +316,7 @@ def test_signal_carries_contract_scope_in_compact_notify(scope):
 
 def test_signal_carries_validation_job_id_without_widening_the_pulse_shape():
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope='workspace', id='rota', job_id='check')
     value = json.loads(calls[0][1]['payload'])
@@ -277,7 +326,7 @@ def test_signal_carries_validation_job_id_without_widening_the_pulse_shape():
 
 def test_signal_drops_unknown_scope_instead_of_emitting_an_unscoped_change():
     calls = []
-    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')), info={},
+    db = SimpleNamespace(bind=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
                          execute=lambda sql, params: calls.append((str(sql), params)))
     live.signal(db, 'department', scope='future')
     live.signal(db, 'department')

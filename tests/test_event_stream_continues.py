@@ -371,6 +371,27 @@ def test_a_position_holds_in_its_own_department_only(h, monkeypatch):
     on_streams(h, monkeypatch, scenario)
 
 
+def test_a_first_pulse_disturbed_at_each_read_names_nothing(h, monkeypatch):
+    """Its counters hold a change its names do not: the page reads everything."""
+    job, counted, reads = _job(h, h.workspace()), live.activity, []
+
+    async def scenario(streams):
+        since = (await streams.first())[0]['cursor']
+
+        def count(db, department_id):
+            reads.append(department_id)
+            _tell_department(h, f'read {len(reads)}')
+            return counted(db, department_id)
+        monkeypatch.setattr(live, 'activity', count)
+        pulse, following = await streams.first(since, [job])
+        assert pulse['changes'] is None and len(reads) == 3
+        monkeypatch.setattr(live, 'activity', counted)
+        _, later = await following()
+        assert [change['id'] for change in later['changes']] == ['read 3']
+
+    on_streams(h, monkeypatch, scenario)
+
+
 def test_a_change_heard_while_an_open_stream_reads_is_left_for_the_next(h, monkeypatch):
     job, reader = _job(h, h.workspace()), live.changes_for_reader
 
@@ -392,7 +413,7 @@ def test_a_change_heard_while_an_open_stream_reads_is_left_for_the_next(h, monke
 
 
 @BOTH
-@pytest.mark.parametrize('what', ['the sign-in', 'an installation right'])
+@pytest.mark.parametrize('what', ['the sign-in', 'an installation right', 'test data'])
 def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
     here, elsewhere = h.seed['department_id'], second_department(h)
     reader = identity(h, 'reader', ['staff'])
@@ -402,8 +423,11 @@ def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
         right = bind(reader, 'installation_admin')
         db.add_all([right, bind(h.seed['identities']['separate-admin'], 'installation_admin')])
         db.flush()
-        target, kinds = (reader, ('identity.disable', 'identity.enable')) if what == 'the sign-in' else (right.id, ('role.revoke', 'role.restore'))
-        revision = db.get(m.Identity if what == 'the sign-in' else m.RoleBinding, target).revision
+        target, steps = {
+            'the sign-in': (reader, [('identity.disable', {}), ('identity.enable', {})]),
+            'an installation right': (right.id, [('role.revoke', {}), ('role.restore', {})]),
+            'test data': (reader, [('account.test_classification', {'is_test': marked}) for marked in (True, False)])}[what]
+        revision = db.get(m.RoleBinding if target == right.id else m.Identity, target).revision
 
     async def tell(ident):
         with transaction(h.app.state.engine, write=True) as db:
@@ -423,11 +447,13 @@ def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
         await tell('before')
         since, _ = await streams.first(first['cursor'], who='reader')
         assert [change['id'] for change in since['changes']] == ['before']
-        for kind in kinds:
-            revision = h.command('separate-admin', kind, {'reason': 'Synthetic'}, target, revision)['record']['revision']
+        for kind, fields in steps:
+            revision = h.command('separate-admin', kind, {**fields, 'reason': 'Synthetic'}, target, revision)['record']['revision']
         await tell('after')
         again, _ = await streams.first(since['cursor'], who='reader')
         assert again['roles'] == since['roles'] and again['changes'] is None
+        for department in (here, elsewhere):  # once for each command
+            assert [change['scope'] for _, _, change, _ in live._changes[department] if change].count('access') == len(steps)
 
     on_streams(h, monkeypatch, scenario)
 
@@ -605,7 +631,8 @@ def test_a_notification_carries_its_commit_and_an_exact_repetition_goes_once(h):
                 live.signal(db, h.seed['department_id'], scope='availability', id=ident)
             commit = db.scalar(text('SELECT pg_current_xact_id()::text'))
         notes = [json.loads(note.payload) for note in conn.notifies(timeout=5, stop_after=2)]
-    assert notes == [{'department_id': h.seed['department_id'], 'scope': 'availability', 'id': ident, 'commit': commit} for ident in 'ab']
+    assert notes == [{'department_id': h.seed['department_id'], 'scope': 'availability', 'id': ident,
+                      'organisation_id': h.seed['organisation_id'], 'commit': commit} for ident in 'ab']
 
 
 @pytest.mark.parametrize('h', ['postgresql'], indirect=True)
@@ -628,6 +655,45 @@ def test_what_is_taken_back_to_a_savepoint_is_not_announced(h):
             commit = db.scalar(text('SELECT pg_current_xact_id()::text'))
         notes = [json.loads(note.payload) for note in conn.notifies(timeout=5, stop_after=3)]
     assert [(note['id'], note['commit']) for note in notes] == [(ident, commit) for ident in ('before', 'kept', 'after')]
+
+
+@pytest.mark.parametrize('h', ['postgresql'], indirect=True)
+def test_a_notification_names_the_organisation_of_its_department(h):
+    """The worker reconciles the departments of all organisations in one transaction, and works for one of them."""
+    import psycopg
+    from sqlalchemy.engine import make_url
+    from apps.api.db import bind_organisation
+    from apps.api.services.organisations import provision
+    from apps.worker.main import dispatch_batch
+    own, here, today = h.seed['organisation_id'], h.seed['department_id'], m.now().date()
+    with transaction(h.app.state.engine, write=True) as db:
+        other, department = provision(db, name='Synthetic second', timezone='Europe/Berlin', week_start=0, department_name='Synthetic there')
+        there, other = department.id, other.id
+        reader = m.Identity(issuer='local-development', subject='synthetic-there', display_name='Synthetic reader')
+        db.add(reader)
+        db.flush()
+        db.add_all([m.RoleBinding(identity_id=reader.id, department_id=there, role='staff', starts_on=date(2020, 1, 1)),
+                    m.DepartmentContent(department_id=there, kind='announcement', name='Synthetic notice', description='Synthetic', active=True,
+                                        starts_on=today, audience={'everyone': True})])
+    with transaction(h.app.state.engine, write=True) as db:
+        bind_organisation(db, own)
+        db.add(m.Outbox(department_id=here, event_key='synthetic', kind='request_created', payload={'request_id': str(uuid.uuid4())}))
+    url = make_url(h.settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+    with psycopg.connect(url, autocommit=True) as conn:
+        conn.execute(f'LISTEN {live.CHANNEL}')
+        with transaction(h.app.state.engine, write=True) as db:
+            assert {here, there} <= dispatch_batch(db)
+            assert db.info['rota_organisation_id'] == own
+            live.signal(db, live.job_topic(there, 'job'), scope='jobs', id='job')
+            live.signal(db, 'no-department', scope='jobs', id='last')
+        notes = []
+        for note in conn.notifies(timeout=10):
+            notes.append(json.loads(note.payload))
+            if notes[-1]['id'] == 'last':
+                break
+    assert notes.pop().keys() == {'department_id', 'scope', 'id', 'commit'}
+    named = {(note['department_id'], note['organisation_id']) for note in notes}
+    assert named == {(here, own), (there, other), (live.job_topic(there, 'job'), other)}
 
 
 def _api_process(url, topic, pipe):

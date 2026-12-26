@@ -16,8 +16,11 @@ from packages.contracts.schemas import DraftEditDelta, LiveChange
 from .settings import Settings
 
 CHANNEL = "rota_changes"
-# The payload with its commit's number added, equal for all changes of one commit: PostgreSQL still drops an exact repetition.
-NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1) || ',"commit":"' || pg_current_xact_id()::text || '"}')""")
+# The payload with the department's own organisation added, whichever the writer works for, and its commit's number, equal
+# for all changes of one commit: PostgreSQL still drops an exact repetition.
+NOTIFY = text("""SELECT pg_notify(:channel, left(:payload, -1)
+    || coalesce((SELECT ',"organisation_id":"' || organisation_id || '"' FROM departments WHERE id = :department), '')
+    || ',"commit":"' || pg_current_xact_id()::text || '"}')""")
 # What a committed edit carries beside its rota's ID, for readers of that rota only.
 EDIT_FIELDS = ('delta', 'workspace', 'validation', 'health', 'fix_list_delta')
 log = logging.getLogger("rota.live")
@@ -288,18 +291,23 @@ def subscription_topics(state, workspace_id=None, job_ids=(), ended=()):
 def _evict(topic):
     # Even a subscriber that started at zero must notice a first event evicted before its next read.
     department = _department(topic)
-    _evicted[department] = max(_evicted.get(department, 0), _versions.pop(topic))
-    del _changes[topic]
+    _evicted[department] = max(_evicted.get(department, 0), _versions.pop(topic, 0))
+    _changes.pop(topic, None)
 
 
 def _hold(topic, organisation):
     """Each organisation has its own limit, so what others write drops nothing of it. Where the whole is too much, the
-    one that holds most starts again. A notification of an earlier version names no organisation: its department counts."""
+    one that holds most starts again. A notification of an earlier version, and every one on SQLite, names no organisation:
+    its department counts. A topic has one owner: where another one is named, all topics of the department go there."""
     department = _department(topic)
-    if organisation and _organisations.get(department) != organisation:
-        _organisations[department] = organisation
-        _held.setdefault(organisation, OrderedDict()).update(_held.pop(department, {}))
     owner = _organisations.get(department, department)
+    if organisation and owner != organisation:
+        before = _held.pop(owner, {})
+        moved = [one for one in before if _department(one) == department]
+        if len(moved) < len(before):
+            _held[owner] = OrderedDict.fromkeys(one for one in before if _department(one) != department)
+        _organisations[department] = owner = organisation
+        _held[owner] = OrderedDict.fromkeys(sorted((*_held.get(owner, ()), *moved), key=_versions.__getitem__))
     held = _held.setdefault(owner, OrderedDict())
     held[topic] = None
     held.move_to_end(topic)
@@ -316,10 +324,10 @@ def _bump(topic, change=None, commit=None, organisation=None):
     _sequence += 1
     _versions[topic] = _sequence
     _changes.setdefault(topic, deque(maxlen=_history_size)).append((previous, _sequence, change, commit))
-    _hold(topic, organisation)
     event = _events.pop(topic, None)
     if event:
         event.set()
+    _hold(topic, organisation)
 
 
 def _change(scope, id, job_id=None, *, delta=None, workspace=None, validation=None, health=None, fix_list_delta=None,
@@ -397,9 +405,11 @@ def invalidate():
     # A stream between two waits may hold a topic nothing was heard on yet: its next named event must not look continuous.
     _sequence += 1
     _evicted_version = _sequence
-    _evicted.clear()
-    for topic in set(_changes) | set(_events):
-        _bump(topic)
+    # Nobody goes on from before the gap, so every history starts again.
+    for kept in (_evicted, _changes, _versions, _held):
+        kept.clear()
+    for topic in list(_events):
+        _events.pop(topic).set()
 
 
 def _hears(connected):
@@ -465,20 +475,18 @@ def signal(db, department_id, *, scope=None, id=None, job_id=None, delta=None, w
     if db.bind.dialect.name != 'postgresql':
         db.info.setdefault('_live_changes', []).append((topic, change))
         return
-    organisation = db.info.get('rota_organisation_id')
-    place = {'department_id': topic, **({'organisation_id': organisation} if organisation else {})}
-    payload = json.dumps({**place, **change}, separators=(',', ':'))
-    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and the commit added below.
-    if len(payload.encode()) >= 7950:
+    payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
+    # PostgreSQL NOTIFY's protocol limit is 8000 bytes, including its terminating byte and what NOTIFY adds.
+    if len(payload.encode()) >= 7890:
         # Keep the wake-up when the bounded patch cannot fit; the reader then
         # uses its existing authoritative workspace read.
         change = _change(scope, id, job_id, command=command, writer_id=writer_id)
         if change is None:
             return
-        payload = json.dumps({**place, **change}, separators=(',', ':'))
-        if len(payload.encode()) >= 7950:
+        payload = json.dumps({'department_id': topic, **change}, separators=(',', ':'))
+        if len(payload.encode()) >= 7890:
             return
-    db.execute(NOTIFY, {'channel': CHANNEL, 'payload': payload})
+    db.execute(NOTIFY, {'channel': CHANNEL, 'payload': payload, 'department': _department(topic)})
 
 
 def announce(db, department_id, kind, payload=None, result=None, *, target_id=None):

@@ -1353,8 +1353,6 @@ def _execute(engine, settings, token, csrf, idempotency_key, command, correlatio
         # recovery path, while no writer emits an unscoped invalidation.
         for change in changes or ():
             live.signal(db, actor.department_id, **change, command=idempotency_key, writer_id=actor.identity_id)
-            if command.kind in ROLE_CHANGES and result['record']['department_id'] != actor.department_id:
-                live.signal(db, result['record']['department_id'], **change, writer_id=actor.identity_id)
         announce_rights(db, actor, changes)
         changed_department.append((actor.department_id, changes))
         result["receipt_id"] = receipt_id

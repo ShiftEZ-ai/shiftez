@@ -19,7 +19,7 @@ def _run_node(client_modules, body: str):
         + f"const ui = await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         + f"const cat = await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
         + f"const tree = await import({json.dumps((client_modules / 'rules_tree.js').as_uri())});\n"
-        + f"const gen = await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        + f"const gen = await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
         + "ui.setWeekStart(0, 'UTC');\n"
         + body
         + "\nprocess.exit(0);\n"

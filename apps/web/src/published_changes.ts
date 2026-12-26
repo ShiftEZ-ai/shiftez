@@ -3,8 +3,8 @@
  *  change joins the publication's one hidden change list, checked for the changed sessions only, and is sent for approval
  *  alone (urgent) or with the others (routine). The contract is mapped once, in published_changes_api.ts. */
 import {issueList,allRows} from './issue_marker.js';
-import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,popover,menuItem,plural,labelOf,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
-import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged,type ReadOutcome} from './api.js';
+import {bidi,type Child,keepSections,el,icon,button,iconButton,withIcon,note,unavailableNote,notify,badge,statusBadge,armed,plural,formatDay,formatTime,formatDutySpan,toLocal,reportError,needText,emptyLine,alive,departmentToday} from './dom.js';
+import {ApiError,onSessionReset,ownChange,readOutcome,outcomeData,sessionChanged} from './api.js';
 import {openPicker} from './picker.js';
 import {dockPanel,type Dock} from './side_panel.js';
 import {candidateList} from './planner_week.js';
@@ -20,13 +20,13 @@ import {PARTICIPATION} from './terms.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
+import {changeable,reading,sets,stale} from './change_sets.js';
+export {changeable,forgetChanges,holdsChanges} from './change_sets.js';
 
 /** What the Schedule gives: names, the published sessions it knows and a redraw (chip and grid marks). */
 export type PublishedHooks={zone:string;name:(personId:string)=>string;place:(s:Row)=>string;sessions:()=>Row[];sources:()=>{id:string;starts_on?:string}[];redraw:()=>void;
   /** Opens a published session's panel (a change list row's fix). */open:(s:Row)=>void};
 
-// The change lists read this visit, per publication, with explicit loaded/empty/unavailable outcome.
-const sets=new Map<string,ReadOutcome<ChangeSet>>(),reading=new Set<string>();
 const LIVE=new Set(['draft','submitted','approved']);
 const hasLive=(set:ChangeSet)=>set.changes.some(c=>LIVE.has(c.status));
 const setOf=(pub:string)=>outcomeData(sets.get(pub))||{workspace:null,changes:[],urgent_route:{active:false,approver_count:0}};
@@ -34,9 +34,8 @@ const live=(pub:string)=>setOf(pub).changes.filter(c=>LIVE.has(c.status));
 /** Waiting changes that ended because another change was published first, until the planner takes their line away. */
 const endedIn=(set:ChangeSet)=>set.changes.filter(c=>c.ended&&!c.ended.dismissed);
 const ended=(pub:string)=>endedIn(setOf(pub));
-// Lists somebody else may have changed since they were read, and when each kept answer was asked for: a late answer never
-// replaces a newer one.
-const stale=new Set<string>(),asked=new Map<string,number>();
+// When each kept answer was asked for: a late answer never replaces a newer one.
+const asked=new Map<string,number>();
 let turn=0,listPanel:{pub:string;draw:()=>void}|null=null;
 /** Keeps an answer unless a newer one is held: the higher revision of the working copy, else the one asked for later. */
 function hold(pub:string,data:ChangeSet,at:number){
@@ -96,11 +95,7 @@ async function step<T>(pub:string,hooks:PublishedHooks,run:()=>Promise<T>):Promi
     throw movedOn(e)?new ApiError(e.code,'The rota changed meanwhile. Check the changes, then try again.',e.status,e.details):e;
   }
 }
-/** Whether changes waiting for approval are marked on the rota (planners read them; app.ts followAccess). */
-export const holdsChanges=()=>[...sets.values()].some(s=>!!outcomeData(s)?.changes.length);
 onSessionReset(()=>{sets.clear();reading.clear();stale.clear();asked.clear();listPanel=null;replaceFirst=null;fillFirst='';});
-/** SW3-B-05: a decision on the amendment itself (resubmit, approve, return) changes its changes' state: read again. */
-export const forgetChanges=(pub:string|null|undefined)=>{if(!pub)return;sets.delete(pub);if(reading.has(pub))stale.add(pub);};
 /** Stable signature of the pending-change state rendered inside one published session's dock. */
 export const sessionChangesSignature=(pub:string,shiftId:string)=>{
   if(!pub)return '';
@@ -119,8 +114,6 @@ export const sendLabel=(urgency:Urgency,unsent:number)=>urgency==='urgent'?'Send
 /** Urgent is the default for today and tomorrow when an urgent route exists (D5); a later day is routine.
  *  shortcut: "tomorrow" is the mockup's default (README B2 owner decision 1); make it a department setting if asked. */
 const urgentFirst=(s:Row,zone:string)=>toLocal(s.start,zone).slice(0,10)<=addDays(departmentToday(),1);
-/** Whether a coordinator may change this published session now (not ended, not cancelled). */
-export const changeable=(s:Row)=>!s.cancelled&&Date.parse(s.end)>Date.now();
 
 /** Open the next published session panel straight on Replace for this person (the absence warning's one fix). */
 let replaceFirst:{shift:string;assignment:string}|null=null;

@@ -125,7 +125,7 @@ def tab_alert_script(client_modules):
     show_unread = cut(app, r'\n(function showUnread\(unread\) \{.*?\n\})\n')
     inbox_pulse = cut(app, r'\n(async function inboxPulse\(unread, pushEnabled\) \{.*?\n\})\n')
     tab_alerts = cut(pwa, r'\nexport (const tabAlertsOn = .*?;)\n')
-    set_badge = cut(pwa, r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
+    set_badge = cut('\n' + (client_modules / 'badge.js').read_text(encoding='utf-8'), r'\nexport (function setBadge\(unread\) \{.*?\n\})\n')
     apply_pulse = cut(app, r'\n\s*(if \(typeof pulse.unread === .number.\)\s+void inboxPulse\(pulse.unread, pulse.push_enabled === true\)'
                            r'\.catch\(.*?\}\);)')
     return (
@@ -740,7 +740,7 @@ def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_mod
 let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
 const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
 const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
-  frameShown=false,keep=false,quiet=false;
+  frameShown=false,keep=false,quiet=false,code=null;
 const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
 """ + build + r"""
 };

@@ -35,9 +35,13 @@ def test_a_name_holds_every_visible_word_in_order_then_the_rest(client_modules, 
     ([], 'Continuity clinic', None, 'Continuity clinic'),
     (['13', '1'], None, None, '13, 1'),  # no words beside the shown ones: named all the same
     ([], None, None, None),  # nothing at all: left alone
+    (['S. 02(test)', '~S. 02', '~SST'], 'Staff 02(test), Clinical review session', None,
+     'S. 02(test): Staff 02(test), Clinical review session, SST'),  # what a narrow cell shows instead is said last, once
+    (['D', '^S. 02(test)', '~SST', '2'], 'Staff 02(test), Clinical review session', None,
+     'D, S. 02(test), 2: Staff 02(test), Clinical review session, D SST 2'),  # with what stands beside it
 ])
 def test_a_control_is_named_by_what_is_written_on_it(client_modules, parts, more, whole, name):
-    said = """(()=>{const text=words=>({textContent:words,childNodes:[],before(){}}),
+    said = """(()=>{const text=words=>({textContent:words.replace(/^[~^]/,''),childNodes:[],before(){},matches:list=>({'~':'.pchip-alt','^':'.pchip-name'})[words[0]]===list}),
         n={childNodes:input.parts.map(text),attrs:{},setAttribute(k,v){this.attrs[k]=v;}};
         globalThis.document??={};document.createTextNode??=words=>words;
         return m.nameByShown(n,input.more,input.whole??undefined).attrs['aria-label']??null;})()"""

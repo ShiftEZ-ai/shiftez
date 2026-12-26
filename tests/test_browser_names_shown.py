@@ -86,9 +86,26 @@ def test_the_new_schedule_is_named_by_what_it_shows_and_cuts_no_ring_or_width(br
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900}, todays_look=False)
     try:
         show_new(page, f"schedule/{layout}/2026-10-15?edit={d['id']}")
+        if layout == 'week':  # the published days beside the draft: grey names, read beside the page
+            expect(page.locator('#schedule-view .sd-greychip').first).to_be_visible()
         named(page, '#schedule-view', *LAYOUTS[layout])
         page.keyboard.press('Shift')  # keyboard modality: a focused control draws its ring
         found = page.evaluate(GUARD_SETTLED, {'allow': list(ALLOW), 'focus': True})
         assert not found, found
+        page.set_viewport_size({'width': 1024, 'height': 768})  # narrow cells: a pill shows its shorter form or the person's code
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        named(page, '#schedule-view')
+    finally:
+        context.close()
+
+
+def test_a_phones_schedule_is_named_by_what_it_shows(browser, live_server, h):
+    _, d = october_rota(h)
+    context, page = sign_in(browser, live_server, 'coordinator', PHONE)
+    try:
+        for layout in ('week', 'month', 'day'):
+            navigate(page, f"schedule/{layout}/2026-10-15?edit={d['id']}")
+            expect(page.locator('#schedule-view')).to_be_visible()
+            named(page, '#schedule-view')
     finally:
         context.close()

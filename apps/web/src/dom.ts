@@ -704,16 +704,23 @@ const wordsIn=(text:string)=>text.toLowerCase().match(/[\p{L}\p{N}]+/gu)||[],spo
  *  hears. `whole`: how many of the first parts are one ("Sun", "27"), and the words to use when nothing else is shown. */
 export function nameByShown<T extends HTMLElement>(n:T,more:string|null|undefined,whole?:{parts:number;words:string}):T{
   more=more||'';  // nothing beside what it shows: a name, never the end of the whole drawing
-  const parts:string[]=[];
+  const parts:string[]=[],shorter:string[]=[];let pill=[0,1];  // where a pill's own name stands among them
   const read=(at:Node)=>{let before=false,last='';for(const c of [...at.childNodes]){
-    if((c as Element).matches?.('.sr-only,.pchip-alt,[hidden]'))continue;  // a pill's shorter forms stand in for its name, never beside it
-    const had=parts.length;if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
+    if((c as Element).matches?.('.pchip-alt')){shorter.push((c.textContent||'').trim());continue;}
+    if((c as Element).matches?.('.sr-only,[hidden]'))continue;
+    const had=parts.length,own=(c as Element).matches?.('.pchip-name');if(c.childNodes?.length)read(c);else{const words=(c.textContent||'').trim();if(wordsIn(words).length)parts.push(words);}
+    if(own)pill=[had,parts.length-had];
     const text=c.textContent||'';if(parts.length>had){if(before&&!/\s$/.test(last)&&!/^\s/.test(text))(c as Element).before?.(document.createTextNode(' '));before=true;}last=text||last;}};
   read(n);spoken.set(n,more);
+  const narrow=shorter.filter(Boolean).map(form=>[...parts.slice(0,pill[0]),form,...parts.slice(pill[0]+pill[1])].join(' '));
   if(!more&&!parts.length)return n;
   if(whole)parts.splice(0,whole.parts,parts.slice(0,whole.parts).join(' '));
   const shown=wordsIn(parts.join(' ')),begins=(text:string)=>{const said=wordsIn(text);return shown.every((w,i)=>said[i]===w);};
-  n.setAttribute('aria-label',!more?parts.join(', '):begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`);
+  const name=!more?parts.join(', '):begins(more)?more:whole&&begins(whole.words)?whole.words:/^\p{L}/u.test(parts[0])&&!whole?shownName(parts,more):`${parts.join(', ')}: ${more}`;
+  // In a narrow cell a pill shows a shorter form instead, or only the person's code (person_pill.ts): said last, so what is
+  // seen is always in the name, and who listens hears the name in full first.
+  const has=(text:string)=>{const said=wordsIn(name),words=wordsIn(text);return said.some((_,i)=>words.every((w,k)=>said[i+k]===w));};
+  n.setAttribute('aria-label',[name,...narrow.filter(x=>!has(x))].join(', '));
   return n;
 }
 /** What nameByShown was given beside the shown words, for a control whose words change later; undefined: named otherwise. */

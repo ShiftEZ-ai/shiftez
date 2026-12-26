@@ -36,6 +36,13 @@ def test_label_parts_use_the_particle_and_spoken_names_keep_the_full_name(client
     assert got == {'short': 'Dr K. Al Cooper · R2', 'bare': 'K. Al Cooper', 'code': 'ZZQ', 'comma': 'Dr Keiko Al Cooper, 0000', 'spokenCode': 'ZZQ, Dr Keiko Al Cooper', 'spokenFull': 'Dr Keiko Al Cooper · R2', 'known': 'N. Miller'}
 
 
+def test_person_label_parses_one_name_once_for_multiple_parts(client_modules):
+    expression = ("(()=>{let reads=0;const p={id:'p1',revision:1,get display_name(){reads++;return 'Dr Keiko Al Cooper';}};"
+                  "const text=m.personLabel(p,{parts:['short','full','first']},{level:'',code:''});return {text,reads};})()")
+    got = run(client_modules, 'person_label.js', expression)
+    assert got == {'text': 'Dr K. Al Cooper · Dr Keiko Al Cooper · Keiko', 'reads': 1}
+
+
 def test_only_labels_that_clash_in_a_view_expand_first_to_given_and_family_then_to_the_full_name(client_modules):
     expression = ("(()=>{const P=(id,n)=>({id,revision:1,display_name:n});"
                   "const a=P('a','Dr Keiko Al Cooper'),b=P('b','Dr Kopofiku Al Cooper'),c=P('c','Keiko Iris Al Cooper'),"

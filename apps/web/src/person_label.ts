@@ -7,6 +7,7 @@ import type {Row} from './types.js';
 
 export type LabelPart=typeof LABEL_PARTS[number];
 type Facts={level?:string;code?:string;programme?:string};
+type NameWords=ReturnType<typeof nameWords>;
 /** Registered once by app.ts: its catalogue lists (people, memberships, ranks), a person by id, and the label a screen
  *  without its own view uses (the person's own choice, else the department's). The facts a label reads (current rank,
  *  unique code) are worked out here from those lists (audit C19: the whole name pipeline lives in this module). */
@@ -86,8 +87,8 @@ export const LABEL_NAMES=Object.fromEntries(Object.entries(LABEL_PART_DEFINITION
 export const SEPARATORS=Object.fromEntries(Object.entries(LABEL_SEPARATORS).map(([k,d])=>[k,[d.text,d.label]])) as Record<PersonLabel['separator']&string,[string,string]>;
 /** What a part shows for this person: facts the caller knows (their current rank and programmes, their unique code) fill the rest.
  *  `expand` widens the short part where it clashes in a view (`distinctNames`): 1 says the given and family name, 2 the full name. */
-export function labelPart(person:Row|undefined,part:LabelPart,honorific:PersonLabel['honorific'],facts:Facts=source.facts(person),expand=0):string{
-  const n=nameWords(fullNameOf(person)),title=honorific==='none'||!n.title?'':n.title+' ';
+export function labelPart(person:Row|undefined,part:LabelPart,honorific:PersonLabel['honorific'],facts:Facts=source.facts(person),expand=0,parsed?:NameWords):string{
+  const n=parsed||nameWords(fullNameOf(person)),title=honorific==='none'||!n.title?'':n.title+' ';
   switch(part){
     case 'short':return title+(expand>1?n.bare:n.given.length?`${expand?n.given[0]:n.given[0][0]+'.'} ${n.family}`:n.family);
     case 'full':return title+n.bare;
@@ -114,8 +115,9 @@ export const namesHidden=()=>!current().parts.some(p=>p==='short'||p==='full');
 /** "Dr L. Haddad · R4": the parts that have a value, in order. Nothing to show falls back to the code, then the name. */
 export function personLabel(person:Row|undefined,label:PersonLabel,facts:Facts=source.facts(person),expand=0):string{
   if(!person)return '—';
-  const text=label.parts.map(p=>labelPart(person,p,label.honorific,facts,expand)).filter(Boolean).join(SEPARATORS[label.separator||'dot'][0]);
-  return text||facts.code||fullNameOf(person);
+  const full=fullNameOf(person),parsed=label.parts.length?nameWords(full):undefined;
+  const text=label.parts.map(p=>labelPart(person,p,label.honorific,facts,expand,parsed)).filter(Boolean).join(SEPARATORS[label.separator||'dot'][0]);
+  return text||facts.code||full;
 }
 /** Every schedule renderer names people through this (hooks.name): the page's label now (a view's Person label). */
 export const displayName=(person:Row|undefined,label=current())=>person?personLabel(person,label):fullNameOf(person);

@@ -154,9 +154,10 @@ def test_another_account_that_signs_in_over_the_page_never_finds_the_open_card(b
         end_sessions(h, page)
         reconnect(page)
         shade = page.locator('dialog.login-resume')
-        expect(shade).to_be_visible()
-        if not shade.get_by_label('Username or email', exact=True).is_visible():
-            shade.get_by_role('button', name='Use another account', exact=True).click()
+        name, another = shade.get_by_label('Username or email', exact=True), shade.get_by_role('button', name='Use another account', exact=True)
+        expect(name.or_(another).first).to_be_visible()  # the page is covered before the form is there
+        if not name.is_visible():
+            another.click()
         identify_again(shade, 'auditor' if 'auditor' in h.seed['identities'] else 'approver')[1].click()
         expect(shade).to_have_count(0, timeout=20000)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home', timeout=20000)

@@ -69,7 +69,7 @@ CLASSES += [s.JobPlanningContext, s.RuleLineValidity, s.RuleAttentionCounts, s.S
 CLASSES += [s.BrandingSettings, s.BrandingPublic, s.BrandingInput, s.BrandingStatus, s.BrandingImage, s.GenerationControls, s.SettingsHistory]
 CLASSES += [s.PwaManifest, s.PwaStatus, s.PushSubscribeInput, s.PushRotateInput, s.PushUnsubscribeInput, s.PushTestInput,
             s.NotificationPolicyInput, s.NotificationPreferencesInput, s.PwaRollbackInput, s.PwaSystemInput, s.PwaProviderResumeInput]
-CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
+CLASSES += [s.RuleLineEffectInput, s.RuleRelation, s.RuleLeavers, s.PromoteAdjustmentInput, s.PromoteAdjustmentSeed, s.RotaExtraction, s.ScoreCheckUpdateInput, s.ScoreCheckGapDecisionInput,
             s.ScoreCheckUndoInput, s.ScoreCheckSaveInput, s.ScoreCheckBatch, s.ScoreCheckAutoInput,
             s.ScoreCheckBenchmarkInput, s.ScoreCheckBenchmarkResult, s.AiProviderProfileInput,
             s.AiProviderKeyInput, s.AiProviderProfileRecord, s.AiCallRecord]

@@ -4,7 +4,7 @@
  *  here, so a contract change moves only this file. */
 import {get,request,command,serverChecking,rotaMeta,rotaWhole} from './api.js';
 import {couldntLoad} from './dom.js';
-import type {RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
+import type {RuleLeavers,RuleLine,RuleLineEffectInput,PromoteAdjustmentInput,PromoteAdjustmentSeed,RotaSummary} from './generated.js';
 import type {Row} from './types.js';
 
 /** How a line stands against the broader line with the same where: it takes over (`overrides`), or both apply and why. */
@@ -339,6 +339,7 @@ export const forgetActiveChoices=()=>{active=null;};
 export const USE_CHECKS='Use completed checks for approval';
 /** A proposal's relation and effect, only for drafts whose dates overlap its changed lines (rule_effects.review). */
 export type Review={policy_id:string;relations:Record<string,Relation>;effect:Effect[];ready:boolean;weakens_safety?:boolean;pending_retirement_ids?:string[];
+  /** Whom the proposal takes out of, or brings under, a mandatory line. */leavers?:RuleLeavers;
   /** Conditions for an approval bound to the checks shown. */can_decide?:boolean;requires_acknowledgement?:boolean;
   /** Why no check was needed (maintenance: lines only of people who left before them), said instead of an empty effect. */summary?:string|null};
 const proposalReviewPath=(policyId:string)=>`/api/policies/${encodeURIComponent(policyId)}/review`;

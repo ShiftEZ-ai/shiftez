@@ -11,6 +11,7 @@ from packages.domain.time import aware
 from packages.domain.validation import weakens_type_staffing
 from .clock_support import freeze_clock
 from .governance_support import identity
+from .legacy_lead import historical_type
 from .test_catalogue_preview import preview
 from .test_operations import batch, csv_source, mappings
 
@@ -194,6 +195,20 @@ def test_tightening_applies_and_a_mixed_reduction_waits_as_one_version(h):
             ('catalogue.update', h.seed['identities']['admin'], REASON),
             ('rule.propose', h.seed['identities']['admin'], REASON),
             ('policy.activate', h.seed['identities']['approver'], 'Independent staffing review')}
+
+
+def test_staffing_proposal_for_retained_team_lead_preserves_lead_when_payload_omits_it(h):
+    duty = historical_type(h, {'name': 'Synthetic retained lead duty', 'starts_on': '2020-01-01',
+        'definition': {**definition(), 'lead': {'most_turns': 2, 'most_turns_per': 'week'}}})
+
+    saved = save(h, duty, edit(duty, 1, 3))
+    proposal = saved['staffing_proposal']
+    assert proposal['source_revision'] == duty['revision']
+    assert saved['record'] == duty
+
+    activated = decide(h, proposal)['record']
+    assert activated['definition']['lead'] == duty['definition']['lead']
+    assert activated['definition']['requirements'][0]['minimum'] == 1
 
 
 @capability_edits

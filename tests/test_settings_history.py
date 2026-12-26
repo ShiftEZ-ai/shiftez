@@ -606,8 +606,8 @@ def test_a_clock_set_back_neither_hides_a_save_nor_shows_it_twice(on_each, monke
             assert [n for n in made if n % 2 == table] == sorted((n for n in made if n % 2 == table), reverse=True), (limit, made)
 
 
-def restorable_saves(h, section, values, moments, lag=timedelta(0)):
-    """Saves of page display or of scoring, one a value, with the version each made in the same instant, or `lag` before.
+def restorable_saves(h, section, values, moments, lag=None):
+    """Saves of page display or of scoring, one a value, with the version each made in the same instant, or its `lag` before.
     Written straight into the immutable tables, because only there the clock is ours. Returns the version ids, oldest first."""
     from apps.api.services.common import record
     model, kind = {'display': (m.DisplaySettingsVersion, 'department_display'),
@@ -628,7 +628,7 @@ def restorable_saves(h, section, values, moments, lag=timedelta(0)):
             ids.append(str(uuid4()))
             db.add(model(**common, id=ids[-1], revision=n + 1, definition=definition, created_at=at, previous_id=ids[-2] if n else None))
             db.flush()
-            db.add(m.DefinitionHistory(**common, kind=kind, object_id=department.id, object_revision=department.revision, created_at=at + lag,
+            db.add(m.DefinitionHistory(**common, kind=kind, object_id=department.id, object_revision=department.revision, created_at=at + (lag[n] if lag else timedelta(0)),
                                        snapshot=json.loads(json.dumps(record(department), default=str))))
             db.flush()
     return ids
@@ -1147,9 +1147,22 @@ def test_a_way_back_below_many_other_saves_never_names_what_was_before_an_older_
 def test_two_equal_saves_in_a_moment_take_back_the_change_not_each_other(on_each, section):
     """The second save changed nothing. Its version stands nearer to the record of the first than the first one's own."""
     h, start, ms = on_each, datetime(2026, 1, 5, 9, tzinfo=timezone.utc), timedelta(milliseconds=1)
-    ids = restorable_saves(h, section, [19, 20, 21, 21], [start, start + timedelta(minutes=1), start + timedelta(minutes=2), start + timedelta(minutes=2) + 4 * ms], lag=3 * ms)
+    ids = restorable_saves(h, section, [19, 20, 21, 21], [start, start + timedelta(minutes=1), start + timedelta(minutes=2), start + timedelta(minutes=2) + 4 * ms], lag=[3 * ms] * 4)
     for undo in latest_offers(h, section):
         assert (undo['payload']['version_id'], undo['latest']) == (ids[1], True)
+
+
+@pytest.mark.parametrize('section', ['display', 'auto_schedule'])
+def test_an_older_save_of_the_same_value_offers_no_undo_however_long_it_took(on_each, section):
+    """10, 11 and 10 again within a second. The first 10 took so long that the version of the last one stands nearer to
+    its record. A page that starts at it still offers nothing: it is not the latest change."""
+    h, start, ms = on_each, datetime(2026, 1, 5, 9, tzinfo=timezone.utc), timedelta(milliseconds=1)
+    ids = restorable_saves(h, section, [5, 6, 10, 11, 10], [start, start + timedelta(minutes=1), *(start + timedelta(minutes=2) + n * ms for n in (0, 810, 830))],
+                           lag=[ms, ms, 800 * ms, ms, ms])
+    for limit in (1, 2, 30):
+        listed = [entry for entry in every_page(h, section, limit) if entry['changes']]
+        offers = [(undo['payload']['version_id'], undo['latest']) if (undo := entry.get('undo')) else None for entry in listed]
+        assert offers == [(ids[3], True), (ids[3], False), None, (ids[1], False)], limit
 
 
 def test_settings_in_force_without_a_version_of_their_own_close_no_history(on_each):

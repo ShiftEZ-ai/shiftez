@@ -240,7 +240,7 @@ _scoring, _display = _readable(scoring_part), _readable(form_part)
 class _Versions:
     """The versions a department's snapshots were saved with, read by revision as the page goes back. A save is matched
     with its version by what both hold, never by time alone: a clock that was set back can not name a neighbour. Among
-    versions that hold the same, the one saved closest in time is taken; any of them brings back the same settings.
+    versions that hold the same, the last one before the save's record is taken; any of them brings back the same settings.
 
     `part` is what a restore of them brings back, `now` that part of what is in force."""
 
@@ -269,8 +269,8 @@ class _Versions:
         `part` are what it found and left behind, `first` whether the newest save of all was read. No version: not found.
 
         Saves are read newest first, so the first change that left what is in force is the latest one, and the order of
-        the versions says which it made, whatever the clock said. Where the newest versions do not reach that far, Undo
-        is offered only if it brings back what the save found; else its own version, which changes nothing."""
+        the versions says which it made, whatever the clock said. Undo is offered only if it brings back what the save
+        found. Where the newest versions do not reach that far, the save's own is offered instead: it changes nothing."""
         if part != self.now:
             self.settled = True
             return version if part is not None else None, False
@@ -280,11 +280,10 @@ class _Versions:
         if not (first or version and version.id in {row.id for row in held}):
             return None if complete or version is None else (version, False)
         self.settled = True
-        if complete and held:
-            return (held[-1], True) if held[-1].previous_id and was is not None else None
-        if complete or version is None:
-            return None if version else (None, False)
-        return version, was is not None and self._before(version) == was
+        brought = held[-1] if complete and held else None if complete else version
+        if brought and was is not None and self._before(brought) == was:
+            return brought, True
+        return None if complete and version else (version, False)
 
     def _before(self, version):
         found = self.db.scalar(select(self.model.definition).where(self.of, self.model.id == version.previous_id))
@@ -305,7 +304,8 @@ class _Versions:
             if found := [row for row, held in window if held == settings]:
                 # The next save may be far from this one again: other pages save into the same table.
                 self.held, self.sought = window, False
-                return min(found, key=lambda row: (abs(row.created_at - moment), row.revision))
+                # A save writes its version first, then its record: its own is the last one not after that.
+                return min(found, key=lambda row: (row.created_at > moment, abs(row.created_at - moment), row.revision))
         return None
 
     def _held(self, _):

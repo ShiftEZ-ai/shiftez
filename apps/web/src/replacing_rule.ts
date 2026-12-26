@@ -1,4 +1,5 @@
-// What a rule that replaces another limit changes, in words: every limit counts all the work of a period or of a run of days.
+// What a rule that replaces another limit changes, in words: a stricter number for a part of the work stands beside the limit,
+// a looser one holds where all the work is its own.
 import {SESSION_FIELDS} from './conditions.js';
 import type {Conditions} from './generated.js';
 
@@ -12,25 +13,65 @@ const namesSessions=(tree:Conditions|null|undefined):boolean=>(tree?.conditions|
 export const namesWork=(scope:Row|null|undefined)=>!!scope&&(FLAT.some(k=>Array.isArray(scope[k])?scope[k].length:scope[k])||namesSessions(scope.conditions)
   ||!!scope.weekdays&&scope.weekdays.length<7||(scope.start_time||'00:00')!=='00:00'||(scope.end_time||'24:00')!=='24:00');
 
-const period=(rule:Row)=>rule.window==='week'||rule.window_alignment==='calendar_week'?'week':rule.window==='day'?'day':rule.window_alignment==='calendar_month'?'month':'period';
+const NUMBER:Record<string,string>={max_hours:'hours',block_quota:'amount'};
+const numberOf=(rule:Row)=>rule[NUMBER[rule.kind]||'maximum'];
+const NO_MEASURE=['kind','hours','maximum','amount','target_amount','target_strength','starts_on','ends_on','repeat'];
+const measure=(rule:Row)=>JSON.stringify(Object.entries(rule).filter(([k,v])=>v!=null&&!NO_MEASURE.includes(k)).sort(([a],[b])=>a<b?-1:1));
 
-/** Beside a rule that replaces others: who and what keeps them. */
-export function replacesWords(names:string,count:number,definition:Row,ends:unknown=null):string{
-  const that=count===1?'that rule':'those rules',dates=ends?', on its dates':'';
-  if(!namesWork(definition.scope))return `Replaces only ${names} for the people this rule matches${dates}; everyone else keeps ${that}.`;
-  const counted=!isLimit(definition.rule)?'':RUNS.includes(definition.rule.kind)?' Days of other work still count.':` With both in one ${period(definition.rule)}, all of it counts and the lower number holds.`;
-  return `Replaces only ${names} for the work this rule names${dates}; everyone else, and all other work, keeps ${that}.${counted}`;
+export type Beside='people'|'stricter'|'looser'|'other';
+/** How a rule stands to a limit it replaces, as the check reads it (packages/domain/conditions.py `_beside`): one for people
+ *  has all their work; one for a part of the work is stricter (or the same), looser, or of another measure. */
+export function standing(own:Row,limit:Row):Beside{
+  if(!namesWork(own.scope))return 'people';
+  if(own.rule.kind!==limit.rule.kind||measure(own.rule)!==measure(limit.rule))return 'other';
+  return Number(numberOf(own.rule))>Number(numberOf(limit.rule))?'looser':'stricter';
 }
 
-const PLACE:Record<string,[string,string]>={service:['at this clinic','elsewhere'],session:['at this clinic','elsewhere'],location:['at this place','elsewhere'],
-  type:['of this duty type','of other types'],row:['of this duty type','of other types'],day:['on this day','on other days']};
+export type Limit={name:string;definition:Row;sentence:string};
+const inner=(sentence:string)=>sentence.replace(/\.$/,'');
+const lower=(text:string)=>text.charAt(0).toLowerCase()+text.slice(1);
+const PLACES=['service_id','service_ids','location_id','location_ids'];
+/** Whether the scope names clinics and places only: "there", else "this work". */
+const onlyPlaces=(scope:Row)=>{
+  const fields=(tree:Conditions|null|undefined):string[]=>(tree?.conditions||[]).flatMap(c=>'conditions' in c?fields(c):[c.field]);
+  const timed=scope.weekdays&&scope.weekdays.length<7||(scope.start_time||'00:00')!=='00:00'||(scope.end_time||'24:00')!=='24:00';
+  const named=[...FLAT.filter(k=>Array.isArray(scope[k])?scope[k].length:scope[k]),...fields(scope.conditions).filter(f=>SESSION_FIELDS.includes(f))];
+  return !timed&&named.every(k=>PLACES.includes(k));};
+
+/** Beside a rule that replaces others: what holds for the work it names and what holds in all. `where`: that work in words. */
+export function replacesWords(where:string,definition:Row,sentence:string,limits:Limit[],ends:unknown=null):string{
+  const dates=ends?', on its dates':'',names=(xs:Limit[])=>xs.map(x=>x.name).join(', '),keeps=(xs:Limit[])=>xs.length===1?'that rule':'those rules';
+  if(!namesWork(definition.scope))return `Replaces only ${names(limits)} for the people this rule matches${dates}; everyone else keeps ${keeps(limits)}.`;
+  const plain=limits.filter(x=>!isLimit(x.definition.rule)||!isLimit(definition.rule)),maximums=limits.filter(x=>!plain.includes(x));
+  const place=onlyPlaces(definition.scope),own=`${where||'The work this rule names'}: ${lower(inner(sentence))}`,run=RUNS.includes(definition.rule.kind);
+  const looser=maximums.filter(x=>standing(definition,x.definition)==='looser'),beside=maximums.filter(x=>!looser.includes(x));
+  const other=beside.filter(x=>standing(definition,x.definition)==='other');
+  const all=(xs:Limit[])=>xs.map(x=>`${inner(x.sentence)} in all`).join('. ');
+  return [plain.length?`Replaces only ${names(plain)} for the work this rule names${dates}; everyone else, and all other work, keeps ${keeps(plain)}.`:'',
+    looser.length?`${own} ${run?`when the last of them has ${place?'work there':'this work'}`:place?'with work only there':'with only this work'}${dates}. Otherwise ${lower(all(looser))}.`:'',
+    beside.length?`${own} ${place?'there':'in this work'}${dates}. ${all(beside)}.`:'',
+    other.length?`This rule can’t loosen ${names(other)}: the two count differently.`:'',
+    maximums.length&&[definition,...maximums.map(x=>x.definition)].some(d=>d.per_person?.length)?'Someone’s own number counts in place of the rule’s.':'']
+    .filter(Boolean).join(' ');
+}
+
+/** On a limit that others replace: for whom or for which work, and what still stands beside it. */
+export function replacedWords(limit:Row,by:{name:string;definition:Row}[]):string{
+  const names=(xs:typeof by)=>xs.map(x=>x.name).join(', ');
+  const beside=by.filter(x=>isLimit(limit.rule)&&isLimit(x.definition.rule)&&['stricter','other'].includes(standing(x.definition,limit))),rest=by.filter(x=>!beside.includes(x));
+  return [rest.length?`For some people${rest.some(x=>namesWork(x.definition.scope))?' or some of their work':''} this rule is replaced by ${names(rest)}.`:'',
+    beside.length?`It also holds in all beside ${names(beside)}.`:''].filter(Boolean).join(' ');
+}
+
+const PLACE:Record<string,string>={service:'at this clinic',session:'at this clinic',location:'at this place',type:'of this duty type',row:'of this duty type',day:'on this day'};
+const period=(rule:Row)=>rule.window==='week'||rule.window_alignment==='calendar_week'?'week':rule.window==='day'?'day':rule.window_alignment==='calendar_month'?'month':'period';
 
 /** Under a new number for one person or one part of the work and the dates chosen beside it, before it is sent. */
-export function ownNumberWords(name:string,rule:Row,target:string):string{
+export function ownNumberWords(name:string,rule:Row,target:string,number:number):string{
   if(target==='person'||target==='assignment')return `On these dates, this number holds for all of this person’s work, instead of “${name}”.`;
-  const [here,other]=PLACE[target]||PLACE.service;
+  const here=PLACE[target]||PLACE.service;
   if(!isLimit(rule))return `A narrower rule that replaces “${name}” on these dates for work ${here}.`;
-  if(RUNS.includes(rule.kind))return `On these dates, this number holds for work ${here}. Days with work ${other} still count.`;
-  const p=period(rule);
-  return `On these dates, this number holds for a ${p} with work only ${here}. With work ${other} in the same ${p}, all of it counts and the lower number holds.`;
+  if(!(number>Number(numberOf(rule))))return `On these dates, this number holds for work ${here}. “${name}” still holds for all work together.`;
+  return RUNS.includes(rule.kind)?`On these dates, this number holds when the last of them has work ${here}. Otherwise “${name}” holds.`
+    :`On these dates, this number holds for a ${period(rule)} with work only ${here}. Otherwise “${name}” holds for all work together.`;
 }

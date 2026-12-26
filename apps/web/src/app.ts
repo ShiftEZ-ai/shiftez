@@ -144,7 +144,7 @@ import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,numb
 import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
 import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
 import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
-import {namesWork,replacesWords} from './replacing_rule.js';
+import {replacedWords,replacesWords} from './replacing_rule.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
 import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
 import {candidateReview,diagnosticContext} from './candidate_review.js';
@@ -10066,9 +10066,9 @@ function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,posit
     }
     if(definition.workspace_id)notes.push(note('Applies to one rota only (added from that rota’s Rules & targets); other rotas are not affected.'));
     if(definition.calendar_entry_id)notes.push(note('Protected time from the academic calendar ('+name('programme_calendar_entries',definition.calendar_entry_id)+'). Change its days and hours from Programmes › Academic calendar.'));
-    if(definition.overrides?.length)notes.push(note(replacesWords(definition.overrides.map((id:string)=>name('policies',id)).join(', '),definition.overrides.length,definition,policy.ends_on)));
+    if(definition.overrides?.length)notes.push(note(replacesWords(whereShort(definition.scope||{},rule,name),definition,ruleSentence(rule,definition),definition.overrides.map((id:string)=>{const d=find('policies',id)?.definition;return {name:name('policies',id),definition:d||{rule:{},scope:{}},sentence:d?ruleSentence(d.rule,d):''};}),policy.ends_on)));
     const replacedBy=rows('policies').filter(p=>p.status!=='retired'&&(p.definition?.overrides||[]).includes(policy.id));
-    if(replacedBy.length)notes.push(note(`For some people${replacedBy.some(p=>namesWork(p.definition?.scope))?' or some of their work':''} this rule is replaced by ${replacedBy.map(p=>labelOf(p)+(p.status==='active'?'':' (waiting for approval)')).join(', ')}.${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
+    if(replacedBy.length)notes.push(note(`${replacedWords(definition,replacedBy.map(p=>({name:labelOf(p)+(p.status==='active'?'':' (waiting for approval)'),definition:p.definition})))}${canLookupRules()?' Use “Which rule applies?” to see who.':''}`));
     const details=ruleDetails(rule,zone());
     if(catalogueEntry){
       const names=namer(ctx()),catLines=(rule.lines||[]) as Parameters<typeof changeList>[2],settings=ruleSettingsOf(catalogueEntry,policy);

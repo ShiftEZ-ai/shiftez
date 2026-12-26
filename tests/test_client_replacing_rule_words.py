@@ -15,28 +15,59 @@ def said(client_modules, name, *calls):
     return json.loads(out.stdout)
 
 
-def test_a_rule_says_what_keeps_the_rule_it_replaces(client_modules):
-    people, week, days, month, advice, until = said(
-        client_modules, 'replacesWords', ['Hours', 1, {'scope': RANK, 'rule': WEEK}], ['Hours', 1, {'scope': CLINIC, 'rule': WEEK}],
-        ['Days', 1, {'scope': {'weekdays': [5, 6]}, 'rule': DAYS}], ['A, B', 2, {'scope': {'service_id': 'clinic'}, 'rule': MONTH}],
-        ['Wish', 1, {'scope': CLINIC, 'rule': {'kind': 'preference'}}], ['Hours', 1, {'scope': RANK, 'rule': WEEK}, '2027-07-01'])
+def limit(name, rule, sentence):
+    return {'name': name, 'definition': {'scope': {}, 'rule': rule}, 'sentence': sentence}
+
+
+FORTY, FIVE = limit('Hours', {**WEEK, 'hours': 40}, 'At most 40 hours per week.'), limit('Days', {**DAYS, 'maximum': 5}, 'At most 5 days in a row.')
+
+
+def test_a_rule_for_a_clinic_says_what_holds_there_and_what_in_all(client_modules):
+    def hours(number, scope=CLINIC, where='Clinic A', limits=(FORTY,), **more):
+        return [where, {'scope': scope, 'rule': {**WEEK, 'hours': number, **more}}, f'At most {number} hours per week.', list(limits)]
+    stricter, same, looser, nights, days, month, until = said(
+        client_modules, 'replacesWords', hours(12), hours(40), hours(48), hours(48, {'assignment_type_ids': ['night']}, 'Night'),
+        ['Clinic A', {'scope': CLINIC, 'rule': {**DAYS, 'maximum': 7}}, 'At most 7 days in a row.', [FIVE]],
+        ['Clinic A', {'scope': CLINIC, 'rule': {**MONTH, 'amount': 160}}, 'At most 160 planned hours each month.', [FORTY]], [*hours(12), '2027-07-01'])
+    assert stricter == 'Clinic A: at most 12 hours per week there. At most 40 hours per week in all.'
+    assert same == 'Clinic A: at most 40 hours per week there. At most 40 hours per week in all.'
+    assert looser == 'Clinic A: at most 48 hours per week with work only there. Otherwise at most 40 hours per week in all.'
+    assert nights == 'Night: at most 48 hours per week with only this work. Otherwise at most 40 hours per week in all.'
+    assert days == 'Clinic A: at most 7 days in a row when the last of them has work there. Otherwise at most 5 days in a row in all.'
+    assert month == ('Clinic A: at most 160 planned hours each month there. At most 40 hours per week in all. '
+                     'This rule can’t loosen Hours: the two count differently.')
+    assert until == 'Clinic A: at most 12 hours per week there, on its dates. At most 40 hours per week in all.'
+
+
+def test_a_rule_for_people_says_who_keeps_the_rule_it_replaces(client_modules):
+    people, two, advice = said(
+        client_modules, 'replacesWords', ['', {'scope': RANK, 'rule': {**WEEK, 'hours': 48}}, '', [FORTY]],
+        ['', {'scope': RANK, 'rule': {**WEEK, 'hours': 48}}, '', [FORTY, {**FORTY, 'name': 'More hours'}], '2027-07-01'],
+        ['Clinic A', {'scope': CLINIC, 'rule': {'kind': 'preference'}}, '', [limit('Wish', {'kind': 'preference'}, '')]])
     assert people == 'Replaces only Hours for the people this rule matches; everyone else keeps that rule.'
-    assert until == 'Replaces only Hours for the people this rule matches, on its dates; everyone else keeps that rule.'
-    other = 'for the work this rule names; everyone else, and all other work, keeps'
-    assert week == f'Replaces only Hours {other} that rule. With both in one week, all of it counts and the lower number holds.'
-    assert days == f'Replaces only Days {other} that rule. Days of other work still count.'
-    assert month == f'Replaces only A, B {other} those rules. With both in one month, all of it counts and the lower number holds.'
-    assert advice == f'Replaces only Wish {other} that rule.'
+    assert two == 'Replaces only Hours, More hours for the people this rule matches, on its dates; everyone else keeps those rules.'
+    assert advice == 'Replaces only Wish for the work this rule names; everyone else, and all other work, keeps that rule.'
+
+
+def test_a_replaced_limit_says_what_stands_beside_it(client_modules):
+    def by(name, number, scope=CLINIC):
+        return {'name': name, 'definition': {'scope': scope, 'rule': {**WEEK, 'hours': number}}}
+    beside, both, rank = said(client_modules, 'replacedWords', [FORTY['definition'], [by('Clinic A', 12)]],
+                              [FORTY['definition'], [by('Clinic A', 12), by('Clinic B', 48)]], [FORTY['definition'], [by('Rank', 12, RANK)]])
+    assert beside == 'It also holds in all beside Clinic A.'
+    assert both == 'For some people or some of their work this rule is replaced by Clinic B. It also holds in all beside Clinic A.'
+    assert rank == 'For some people this rule is replaced by Rank.'
 
 
 def test_a_new_number_says_which_work_it_holds_for(client_modules):
-    person, clinic, days, kind = said(client_modules, 'ownNumberWords', ['Hours', WEEK, 'person'], ['Hours', WEEK, 'service'],
-                                      ['Days', DAYS, 'location'], ['Hours', MONTH, 'type'])
+    hours, days = {**WEEK, 'hours': 40}, {**DAYS, 'maximum': 5}
+    person, lower, higher, run, kind = said(client_modules, 'ownNumberWords', ['Hours', hours, 'person', 12], ['Hours', hours, 'service', 12],
+                                            ['Hours', hours, 'service', 48], ['Days', days, 'location', 7], ['Hours', {**MONTH, 'amount': 100}, 'type', 120])
     assert person == 'On these dates, this number holds for all of this person’s work, instead of “Hours”.'
-    assert clinic == ('On these dates, this number holds for a week with work only at this clinic. With work elsewhere in the same week, '
-                      'all of it counts and the lower number holds.')
-    assert days == 'On these dates, this number holds for work at this place. Days with work elsewhere still count.'
-    assert kind.startswith('On these dates, this number holds for a month with work only of this duty type. With work of other types')
+    assert lower == 'On these dates, this number holds for work at this clinic. “Hours” still holds for all work together.'
+    assert higher == 'On these dates, this number holds for a week with work only at this clinic. Otherwise “Hours” holds for all work together.'
+    assert run == 'On these dates, this number holds when the last of them has work at this place. Otherwise “Days” holds.'
+    assert kind == 'On these dates, this number holds for a month with work only of this duty type. Otherwise “Hours” holds for all work together.'
 
 
 def test_whole_days_and_every_weekday_name_no_part_of_the_work(client_modules):

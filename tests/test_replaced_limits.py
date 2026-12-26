@@ -1,7 +1,7 @@
 """A mandatory limit, and a rule that replaces it for a clinic, a place, a duty type, weekdays or dates (#4930).
 
-Every limit counts all the work of a period or of a run of days. It holds there when some of those hours are its own: the
-replacing one has the duties it names, the general one all others. Where both have hours in one period, both hold."""
+The general limit counts all the work of a period or of a run of days, unless every hour there is one of the other rule's
+and that one is looser. A stricter one stands beside it and counts the duties it names (weeks: test_clinic_numbers.py)."""
 import copy
 from datetime import date, datetime, time, timezone
 
@@ -111,10 +111,10 @@ def test_an_advice_comes_back_too():
     assert reported(rota(six(), limit)) == [('general', 48.0, 'warning')]
 
 
-@pytest.mark.parametrize('own,expected,count', [(48, [], 6), (56, [], 6), (30, [('own', 48.0, 'error')], 3)])
-def test_work_at_the_clinic_follows_the_clinics_number_only(own, expected, count):
+@pytest.mark.parametrize('own,expected,count', [(48, [], 6), (56, [], 6), (30, [('general', 48.0, 'error'), ('own', 48.0, 'error')], 3)])
+def test_work_at_the_clinic_follows_the_clinics_number(own, expected, count):
     limit = limits('hours a month', own, DUTIES['a clinic'])
-    assert reported(rota(six('own'), limit)) == expected
+    assert sorted(reported(rota(six('own'), limit))) == expected
     assert placed(rota(six('own'), limit, placed=False)) == count
 
 
@@ -125,13 +125,14 @@ WORK = {'a clinic': (six('own'), six()), 'a duty type': (six(kind='night'), six(
 @pytest.mark.parametrize('names', WORK)
 @pytest.mark.parametrize('who', PEOPLE)
 def test_a_rule_that_names_people_and_a_part_of_their_work(who, names):
-    """Their other work has the general number, the named part the rule's own."""
+    """All their work has the general number, the named part a stricter one of its own."""
     scope = {**all_of(PEOPLE[who], *DUTIES[names].get('conditions', {}).get('conditions', ())),
              **{key: value for key, value in DUTIES[names].items() if key == 'weekdays'}}
     inside, outside = WORK[names]
     limit = limits('hours a month', 24, scope)
     worked = sum(8 if kind == 'day' else 12 for _, kind, _ in inside)
-    assert reported(rota(inside, limit)) == [('own', float(worked), 'error')]
+    over = [('general', float(worked), 'error')] if worked > 40 else []
+    assert sorted(reported(rota(inside, limit))) == [*over, ('own', float(worked), 'error')]
     assert reported(rota(outside, limit)) == [('general', 48.0, 'error')]
     assert placed(rota(outside, limit, placed=False)) == 5
 
@@ -223,11 +224,13 @@ def test_work_under_both_limits_counts_together_against_the_looser_one(kind):
 
 
 @pytest.mark.parametrize('kind', [kind for kind in KINDS if KINDS[kind][4]])
-def test_work_under_both_limits_counts_together_against_the_stricter_one(kind):
+def test_a_stricter_number_counts_its_own_work_and_the_general_one_all(kind):
+    """Three days elsewhere and three at the clinic, which allows three."""
     duties, limit = mixed(kind, 'elsewhere', 'own'), pair(kind, KINDS[kind][4], DUTIES['a clinic'])
-    last_day = kind == 'days in a row'  # the last day of a run has its number
-    assert cited(rota(duties, limit)) == ({'own'} if last_day else {'own', 'general'})
-    assert placed(rota(duties, limit, placed=False)) == (5 if last_day else 3)
+    assert cited(rota(duties, limit)) == {'general'}
+    assert placed(rota(duties, limit, placed=False)) == 5
+    more = [*duties[:2], *((day, 'day', 'own') for day in range(2, 6))]
+    assert cited(rota(more, limit)) == {'general', 'own'}
 
 
 @pytest.mark.parametrize('who', PEOPLE)
@@ -359,9 +362,10 @@ def test_a_rule_for_a_time_of_day_takes_no_duty_that_is_mostly_outside_it(kind):
 
 @pytest.mark.parametrize('clock,found', [(NIGHTS, set()), ({'start_time': '20:00', 'end_time': '07:30'}, {'general'})], ids=['whole nights', 'half an hour less'])
 def test_a_night_that_leaves_the_named_time_counts_for_both(clock, found):
+    """48 hours of nights: under 60 of their own, over everyone's 40."""
     duties = [(day, 'night', 'elsewhere') for day in (0, 1, 2, 3)]
     assert cited(rota(duties, pair('hours a week', 60, clock))) == found
-    assert cited(rota(duties, pair('hours a week', 36, clock))) == found | {'own'}
+    assert cited(rota(duties, pair('hours a week', 36, clock))) == {'general', 'own'}
 
 
 MONDAY, SATURDAY, SUNDAY = {'weekdays': [0]}, 5, 6
@@ -373,7 +377,7 @@ MONDAY, SATURDAY, SUNDAY = {'weekdays': [0]}, 5, 6
     ([(4, 'day'), (5, 'day'), (6, 'night')], 5, {'general'}),
     ([(4, 'day'), (5, 'day'), (6, 'day'), (7, 'day')], 5, set()),  # only work inside Monday on the last day: the general one gives way
     ([(3, 'day'), (4, 'day'), (5, 'day'), (6, 'day'), (7, 'day')], 4, {'general', 'own'}),
-    ([(4, 'day'), (5, 'day'), (6, 'day'), (7, 'day')], 3, {'own'}),
+    ([(4, 'day'), (5, 'day'), (6, 'day'), (7, 'day')], 3, {'general'}),  # the same number: one Monday is no run of four
 ], ids=['into Tuesday', 'from Sunday, 4', 'from Sunday, 5', 'inside Monday', 'four days before Monday', 'inside Monday, 3'])
 def test_days_in_a_row_up_to_a_monday_with_its_own_number(duties, number, found):
     """Everyone three days in a row. A duty on the last day is taken whole: with hours on both sides of a midnight it counts for both."""
@@ -384,12 +388,12 @@ def test_days_in_a_row_up_to_a_monday_with_its_own_number(duties, number, found)
 
 
 @pytest.mark.parametrize('rule,field', WEEKLY['hours'], ids=['a week', 'a calendar week'])
-def test_a_strict_rule_for_mondays_begins_at_midnight(rule, field):
-    """36 h until Sunday 24:00 are under everyone's 48. The Monday's 24 holds in the week in which it has hours."""
-    limit = written(rule, field, 48, 24, MONDAY)
+def test_a_strict_rule_for_mondays_counts_mondays(rule, field):
+    """8 h on Mondays, 48 h in all. It reads a duty by its start, like a rule for Mondays that replaces nothing."""
+    limit = written(rule, field, 48, 8, MONDAY)
     first = [(day, 'day', 'elsewhere') for day in (1, 2, 3, 4)] + [(6, 'night', 'elsewhere')]
-    assert broken(rota(first, limit)) == set()
-    assert broken(rota([*first, (8, 'day', 'elsewhere'), (9, 'day', 'elsewhere'), (10, 'day', 'elsewhere')], limit)) == {('own', SECOND_WEEK)}
+    assert broken(rota([*first, *((day, 'day', 'elsewhere') for day in (8, 9, 10))], limit)) == set()
+    assert broken(rota([*first, (7, 'night', 'elsewhere')], limit)) == {('own', SECOND_WEEK)}
 
 
 @pytest.mark.parametrize('kind', KINDS)
@@ -415,7 +419,17 @@ def test_a_weekend_rule_has_no_hours_after_the_weekend():
 
 STAYS = ('locked here', 'another department', 'outside commitment')
 DAYS_IN_A_ROW, SATURDAYS_IN_A_ROW = [0, 1, 2, 3], [5, 12, 19]
-KEPT = {'days': ('days in a row', 5, 3, DAYS_IN_A_ROW), 'weekends': ('weekends in a row', 4, 2, SATURDAYS_IN_A_ROW)}
+KEPT = {'days': ('days in a row', 2, 3, 5, DAYS_IN_A_ROW), 'weekends': ('weekends in a row', 1, 2, 4, SATURDAYS_IN_A_ROW)}
+
+
+MORNINGS = {'start_time': '08:00', 'end_time': '12:00'}
+
+
+def two_looser(rule, field, general, own, kept, scope=MORNINGS):
+    """Everyone's number, a looser one at the clinic and a still looser one for the kept work: with both, the lower of the two
+    looser ones counts it all."""
+    return [*written(rule, field, general, own, DUTIES['a clinic']),
+            policy('kept', {**rule, field: kept}, scope, overrides=[uid('general')])]
 
 
 def with_kept_mornings(limit, mornings, afternoons, stays, clinic='elsewhere', second=True):
@@ -474,10 +488,10 @@ def only_somebody_else(data, there, other):
 @pytest.mark.parametrize('stays', STAYS)
 @pytest.mark.parametrize('kind', KEPT)
 def test_kept_work_does_not_open_the_clinics_limit_for_a_new_duty(kind, stays, second):
-    """The clinic's number holds only for a run that ends with a duty there. The kept work alone is under everyone's number,
-    and over the clinic's as soon as its last day has a duty at the clinic: the first person cannot have that one."""
-    name, general, own, mornings = KEPT[kind]
-    limit = written(KINDS[name][0], 'maximum', general, own, DUTIES['a clinic'])
+    """The clinic's number holds only for a run that ends with a duty there. The kept work alone is under its own number, and
+    over the clinic's as soon as its last day has a duty at the clinic: the first person cannot have that one."""
+    name, general, own, stay, mornings = KEPT[kind]
+    limit = two_looser(KINDS[name][0], 'maximum', general, own, stay)
     data = with_kept_mornings(limit, mornings, [(mornings[-1], 'own'), (8, 'elsewhere')], stays, second=second)
     only_somebody_else(data, {'days': '2027-06-17', 'weekends': '2027-07-03'}[kind], '2027-06-22')
 
@@ -486,7 +500,7 @@ def test_kept_work_does_not_open_the_clinics_limit_for_a_new_duty(kind, stays, s
 @pytest.mark.parametrize('kind', KEPT)
 def test_kept_work_that_is_over_a_limit_leaves_the_rest_of_the_rota_to_plan(kind, clinic):
     """Nothing a run decides can repair the kept work: it is reported, and the open duties are still filled."""
-    name, _, _, mornings = KEPT[kind]
+    name, _, _, _, mornings = KEPT[kind]
     over, wide = len(mornings) - 1, len(mornings) + 1
     limit = written(KINDS[name][0], 'maximum', *((wide, over) if clinic == 'own' else (over, wide)), DUTIES['a clinic'])
     data = with_kept_mornings(limit, mornings, [(8, 'elsewhere'), (9, 'own')], 'locked here', clinic)
@@ -500,16 +514,16 @@ def test_kept_work_that_is_over_a_limit_leaves_the_rest_of_the_rota_to_plan(kind
 @pytest.mark.parametrize('second', [True, False], ids=['two people', 'one person'])
 def test_kept_weekends_do_not_open_the_clinics_number_of_weekends_a_month(second):
     """The afternoon at the clinic is on a weekend that is worked already: it adds the clinic's number and no weekend."""
-    limit = written({'kind': 'block_quota', **SPAN, **PERIODS['weekends a month'][0]}, 'amount', 3, 1, DUTIES['a clinic'])
+    limit = two_looser({'kind': 'block_quota', **SPAN, **PERIODS['weekends a month'][0]}, 'amount', 0, 1, 3)
     data = with_kept_mornings(limit, [5, 12], [(12, 'own'), (8, 'elsewhere')], 'locked here', second=second)
     only_somebody_else(data, '2027-06-26', '2027-06-22')
 
 
 @pytest.mark.parametrize('second', [True, False], ids=['two people', 'one person'])
 def test_kept_mondays_do_not_open_the_clinics_number_for_each_weekday(second):
-    """Two kept Mondays are under everyone's number and over the clinic's, which a duty there on a Tuesday would bring in."""
+    """Two kept Mondays are under their own number and over the clinic's, which a duty there on a Tuesday would bring in."""
     rule = {'kind': 'max_duties', 'window': 'rolling', 'window_days': 14, 'group_by': 'weekday'}
-    data = with_kept_mornings(written(rule, 'maximum', 3, 1, DUTIES['a clinic']), [0, 7], [(8, 'own'), (9, 'elsewhere')], 'locked here', second=second)
+    data = with_kept_mornings(two_looser(rule, 'maximum', 0, 1, 3, {'weekdays': [0, 2]}), [0, 7], [(8, 'own'), (9, 'elsewhere')], 'locked here', second=second)
     only_somebody_else(data, '2027-06-22', '2027-06-23')
 
 
@@ -523,8 +537,8 @@ def everywhere(kind, duties, limit):
     names, first, last = {p['id']: p['name'] for p in limit}, date(2027, 6, 14), date(2027, 6, 21)
     span = [datetime.combine(day, time(), timezone.utc) for day in (first, last)]
     tight = copy.deepcopy(limit)
-    for p in tight:
-        p['definition']['rule'].update({key: 0.5 if key == 'hours' else 1 for key in ('hours', 'maximum') if key in p['definition']['rule']})
+    for n, p in enumerate(tight):  # the second one stays the looser one
+        p['definition']['rule'].update({key: (1 + n / 2) * (0.5 if key == 'hours' else 1) for key in ('hours', 'maximum') if key in p['definition']['rule']})
     out = {'check': cited(rota(duties, tight))}
     if kind in ('hours a week', 'duties a week'):
         out['workload'] = {row['policy_name'] for row in person_workload._limits(data, uid('p0'), first, last)}
@@ -610,8 +624,8 @@ def test_a_shared_out_limit_for_a_rank_and_a_part_of_the_work_keeps_the_share_of
     scope = {**all_of(rank), **part} if 'weekdays' in part else all_of(rank, part)
 
     def month(days, **more):
-        limit = limits('hours a month', 100, scope, **share)
-        limit[0]['definition']['rule']['amount'] = 200
+        limit = limits('hours a month', 30, scope, **share)
+        limit[0]['definition']['rule']['amount'] = 20
         data = rota([(day, 'day', 'own') for day in days], limit, **more)
         [mine] = [row for row in data['memberships'] if row['person_id'] == uid('p0')]
         before, after = (OTHER_RANK, RANK) if late else (RANK, OTHER_RANK)
@@ -619,6 +633,6 @@ def test_a_shared_out_limit_for_a_rank_and_a_part_of_the_work_keeps_the_share_of
             {**mine, 'id': uid('until'), 'ends_on': '2027-06-21', 'category_id': before},
             {**mine, 'id': uid('from'), 'starts_on': '2027-06-21', 'category_id': after}]
         return data
-    few, many = ([0, 1, 7] if late else [0, 7, 8]), [0, 1, 2, 7, 8, 9]  # 24 hours and 48: the share of 100 is 45
-    assert reported(month(few)) == [] and placed(month(few, placed=False)) == 3
-    assert ('own', 48.0, 'error') in reported(month(many)) and placed(month(many, placed=False)) == 5
+    first = 7 if late else 0  # 8 hours and 16, all as that rank: the share of 30 is 13, that of the rank's own days would be 6
+    assert reported(month([first])) == [] and placed(month([first], placed=False)) == 1
+    assert reported(month([first, first + 1])) == [('own', 16.0, 'error')] and placed(month([first, first + 1], placed=False)) == 1

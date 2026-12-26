@@ -1148,7 +1148,8 @@ function exceptionAct(r:MapRule,t:Target,policy:Row|undefined):HTMLElement{
   const submit=el('button',{type:'submit',class:'button primary small'},'Send for approval');
   const hint=el('small',{class:'muted'});
   const sync=()=>{const wv=isWaive();if(numRow)numRow.hidden=wv;if(num)num.required=!wv;
-    hint.textContent=wv?`“${r.name}” won’t apply to them on these dates once an approver agrees.`:`${ownNumberWords(r.name,(policy.definition as Row).rule,t.kind)} It applies once an approver activates it.`;};
+    hint.textContent=wv?`“${r.name}” won’t apply to them on these dates once an approver agrees.`:`${ownNumberWords(r.name,(policy.definition as Row).rule,t.kind,Number(num?.value))} It applies once an approver activates it.`;};
+  num?.addEventListener('input',sync);
   form.append(title,...(mode?[mode]:[]),...(numRow?[numRow]:[]),dates,reason,el('span',{class:'rk-inline-row'},submit),hint);
   sync();
   form.addEventListener('submit',async e=>{e.preventDefault();submit.disabled=true;

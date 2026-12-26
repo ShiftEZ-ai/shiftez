@@ -23,7 +23,7 @@ from .recurrence import active_absence_closure_policies, counts_in_workload_targ
 from .participation import presence_intervals
 from .weekends import presence_weekends
 from .conditions import (LINES, NOTHING, PERSON, absolute_values, active_rules, bind_level_window, conditions_match, evaluate as matches_conditions,
-                         freeze_key, has_session_lines, own_hours, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
+                         freeze_key, has_session_lines, own_hours, read_once, reported_rule_id, scope_tree, counting_key, counting_views, flat_scope_values,
                          personal_count_bucket, personal_scope_visible,
                          quota_target_scope, replaced_people, scope_matches_throughout, scope_has_duty_witness, ScopeContextLimit, SCOPE_CONTEXT_BUDGET)
 from .input_manifest import digest
@@ -1833,6 +1833,7 @@ def evaluate_quotas(data, add, ancestor_ids, exception_for, *, policy_ids=None, 
     report["rows"].sort(key=lambda row: (row["display_name"].casefold(), row["person_id"], row["policy_id"], counting_key(row)))
     if quality_measurements:
         report['_allocation_quality_measurements'] = list(quality_measurements.values())
+    report['rows'] = read_once(policies, report['rows'], lambda row: (quota_identity(row), row['person_id']))
     return report
 
 

@@ -1121,7 +1121,7 @@ def rule_holds(data, person_id, shift, a, b, *, rotation_at=None, at_start=NOTHI
             return {value for value in values if _inherited_level(data, value, person_id, a, b, shift=shift)}
         if field == OVERRIDDEN:
             lo, hi = held_a, held_b  # a maximum reads at the duty's start which of two limits has it
-            return {o['id'] for o in selector_policies(data, values) if valid_dates(o, lo, hi, zone)
+            return {value for value, o in replacers(data, values) if valid_dates(o, lo, hi, zone)
                     and scope_matches_throughout(data, o['definition']['scope'], person_id, shift, lo, hi, rotation_at=rotation_at)}
         if field == 'tags':
             person = data.get('_safety_person_tags', data['people']).get(person_id, {})
@@ -1232,6 +1232,20 @@ def selector_policies(data, values, *, person_id=None):
             else entry[8].get((value, person_id), ())))
 
 
+def replacers(data, values):
+    """(value, copy) for each copy that replaces a limit: all of a rule, or after a '#' only some of its lines (-1: its
+    own number), where a clinic's number is looser for some people only."""
+    for value in values:
+        source, _, lines = value.partition('#')
+        for copy in selector_policies(data, [source]):
+            if not lines or str(_line_of(copy)) in lines.split(','):
+                yield value, copy
+
+
+def _line_of(copy):
+    return (copy.get('template_line') or {}).get('line', -1)
+
+
 def _winners(data, values):
     """Original source lines referenced by a selector, indexed by explicitly named people when possible."""
     from .validation import named_people
@@ -1291,7 +1305,7 @@ def replaced_people(data, scope):
             elif c['field'] != OVERRIDDEN:
                 kept.append(c)
             elif whole := [v for v in absolute_values(c) or []
-                           if not any(session_side(o['definition']) for o in selector_policies(data, [v]))]:
+                           if not any(session_side(o['definition']) for _, o in replacers(data, [v]))]:
                 kept.append({**{key: value for key, value in c.items() if key != 'value'}, 'values': whole})
         return {**t, 'conditions': kept} if kept else None
     return {**scope, 'conditions': tree(scope['conditions'])} if scope.get('conditions') else scope
@@ -1374,7 +1388,7 @@ def selector_dependencies(policies, tree, cache=None):
                     if guard:
                         inherited.append((key, level_selector(guard)[1]))
             elif c['field'] == OVERRIDDEN:
-                policy_refs.update(absolute_values(c) or [])
+                policy_refs.update(value.partition('#')[0] for value in absolute_values(c) or [])
             elif c['field'] == OWN_LINE:
                 owner_refs.update(absolute_values(c) or [])
             elif c['field'] == INHERITED_LEVEL:
@@ -2043,7 +2057,7 @@ def replacing_rules(data, scope):
     """The rules that replace the limit of this scope for a part of its work."""
     by = {value for line in (scope.get('conditions') or {}).get('conditions', ()) if line.get('field') == OVERRIDDEN
           for value in absolute_values(line) or ()}
-    return list(selector_policies(data, sorted(by))) if by else []
+    return [copy for _, copy in replacers(data, sorted(by))] if by else []
 
 
 def _own_points(data, policy, scope, person_id, a, b, replaced=False):
@@ -2381,28 +2395,29 @@ def active_rules(policies, overrides=True, context=None, *, read_quality=None):
                     continue  # Historical override records never waive a protected safety obligation, nor an advice a must.
                 # once per bound a range is checked as (as when ranges were split before their lines)
                 replaced_by.setdefault(target, []).extend([p['id']] * (2 if _is_range(p['definition']['rule']) else 1))
-    out = []
-    counted = _counted_scopes(live, replaced_by)
+    out, made = [], []
     versioned = multiple_versions(live)
     for p in live:
         if context and (check := context.get('_check_budget')):
             check()
         # A catalogue rule's lines are its copies (packages/domain/rule_lines.py); nothing overrides it.
         if p['definition']['rule']['kind'] == 'catalogue':
-            out.extend(expand(catalogue_source_policy(p, versioned)))
+            made.append((p, None, expand(catalogue_source_policy(p, versioned))))
             continue
-        for copy in source_edits(_copies(p, replaced_by, line_field, line_rule)):
+        made.append((p, True, list(source_edits(_copies(p, replaced_by, line_field, line_rule)))))
+    beside = _beside(live, made, replaced_by) if replaced_by else None
+    for p, limit, copies in made:
+        if limit is None:
+            out.extend(copies)
+            continue
+        for copy in copies if beside is None else (read for c in copies for read in beside(c)):
             definition = copy['definition']
             stored = definition.get('severity', 'mandatory')
             severity = effective_severity(definition['rule']['kind'], stored,
                                           advisory_slot=copy.get('_advisory_catalogue_slot', False))
             if severity != stored:
                 copy = {**copy, 'definition': {**definition, 'severity': severity, 'strength': 'medium'}}
-            if p['id'] in counted and _counts_all(copy['definition']['rule']):
-                # One rule takes the other's place where it applies; the work itself counts for both.
-                out.extend({**copy, '_counted_scope': scope} for scope in counted[p['id']] or [without_level(copy['definition']['scope'], OVERRIDDEN)])
-            else:
-                out.append(copy)
+            out.append(copy)
     if not any(p.get('_current_safety_scope') or p.get('_skip_safety_scope') or p.get('_draft_exclusions') for p in live):
         return out
     resolved = []
@@ -2433,6 +2448,108 @@ def _counts_all(rule):
     return rule['kind'] in REPLACED_COUNTS or rule['kind'] == 'block_quota' and rule.get('comparison') == 'maximum'
 
 
+def _number(rule):
+    field = {'block_quota': 'amount', 'max_hours': 'hours'}.get(rule['kind'], 'maximum')
+    return rule.get(field)
+
+
+def _measure(rule):
+    """What a maximum counts and over which period, without its number: only two with the same measure are looser or
+    stricter than each other."""
+    from .rule_lines import resolved_settings
+    number = {'kind', 'hours', 'maximum', 'amount', 'maximum_amount', 'target_amount', 'target_strength'}
+    measure = {key: value for key, value in resolved_settings(rule['kind'], rule).items() if key not in number and value is not None}
+    if rule['kind'] == 'block_quota':  # the dates are part of the period only where they set its edges
+        first, last, repeat, anchor = (measure.pop(name, None) for name in ('starts_on', 'ends_on', 'repeat', 'window_anchor_on'))
+        if measure['window_alignment'] == 'fixed' and measure.get('window_days'):
+            measure['edge'] = date.fromisoformat(str(anchor or first)).toordinal() % measure['window_days']
+        elif measure['window_alignment'] in ('rolling', 'fixed') and not measure.get('window_days'):
+            measure['edge'] = str(first), str(last), repeat
+    return measure
+
+
+def _beside(live, made, replaced_by):
+    """What becomes of the copies of maximums that replace one another (#4930), as a reader of one copy.
+
+    A rule for people replaces the limit for all their work. A rule for a part of the work (a clinic, place, duty type,
+    weekdays, a time of day) replaces it only with a looser number of the same measure, and only where all the work is its
+    own (`_counted_scope`). With a stricter number, or one that cannot be compared, it stands beside the limit: both hold,
+    each counting what it names. Where people have numbers of their own, that is asked line by line."""
+    from .rule_map import session_side
+    maximums = {}
+    for p, limit, copies in made:
+        if limit and (p['id'] in replaced_by or p['definition'].get('overrides')):
+            maximums[p['id']] = [c for c in copies if _counts_all(c['definition']['rule'])]
+    measures = {id(c): _measure(c['definition']['rule']) for copies in maximums.values() for c in copies}
+
+    def above(own, limit):
+        a, b = _number(own['definition']['rule']), _number(limit['definition']['rule'])
+        return a is not None and b is not None and a > b and measures[id(own)] == measures[id(limit)]
+
+    def looser(own, limit):
+        return not session_side(own['definition']) or above(own, limit)
+
+    def replacing(limit, chosen):
+        """The rules that replace this limit, each with only its `chosen` lines ("id#lines") where that is not all of it."""
+        values = []
+        for source in replaced_by.get(limit['id'], ()):
+            copies = maximums.get(source) or ()
+            others = {_line_of(c) for c in copies if not chosen(c)}
+            lines = sorted({_line_of(c) for c in copies} - others)
+            if lines or not copies:
+                values.append(source + '#' + ','.join(map(str, lines)) if others else source)
+        return values
+
+    def counts(own, limit):
+        """The work a looser number counts: what the limit counts, without the people whose own rule gives them as much."""
+        people = replacing(limit, lambda c: not session_side(c['definition']) and not above(own, c)) if session_side(own['definition']) else []
+        people = [value for value in people if maximums.get(value.partition('#')[0])]
+        return people, (_replaced_by_only(limit, people)['definition']['scope'] if people else without_level(limit['definition']['scope'], OVERRIDDEN))
+    kept = {id(c): replacing(c, lambda own, limit=c: looser(own, limit)) for i in replaced_by for c in maximums.get(i, ())}
+    edges = {i: [v.partition('#')[0] for c in maximums[i] for v in kept[id(c)]] if maximums.get(i) else sources for i, sources in replaced_by.items()}
+    counted = _counted_scopes(live, {i: sources for i, sources in edges.items() if sources})
+
+    def read(source):
+        ident, copy = source['id'], source
+        if ident not in maximums or not _counts_all(copy['definition']['rule']):
+            return [copy]
+        own, limits = without_level(copy['definition']['scope'], OVERRIDDEN), counted.get(ident) or {}
+        if values := kept.get(id(source)):
+            copy = _replaced_by_only(copy, values)
+        elif ident in replaced_by:
+            copy = {**copy, 'definition': {**copy['definition'], 'scope': own}}
+        alone = {**copy, '_counted_scope': own} if values else copy
+        found = {root: [c for c in maximums[root] if looser(source, c)] for root in limits}
+        if not any(found.values()):
+            return [alone]
+        counted_work = [counts(source, c) for copies in found.values() for c in copies]
+        if all(len(copies) == len(maximums[root]) for root, copies in found.items()) and not any(people for people, _ in counted_work):
+            return [{**copy, '_counted_scope': scope} for scope in limits.values()]
+        # Looser for some people only: for the others it counts its own work.
+        return [alone, *({**copy, '_counted_scope': scope} for _, scope in counted_work)]
+    return read
+
+
+def read_once(policies, rows, key, actual=lambda row: row['actual']):
+    """One row for a limit, person and period. Where `_beside` reads a looser number twice, by its own work and by all
+    counted work, the larger count stands."""
+    if not any('_counted_scope' in policy for policy in policies):
+        return rows
+    out = {}
+    for row in rows:
+        k = key(row)
+        if k not in out or (actual(row) or 0) > (actual(out[k]) or 0):
+            out[k] = row
+    return list(out.values())
+
+
+def _replaced_by_only(copy, values):
+    """The copy of a replaced limit, replaced by no others than these."""
+    scope = copy['definition']['scope']
+    lines = [{**line, 'values': values} if line.get('field') == OVERRIDDEN else line for line in scope['conditions']['conditions']]
+    return {**copy, 'definition': {**copy['definition'], 'scope': {**scope, 'conditions': {**scope['conditions'], 'conditions': lines}}}}
+
+
 def _is_must(policy):
     d = policy['definition']
     return effective_severity(d['rule']['kind'], d.get('severity', 'mandatory')) == 'mandatory'
@@ -2440,8 +2557,8 @@ def _is_must(policy):
 
 def _counted_scopes(live, replaced_by):
     """Which work the limits count that replace one another, by rule id: a replaced one everything in its own scope (empty
-    here), a replacing one everything the replaced one counts, through a chain up to the first. Replacing two limits of
-    which neither contains the other, it is read once for each. A count for each clinic, place or duty type of its own
+    here), a replacing one everything the replaced one counts, through a chain up to the first, by that one's id. Replacing
+    two limits of which neither contains the other, it is read once for each. A count for each clinic, place or duty type of its own
     ("each") stays apart: a rule that replaces it, or replaces another by it, counts its own work."""
     rules = {p['id']: p for p in live if _counts_all(p['definition']['rule']) or _is_range(p['definition']['rule'])}
 
@@ -2461,9 +2578,7 @@ def _counted_scopes(live, replaced_by):
     for i in rules:
         if above[i]:
             scopes = {r: rules[r]['definition']['scope'] for r in roots(i) if r != i}
-            out[i] = [s for r, s in scopes.items() if not any(implies(s, t) and (not implies(t, s) or q < r) for q, t in scopes.items() if q != r)]
-        elif i in replaced_by:
-            out[i] = []
+            out[i] = {r: s for r, s in scopes.items() if not any(implies(s, t) and (not implies(t, s) or q < r) for q, t in scopes.items() if q != r)}
     return out
 
 

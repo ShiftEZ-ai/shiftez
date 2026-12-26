@@ -672,12 +672,14 @@ def rule_map(data, originals=None, *, reach_only=False, masks=None):
                 by_id.setdefault(q['id'], []).append(q)
             pool_indexes[id(pool)] = by_id
         by_id = pool_indexes[id(pool)]
-        refs, todo = set(), [absolute_values(c) or () for c in _lines(scope.get('conditions'), internal)]
+
+        def named(scope):  # a limit can be replaced by some lines of a rule only: "id#lines"
+            return [{value.partition('#')[0] for value in absolute_values(c) or ()} for c in _lines(scope.get('conditions'), internal)]
+        refs, todo = set(), named(scope)
         while todo:
             new = set(todo.pop()) - refs
             refs |= new
-            todo += [absolute_values(c) or () for rid in new for q in by_id.get(rid, ())
-                     for c in _lines(q['definition']['scope'].get('conditions'), internal)]
+            todo += [found for rid in new for q in by_id.get(rid, ()) for found in named(q['definition']['scope'])]
         # Legacy policy rows are already indexed by refs; only catalogue descriptors carry source keys.
         sources = [s for s in selector_sources(pool, scope.get('conditions'), data['_line_index_cache']) if 'key' in s]
         key = (id(pool), tuple(sorted(refs)), tuple(s['key'] for s in sources))
@@ -1225,6 +1227,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                 segment_cuts.setdefault((json.dumps(copy['definition']['scope'], sort_keys=True), copy['department_id']),
                                         set()).update(copy_span(copy))
         segment_cuts = {group: sorted(bounds) for group, bounds in segment_cuts.items()}
+    repeated = {}
     for copy in counted:
         if not within_dates(copy, a, b, zone):
             continue
@@ -1304,7 +1307,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             if not loaded or copy.get('_unlimited'):
                 counts = [count.copy() for count in unobserved]
             elif rule['kind'] in {'max_duties', 'max_hours'}:
-                metric_key = (key, pid, copy['department_id'], json.dumps(rule, sort_keys=True))
+                metric_key = (key, pid, copy['department_id'], json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
                 if metric_key not in count_cache:
                     selected, unknown = workload_selected(view, copy, pid, duties.get(pid, ()))
                     decide = deciding(view, copy, pid, duties.get(pid, ()))
@@ -1334,7 +1337,7 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
                     if count['status'] == 'unresolved':
                         count['actual'] = None
             elif rule['kind'] in {'max_consecutive_days', 'max_consecutive_weekends', 'run_length', 'days_off_run', 'min_rest', 'travel_buffer'}:
-                metric_key = (key, pid, json.dumps(rule, sort_keys=True))
+                metric_key = (key, pid, json.dumps([rule, copy.get('_counted_scope')], sort_keys=True))
                 if metric_key not in count_cache:
                     count_cache[metric_key] = _reach_workload_observations(view, copy, pid, duties.get(pid, ()), a, b)
                 counts = count_cache[metric_key]
@@ -1428,7 +1431,18 @@ def reach_details(data, copies, a, b, *, sources=None, line_id=None):
             if rule['kind'] == 'supervision_limit':
                 for person in row['people']:
                     person['counts'] = [count for count in row['sessions'] if count['person_id'] == person['person_id']]
-        out.setdefault(copy['id'], {'lines': []})['lines'].append(row)
+        lines = out.setdefault(copy['id'], {'lines': []})['lines']
+        same = (row['line'], row['slot'], bucket, json.dumps(rule, sort_keys=True, default=str))
+        if '_counted_scope' in copy and (first := repeated.setdefault((copy['id'], same), row)) is not row:  # one limit, read twice
+            most = {person['person_id']: person for person in first['people']}
+            for person in row['people']:
+                if max((count['actual'] or 0 for count in person['counts']), default=-1) > max(
+                        (count['actual'] or 0 for count in most.get(person['person_id'], {'counts': ()})['counts']), default=-1):
+                    most[person['person_id']] = person
+            first['people'] = list(most.values())
+            continue
+        repeated.setdefault((copy['id'], same), row)
+        lines.append(row)
     return out
 
 

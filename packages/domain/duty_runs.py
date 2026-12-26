@@ -6,7 +6,12 @@ from datetime import date, datetime, timedelta
 from math import ceil
 from zoneinfo import ZoneInfo
 
-from packages.contracts.schemas import DUTY_RUN_MAX_DAYS, DUTY_RUN_MAX_REST_HOURS, MAX_DUTY_DURATION_MINUTES
+from packages.contracts.schemas import (
+    DUTY_RUN_MAX_DAYS,
+    DUTY_RUN_MAX_REST_HOURS,
+    MAX_DUTY_DURATION_MINUTES,
+)
+
 from .time import aware, duration_hours, local_midnight
 
 CAP = 'max_consecutive_duty_days'
@@ -53,6 +58,67 @@ def external_duties(data, pid):
             for row in person_rows(data, 'availability', pid) if row['kind'] == 'external_commitment']
 
 
+def _policy_date(value):
+    return None if value is None else value if isinstance(value, date) else date.fromisoformat(str(value))
+
+
+def _source_scope(policy):
+    """Return the date-independent scope authored by the source line, when one is available."""
+    template_id = (policy.get('template_line') or {}).get('id')
+    for source in (policy.get('_catalogue_sources') or {}).values():
+        if source.get('id') == template_id:
+            return source.get('definition', {}).get('scope', {})
+    return policy.get('definition', {}).get('scope', {})
+
+
+def _touching_date_ranges(first, second):
+    """Adjacent or overlapping half-open date ranges can carry one duty-day run across a line handover."""
+    first_start, first_end = _policy_date(first.get('starts_on')), _policy_date(first.get('ends_on'))
+    second_start, second_end = _policy_date(second.get('starts_on')), _policy_date(second.get('ends_on'))
+    return not ((first_end and second_start and second_start > first_end)
+                or (second_end and first_start and first_start > second_end))
+
+
+def _same_handover_source(first, second):
+    """Match copies of one authored line, with a safe fallback for legacy rows without a source id.
+
+    Materialized versioned rules carry ``_catalogue_source_id``. Older snapshots do not, so their stable policy id
+    is the only source identity available. A missing id on one side never matches a versioned row on the other side.
+    """
+    first_source, second_source = first.get('_catalogue_source_id'), second.get('_catalogue_source_id')
+    if first_source is not None or second_source is not None:
+        return first_source is not None and first_source == second_source
+    return first.get('id') == second.get('id')
+
+
+def _handover_policies(data, policy):
+    """Find every copy in the unbroken same-source, same-scope dated chain containing ``policy``."""
+    rule = policy['definition']['rule']
+    types = set(rule['assignment_type_ids'])
+    source_scope = _source_scope(policy)
+    candidates = []
+    for candidate in data.get('policies') or ():
+        candidate_rule = candidate.get('definition', {}).get('rule', {})
+        if (not _same_handover_source(policy, candidate)
+                or candidate_rule.get('kind') != rule['kind']
+                or set(candidate_rule.get('assignment_type_ids', ())) != types
+                or _source_scope(candidate) != source_scope
+                ):
+            continue
+        candidates.append(candidate)
+    chain = [policy]
+    while True:
+        expanded = False
+        for candidate in candidates:
+            if candidate in chain:
+                continue
+            if any(_touching_date_ranges(candidate, current) for current in chain):
+                chain.append(candidate)
+                expanded = True
+        if not expanded:
+            return tuple(chain)
+
+
 def checks(data, policy, pid, duties):
     """Each violation needs one chosen duty per required group and none in blockers.
 
@@ -67,10 +133,12 @@ def checks(data, policy, pid, duties):
     width = rule['maximum'] + 1 if cap else rule['run_days']
     zone = ZoneInfo(data['organisation']['timezone'])
     types = set(rule['assignment_type_ids'])
+    handover_policies = _handover_policies(data, policy)
     by_day = defaultdict(list)
     for index, duty in enumerate(duties):
         if (duty.shift is not None and duty.shift['assignment_type_id'] in types
-                and policy_applies(data, policy, pid, duty.shift, duty.start, duty.end)):
+                and any(policy_applies(data, candidate, pid, duty.shift, duty.start, duty.end)
+                        for candidate in handover_policies)):
             by_day[duty.start.astimezone(zone).date()].append(index)
     if len(by_day) < width:
         return
@@ -88,7 +156,12 @@ def checks(data, policy, pid, duties):
         previous = day
         if len(recent) < width:
             continue
+        current_applies_last = any(
+            policy_applies(data, policy, pid, duties[index].shift, duties[index].start, duties[index].end)
+            for index in group)
         if cap:
+            if not current_applies_last:
+                continue
             yield tuple(recent), (), None
             continue
 
@@ -101,6 +174,8 @@ def checks(data, policy, pid, duties):
         earlier_days = tuple(recent)[:-1]
         for end, last in sorted(by_end.items()):
             check_budget()
+            if not current_applies_last:
+                continue
             later = following_day + tuple(index for index in group if duties[index].end > end)
             continuing = set(later)
             work = []

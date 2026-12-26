@@ -171,7 +171,7 @@ def test_read_edit_roundtrip_keeps_separate_pinned_quota_and_limit_periods():
     (line(settings={'max_duties': {'unknown': 1}}), 'no line settings'),
     (line(settings={'max_duties': {'window_days': 100}}), 'less than or equal to 31'),
     (line(numbers={'max': {'value': -1}}, settings={'max_duties': {}}), 'greater than or equal to 0'),
-    (line(numbers={'max': {'value': 1.5}}, settings={'max_duties': {}}), 'valid integer'),
+    (line(numbers={'max': {'value': 1.5}}, settings={'max_duties': {}}), 'Line 1: change the maximum. It must be a whole number'),
     (line(numbers={'apply': {'value': None}}, measure='duties', period={'kind': 'block'}), 'No-duties'),
 ])
 def test_invalid_or_conflicting_workload_inputs_are_refused(raw, message):

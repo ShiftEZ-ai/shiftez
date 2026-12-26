@@ -367,12 +367,13 @@ def test_period_moves_across_rota_boundaries_and_today_returns(browser, live_ser
         context.close()
 
 
-def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h):
+@pytest.mark.parametrize('todays', [True, False], ids=['today', 'new-look'])
+def test_moving_back_to_a_week_already_seen_reads_nothing_again(browser, live_server, h, todays):
     _, d = october(h)
-    context, page = sign_in(browser, live_server, 'coordinator')
+    context, page = sign_in(browser, live_server, 'coordinator', todays_look=todays)
     errors = watch(page)
     try:
-        show(page, f"schedule/week/2026-10-14?edit={d['id']}")
+        show(page, f"schedule/week/2026-10-14?edit={d['id']}{'' if todays else '&look=new'}")  # each look has its own toolbar to wait for
         page.get_by_role('button', name='Next week', exact=True).click()
         expect(page.get_by_role('group', name='Schedule').locator('strong').first).to_have_text('Sun 18 Oct – Sat 24 Oct')
         settled(page)

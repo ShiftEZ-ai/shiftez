@@ -598,6 +598,7 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
     from datetime import date
     import uuid
     from packages.domain.conditions import people_by_duty
+    from packages.domain.rule_conflicts import cannot_be_met, session_meets
     from packages.domain.rule_lines import catalogue_display_policies, scope_of
     from packages.domain.time import local_midnight
     from packages.domain.validation import named_people, within_dates
@@ -647,6 +648,16 @@ def explained_conflicts(data, *, starts_on=None, ends_on=None, rule_ids=None):
                 'rule_ids': [row['id'], row['id']],
                 'line_refs': line_refs,
                 'reach': {'sessions_count': sessions},
+            })
+        for found in cannot_be_met(row, data, first):
+            at = [found['line'], *(other['line'] for other in found['others'])]
+            line_ids = [lines[n]['id'] for n in at]
+            conflicts.append({
+                'conflict_id': str(uuid.uuid5(uuid.NAMESPACE_URL, 'cannot-be-met:' + ':'.join([row['id'], *line_ids]))),
+                'kind': 'cannot_be_met',
+                'sentence': f"{row.get('name') or 'This rule'}: {found['message'][0].lower()}{found['message'][1:]}.",
+                'line_ids': line_ids, 'rule_ids': [row['id'], row['id']], 'line_refs': [n + 1 for n in at],
+                'reach': {'sessions_count': sum(any(session_meets(row, (at[0], n), data, shift) for n in at[1:]) for shift in shifts)},
             })
     return conflicts
 
@@ -901,6 +912,30 @@ def department_rules_explained(db, actor, day, *, workspace_id=None, baseline_id
     return {'at': day, 'status': None, 'groups': _question_groups(), 'rules': rules,
             'conflicts': conflicts, 'people_table': people_table, 'fingerprint': fingerprint,
             'person_exception_count': person_exception_count}
+
+
+def _on_every_day(db, actor, row, today):
+    """For the hint that a line is covered, and for nothing else: (the people each line reaches on some day from today, or from
+    its own first day before that, those whose groups stay the same all that time), with every change that is planned today. The
+    other checks read a day or the dates of the lines: a rank that ends next month is not in that."""
+    from packages.domain.conditions import ScopeContextLimit
+    from packages.domain.rule_lines import when
+    from packages.domain.rule_no_effect import last_change, settled
+    from packages.domain.time import local_midnight
+    from .policies import people_period
+    rule = row['definition']['rule']
+    spans = [when(rule, line) for line in rule['lines']]
+    first = min([today, *(date.fromisoformat(str(start)) for start, _ in spans if start)])
+    data, a, far = people_period(db, actor, first, date(9999, 1, 1))
+    data = {k: v for k, v in data.items() if k not in ('scheduling_facts', 'source_bindings', '_catalogue_v2_materialized')}
+    ends, zone = [date.fromisoformat(str(end)) for _, end in spans if end], data['organisation']['timezone']
+    b = max(last_change(data, a, far), *(local_midnight(day, zone) for day in (today, first, *ends))) + timedelta(days=1)
+    if len(ends) == len(spans):  # after the last of them nothing holds
+        b = min(b, max(local_midnight(max(ends), zone), a + timedelta(days=1)))
+    try:
+        return _reach(data, [row], a, b, include_held=False)[0], settled(data, a, b)
+    except ScopeContextLimit:
+        return {}, set()  # who they reach cannot be told, so nothing is said to be covered
 
 
 def _winning(row, would, by_number=None):
@@ -1449,7 +1484,7 @@ def _catalogue_uncached(db, actor, version=1, include_hidden=False, day=None, *,
             entries = [entry for entry in entries if entry['also_in_force'] or entry["proposed"] or entry["rule"] and
                        entry["rule"]["definition"]["rule"].get('on', True) and entry["rule"]["definition"]["rule"]["lines"]]
     findings, planned = draft_findings(db, actor) if capture is None else ([], None)
-    issues = attention(list(tagged.values()), would, day, findings, planned=planned)
+    issues = attention(list(tagged.values()), would, day, findings, planned=planned, data=data)
     if capture is None:
         issues = _acknowledged(db, actor, issues, stored)
     safety = {row['id']: s.safety_rule(row['definition']) for row in [*rows, *in_force]}
@@ -1563,7 +1598,7 @@ def _catalogue_stamp(db, actor):
     # SQLAlchemy returns aggregate rows as Row objects; convert the workspace
     # row to primitives before using the stamp in the canonical digest.
     # The issue number instead of a next one: other branches count on. Who takes a number is told anew (#4577).
-    return ('rules-in-force-v16-4887', department.revision, department.catalogue_revision, organisation.revision,
+    return ('rules-in-force-v16-4585-4587-4647-4772-4887', department.revision, department.catalogue_revision, organisation.revision,
             organisation.input_revision, organisation.availability_revision, tuple(workspaces), tuple(policies),
             tuple(acknowledgements), tuple(facts))
 
@@ -1927,6 +1962,12 @@ def check(db, actor, catalogue_id, body, *, display_strengths=False, reach_previ
                          'on': body.get('on', True), 'settings': body.get('settings') or {}, 'lines': result['lines']}})
         result['affected_drafts'] = [{'workspace_id': w.id, 'name': w.name, 'revision': w.revision,
             'starts_on': str(w.starts_on), 'ends_on': str(w.ends_on)} for w in affected_workspaces(db, actor, [candidate])]
+    from apps.api.errors import incompatible_supervision
+    result['issues'] = [*result['issues'], *(
+        {'field': f'lines.{n}.settings', 'code': 'SUPERVISION_READ_ONLY',
+         'message': f'Line {n + 1}: weekly rounds and individual spread settings are read-only in this version, '
+                    'so this rule cannot be changed here. Keep the existing rule as it is'}
+        for n, line in enumerate(body.get('lines') or []) if incompatible_supervision(line))]
     return result
 
 
@@ -2068,7 +2109,8 @@ def _split_order_warnings(db, actor, data, row, lines, would, a, b):
 def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_ends_on=None, stored=False,
            strength_context=None):
     from pydantic import ValidationError
-    from packages.domain.rule_lines import _overlap, contradictions, counting_attention, inherited, measure, ending_facts, ends_after_block_year, outranking_by_number, tier, when
+    from packages.domain.rule_conflicts import cannot_be_met
+    from packages.domain.rule_lines import contradictions, counting_attention, inherited, ending_facts, ends_after_block_year, outranking_by_number, tier, weaker_lines, when
     from packages.domain.solver_rules import definition_issues
     from . import independence
     catalogue_id = entry["id"]
@@ -2097,6 +2139,7 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
     lines = definition["rule"]["lines"]
     counting = counting_attention({'definition': definition, 'ends_on': policy_ends_on})
     from packages.domain.rule_lines import duplicates as same_lines
+    from packages.domain.rule_no_effect import covered_words, without_effect
     issues = ended + definition_issues(value, stored_quota=stored)
     duplicate_pairs = same_lines(definition['rule']) if not issues else []
     duplicates = [{"lines": [k, n], "line_ids": [lines[k]["id"], lines[n]["id"]],
@@ -2251,6 +2294,14 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
                              "message": f"Line {n + 1} ({_numbers_text(loser)}) gives way to " + ", ".join(
                                  f"line {w + 1} ({_numbers_text(lines[w])})" for w in wins) + f" on its {', '.join(numbers)}"
                                  f" for {len(gone)} {'person' if len(gone) == 1 else 'people'} today"})
+        # Staffing lines no session can meet together: a warning, never a refusal. Once for each line that needs people.
+        for x in cannot_be_met(once, data, today, numbers=[n + 1 for n in compared]):
+            ids = [lines[n]["id"] for n in compared]
+            warnings.append({"kind": "impossible", "line": compared[x["line"]], "line_id": ids[x["line"]], "other_id": ids[x["others"][0]["line"]],
+                             "others": [{"line_id": ids[o["line"]], "limit": o["limit"]} for o in x["others"]],
+                             "message": x["message"], **{k: x[k] for k in ("number", "need", "first_day")},
+                             "choices": [{"kind": c["kind"], "lines": [{"line_id": ids[l["line"]], **{k: l[k] for k in ("number", "from", "to")}}
+                                                                       for l in c["lines"]]} for c in x["choices"]]})
         # A blank number taken from a broader line that contradicts the line's own (as Needs attention reads it).
         for at, bad, got in (contradictions(once, would) if inherited_now else []):
             n = compared[at]
@@ -2271,36 +2322,20 @@ def _check(db, actor, entry, body, people=None, reach_preview=False, *, policy_e
             warnings.append({"kind": "both", "line": n, "line_id": lines[n]["id"], "other": k, "other_id": lines[k]["id"], "people": count,
                              "message": f"Lines {k + 1} and {n + 1} both apply to {count} {'person' if count == 1 else 'people'} today: "
                                         "neither is more specific, so each of their numbers holds"})
-        if entry["safety"]:
-            # Where, days, hours and what a line counts; when it counts; how specific its who is.
-            measures = [measure(rule, line) for line in tagged]
-            keys = [(s.line_key(catalogue_id, {**line, "who": None}), json.dumps(m, sort_keys=True, default=str)) for line, m in zip(tagged, measures)]
-            safety_kinds = [{key: slot_for_number(entry, key, rule, line, line['numbers'])['kind']
-                             for key in line['numbers'] if key in ('min', 'max')} for line in tagged]
-            dates, tiers, same = [when(rule, line) for line in tagged], [tier(line) for line in tagged], {}
-            for n, key in enumerate(keys):
-                same.setdefault(key, []).append(n)
-            for n, line in enumerate(lines):
-                for k in same[keys[n]]:
-                    other = lines[k]
-                    if (tiers[n] <= tiers[k] or not _overlap(dates[n], dates[k])
-                            or not (would.get(line['id'], set()) & would.get(other['id'], set()))):
-                        continue
-                    # A narrower minimum cover counts a different pool, so it is a separate requirement.
-                    weaker = []
-                    for key, kind in safety_kinds[n].items():
-                        if kind not in s.NEVER_OVERRIDDEN or kind != safety_kinds[k].get(key):
-                            continue
-                        value, broader = line['numbers'][key]['value'], other['numbers'][key]['value']
-                        if value is None or broader is None:
-                            continue
-                        if (key == 'min' and kind != 'minimum_cover' and value < broader
-                                or key == 'max' and value > broader):
-                            weaker.append(key)
-                    if weaker:
-                        warnings.append({"kind": "weaker", "line": n, "line_id": line["id"], "broader": k, "other": k, "other_id": other["id"],
-                                         "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
-                                                    f"safety lines all apply, so line {k + 1} still binds"})
+        for n, k, weaker in weaker_lines(row, would):
+            warnings.append({"kind": "weaker", "line": n, "line_id": lines[n]["id"], "broader": k, "other": k, "other_id": lines[k]["id"],
+                             "message": f"Line {n + 1} is narrower but weaker than line {k + 1} ({', '.join(weaker)}): "
+                                        f"safety lines all apply, so line {k + 1} still binds"})
+        # A line that a must of the same rule always comes before, such as an exception that never helps.
+        said = {(w['line'], w['other']) for w in warnings if w['kind'] == 'weaker'} | {pair for k, n, _ in both for pair in ((k, n), (n, k))}
+        for at, found in without_effect(once, lambda: _on_every_day(db, actor, once, today),
+                                        {ident: place.get('parent_id') for ident, place in (data.get('locations') or {}).items()}).items():
+            n, first = compared[at], {key: [compared[k] for k in ks] for key, ks in found.items()}
+            behind = sorted({k for ks in first.values() for k in ks})
+            if not any((n, k) in said for k in behind):
+                warnings.append({'kind': 'no_effect', 'line': n, 'line_id': lines[n]['id'], 'other': behind[0], 'other_id': lines[behind[0]]['id'],
+                                 'behind': [lines[k]['id'] for k in behind], 'numbers': sorted(first),
+                                 'message': covered_words(lines, first) + ', as planned today'})
         warnings = [w for w in warnings if w.get('line') not in copies and w.get('other') not in copies]
     twice = {lines[n]['id'] for pair in duplicate_pairs for n in pair}  # that it is there twice is said of both; not how each stands besides
     return {"duplicates": duplicates, "overlaps": overlaps, "line_overlaps": line_overlaps, "line_replaces": line_replaces, "warnings": warnings, "counting_attention": counting, "issues": issues, "dated": dated,
@@ -2431,9 +2466,9 @@ def propose(db, actor, command):
         if line['id'] not in previous:
             line['numbers'] = checked_line['numbers']
             line['settings'] = checked_line['settings']
-    require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     from apps.api.errors import require_compatible_overtime_lines, require_compatible_supervision
     require_compatible_supervision((current_definition, command.payload, body))
+    require(not found["issues"], "SOLVER_RULE_INCOMPATIBLE", "Adjust the highlighted lines before proposing", 422, found["issues"])
     require_compatible_overtime_lines((current_definition, command.payload, body))
     validated = s.PolicyDefinition.model_validate({"legacy_lead_conversion": conversion, "rule": {"kind": "catalogue", "id": value.catalogue_id, **body},
                                                     'balance_between_people': balance,

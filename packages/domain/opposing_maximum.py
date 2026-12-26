@@ -66,9 +66,8 @@ class OpposingMaximum:
                             if (credit := self._recorded(policy, pid, row, a, b))}
                 except InvalidQuotaPresence:
                     return None  # The check of that booking says so itself.
-                added = {sid: credit for sid, credit in kept.items() if sid not in credits}
-                credits = {**credits, **added}
-                possible += _value(list(added.values()))
+                before, credits = _value(credits.values()), {**kept, **credits}
+                possible += _value(credits.values()) - before  # A weekend that another session already gives adds nothing.
             found = self._under(policy, pid, a, b, amount, possible, credits, kept, limit)
             if found and (best is None or found[0] + 1e-9 < best[0]):
                 best = found
@@ -256,7 +255,7 @@ class OpposingMaximum:
             named = limit  # More sessions or people would not help either.
         else:
             return None
-        return min(possible, reach), self._facts(policy, a, b, amount, named)
+        return (min(possible, reach), self._facts(policy, a, b, amount, named)) if named else None
 
     @cached_property
     def sessions(self):

@@ -205,6 +205,25 @@ def test_a_weekend_that_fixed_work_already_uses_is_free(cause_data):
     assert quota_shortfalls(data) == [] and feasible(data)
 
 
+@pytest.mark.parametrize('metric, least, possible, settings', [
+    ('weekends', 2, 1, {'weekend_start': 4, 'weekend_days': 2}), ('scheduled_hours', 9, 8, {})])
+def test_a_closed_booking_beside_an_open_session_is_counted_once(cause_data, metric, least, possible, settings):
+    """Friday is closed and counts, Saturday is open: one weekend, or 4 and 4 hours. A maximum for another duty type names nothing."""
+    data, pid = cause_data
+    sessions(data, '2026-10-09', '2026-10-10')
+    kind = data['types'][data['shifts'][0]['assignment_type_id']]
+    other = data['types'][uid('other type')] = {**copy.deepcopy(kind), 'id': uid('other type'), 'name': 'Other type'}
+    booked(data, pid, data['shifts'][0], closed=True)
+    policy(data, {'kind': 'absence_closure', 'exclude_from_workload_targets': False}, name='closure')
+    quota(data, pid, metric=metric, amount=least, **settings)
+    limit(data, pid, 1, metric=metric, assignment_type_ids=[other['id']], **settings)
+    cause, _ = cause_of(data)
+    assert cause['code'] == 'capacity_short' and 'maximum' not in cause
+    assert [row['code'] for row in quota_shortfalls(data)] == ['PERSON_MINIMUM_SHORTFALL'] and not feasible(data)
+    data['policies'][-2]['definition']['rule']['amount'] = possible  # What both give together is enough.
+    assert cause_of(data)[0]['code'] != 'maximum_below_minimum' and feasible(data)
+
+
 def test_a_booking_with_an_approved_reason_passes_a_ceiling(cause_data):
     data, pid = cause_data
     sessions(data, *DAYS[:2])

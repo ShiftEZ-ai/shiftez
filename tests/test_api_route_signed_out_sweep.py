@@ -144,6 +144,7 @@ def test_every_registered_route_all_methods_signed_out(h, tmp_path, monkeypatch)
         "organisation_id": h.seed["organisation_id"],
         "decision": "approve",
         "flag_key": "pilot_planner",
+        "version": "0.0.1",
         "day": "2026-10-05",
         "kind": "services",
         "object_id": h.seed["services"][0],

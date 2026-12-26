@@ -26,6 +26,8 @@ _KINDS = {
     'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
     'support': ('support access', 'support access', 'organisation', 'warn', 'request approve decline end open leave'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
+    'feature_rollout': ('feature rollout', 'feature rollouts', 'system', 'neutral', 'update delete'),
+    'release_note': ('release note', 'release notes', 'system', 'neutral', 'update'),
     'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
     'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),

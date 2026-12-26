@@ -6,7 +6,7 @@ from .time import now as clock_now
 from .time import aware, overlaps, local_midnight
 from .validation import (_effective_type_definition_view, _qualification_key, qualification_failures, qualified, within_dates, blocking_restrictions,
                           capabilities_for, is_trainee, person_rows, is_open_extra_cover,
-                          effective_type_definition)
+                          effective_type_definition, rule_coverage_people)
 from datetime import date, timedelta
 from collections import Counter
 
@@ -38,6 +38,9 @@ def direct_coverage_shortages(data, evidence, editable):
         sid = shift['id']
         start, end = aware(shift['start']), aware(shift['end'])
         existing = {p['person_id'] for p in shift['participants']}
+        # Kept work during leave with a stored reason is cover in the check, so its absence proves no shortage.
+        covering = {p['person_id'] for p in rule_coverage_people(
+            data, shift, start, end, overlap_pairs=data.get('_kept_overlap_pairs'))}
         candidates = []
         for pid in data['people']:
             if check is not None:
@@ -46,6 +49,8 @@ def direct_coverage_shortages(data, evidence, editable):
             if row is None:
                 row = candidate_evidence(data, pid, shift)
             reasons = placement_exclusions(row, retained=pid in existing)
+            if row.get('fixed') and pid in covering:
+                reasons = [r for r in reasons if r['code'] not in {'UNAVAILABLE', 'EXTERNAL_ROTATION'}]
             if pid not in existing and not population_allows(data, shift, pid):
                 reasons.append({'code': 'OUTSIDE_GENERATION_POPULATION', 'shift_id': sid})
             if sid not in editable and pid not in existing:

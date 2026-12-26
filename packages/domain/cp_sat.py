@@ -34,7 +34,7 @@ from .generation import (COVERAGE_CODES, allocation_index, allocation_overtime_a
 from .time import DEFAULT_TIME_ZONE, aware, duration_hours, overlaps
 from .conditions import (active_rules, counting_views, cover_trigger_ids, policy_rule_ids, reported_rule_id,
                          safety_scope_inputs, scope_matches_throughout)
-from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, coverage_eligible, qualified_supervisor, lead_qualified
+from .validation import attached_to, evaluate, finding_observations, capabilities_for, categories_for, exception_for, named_people, policy_applies, applicable_restriction_intervals, scope_intervals, session_scope, within_dates, qualified_supervisor, lead_qualified, rule_coverage_people
 from .validation import validate_session_setup, capabilities_during, index_person_rows, person_rows, workload_gap_blockers, staffing_credit, companion_population
 from .validation import coverage_boundaries, coverage_boundary_inputs
 from .validation import participation_for, trainee_intervals, is_trainee, supervision_commitments, trainee_cap, weekly_spread, supervision_opportunity, qualified
@@ -824,6 +824,7 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
                                      '_reuse_supervision_commitments': True}, explain_findings=False, _skip_rounds=True)
     control.reserve_seconds = validation_reserve(data, setup_seconds if feasibility_only else time.monotonic() - validation_started)
     kept_findings = [f for f in finding_observations(protected_validation or {}) if f['severity'] == 'error']
+    data['_kept_overlap_pairs'] = {(f['shift_id'], f['person_id']) for f in kept_findings if f['code'] == 'TIME_OVERLAP'}
     repairable_attachments = {(s['id'], p['person_id']) for s in shifts if s['id'] in editable
                              for p in s['participants'] if not (assignment_fixed(s, p) or protects_existing(data, s, p))}
     locked_ids = {s['id'] for s in shifts if s['locked'] and s['id'] in selected}
@@ -1336,9 +1337,11 @@ def _prepare(snapshot, time_budget_seconds, workers, control, options, feasibili
             return [pid for pid in by_shift[sid] if any(lo <= a and b <= hi
                     for lo, hi in presence(sid, pid))]
         shift = shift_lookup[sid]
-        # New choices already passed canonical whole-duty evidence; only kept work needs another check.
-        return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or coverage_eligible(
-            data, shift, shift['type_snapshot']['definition'], pid, a, b)]
+        # New choices already passed canonical whole-duty evidence. Kept work covers exactly when the check says so,
+        # also during leave with a stored reason.
+        covering = {p['person_id'] for p in rule_coverage_people(
+            data, shift, a, b, definition=shift['type_snapshot']['definition'], overlap_pairs=data['_kept_overlap_pairs'])}
+        return [pid for pid in present_people(sid, a, b, False) if (sid, pid) in decisions or pid in covering]
 
     def distinct(terms):
         grouped = defaultdict(list)

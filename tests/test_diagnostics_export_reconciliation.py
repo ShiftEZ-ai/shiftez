@@ -335,17 +335,19 @@ def test_published_diagnostics_export_strictly_redacts_colleagues_and_blocks_cro
     h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"person_id": p0}, severity="advisory")
     h.policy({"kind": "max_duties", "maximum": 0, "window": "week"}, {"person_id": p1}, severity="advisory")
     ws = h.workspace("Synthetic published diagnostics")
-    ws = h.shift(ws, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[p0])["workspace"]
-    ws = h.shift(ws, "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=[p1])["workspace"]
-    pub_id = h.publish(ws)["publication_id"]
+    own = h.shift(ws, "2026-10-05T08:00:00+03:00", "2026-10-05T12:00:00+03:00", people=[p0])
+    theirs = h.shift(own["workspace"], "2026-10-06T08:00:00+03:00", "2026-10-06T12:00:00+03:00", people=[p1])
+    pub_id = h.publish(theirs["workspace"])["publication_id"]
+    own, theirs = own["shift_id"], theirs["shift_id"]
 
     # Coordinator gets both people's findings with full reconciliation counts.
     coord_csv = h.client("coordinator").get(f"/api/reports/{pub_id}?format=diagnostics_csv")
     assert coord_csv.status_code == 200, coord_csv.text
     coord_summary, coord_rows = _parse_diagnostics_csv(coord_csv.content)
-    assert {r["Person ID"] for r in coord_rows} >= {p0, p1}
-    colleague_keys = {r["Finding key"] for r in coord_rows if r["Person ID"] == p1}
-    own_keys = {r["Finding key"] for r in coord_rows if r["Person ID"] == p0}
+    assert {(r["Session IDs"], r["Person"]) for r in coord_rows} >= {(own, "Synthetic Staff Viewer"), (theirs, "Synthetic Colleague Private")}
+    assert "Person ID" not in coord_rows[0] and list(coord_rows[0])[-1] == "Session IDs"
+    colleague_keys = {r["Finding key"] for r in coord_rows if r["Session IDs"] == theirs}
+    own_keys = {r["Finding key"] for r in coord_rows if r["Session IDs"] == own}
     assert own_keys and colleague_keys and own_keys.isdisjoint(colleague_keys)
     assert int(coord_summary["unique_finding_key_count"]) == len({r["Finding key"] for r in coord_rows})
 
@@ -357,13 +359,13 @@ def test_published_diagnostics_export_strictly_redacts_colleagues_and_blocks_cro
         if fmt == "diagnostics_csv":
             summary, rows = _parse_diagnostics_csv(staff_resp.content)
             raw_text = staff_resp.text
-            assert {r["Person ID"] for r in rows} == {p0}
+            assert {(r["Session IDs"], r["Person"]) for r in rows} == {(own, "Synthetic Staff Viewer")}
             assert {r["Finding key"] for r in rows} == own_keys
             assert int(summary["unique_finding_key_count"]) == len(own_keys)
         elif fmt == "diagnostics_xlsx":
             summary, rows = _parse_diagnostics_xlsx(staff_resp.content)
             raw_text = repr(rows) + repr(summary)
-            assert {r["Person ID"] for r in rows} == {p0}
+            assert {(r["Session IDs"], r["Person"]) for r in rows} == {(own, "Synthetic Staff Viewer")}
             assert {r["Finding key"] for r in rows} == own_keys
             assert int(summary["unique_finding_key_count"]) == len(own_keys)
         else:

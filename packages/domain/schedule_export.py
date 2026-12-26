@@ -29,13 +29,13 @@ COLUMNS = ("Date", "Session ID", "Duty", "Location", "Services", "Status", "Sess
            "Supervisor", "Supervisor count", "Trainee count", "Pairing credit", "Session units", "Coverage")
 # Instants of the schedule rows: the CSV keeps them exact with their offset, a workbook shows them by the department's clock.
 TIME_COLUMNS = frozenset({"Session start", "Session end", "Reserved start", "Reserved end", "Presence start", "Presence end"})
-FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Session ID", "Person ID",
-                   "Start", "End", "Message", "Finding key")
+FINDING_COLUMNS = ("Code", "Severity", "Rule ID", "Rule version", "Remediation type", "Person", "Start", "End", "Message",
+                   "Finding key", "Session ID")
 DIAGNOSTICS_SUMMARY_COLUMNS = ("Metric", "Value")
 DIAGNOSTICS_COLUMNS = (
     "Cause ID", "Level", "Safety", "New", "Cause", "Finding key", "Code", "Severity",
-    "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person ID", "Person",
-    "Session IDs", "Effective start", "Effective end", "Scope", "Explanation",
+    "Rule ID", "Rule", "Rule version", "Remediation type", "Action", "Person",
+    "Effective start", "Effective end", "Scope", "Explanation", "Session IDs",
 )
 UNAVAILABLE_SAFE_MESSAGE = "Known unavailability overlaps the scheduled participation; no private reason is disclosed"
 
@@ -389,11 +389,21 @@ def grouped_rows(rows, grouping: ScheduleExportGrouping, *, note=""):
         "person": lambda row: (not row.person_key[1], row.person_key, day(row)),
         "service": lambda row: (not row.service_key, row.service_key, day(row)),
     }[grouping]
-    return chain((columns,), (row.cells for row in sorted(rows, key=key)))
+
+    def number_last(cells):
+        # The session's own number, for programs and support: last, as in the workbook and in every other table.
+        return (cells[0], *cells[2:], cells[1]) if len(cells) == len(columns) else cells
+
+    return chain((number_last(columns),), (number_last(row.cells) for row in sorted(rows, key=key)))
 
 
-def finding_summary_rows(findings):
-    """Structured canonical finding summary rows for diagnostic and schedule CSV exports."""
+def _people_shown(rows):
+    """The names in the schedule beside the findings, by person: a finding names nobody else."""
+    return {row.person_key[1]: row.cells[COLUMNS.index("Person")] for row in rows if row.person_key[1]}
+
+
+def finding_summary_rows(findings, people=None):
+    """Structured canonical finding summary rows for the schedule files. `people`: the names their reader sees there."""
     from .validation import remediation_type_for
     from .finding_identity import public_finding_key
     rows = []
@@ -412,12 +422,12 @@ def finding_summary_rows(findings):
             str(finding.get("rule_id") or ""),
             version_cell,
             remediation,
-            str(finding.get("shift_id") or ""),
-            str(finding.get("person_id") or ""),
+            (people or {}).get(finding.get("person_id"), ""),
             str(finding.get("start") or ""),
             str(finding.get("end") or ""),
             message,
             str(finding.get("finding_key") or public_finding_key(finding)),
+            str(finding.get("shift_id") or ""),
         ))
     return rows
 
@@ -429,9 +439,10 @@ def findings_csv(findings):
 
 def schedule_csv(rows, grouping: ScheduleExportGrouping, *, findings=None, note="", dated=True):
     """`dated`: the note holds for the findings too. Those of a published rota are always the ones it was published with."""
+    rows = list(rows)
     all_rows = grouped_rows(rows, grouping, note=note)
     if findings is not None:
-        summary = finding_summary_rows(findings)
+        summary = finding_summary_rows(findings, _people_shown(rows))
         all_rows = chain(all_rows, (("",), ("Validation findings" + (f" ({note})" if note and dated else ""),), FINDING_COLUMNS), summary)
     return csv_text(all_rows).encode()
 
@@ -501,18 +512,17 @@ def _xlsx_workbook(sheets, *, tables=False):
 def _sheet_rows(rows, note=""):
     """The rows by day as a table to read, sort and filter: dates and local times as such, the session's own number last."""
     header, *body = grouped_rows(rows, "day", note=note)
-    order = sorted(range(len(header)), key=lambda i: header[i] == "Session ID")
 
     def shown(i, value):
         if not value or header[i] not in TIME_COLUMNS | {"Date"}:
             return value
         return date.fromisoformat(value) if header[i] == "Date" else datetime.fromisoformat(value).replace(tzinfo=None)
 
-    yield tuple(header[i] for i in order)
-    yield from (tuple(shown(i, row[i]) for i in order) for row in body)
+    yield header
+    yield from (tuple(shown(i, value) for i, value in enumerate(row)) for row in body)
 
 
-def _finding_rows(findings, timezone):
+def _finding_rows(findings, timezone, people):
     """The findings with their start and end by the department's clock, as the schedule beside them has its times."""
     zone, timed = ZoneInfo(timezone), {FINDING_COLUMNS.index("Start"), FINDING_COLUMNS.index("End")}
 
@@ -524,17 +534,18 @@ def _finding_rows(findings, timezone):
         return at.date() if len(value) == 10 else at.astimezone(zone).replace(tzinfo=None) if at.tzinfo else at
 
     yield FINDING_COLUMNS
-    yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
+    yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings, people))
 
 
 def schedule_xlsx(rows, *, findings=None, timezone="UTC", note="", dated=True, filtered=""):
     """`filtered`: what the view left out, on a sheet of its own. The table is read by programs, the score check among them, so
     nothing ever stands above its header."""
+    rows = list(rows)
     sheets = [(SHEET, _sheet_rows(rows, note))]
     if filtered:
         sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
-        sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone)))
+        sheets.append(("Findings (not current)" if note and dated else "Findings", _finding_rows(findings, timezone, _people_shown(rows))))
     return _xlsx_workbook(sheets, tables=True)
 
 
@@ -661,7 +672,6 @@ def reconciled_diagnostics(causes, *, level=None, remediation_type=None, sort="p
             version_cell = version if isinstance(version, int) and version >= 1 else ""
             remediation = str(ev.get("remediation_type") or cause_remediation
                               or remediation_type_for(code, detail=ev.get("detail")))
-            person_id = str(ev.get("person_id") or "")
             person_name = str(ev.get("person_name") or "")
             shift_ids = [str(sid) for sid in (ev.get("shift_ids") or ()) if sid]
             if not shift_ids and ev.get("shift_id"):
@@ -693,13 +703,12 @@ def reconciled_diagnostics(causes, *, level=None, remediation_type=None, sort="p
                 version_cell,
                 remediation,
                 action_label,
-                person_id,
                 person_name,
-                " | ".join(shift_ids),
                 start,
                 end,
                 scope_text,
                 explanation,
+                " | ".join(shift_ids),
             ))
     return {"summary": summary, "summary_rows": summary_rows, "rows": rows}
 

@@ -465,7 +465,9 @@ def test_staff_view_and_exports_project_redacted_canonical_findings(h):
     srows = list(csv.reader(StringIO(staff_findings_csv.content.decode('utf-8-sig'), newline='')))
     sidx = srows.index(['Validation findings'])
     sfindings = srows[sidx + 2:]
-    assert len(sfindings) == 1 and sfindings[0][0] == 'MAX_DUTIES' and sfindings[0][6] == p0
+    own = dict(zip(export_files.FINDING_COLUMNS, sfindings[0]))
+    assert len(sfindings) == 1 and own['Code'] == 'MAX_DUTIES' and own['Session ID'] == s1['shift_id']
+    assert own['Person'] == dict(zip(srows[0], srows[1]))['Person'] != ''
 
 
 def test_evidence_state_separates_missing_records_from_records_that_rule_a_person_out(h):

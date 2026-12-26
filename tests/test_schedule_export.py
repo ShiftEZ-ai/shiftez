@@ -764,3 +764,26 @@ def test_a_filtered_file_of_an_old_check_says_both(h):
     old = book()
     assert [{row["Coverage"] for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
     assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]
+
+
+def test_a_finding_names_a_person_only_where_the_schedule_beside_it_does(h, publication, monkeypatch):
+    """One of the days asked for names both; one of a day with the colleague alone names no one else. The number is last."""
+    source, _, both, other = publication
+    mine, peer = h.seed["people"][:2]
+    from apps.api.services import former_staff
+    found = [{"code": "MAX_DUTIES", "severity": "warning", "message": "Synthetic", "shift_id": None, "person_id": pid,
+              "start": "2026-10-04T06:00:00+00:00", "end": "2026-10-11T06:00:00+00:00"} for pid in (mine, peer)]
+    stored = former_staff.publication_checks
+    monkeypatch.setattr(former_staff, "publication_checks", lambda db, ids: {
+        key: {**check, "findings": found} for key, check in stored(db, ids).items()})
+    with transaction(h.app.state.engine) as db:
+        names = [db.get(m.Person, pid).display_name for pid in (mine, peer)]
+    for scope, said in (({}, names), ({"shift_ids": [other]}, ["", names[1]]), ({"person_id": peer}, [names[1]])):
+        book = workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None, include_findings=True, **scope).content)
+        assert [row["Person"] for row in book["Findings"]] == said
+        text = download(h, "coordinator", source, include_findings=True, **scope).content.decode("utf-8-sig")
+        lines = list(csv.reader(StringIO(text, newline="")))
+        at = lines.index(["Validation findings"]) + 1
+        assert [dict(zip(lines[at], row))["Person"] for row in lines[at + 1:]] == said
+        assert lines[0][-1] == lines[at][-1] == list(book["Schedule"][0])[-1] == list(book["Findings"][0])[-1] == "Session ID"
+        assert mine not in text and peer not in text

@@ -50,7 +50,7 @@
 .wb-schedule .wk-head .wk-bar>span{height:4px}
 .wb-schedule .wk-head .wk-day-top>.wk-cov{order:4;margin:0;font-family:inherit;font-variant-numeric:tabular-nums;font-weight:500}
 .wb-schedule .wk-head .wk-day-top>.wk-wish{order:5;margin-inline-start:auto}
-.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);font-variant-numeric:tabular-nums;color:var(--muted)}
+.wg-away{display:inline-flex;align-items:center;gap:var(--space-1);font-size:var(--text-2xs);line-height:1;font-variant-numeric:tabular-nums;color:var(--muted)}
 .wb-schedule .wk-head .wk-day-top>.wg-away{order:5}
 .wb-schedule .wk-head .wk-day-top:not(:has(.wk-wish))>.wg-away{margin-inline-start:auto}
 .wb-schedule .wk-head .wg-slim{column-gap:var(--space-1)}

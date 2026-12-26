@@ -26,10 +26,13 @@ const routeQuery=new URLSearchParams('edit=w'),view='schedule',wholeSeen=new Set
   workspaceListOffset=0,planDayFromRoute=true,schedView='week',layerMode='edit',sourcePublication='',
   planDay='2026-10-04',me={organisation:{week_start:6}},CAPABILITY={};
 let ahead=null;const schedSubPage=()=>false,permits=()=>true,phoneLite=()=>false,
+  routeShift='',phoneQuery={matches:false},partPath=(id,part,range)=>`/api/workspaces/${id}/parts?part=${part}&${range}`,
   periodNow=()=>({days:['2026-10-04','2026-10-10']}),addDays=()=> '2026-10-11';
 """ + app_function(client_modules, 'readAhead') + f"\nreadAhead({json.dumps(boot)});" + r"""
 console.log(JSON.stringify({sent,id:ahead.id,epoch:ahead.epoch,range:ahead.range}));""")
-    assert got == {'sent': (['/api/workspaces?limit=50&offset=0'] if boot else []) + [
+    assert got == {'sent': (['/api/workspaces/w/parts?part=shifts&start=2026-10-04&end=2026-10-11',
+                             '/api/workspaces/w/parts?part=validation&start=2026-10-04&end=2026-10-11',
+                             '/api/workspaces?limit=50&offset=0'] if boot else []) + [
         '/api/workspaces/w?view=compact', '/api/schedule/sessions?start=2026-10-04&end=2026-10-11'],
         'id': 'w', 'epoch': 2, 'range': 'start=2026-10-04&end=2026-10-11'}
 

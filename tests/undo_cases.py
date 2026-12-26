@@ -374,6 +374,20 @@ def _(h, kind):
     return Change('admin', {'version_id': first['version_id'], 'reason': REASON}, second['department'])
 
 
+@case('billing.plan.save', 'billing.subscription.end', 'billing.subscription.resume')
+def _(h, kind):
+    value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
+             'reason': REASON}
+    plan = h.command('operator', 'billing.plan.save', value)['record']
+    if kind == 'billing.plan.save':
+        return Change('operator', {**value, 'price_minor': 60000}, plan)
+    row = h.command('billing', 'billing.plan.choose', {'trial': False, 'subscription_revision': None, 'reason': REASON},
+                    plan['id'], plan['revision'])['subscription']
+    if kind == 'billing.subscription.resume':
+        row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
+    return Change('billing', {'reason': REASON}, row)
+
+
 @case('organisation.settings')
 def _(h, _kind):
     from .conftest import grant_branding_editor
@@ -548,6 +562,15 @@ def _(h, kind):
     if kind == 'wish.restore':
         row = h.command('staff', 'wish.withdraw', {'reason': REASON}, row['id'], row['revision'])['wish']
     return Change('staff', {'reason': REASON}, row)
+
+
+@case('wish.override')
+def _(h, kind):
+    from .api_command_cases import STANDING_WISH
+    row = h.command('staff', 'wish.create', STANDING_WISH | {'person_id': h.seed['people'][0]})['wish']
+    rota = {'workspace_id': h.workspace()['id']}
+    row = h.command('coordinator', 'wish.override', {**rota, 'points': 1}, row['id'], row['revision'])['wish']
+    return Change('coordinator', {**rota, 'skip': True}, row)
 
 
 @case('swap.accept', 'swap.reject', 'swap.withdraw', 'swap.counteroffer', 'swap.confirm')
@@ -826,3 +849,30 @@ def _(h, kind):
     if action == 'retire':
         row = h.command('approver', family + '.activate', {'reason': REASON}, row['id'], row['revision'])['fact']
     return Change('approver', {'reason': REASON}, row)
+
+
+# ---- Location closures, events and email ----
+
+@case('closure.create', 'closure.update', 'closure.remove')
+def _(h, kind):
+    value = {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON}
+    if kind == 'closure.create':
+        return Change('coordinator', value)
+    row = h.command('coordinator', 'closure.create', value)['record']
+    return Change('coordinator', {'reason': REASON} if kind.endswith('remove') else {**value, 'end': at(6, '13:00')}, row)
+
+
+@case('event.occurrence.update')
+def _(h, kind):
+    from .test_events import event, event_type, input_of
+    row = event(h, event_type(h, rsvp=True))
+    occurrence = h.get('coordinator', '/api/events/occurrences?starts_on=2026-10-01&ends_on=2026-12-01')['occurrences'][0]
+    return Change('coordinator', {'value': {**input_of(row), 'heading': 'Synthetic changed occurrence'}, 'reason': REASON}, occurrence)
+
+
+@case('email.settings')
+def _(h, kind):
+    current = h.get('admin', '/api/email/settings')
+    first = h.command('admin', 'email.settings', {'value': {**current['value'], 'sender_name': 'Synthetic sender'}, 'reason': REASON},
+                      h.seed['department_id'], current['revision'])
+    return Change('admin', {'value': {**first['value'], 'sender_name': 'Another synthetic sender'}, 'reason': REASON}, first['department'])

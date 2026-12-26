@@ -2,6 +2,7 @@
  *  pieces they share. The page hands a layout its sessions, already filtered, and how the view names and colours things;
  *  a layout reads them, draws, and asks the page to open what is pressed. */
 import {el,icon,plural,formatDate,LEGEND_ORDER,type Legend} from './dom.js';
+import {describePerson} from './person_label.js';
 import {issueGlyph} from './issue_marker.js';
 import {scheduleFacts,troubleWords,type ScheduleFacts,type SessionFacts} from './schedule_facts.js';
 import {wbIcon} from './wb_icons.js';
@@ -13,7 +14,7 @@ import type {Row,WorkspaceData} from './types.js';
 
 export type OpenKind='session'|'person'|'day'|'clinic'|'duty'|'place';
 /** How the view shows one value of a dimension (a clinic, a duty type, a time of day …). */
-export interface Shown{key:string;name:string;hue:string;/** A new icon each time: a node has one place. */icon:()=>Element|null}
+export interface Shown{key:string;name:string;hue:string;/** A new icon each time: a node has one place. */icon:()=>Element|null;/** The person it stands for. */person?:string}
 /** For one session of a draft: the people it alone has, those the other alone has (`joined`, one over the other), and
  *  whether the session itself is only here or at another time or place there. */
 export interface Marked{people:ReadonlySet<string>;joined?:ReadonlySet<string>;only:boolean;moved:boolean}
@@ -35,6 +36,9 @@ export interface LayoutBoard{
   /** How the view shows a value of a dimension. */shown?:(dim:string,key:string)=>Shown;
   heads:{count:boolean;trouble:boolean;away:boolean;wish:boolean};density:'compact'|'cosy'|'roomy';shadeWeekends:boolean;
 }
+
+/** A heading that is a person shows their main facts, as their name does everywhere. */
+export const headed=<E extends HTMLElement>(b:Pick<LayoutBoard,'fullName'>,of:{person?:string},n:E):E=>of.person?describePerson(n,of.person,b.fullName(of.person)):n;
 
 /** The facts of a board's rota, read once however many layouts draw it. */
 const kept=new WeakMap<WorkspaceData,{zone:string;/** What the check says now: another list once the new check ended. */said:unknown;facts:ScheduleFacts}>();

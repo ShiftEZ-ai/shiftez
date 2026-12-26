@@ -5,7 +5,7 @@ from apps.api.db import transaction
 from apps.api.errors import Problem
 from apps.api.services.bulk_selection import _base_query, collection_readers
 from packages.contracts import schemas as s
-from scripts.generate_contracts import render
+from tests.generated_tables import generated_table
 
 
 def test_registry_readers_match_every_collection_and_role_guard(h):
@@ -35,7 +35,4 @@ def test_reader_metadata_uses_current_permission_map_and_matches_http_and_genera
     public = h.get('coordinator', '/api/contracts')['bulk_collections']
     assert {key: value['readers'] for key, value in public.items()} == {
         key: value['readers'] for key, value in expected.items()}
-    import json
-    source, _ = render()
-    generated = json.loads(source.split('export const BULK_COLLECTIONS = ', 1)[1].split(' as const;', 1)[0])
-    assert generated == public
+    assert generated_table('BULK_COLLECTIONS') == public

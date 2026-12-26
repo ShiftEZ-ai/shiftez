@@ -9,7 +9,9 @@ import uuid
 import httpx
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
+from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts.schemas import ROLE_NAMES
 from .browser_seed import seeded
@@ -112,9 +114,11 @@ def inventory_server(tmp_path_factory, database_template):
     tmp_dir = tmp_path_factory.mktemp('inventory')
     for harness in sqlite_harness(tmp_dir, database_template):
         seed_inventory(harness)
-        for extra_role in ('programme_lead', 'installation_admin'):
+        for extra_role in ('programme_lead', 'installation_admin', 'billing'):
             identity(harness, extra_role, [extra_role])
         with transaction(harness.app.state.engine, write=True) as db:
+            # The programme lead has one of their own, with its trainee: otherwise their lists hold nothing to change.
+            db.scalars(select(m.Programme)).one().owner_identity_id = harness.seed['identities']['programme_lead']
             for role_name in ROLE_NAMES:
                 unread_item(db, harness, harness.seed['identities'][role_name], 'Fictional inventory item')
         harness.app.state.engine.dispose()
@@ -274,14 +278,19 @@ def test_inventory_page_contract_lists_every_route():
     assert set(ROLE_PAGES) == set(ROLE_NAMES)
 
 
+def unfold_insights(page):
+    """The parts of Look closer are one row each until they are opened; they stay open for the walk."""
+    if page.locator('.fx-page').count():
+        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
+        for part in page.locator('.fx-fold[aria-expanded=false]').element_handles():
+            part.click()
+
+
 def walk_page(page, role, key, visit, *, whole=True, share=lambda section: True):
     """Visit every page tab, or every section of Configuration (those in its `share`), of the open page `key`. A phone
     version (not `whole`) may show fewer tabs than the role has."""
     expect_loaded(page, key)
-    if key == 'insights' and page.locator('.fx-page').count():  # the parts of Look closer are one row each until they are opened; they stay open for the walk
-        expect(page.locator('.fx-page')).to_have_attribute('data-ready', 'true', timeout=60_000)
-        for part in page.locator('.fx-fold[aria-expanded=false]').element_handles():
-            part.click()
+    unfold_insights(page)
     expect(page.locator('#main [role=alert]')).to_have_count(0)
     tabs = page.locator('#main [role=tab][id^=page-tab-]')
     names = tabs.evaluate_all('nodes => nodes.map(window.__uiCoverage.describe).map(n => n.name)')
@@ -383,6 +392,12 @@ def test_inventory_discovers_new_controls_in_a_toolbar_popup(browser):
             ('combobox', 'Choice'), ('link', 'Details')}
     finally:
         context.close()
+
+
+def test_the_daily_walk_presses_a_row_that_counts_nothing_and_one_that_counts_something():
+    from .ui_coverage_walk import kind
+    assert kind('Staff 01, 4, 2.7: 4 h (Sun 4 Oct)') == kind('Staff 02, 10, 2.0: 10 h (Mon 12 Oct)')
+    assert kind('Staff 01, 4, 2.7: 4 h (Sun 4 Oct)') != kind('Staff 03, 0, 2.7: 0 h (Sun 4 Oct)')
 
 
 def test_the_daily_walk_names_a_control_that_does_not_do_or_say_what_it_opens(browser):

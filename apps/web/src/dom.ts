@@ -10,7 +10,7 @@ import {busy,dropOffPage,LIVE_CLEAR_MS,observeSize,retrying,say,READ_TIMEOUT,siz
 import {tableColumnMenus} from './table_menu.js';
 import {recordError,unisolated} from './feedback_context.js';
 import {PRIVATE} from './feedback_capture.js';
-import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,BULK_COLLECTIONS,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS} from './generated.js';
+import {WEEKEND_START_DEFAULT,WEEKEND_DAYS_DEFAULT,CAPABILITIES,PERMISSIONS,ROLE_NAMES,ROLE_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,PERSON_CODE_MAX} from './generated.js';
 import {staleFault} from './stale_bundle.js';
 import {brand,brandKnown,brandLogo,emblemImage} from './brand.js';
 const iconPaths = {
@@ -238,13 +238,12 @@ export function autoCode(displayName: string): string {
   return (given.length>=2 ? given[0][0]+given[1][0]+fam[0] : (given[0]||last)[0]+(fam[0]||'')+(fam[1]||'')).toUpperCase().replace(/[^\p{L}\p{N}]/gu,'');
 }
 /** The saved-code contract's length, so an automatic code is one a person could also save. */
-const CODE_MAX=BULK_COLLECTIONS.people.fields.short_code.schema.maxLength;
 /** Clash candidates in order: the base, a later family letter, a digit, then the first letter and a number as long as
  *  the contract allows (about 100,000 per initial). Lazy: a crowd of look-alike names costs only what it uses. */
 function* codeCandidates(base: string, fam: string) {
   const two = base.slice(0,2);
   yield base; for (const c of fam.slice(2)) yield two+c; for (const d of '23456789') yield two+d;
-  for (let n = 10; 1+String(n).length <= CODE_MAX; n++) yield base[0]+n;
+  for (let n = 10; 1+String(n).length <= PERSON_CODE_MAX; n++) yield base[0]+n;
 }
 /** Codes for a whole department: saved codes win, then automatic codes, with clashes resolved by using a later
  * family letter (Pavel Cooper RAL, Clara Lewis RAS) and, failing that, a number. */
@@ -1129,10 +1128,7 @@ const tethers=new WeakMap<HTMLElement,{arrow:HTMLElement;anchor:HTMLElement;mark
  *  is-pointed: a ring, for hover cards) and a small arrow on the panel's edge points at it, on whichever side the panel
  *  opened (below, above, left or right). Call again after re-placing; untether() when the panel closes. */
 export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
-  let t=tethers.get(panel);
-  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);}
-  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
-  t.anchor=anchor;anchor.classList.add(mark);
+  const t=tie(panel,anchor,mark);
   // The panel's laid-out box: its opening animation (a small shift and scale about the centre) is taken back out.
   const cs=getComputedStyle(panel),r=panel.getBoundingClientRect(),m=cs.transform&&cs.transform!=='none'?new DOMMatrix(cs.transform):null;
   const w=panel.offsetWidth,h=panel.offsetHeight,left=r.left+r.width/2-(m?.e||0)-w/2,top=r.top+r.height/2-(m?.f||0)-h/2,right=left+w,bottom=top+h;
@@ -1149,6 +1145,16 @@ export function tether(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
   // A panel in the top layer (a native popover) needs its arrow there too, shown after it so it paints on top.
   if(panel.matches(':popover-open')&&!arrow.matches(':popover-open')){arrow.setAttribute('popover','manual');(arrow as HTMLElement&{showPopover:()=>void}).showPopover();}
 }
+/** The tie itself, before anything is measured: the mark, and the arrow put in beside its panel. Together they style the page
+ *  once; put in after the panel was measured, the arrow styled it a second time. */
+export function tie(panel:HTMLElement,anchor:HTMLElement,mark='is-open'){
+  let t=tethers.get(panel);
+  if(!t){t={arrow:el('span',{class:'pop-arrow','aria-hidden':'true'}),anchor,mark};tethers.set(panel,t);if(panel.isConnected)panel.after(t.arrow);}
+  if(t.anchor!==anchor)t.anchor.classList.remove(t.mark);
+  t.anchor=anchor;anchor.classList.add(mark);return t;
+}
+/** The arrow alone, for a panel about to leave the page (untether() then takes the mark off its anchor). */
+export function dropArrow(panel:HTMLElement){tethers.get(panel)?.arrow.remove();}
 export function untether(panel:HTMLElement){const t=tethers.get(panel);if(!t)return;t.anchor.classList.remove(t.mark);t.arrow.remove();tethers.delete(panel);}
 /** How a panel sits against what opened it (placeNear). `placement`: below (default), below-end (right edges aligned),
  *  above-start (above while it fits), center (centred under or over it: hover help) or beside (right, else left, else
@@ -1254,7 +1260,9 @@ export function placeNear(panel:HTMLElement,anchor:HTMLElement|(()=>HTMLElement)
   const track=()=>{if(done)return;if(!alive()){dispose();return;}
     if(dirty||box(target().getBoundingClientRect())!==at)place();follow=requestAnimationFrame(track);};
   function dispose(){if(done)return;done=true;ungrow();cancelAnimationFrame(follow);removeEventListener('resize',place);if(mark)untether(panel);}
-  place();ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
+  if(mark&&target().isConnected&&!panel.classList.contains('sheet'))tie(panel,target(),mark);
+  place();if(mark&&!at)untether(panel);  // nothing to point at yet
+  ungrow=observeSize(panel,()=>{dirty=true;});addEventListener('resize',place);follow=requestAnimationFrame(track);
   return {place,dispose};
 }
 /** The put-back of the Schedule's scroll after a redraw (app.ts plannerScroll sets `end` while one is in force): ended by
@@ -1396,8 +1404,10 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     }
     const had = panel.contains(document.activeElement), to = state.anchor;
     if (state.key && pendingAdopt?.key === state.key) pendingAdopt = null;
-    childMenu?.close(false); g.dispose(); placer?.dispose();
-    untether(panel); panel.remove(); to.setAttribute('aria-expanded','false'); openPopover = null;
+    childMenu?.close(false);
+    // First: the browser styles the page at once when what holds the focus goes, with whatever was changed before that.
+    // The arrow before its panel: an element after a leaving popover makes the browser style the whole page.
+    dropArrow(panel); panel.remove(); g.dispose(); placer?.dispose(); untether(panel); to.setAttribute('aria-expanded','false'); openPopover = null;
     closeOrphanPicker();
     document.removeEventListener('keydown', onKey, true); document.removeEventListener('pointerdown', onDown, true);
     // Its button may have been redrawn meanwhile (or is a moment later): the focus goes to its replacement, as for a dialog.
@@ -1789,7 +1799,7 @@ export function menu(anchor:HTMLElement,label:string,items:MenuEntry[]|((close:(
   childMenu?.close(false);
   const panel=el('div',{class:'popover menu-list',role:'menu','aria-label':label});
   if(o.cls)panel.classList.add(...o.cls.split(' ').filter(Boolean));
-  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;placer.dispose();panel.remove();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
+  const close=(back:boolean)=>{if(childMenu?.node!==panel)return;childMenu=null;dropArrow(panel);panel.remove();placer.dispose();anchor.setAttribute('aria-expanded','false');if(back)anchor.focus();};
   panel.append(...list(()=>close(false)));
   panel.addEventListener('keydown',e=>{if(e.key==='Tab'){e.preventDefault();close(true);}});
   (parent.parentElement||document.body).append(panel);anchor.setAttribute('aria-expanded','true');
@@ -2146,6 +2156,10 @@ let clause:{text:string;at:number}|null=null;
 export const toastClause=(text:string)=>{clause=text?{text,at:Date.now()}:null;};
 const isUndoRedoAction=(label?:string)=>label==='Undo'||label==='Redo';
 const toastDismiss=new WeakMap<HTMLElement,(restack?:boolean)=>void>();
+/** Whether the page on screen shows the last save, answered once it does or will not (app.ts); null: it does already, or
+ *  the page is not one that is drawn again for it. */
+let saveDrawn:()=>Promise<boolean>|null=()=>null;
+export const onSaveDrawn=(ask:()=>Promise<boolean>|null)=>{saveDrawn=ask;};
 export function notify(message: string, tone = 'success', action?: {label:string; run:()=>unknown; saves?:boolean}, error?: unknown, next?: {label:string; run:(trigger:HTMLButtonElement)=>unknown}, options?: {undoOnWarning?:boolean; supersedesUndo?:boolean; group?:string; /** Never fades: its caller takes it away (the returned function), or the person does. */ stay?:boolean}) {
   // An action the person declined (a draft guard's Keep) or left (PAGE_LEFT), or another account's: nothing to say, as
   // reportError. Without this, every save path that notifies its own error showed an empty red message.
@@ -2157,6 +2171,9 @@ export function notify(message: string, tone = 'success', action?: {label:string
   const runUndo=():Promise<unknown>=>undo!.run().then(done=>notifyWaiting(done.map(d=>d.result))||notifyUndone(done,undo!.done||'Undone. The previous values are back.'),
     e=>notify((e as Error).message,'error',(e as {retry?:boolean}).retry?{label:'Try again',run:runUndo,saves:true}:undefined,e));
   if (undo) action = {label:'Undo', run:runUndo};
+  // Never "saved" beside the grid from before it: the message is in the tray at once, for all that finds messages there (a
+  // lost role takes its Undo, a newer change its place), and is seen, heard and timed once the changed page is shown.
+  const drawn=undo||options?.supersedesUndo?saveDrawn():null;
   // maintenance: a save that could not be confirmed offers to read the rota again (app.ts), never a blind retry.
   if (tone === 'error' && !action && (error as {code?:string}|undefined)?.code === 'SAVE_UNCONFIRMED') action = {label:'Check the rota', run:()=>window.dispatchEvent(new CustomEvent('rota-recheck'))};
   if (tone === 'error') {recordError(message,'message shown');staleFault(error);const r=reporter(error);if(!action&&r)action={label:REPORT_PROBLEM,run:()=>r.report(unisolated(message))};}
@@ -2169,6 +2186,7 @@ export function notify(message: string, tone = 'success', action?: {label:string
   if(old)whenPressEnds(tray,()=>toastDismiss.get(old)?.(false));  // not from under a finger that holds its button
   const item = el('div',{class:`toast ${tone}${action||next?' with-action':''}`,role: tone === 'error' ? 'alert' : 'status',...(group?{'data-group':group,'data-more':more}:{})},tone === 'error' || tone === 'warning' ? icon('alert') : null,el('span',{},message,more?` · ${more} more`:null));
   let timer = 0;
+  if(drawn){item.hidden=true;item.dataset.waits='';}
   // WCAG 2.4.3: a message closing (Undo, Dismiss, its timeout) with focus in it gives focus back to where it came from.
   const done=(restack=true)=>{window.clearTimeout(timer);const had=item.contains(document.activeElement);item.remove();if(restack)scheduleStackToasts(tray);if(had)backFromTray();};
   toastDismiss.set(item,done);
@@ -2211,8 +2229,12 @@ export function notify(message: string, tone = 'success', action?: {label:string
   let left = tone === 'error' ? 14000 : action ? 10000 : 7000, since = Date.now(), paused = false;
   // Behind a phone's open keyboard nobody can read it: it stays until the keyboard has closed.
   const expire = () => { if (keyboardOpen()) timer = window.setTimeout(expire, 3000); else whenPressEnds(tray, () => { if (!working) done(); }); };
+  const time = () => { since = Date.now(); if (!options?.stay) timer = window.setTimeout(expire, left); };
+  if (drawn) { const session = sessionKey(); void drawn.catch(() => false).then(fresh => { if (session !== sessionKey()) item.remove(); if (!item.isConnected) return;
+    if (!fresh) { item.classList.remove(tone); item.classList.add('warning'); if (tone !== 'warning') item.prepend(icon('alert')); item.querySelector(':scope>span')!.append(' This page isn’t up to date yet.'); }
+    tray.prepend(item); item.hidden = false; delete item.dataset.waits; scheduleStackToasts(tray); time(); }); }  // the newest only now
+  else time();
   if (options?.stay) return done;
-  timer = window.setTimeout(expire, left);
   const pause = () => { if (paused) return; paused = true; window.clearTimeout(timer); left -= Date.now() - since; };
   const resume = () => { if (working || !paused || item.matches(':hover') || item.contains(document.activeElement)) return;
     paused = false; since = Date.now(); left = Math.max(left, 3000); timer = window.setTimeout(expire, left); };
@@ -2248,8 +2270,8 @@ function placeTray(tray:HTMLElement){
   trayWatch=new MutationObserver(()=>{if(!host.isConnected||!(host as HTMLDialogElement).open)placeTray(tray);});
   trayWatch.observe(host.parentElement,{childList:true});trayWatch.observe(host,{attributes:true,attributeFilter:['open']});
 }
-/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call after close(),
- *  before remove(); every path that closes or removes a modal calls it). */
+/** A closing dialog hands its toasts and the live regions (announce) to whatever is underneath (call once it is closed or
+ *  out of the page; every path that closes or removes a modal calls it). */
 export function releaseToasts(dialog:HTMLElement){const tray=dialog.querySelector<HTMLElement>('#toast-tray');if(tray)placeTray(tray);
   for(const live of liveRegions.values())if(live.parentElement===dialog)topModal().append(live);}
 /** Keep the thrown message plain. Only the toast needs the name boundaries. */
@@ -2280,7 +2302,7 @@ function stackToasts(tray:Element){
   if(pressing(tray)){whenPressEnds(tray,replaceTray);return;}  // a message never moves under a held button
   // One that lands on a button held down on the page lets its release through to that button.
   if(pressing(document.body)){(tray as HTMLElement).style.setProperty('pointer-events','none');whenPressEnds(document.body,takePresses);}
-  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=[...tray.children] as HTMLElement[];
+  const max=phoneQuery.matches?innerHeight<480?1:2:3,items=([...tray.children] as HTMLElement[]).filter(t=>t.dataset.waits===undefined);
   let shown=0;
   // The message focus is in stays shown (WCAG 2.2.1), even when newer ones arrive.
   for(const t of items){if(shown<max||t.contains(document.activeElement)){t.hidden=false;shown++;}else if(t.classList.contains('with-action')){if(!t.hidden)t.hidden=true;}else t.remove();}
@@ -2321,12 +2343,12 @@ function stackToasts(tray:Element){
   (tray as HTMLElement).style.setProperty('bottom',lift?`${lift+8}px`:'');
   (tray as HTMLElement).style.setProperty('right',left<innerWidth?`${innerWidth-left+20}px`:'');
   (tray as HTMLElement).style.setProperty('max-width',left<innerWidth?`${Math.max(200,left-40)}px`:'');
-  const root=document.documentElement?.style;
-  if(root){
-    const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'';
-    if(clearance)root.setProperty('--toast-clearance',clearance);
-    else root.removeProperty('--toast-clearance');
-  }
+  const clearance=!inDialog&&shown?`${Math.ceil(trayHeight)+16}px`:'',put=(n:HTMLElement,name:string,v:string)=>{
+    if(n.style.getPropertyValue(name)!==v)if(v)n.style.setProperty(name,v);else n.style.removeProperty(name);};
+  // The window gets a plain property and only what reads the room gets a value everything in it inherits: any custom
+  // property written on the root, even one that is not inherited, styles the whole page again.
+  if(document.documentElement?.style)put(document.documentElement,'scroll-padding-bottom',clearance&&`calc(var(--scroll-pad-bottom) + ${clearance})`);
+  for(const n of document.querySelectorAll<HTMLElement>('#main,.app-footer'))put(n,'--toast-clearance',n.id!=='main'||n.matches('.page-contained')?clearance:'');
   // A dialog shorter than the screen leaves the messages their place beside it.
   if(under&&inDialog&&host.getBoundingClientRect().bottom<=innerHeight-(lift?lift+8:12)-trayHeight)under=null;
   makeRoom(under,under?Math.ceil(trayHeight)+24:0,tray);  // with a gap on both sides, also under a page's key
@@ -2505,6 +2527,7 @@ export const buildingPage=(content:HTMLElement|null,into:HTMLElement|null=null)=
   if(!content&&shown?.isConnected){
     // The legend can paint off-page. Fit it on mount before the first resize callback.
     fitLegends(shown);
+    if(footerOwed){const slot=footerOwed;footerOwed=null;fitFooter(slot);}
     for(const w of waiters){if(w.node.isConnected)w.run();else w.abandon?.();}
     endDrawings(x=>x.shown||!x.page||x.page===prev);
   }else giveUp(prev,waiters);
@@ -2748,7 +2771,7 @@ export function liftFooterStatus(content:HTMLElement){
   if(own&&count&&!own.querySelector('.dt-count')){own.prepend(...(status?[count,status]:[count]));if(extra)own.append(extra);}
   slot.replaceChildren(...(own?[own]:count?[footerStatus(count,status,extra)]:[]));
   liftedSlot.set(slot,{own,anchor,count:lifted});
-  watchFooter(slot);
+  watchFooter(slot,!!pageBuilding&&!pageBuilding.isConnected&&pageBuilding.contains(content));
 }
 /* Footer overflow reviewed: the screen's status shows every item inline while it fits; as the
  * width shrinks, items that no longer fit (the last first) go behind the key button, which then reads "? +N" and lists
@@ -2801,26 +2824,41 @@ const fitLater=()=>{cancelAnimationFrame(footerFrame);footerFrame=requestAnimati
 // The key's own "+N" and the auto-schedule run strip's ticking clock (fixed widths) are not changes to fit again.
 const inKey=(n:Node)=>!!(n instanceof Element?n:n.parentElement)?.closest('.footer-key,.asl-strip');
 const footerChanges=typeof MutationObserver==='undefined'?null:new MutationObserver(records=>{if(records.some(r=>!inKey(r.target)))fitLater();});
-function watchFooter(slot:HTMLElement){
+let footerOwed:HTMLElement|null=null;
+function watchFooter(slot:HTMLElement,building=false){
   footerChanges?.disconnect();footerChanges?.observe(slot,{childList:true,subtree:true,characterData:true});
-  fitFooter(slot);
+  // A page still being built is fitted once it is shown, with everything else that measures it: now, the browser would
+  // lay out the page it replaces.
+  if(building)footerOwed=slot;else{footerOwed=null;fitFooter(slot);}
 }
+/** A variable on the page's root, written only when it changes: every element inherits it, so a write (even removing one
+ *  that is not set) styles the whole page again. */
+function rootVar(name:string,value:string){const root=document.documentElement.style;
+  if(root.getPropertyValue(name)===value)return;if(value)root.setProperty(name,value);else root.removeProperty(name);}
+const ROOM_VARS=['--status-footer-height','--topbar-height','--bottom-actions-height','--sticky-key-height','--planner-toolbar-height'] as const;
+/** The heights a page had last at this window width: its next draw starts from them, so it is styled once and not again
+ *  when its bars are measured (trackStatusFooter corrects one that differs). `page`: its view, and the Schedule's own. */
+const roomsKnown=new Map<string,string[]>();let roomKey='';
+export function expectRoom(page:string){roomKey=`${page}|${innerWidth}`;
+  roomsKnown.get(roomKey)?.forEach((height,i)=>rootVar(ROOM_VARS[i],height));}
 let statusFooterStops:(()=>void)[]=[];
 /** One observer follows the current shell's wrapped header, footer and action bars. */
 export function trackStatusFooter(footer:HTMLElement|null){
   for(const stop of statusFooterStops)stop();statusFooterStops=[];
-  if(!footer){document.documentElement.style.removeProperty('--status-footer-height');document.documentElement.style.removeProperty('--bottom-actions-height');document.documentElement.style.removeProperty('--topbar-height');document.documentElement.style.removeProperty('--sticky-key-height');document.documentElement.style.removeProperty('--planner-toolbar-height');return;}
+  const page=roomKey;roomKey='';  // the page just shown; a shell or skeleton drawn between pages keeps nothing
+  if(!footer){for(const name of ROOM_VARS)rootVar(name,'');return;}
   const topbar=document.querySelector<HTMLElement>('.topbar'),bars=[...document.querySelectorAll<HTMLElement>('.selection-bar,.auto-foot')];
   // The Planner's key, pinned at the bottom (app.css .page-planner .view-legend): what is scrolled into view stops above it.
   const key=[...document.querySelectorAll<HTMLElement>('.page-planner .view-legend')]
     .find(k=>['sticky','fixed'].includes(getComputedStyle(k).position));
   // The Planner's toolbar, pinned under the top bar while the page scrolls: the schedule's own sticky heads stack under it.
   const tools=document.querySelector<HTMLElement>('.page-planner .planner-main>.planner-toolbar');
-  const place=()=>plannerPutBack.fit(()=>{fitLater();document.documentElement.style.setProperty('--status-footer-height',`${footer.getBoundingClientRect().height}px`);
-    if(topbar)document.documentElement.style.setProperty('--topbar-height',`${topbar.getBoundingClientRect().height}px`);
-    document.documentElement.style.setProperty('--bottom-actions-height',`${Math.max(0,...bars.map(bar=>bar.getBoundingClientRect().height))}px`);
-    document.documentElement.style.setProperty('--sticky-key-height',`${key?.isConnected?key.getBoundingClientRect().height:0}px`);
-    document.documentElement.style.setProperty('--planner-toolbar-height',`${tools?.isConnected?tools.getBoundingClientRect().height:0}px`);
+  const place=()=>plannerPutBack.fit(()=>{fitLater();
+    // Every height is read before any is written.
+    const tall=(n:HTMLElement|null|undefined)=>n?.isConnected?n.getBoundingClientRect().height:0;
+    const heights=[tall(footer),topbar?tall(topbar):null,Math.max(0,...bars.map(tall)),tall(key),tall(tools)];
+    ROOM_VARS.forEach((name,i)=>{if(heights[i]!==null)rootVar(name,`${heights[i]}px`);});
+    if(page)roomsKnown.set(page,ROOM_VARS.map(name=>document.documentElement.style.getPropertyValue(name)));
     const tray=document.querySelector('#toast-tray');if(tray)scheduleStackToasts(tray);});
   // The observer's first report (after layout) places them; measuring now would force a layout of the whole new page.
   // Several boxes report in one frame: placed once, after them all.
@@ -2958,6 +2996,16 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
 const guarded = new WeakMap<HTMLElement,() => boolean>();
 /** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
 export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
+/** The press now handled opens a form whose code is still coming (lazy.ts). What it returns opens the form when that has
+ *  come: the control pressed is disabled by then and has lost the focus, and still counts as where the form was opened from. */
+let laterPress: Event | undefined, laterFrom: Element | null = null;
+export const openedLater = () => {
+  laterPress = (globalThis as {event?: Event}).event;
+  const from = globalThis.document?.activeElement ?? null;
+  return <R>(open: () => R): R => { laterFrom = from; try { return open(); } finally { laterFrom = null; } };
+};
+/** Where the form or panel now opening was opened from. */
+export const pressedFrom = () => (laterFrom?.isConnected && focusLost() ? laterFrom : document.activeElement) as HTMLElement | null;
 export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   const initial = new Map<Element, string>(), touched = new Set<Element>();
   let bar: HTMLElement | null = null, afterClose=close;
@@ -2983,7 +3031,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     const b = (e.target as Element).closest('button');
     // Opening a separate form (e.g. Add rank from a person's panel) is not an edit to this panel.
     const opened=document.activeElement?.closest('dialog[open],.dock-panel');
-    if(opened&&!root.contains(document.activeElement))return;
+    if(e===laterPress||opened&&!root.contains(document.activeElement))return;
     // A form's submit button ("Add location type") saves; pressing it, even when the browser refuses an empty form, is no edit.
     if (b && root.contains(b) && counts(b) && b.type !== 'submit' && (b.hasAttribute('aria-pressed') || /^(add|remove|move)\b/i.test(b.getAttribute('aria-label') || b.textContent?.trim() || ''))) touched.add(b);
   });
@@ -3479,7 +3527,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialogOpeners.set(dialog,opener);
   const closing:(()=>void)[]=[];let closed=false;
   // Its toasts (and their Undo) move to whatever is underneath before the dialog goes.
-  const close=()=>{if(closed)return;closed=true;g.dispose();if(dialog.open)dialog.close();releaseToasts(dialog);dialog.remove();returnFocus(opener);for(const run of closing)run();};
+  const close=()=>{if(closed)return;closed=true;g.dispose();takeAway(dialog);returnFocus(opener);for(const run of closing)run();};
   closers.set(dialog,close);
   const g=guard(dialog,close);guards.set(dialog,g);
   const body=el('div',{class:'dialog-body'});
@@ -3500,6 +3548,9 @@ export function showDialog(title: string, description: string, build: (body:HTML
   dialog.showModal();focusFirst(dialog,body);
   return {dialog,body,close,tryClose:g.tryClose,tryCloseThen:g.tryCloseThen};
 }
+/** Takes a modal off the page. Out first, then closed: a modal makes everything under it inert, and closing it in place
+ *  styled the whole page once to give the focus back and once more to take the dialog out. The caller returns the focus. */
+export function takeAway(dialog:HTMLDialogElement){dialog.remove();releaseToasts(dialog);if(dialog.open)dialog.close();}
 /** Close one modal dialog cleanly through its registered closer (disposing its dirty guard and releasing toasts). */
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
@@ -3684,9 +3735,12 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   }
   // The opener may be redrawn or re-enabled a moment later (a polled panel, a list refreshed after a save, an async button):
   // follow it to its replacement, as long as the person has not moved the focus meanwhile.
-  const watch=new MutationObserver(()=>{if(!lost())return;const t=pick();if(!t)return;watch.disconnect();focusBack(t);});
+  // Whether what holds the focus is still shown takes a layout: asked once a frame, not after every change to the page.
+  let frame=0;const look=()=>{frame=0;if(!lost())return;const t=pick();if(!t)return;stop();focusBack(t);};
+  const watch=new MutationObserver(()=>{const a=document.activeElement;
+    if(!a?.isConnected||a===document.body||a===region?.deref()||typeof requestAnimationFrame!=='function')look();else if(!frame)frame=requestAnimationFrame(look);});
   watch.observe(document.body,{childList:true,subtree:true,attributes:true,attributeFilter:['disabled','hidden','inert']});
-  const stop=()=>{watch.disconnect();document.removeEventListener('focusin',moved);};
+  const stop=()=>{watch.disconnect();if(frame)cancelAnimationFrame(frame);document.removeEventListener('focusin',moved);};
   const moved=()=>{if(mainRedrawn)region=new WeakRef(document.activeElement as HTMLElement);else stop();};
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
@@ -4117,7 +4171,7 @@ export type RoleName=typeof ROLE_NAMES[number];
 /** Access gates use generated capability keys; role names live only in the contract data. */
 export const CAPABILITY={
   STAFF:'ui.staff',COORDINATOR:'ui.coordinator',APPROVER:'ui.approver',CREDENTIALER:'ui.credentialer',
-  ADMIN:'ui.admin',AUDITOR:'ui.auditor',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
+  ADMIN:'ui.admin',AUDITOR:'ui.auditor',BILLING:'ui.billing',PROGRAMME_LEAD:'ui.programme_lead',OPERATOR:'ui.operator',
   PUBLICATIONS_READ_TEAM:'publications.read_team',FAIRNESS_READ_TEAM:'fairness.read_team',ACCESS_SYSTEM_ROLES:'access.system_roles',ACCESS_INSTALLATION_ADMIN:'access.installation_admin',
   SYSTEM_OPERATIONS:'system.operations',SYSTEM_AUTH_SUMMARY:'system.auth_summary',AGENT_CALLS_READ:'agent_calls.read',AUDIT_READ:'audit.read',FEEDBACK_READ_ALL:'feedback.read_all',CATALOGUE_READ:'catalogue.read',
   RULES_PAGE:'ui.rules',RULES_READ:'rules.read',

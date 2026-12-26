@@ -17,7 +17,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from packages.contracts import schemas as s
-from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
+from .api_reviewed_roles import (ADMIN, ALL, APPROVER, AUDIT_READ, AUDITOR, BILLING, CAT_READ, COORD, INST_ADMIN, OPERATOR, PLAN_READ,
                                  PUB_TEAM, RULE_READ, SCHEDULE, TEAM, roles)
 from .api_security_support import (
     COMPETING_WISH_REASON,
@@ -140,6 +140,8 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/benchmark": GetSpec(TEAM, object_scoped=True),
     "/api/benchmarks": GetSpec(TEAM),
     "/api/benchmarks/{result_id}": GetSpec(TEAM, object_scoped=True),
+    "/api/billing": GetSpec(BILLING),
+    "/api/billing/plans": GetSpec(OPERATOR, installation_scoped=True),
     "/api/bulk/collections": GetSpec(ALL),
     "/api/bulk/rows": GetSpec(roles("admin", "coordinator", "approver", "credentialer", "auditor", "programme_lead")),
     "/api/bulk/settings": GetSpec(ALL),
@@ -163,6 +165,7 @@ GET_EXPECTATIONS: dict[str, GetSpec] = {
     "/api/directory": GetSpec(ALL),
     "/api/email/microsoft": GetSpec(COORD),
     "/api/email/microsoft/callback": GetSpec(COORD, params={"state": "invalid-state"}, allowed_status=422, denied_status=403),
+    "/api/email/options": GetSpec(COORD),
     "/api/email/settings": GetSpec(ADMIN),
     "/api/event-types": GetSpec(ALL),
     "/api/events": GetSpec(ALL, params={"once": "true"}),

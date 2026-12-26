@@ -85,6 +85,7 @@ function makeBox({rect, closestMap = {}, rects = 1, parent = null, hidden = fals
     hidden,
     parentElement: parent,
     children,
+    dataset: {},
     classList: { contains: c => classes.includes(c) },
     contains: () => false,
     remove() {},
@@ -123,7 +124,7 @@ function runCase({innerWidth, innerHeight, phone, inDialog, footer, legends, pan
   const children = Array.from({length: toasts}, () => makeBox({rect: {top: 0, bottom: 56, left: 0, right: 400, height: 56}}));
   const tray = makeBox({rect: {top: 0, bottom: trayHeight, left: 0, right: 400, height: trayHeight}, parent: host, children});
   stackToasts(tray);
-  return { tray: tray.style.dump(), clearance: rootStyle.getPropertyValue('--toast-clearance') };
+  return { tray: tray.style.dump(), clearance: rootStyle.getPropertyValue('scroll-padding-bottom').replace(/^calc\(var\(--scroll-pad-bottom\) \+ (.*)\)$/, '$1') };
 }
 
 const desktopRules = runCase({

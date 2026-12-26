@@ -1338,8 +1338,12 @@ def test_empty_period_vs_filtered_empty_copy(browser, published_server):
         pop.locator('.picker').get_by_role('option', name='North consulting room', exact=True).check()
         page.keyboard.press('Escape')
         page.keyboard.press('Escape')
-        expect(section(page, 'distribution')).to_contain_text('No one in the department matches these filters in this period.')
-        expect(section(page, 'people')).to_contain_text('No one in the department matches these filters in this period.')
+        filtered_empty = page.locator('.fx-filtered-empty')
+        expect(filtered_empty).to_have_count(1)
+        expect(filtered_empty).to_contain_text('No one in the department matches these filters in this period.')
+        expect(section(page, 'distribution')).not_to_contain_text('matches these filters')
+        expect(section(page, 'people')).not_to_contain_text('matches these filters')
+        expect(section(page, 'distribution').locator('.fx-head .field')).to_be_hidden()
     finally:
         context.close()
 

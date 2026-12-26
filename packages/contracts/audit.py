@@ -25,12 +25,14 @@ _KINDS = {
     'score': ('score setting', 'score settings', 'config', 'warn', 'settings settings.rollback'),
     'organisation': ('organisation setting', 'organisation settings', 'organisation', 'warn', 'settings create pause reactivate'),
     'feature_flag': ('feature flag', 'feature flags', 'organisation', 'warn', 'update'),
+    'billing.plan': ('plan', 'plans', 'organisation', 'warn', 'save choose'),
+    'billing.subscription': ('subscription', 'subscriptions', 'organisation', 'warn', 'end resume'),
     'branding': ('application branding', 'application branding', 'organisation', 'warn', 'update undo image_upload'),
     'membership': ('rank', 'ranks', 'config', 'warn', 'create end update_dates undo_create bulk_create withdraw restore'),
     'programme_membership': ('programme membership', 'programme memberships', 'config', 'warn', 'withdraw restore'),
     'eligibility': ('eligibility', 'eligibilities', 'config', 'warn', 'create end extend update_dates undo_create bulk_create programme withdraw restore'),
     'grant': ('capability', 'capabilities', 'config', 'warn', 'create revoke restore update_dates undo_create bulk_create'),
-    'closure': ('closure', 'closures', 'config', 'warn', 'create'),
+    'closure': ('closure', 'closures', 'config', 'warn', 'create update remove'),
     'tag': ('tag', 'tags', 'config', 'warn', 'members member_add member_remove'),
     'date_set': ('date set', 'date sets', 'config', 'warn', 'adjust copy_next_year delete import entry.create entry.update entry.delete'),
     'staff_import': ('staff import', 'staff imports', 'config', 'warn', 'preview apply undo'),
@@ -130,7 +132,7 @@ _VERBS = {
     'set_default': 'changed the default for', 'set_tabs': 'arranged the tabs of',
     'upload': 'uploaded', 'add_files': 'added files to', 'update_source': 'changed a file in',
     'remove_source': 'removed a file from', 'restore_source': 'restored a file in',
-    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved',
+    'time': 'changed time for', 'profile': 'changed the provider for', 'discard': 'discarded', 'save': 'saved', 'choose': 'chose',
     'auto': 'started auto-scheduling for', 'benchmark': 'compared',
     'enabled': 'changed AI availability for', 'key': 'replaced the key for',
     'rollback': 'rolled back', 'share': 'shared', 'designate': 'designated', 'archive_due': 'archived',
@@ -158,6 +160,8 @@ AUDIT_ACTION_CATALOGUE['command.refused'] = {
 # One action of a kind can reach further than the rest of it. Removing a person's sign-in stays with their department.
 for _action in ('department.create', 'auth.config.update', 'auth.config.undo', 'auth.config.reset'):
     AUDIT_ACTION_CATALOGUE[_action]['group'] = ORGANISATION_AUDIT_GROUP
+# The plans on offer belong to the installation, not to the organisation whose log holds the entry.
+AUDIT_ACTION_CATALOGUE['billing.plan.save']['group'] = 'system'
 for _action in ('organisation.create', 'organisation.pause', 'organisation.reactivate'):
     AUDIT_ACTION_CATALOGUE[_action] |= {'noun': 'organisation', 'plural': 'organisations'}
 _INVALID_AUDIT_TONES = {

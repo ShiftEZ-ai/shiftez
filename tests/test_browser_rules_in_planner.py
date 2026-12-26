@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from .browser_seed import seeded
-from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held  # noqa: F401
+from .test_browser import browser, holding, live_server, sign_in, navigate, pick_view, open_rota, planner_tool, press_escape, close_popover, reconnect, wait_held, drawn_people, cover_cells  # noqa: F401
 from .test_browser_session_address import escape_from_nowhere
 from .test_rule_templates import propose, activate
 from .rules_support import rule_action, rule_row
@@ -72,6 +72,7 @@ def test_rota_rules_panel_names_live_and_removed_tags(browser, live_server, h):
         context.close()
 
 
+@pytest.mark.both_looks
 def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
     w, rules = rota(h)
     context, page = sign_in(browser, live_server, 'coordinator', route=f"planner/{w['id']}"); errors = []
@@ -94,10 +95,10 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         page.keyboard.press('Escape')
         expect(panel).to_be_hidden()
         # Staff 02 has their own number in the duty limit: a marker with words, not colour alone.
-        mark = page.locator('.pchip').filter(has_text='Staff 02').locator('.rk-mark')
+        mark = drawn_people(page, 'Staff 02').locator('.rk-mark')
         expect(mark).to_have_attribute('aria-label', re.compile('Own number'))
         # Staff 02's session panel: which rules count here, and their own number wins over the rule's 5.
-        page.locator('.pchip').filter(has_text='Staff 02').click()
+        drawn_people(page, 'Staff 02').click()
         person = page.get_by_role('dialog').filter(has_text='Rules applied here')
         row = rule_row(person, 'Weekly duty limit')
         # The row is the rule's sentence (Why panel v2); the person's own number is said in the opened row.
@@ -126,7 +127,7 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
             pop.finish(); return {right, panel};}''')
         assert first['right'] <= first['panel'], first
         expect(page.locator('.pchip.rk-hit')).to_have_count(1)
-        expect(page.locator('.pchip.rk-hit')).to_contain_text('Staff 02')
+        expect(drawn_people(page, 'Staff 02').and_(page.locator('.rk-hit'))).to_have_count(1)
         # DL-069 keeps dimmed content opaque and moves it to the neutral muted token so the hue is not the only cue.
         muted = page.evaluate("""() => { const probe = document.createElement('span'); probe.style.color = 'var(--muted)'; document.body.append(probe); const value = getComputedStyle(probe).color; probe.remove(); return value; }""")
         dimmed_chip = page.locator('.pchip:not(.rk-hit)[data-rk]').first
@@ -141,7 +142,7 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
         pick_view(page, 'People')
         expect(page.locator('.pg-name.rk-hit')).to_contain_text('Staff 02')
         pick_view(page, 'Coverage')
-        expect(page.locator('.cov-cell.rk-hit')).to_have_count(1)
+        expect(cover_cells(page).and_(page.locator('.rk-hit'))).to_have_count(1)
         # List: the rows are sessions; only Staff 02's is lit, the others dim.
         pick_view(page, 'List')
         page.locator('.planner-toolbar').hover()  # Leave any rule preview revealed beneath View settings.

@@ -30,10 +30,10 @@ const EMPTY:Words={announcement_auto_reminder_days:'No reminders',operating_cale
 /** Names for what the settings pages do not list as a setting of their own. */
 const NAMES:Record<string,Record<string,Partial<SettingDef>&{label:string}>>={
   auto_schedule:{weight_preset:{label:'Priority mix'},supervision_spread_tiebreak:{label:'Spread trainees evenly on ties'},generation_stop_grace_seconds:{label:'Time to finish after Stop',unit:'seconds'}},
-  scheduling_groups:{coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
+  scheduling_groups:{scheduling_groups:{label:'Scheduling settings'},coordinator_identity_ids:{label:'Rota Coordinators'},active_private_drafts_per_owner:{label:'Private drafts per person'},archive_after_days:{label:'Archive private drafts after',unit:'days'},group_lookahead:{label:'Groups are planned'}},
   names:{person_label:{label:'Person label'},properties:{label:'Details beside names'},tags:{label:'Tags'}},
   organisation:{organisation:{label:'Organisation settings'}},
-  notifications:{'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
+  notifications:{notifications:{label:'Notification settings'},'duty_reminder_range.minimum':SETTINGS.notifications.reminder_minimum,'duty_reminder_range.maximum':SETTINGS.notifications.reminder_maximum},
 };
 /** A change whose values are never kept, said by what happened. */
 const EVENTS:Record<string,[string,string]>={provider:['AI provider','saved'],api_key:['API key','changed'],provider_deleted:['AI provider','deleted'],provider_restored:['AI provider','restored'],

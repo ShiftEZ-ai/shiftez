@@ -26,7 +26,7 @@ def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
         'private_reason': 'Synthetic pending bulk leave'}}], 'reason': 'Synthetic bulk preview and Undo'}
     preview = h.client('coordinator').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': payload})
     assert preview.status_code == 200, preview.text
-    assert preview.json()['counts']['ready'] == 1
+    assert preview.json()['counts']['waiting'] == 1
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.RequestRecord)) == 0
     applied = h.command('coordinator', 'bulk.apply', payload)

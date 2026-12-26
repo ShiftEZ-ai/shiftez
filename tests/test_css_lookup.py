@@ -32,11 +32,15 @@ def test_a_list_becomes_one_selector_per_argument_with_the_lists_specificity():
         ':where(input,select):focus': [':where(input):focus', ':where(select):focus'],
         # Classes are looked up better than a tag or an attribute's name.
         ':is(table,[role=grid]):is(.x,.y)': [':is(table,[role=grid]):is(.x)', ':is(table,[role=grid]):is(.y)'],
+        # An argument that names nothing, but is as specific, stands by itself.
+        ':is(.a,:hover)': [':is(.a)', ':is(:hover)'],
         # Nothing to look the subject up by: the ancestor's name lets the browser skip it.
         ':is(.a,.b) *': [':is(.a) *', ':is(.b) *'],
     }
     assert node('Object.fromEntries(input.map(s => [s, lookedUp(s)]))', list(wanted)) == wanted
-    same = ['.a:is(.b,.c)', 'td:is(.b,.c)', '.a>*', '*', ':is(.a)', '.a :not(.b,.c)', '[data-x="),{"]:is(.b,.c)']
+    same = ['.a:is(.b,.c)', 'td:is(.b,.c)', '.a>*', '*', ':is(.a)', '.a :not(.b,.c)', '[data-x="),{"]:is(.b,.c)',
+            # A less specific argument that names nothing to look up: the list stays whole, as the subject and as an ancestor.
+            ':is(.a,*)', ':is(#x,:not(.b))', ':is(.a,*)>*', ':is(.a.b,.c,:hover) *']
     assert node('input.map(lookedUp)', same) == [[s] for s in same]
 
 

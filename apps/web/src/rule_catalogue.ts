@@ -689,7 +689,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
   const unlisted=unlistedNote(ctx,beside,o);
   if(entry&&!o.bench){target.append(unlisted);rulePage(ctx,target,data,entry,o,canEdit,redraw);return;}
   if(o.parts[0]&&!entry){
-    if(unlisted){target.append(sectionHead('Rules',''),unlisted);return;}
+    if(unlisted){target.append(sectionHead('',''),unlisted);return;}
     if(o.resolveSource&&await o.resolveSource(o.parts[0],{lineId:o.parts[1]}))return;
     target.append(note('This rule is not available. Choose one from Rules.','warning'));return;
   }
@@ -726,7 +726,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
     if(workspace){
       const kept=capturedCatalogue(ctx,version,workspace);
       if(!kept.done){
-        target.replaceChildren(sectionHead('Rules',''),skeleton('rules','Loading rules…'));
+        target.replaceChildren(sectionHead('',''),skeleton('rules','Loading rules…'));
         o.frame?.();
       }
       try{
@@ -734,7 +734,7 @@ export async function ruleCataloguePage(ctx:Context,target:HTMLElement,o:Options
       }catch(err){
         if(sessionChanged(err))throw err;
         if(serial===drawSerial){
-          target.replaceChildren(sectionHead('Rules',''),sourceControl(),
+          target.replaceChildren(sectionHead('',''),sourceControl(),
             readFailed('captured rules',err,()=>{forgetCapturedCatalogue(ctx,version,workspace);retry();}));
           o.frame?.();
         }

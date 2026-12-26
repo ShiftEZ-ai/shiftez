@@ -357,7 +357,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   // and their pending proposals keep their own panels there (legacy compatibility until a governed conversion); the
   // proposals are rows of Waiting for approval too, counted from the same list.
   const older=captured?[]:olderPending(ctx),otherPending=older.length;
-  target.append(sectionHead('Rules','',
+  target.append(sectionHead('','',
     moreActions('More rule actions',[...(!captured&&o.whichRule?[compact(formButton('Which rule applies?',o.whichRule,'secondary'),'directory')]:[]),
       // Print or export (rules_pack.ts): the rules this view (or a saved one) lists, as in force, on paper or in plain words.
       compact(button('Print or export…',()=>bench?void bench.views().then(print):print(saved.map(v=>({id:v.id,name:v.name}))),'secondary'),'printer'),

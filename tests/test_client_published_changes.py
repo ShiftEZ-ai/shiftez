@@ -256,3 +256,17 @@ def test_the_approver_of_an_outdated_swap_reads_that_it_is_being_prepared_again(
 const m=await mod('governance.js');
 assert.equal(m.SWAP_BEING_PREPARED,%s);
 """ % __import__('json').dumps(BEING_PREPARED))
+
+
+def test_an_ended_swap_shows_the_reason_it_was_recorded_with(client_modules):
+    """Also one that ended because its first duty began: why nobody could approve it, if there is a reason."""
+    from apps.api.services.swaps import NOT_READY, PERSON_UNAVAILABLE
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('governance.js');
+const next=(effective_status,action,reason)=>m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status},undefined,
+  [{action:'swap.offered',actor:'Staff A'},{action,reason}]);
+assert.equal(next('expired','swap.expired',%s),%s);
+assert.equal(next('withdrawn','swap.ended',%s),%s);
+assert.match(m.swapNext({kind:'exchange',confirmed_at:'2026-10-01T08:00:00Z',effective_status:'expired'}),/Not approved before the first duty began/);
+""" % tuple(__import__('json').dumps(words) for words in (NOT_READY, NOT_READY, PERSON_UNAVAILABLE, PERSON_UNAVAILABLE)))

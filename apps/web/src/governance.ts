@@ -593,7 +593,8 @@ export function swapDeclinedBy(r:Row,history?:readonly SwapHistoryEvent[]):strin
 export const swapNext=(r:Row,ctx?:Context,history?:readonly SwapHistoryEvent[])=>{
   const declined=swapDeclinedBy(r,history);
   if(declined)return ctx?.me.person_id&&r.recipient_person_id===ctx.me.person_id?'You declined this swap offer':`Declined by ${declined}`;
-  const ended=r.effective_status==='withdrawn'&&history?.find(e=>e.action==='swap.ended');
+  // Its end as it was recorded: the real reason, not one read from the clock.
+  const end=({withdrawn:'swap.ended',expired:'swap.expired'} as Record<string,string>)[r.effective_status],ended=end&&history?.find(e=>e.action===end);
   if(ended&&ended.reason)return ended.reason;
   if(r.effective_status==='offered'&&r.open_offer&&!r.recipient_person_id){
     if(r.audience_failed)return 'Withdraw this offer and offer it again to retry';

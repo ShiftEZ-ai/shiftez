@@ -919,9 +919,21 @@ def test_publish_refusals_keep_human_approval_and_notify_coordinators(request, d
             break
     notes = h.get("coordinator", "/api/notifications")["notifications"]
     refusals = [n for n in notes if n["title"] == "Swap needs coordinator attention"]
-    if change == "expiry":  # the swap is over before the worker sends anything: only its end is news
+    if change != "withdraw":  # the worker ends the swap before it sends anything: only its end is news, with the real reason
         ended, = [n for n in notes if n["title"] == "A swap ended"]
-        assert "It was not approved and published before its first duty began." in ended["message"] and refusals == []
+        reason = {"expiry": "It was not approved and published before its first duty began.",
+                  "access": "One of the two people can no longer take part in swaps."}[change]
+        assert reason in ended["message"] and refusals == []
+        # Each of the two people hears it once as well. The one whose access ended has no sign-in to read it with, and the
+        # other one is not told why.
+        for role in ("staff", "staff_two") if change == "expiry" else ("staff",):
+            told, = [n for n in h.get(role, "/api/notifications")["notifications"] if n["title"].endswith(" ended")]
+            assert (reason in told["message"]) == (change == "expiry")
+            assert change == "expiry" or "This swap can't go ahead any more. Please ask your coordinator." in told["message"]
+        with transaction(h.app.state.engine) as db:
+            assert len(list(db.scalars(select(m.Notification.id).where(m.Notification.identity_id == h.seed["identities"]["staff_two"],
+                                                                       m.Notification.title.like("% ended"))))) == (change == "expiry")
+        assert len(h.get("coordinator", "/api/publications")["publications"]) == 1  # nothing of the swap is published
     else:
         assert any("approved but could not be published" in n["message"] for n in refusals)
 

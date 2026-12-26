@@ -241,6 +241,66 @@ def test_a_person_who_lost_access_ends_the_swap_and_the_other_one_hears_it_witho
 
 
 @pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])
+@pytest.mark.parametrize('late', [False, True], ids=['at once', 'worker late'])
+def test_a_person_who_loses_access_without_a_publication_ends_the_swap_with_that_reason(both, monkeypatch, late, prepare):  # noqa: F811
+    h = both  # noqa: F811
+    swap_automation(h, prepare=prepare, publish=True)
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    binding, = [b for b in h.get('admin', '/api/access')['bindings']
+                if b['identity_id'] == h.seed['identities']['staff_two'] and b['role'] == 'staff']
+    h.command('admin', 'role.revoke', {'reason': 'Access ended'}, binding['id'], binding['revision'])
+    start = begins(h, first, second)
+    if late:
+        freeze_clock(monkeypatch, lambda: start)
+    assert watched(h) == 1 and watched(h) == 0
+    assert newest(h, row['id'])['status'] == 'withdrawn'
+    assert not prepare or h.detail(row['workspace_id'])['workspace']['archived_at']
+    all_hear(h, swaps.PERSON_UNAVAILABLE, about='staff_two', roles=('staff', 'approver'))
+    freeze_clock(monkeypatch, lambda: start)
+    assert watched(h) == 0
+    for role in ('staff', 'approver'):
+        assert len(ended_notices(h, role)) == 1 and swaps.NOT_DECIDED not in str(notices(h, role))
+        assert 'ended before' not in str(notices(h, role))
+
+
+@pytest.mark.parametrize('covered', [True, False], ids=['covered', 'not covered'])
+def test_a_colleagues_leave_sets_the_swap_aside_until_their_duty_is_covered(both, monkeypatch, covered):  # noqa: F811
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    row = agree(h, publication, first, second)
+    audience_ready(h)
+    duty = max(published_shifts(h, publication), key=lambda shift: shift['start'])
+    h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'recorded_leave',
+        'start': duty['start'], 'end': duty['end'], 'private_reason': 'Synthetic private cause'})
+    assert watched(h) == 1
+    audience_ready(h)
+    swap = newest(h, row['id'])
+    assert swap['status'] == swap['effective_status'] == 'accepted' and swap['workspace_id'] is None
+    # Whoever plans hears it once, sees it among what waits for them, and reads why.
+    assert titles(h, 'coordinator').count('Swap needs coordinator attention') == 1
+    assert 'swaps_to_apply' in str(h.get('coordinator', '/api/home'))
+    assert swap['prepare_refusal']['message'] and 'private cause' not in str(swap)
+    assert watched(h) == 0 and [ended_notices(h, role) for role in READERS] == [[], [], []]
+    if covered:
+        unrelated_change(h, publication)
+        audience_ready(h)
+        swap = newest(h, row['id'])
+        assert swap['status'] == swap['effective_status'] == 'reviewing'
+        approve(h, swap)
+        assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
+        return
+    start = begins(h, first, second)
+    freeze_clock(monkeypatch, lambda: start)
+    assert watched(h) == 1 and watched(h) == 0
+    for role in READERS:
+        notice, = ended_notices(h, role)
+        assert swaps.NOT_READY in notice['message'] and swaps.NOT_DECIDED not in notice['message']
+        assert swaps.NOT_READY in str(h.get(role, '/api/requests/all?id=' + swap['id'])['history'])
+
+
+@pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])
 def test_leave_recorded_meanwhile_ends_the_swap_without_saying_so(both, prepare):  # noqa: F811
     h = both  # noqa: F811
     swap_automation(h, prepare=prepare, publish=True)
@@ -537,7 +597,8 @@ def test_a_duty_that_begins_just_before_a_publication_is_not_forgotten(h, monkey
     with transaction(h.app.state.engine, write=True) as db:
         worker.dispatch_batch(db)
         assert continued(db, row['id']) is None
-    assert [len(ended_notices(h, role)) for role in READERS] == [1, 1, 1] and watched(h) == 0
+    assert [swaps.NOT_DECIDED in notice['message'] for role in READERS for notice in ended_notices(h, role)] == [True] * 3
+    assert watched(h) == 0
 
 
 def agreed_by_an_earlier_release(monkeypatch):
@@ -548,13 +609,13 @@ def agreed_by_an_earlier_release(monkeypatch):
         monkeypatch.setattr(swaps, later_rule, lambda *_args, **_kwargs: None, raising=False)
 
 
-def agreed_before_the_update(h, monkeypatch, *, prepare=True, expired=True):
+def agreed_before_the_update(h, monkeypatch, *, prepare=True, expired=True, kind='exchange'):
     """A swap as an earlier release left it: agreed, without the record that it waits and, if `expired`, its deadline passed
     unnoticed."""
     swap_automation(h, prepare=prepare, publish=True)
     publication, first, second, _ = _base_source_pair(h)
     agreed_by_an_earlier_release(monkeypatch)
-    row = agree(h, publication, first, second)
+    row = agree(h, publication, first, second, kind)
     with monkeypatch.context() as earlier:
         earlier.setattr(worker, 'watch_agreed_swaps', lambda _engine: 0)  # its worker knew nothing of this
         audience_ready(h)
@@ -591,20 +652,24 @@ def test_a_swap_that_expired_before_the_update_waits_again_and_all_three_hear_it
 
 @pytest.mark.parametrize('goes_on', [True, False], ids=['goes on', 'ends'])
 @pytest.mark.parametrize('when', ['before the first look', 'before it is sent'])
-def test_an_expired_swap_whose_change_is_made_anew_is_told_once_how_it_goes_on(both, monkeypatch, when, goes_on):  # noqa: F811
+@pytest.mark.parametrize('changed', ['leave', 'rule'])
+def test_an_expired_swap_whose_change_is_made_anew_is_told_once_how_it_goes_on(both, monkeypatch, changed, when, goes_on):  # noqa: F811
     h = both  # noqa: F811
-    row, _, first, second = agreed_before_the_update(h, monkeypatch)
+    row, _, first, second = agreed_before_the_update(h, monkeypatch, kind='give' if changed == 'rule' else 'exchange')
 
-    def leave():
+    def change():
+        if changed == 'rule':  # the second person has 20 hours between the duty they take and their own one
+            h.policy({'kind': 'min_rest', 'hours': 11 if goes_on else 24})
+            return
         who, day = (h.seed['people'][2], '2026-10-07') if goes_on else (h.seed['people'][1], '2026-10-04')
         h.command('coordinator', 'availability.record', {'person_id': who, 'kind': 'recorded_leave', 'private_reason': 'Synthetic',
                                                          'start': day + 'T08:00:00+02:00', 'end': day + 'T12:00:00+02:00'})
     if when == 'before the first look':
-        leave()
+        change()
     worker._agreed_swaps_watched.clear()
     assert worker.watch_agreed_swaps(h.app.state.engine) == 1
     if when == 'before it is sent':
-        leave()
+        change()
     audience_ready(h)
     assert [waiting_notices(h, role) for role in READERS] == [[], [], []]
     watched(h)
@@ -622,19 +687,47 @@ def test_an_expired_swap_whose_change_is_made_anew_is_told_once_how_it_goes_on(b
         assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
 
 
-@pytest.mark.parametrize('role', ['staff', 'staff_two'])
+@pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])
+@pytest.mark.parametrize('goes_on', [True, False], ids=['goes on', 'ends'])
+def test_an_expired_swap_is_not_forgotten_when_a_change_is_published_before_the_first_look(both, monkeypatch, goes_on, prepare):  # noqa: F811
+    h = both  # noqa: F811
+    row, publication, first, second = agreed_before_the_update(h, monkeypatch, prepare=prepare)
+    unrelated_change(h, publication) if goes_on else change_published_by_a_person(h, publication, first)
+    for _ in range(2):
+        audience_ready(h)
+        watched(h)
+    swap = newest(h, row['id'])
+    assert (swap['id'] != row['id'], swap['effective_status']) == ((True, row['status']) if goes_on else (False, 'withdrawn'))
+    assert [(len(waiting_notices(h, role)), len(ended_notices(h, role))) for role in READERS] == [(int(goes_on), int(not goes_on))] * 3
+    if not goes_on:
+        all_hear(h, swaps.DUTY_REASSIGNED)
+    elif prepare:
+        due = begins(h, first, second) - timedelta(hours=20)
+        freeze_clock(monkeypatch, lambda: due)
+        assert watched(h) == 0  # that notice was the reminder
+        approve(h, swap)
+        assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
+
+
+pytest.mark.parametrize('role', ['staff', 'staff_two'])
 def test_either_person_can_withdraw_a_swap_that_waits_again(h, monkeypatch, role):  # noqa: F811
     row, *_ = agreed_before_the_update(h, monkeypatch)
     assert watched(h) == 1
     assert transition(h, h.get(role, '/api/swaps/' + row['id'])['swap'], 'withdraw', role)['swap']['status'] == 'withdrawn'
 
 
-def _duty_changed(h, monkeypatch, row, publication, first, second):
-    change_published_by_a_person(h, publication, first)
+def _published_by_an_earlier_release(change):
+    """The rota was changed after the deadline and still before the update."""
+    def since(h, monkeypatch, row, publication, first, second):
+        with monkeypatch.context() as earlier:
+            earlier.setattr(swaps, 'watch_before_publication', lambda *_args: None)
+            earlier.setattr('apps.api.services.published_changes.continue_swaps', lambda *_args: None)
+            change(h, publication, first)
+    return since
 
 
-def _newer_version(h, monkeypatch, row, publication, first, second):
-    unrelated_change(h, publication)
+_duty_changed = _published_by_an_earlier_release(lambda h, publication, first: change_published_by_a_person(h, publication, first))
+_newer_version = _published_by_an_earlier_release(lambda h, publication, _first: unrelated_change(h, publication))
 
 
 def _person_left(h, monkeypatch, row, publication, first, second):
@@ -665,7 +758,9 @@ def _change_archived(h, monkeypatch, row, publication, first, second):
 
 
 @pytest.mark.parametrize('since', [_duty_changed, _newer_version, _person_left, _offered_again, _offered_again_and_withdrawn,
-                                   _return_duty_offered, _no_time_left, _change_archived], ids=lambda f: f.__name__.strip('_'))
+                                   _return_duty_offered, _no_time_left, _change_archived],
+                         ids=['duty_changed', 'newer_version', 'person_left', 'offered_again', 'offered_again_and_withdrawn',
+                              'return_duty_offered', 'no_time_left', 'change_archived'])
 def test_otherwise_a_swap_that_expired_before_the_update_stays_as_it_is(h, monkeypatch, since):  # noqa: F811
     row, publication, first, second = agreed_before_the_update(h, monkeypatch)
     since(h, monkeypatch, row, publication, first, second)
@@ -1031,6 +1126,29 @@ def test_after_the_reply_deadline_an_agreed_swap_still_survives_another_publicat
     approved_and_published(h, row, kind)
 
 
+@pytest.mark.parametrize('case', ['with both duties', 'without them', 'after them'])
+def test_an_expired_swap_is_not_forgotten_when_a_new_rota_comes_before_the_first_look(both, monkeypatch, case):  # noqa: F811
+    h = both  # noqa: F811
+    agreed_by_an_earlier_release(monkeypatch)
+    with monkeypatch.context() as earlier:
+        earlier.setattr(worker, 'watch_agreed_swaps', lambda _engine: 0)
+        publication, row = agreed_in_november(h, 'exchange')
+    later = expiry(h, row['id']) + timedelta(hours=1)
+    freeze_clock(monkeypatch, lambda: later)
+    assert newest(h, row['id'])['effective_status'] == 'expired'
+    november_rota_from(h, publication, *{'with both duties': (2, (3, 0), (5, 1), (10, 2)), 'without them': (2, (10, 2)),
+                                         'after them': (8, (10, 2))}[case])
+    for _ in range(2):
+        audience_ready(h)
+        watched(h)
+    ends = case == 'without them'
+    assert [(len(waiting_notices(h, role)), len(ended_notices(h, role))) for role in READERS] == [(int(not ends), int(ends))] * 3
+    if ends:
+        all_hear(h, swaps.DUTY_CLOSED)
+    else:
+        approved_and_published(h, row, 'exchange')
+
+
 def test_a_new_rota_after_the_duties_that_leaves_too_little_rest_ends_the_swap(both):  # noqa: F811
     """The first person would get the 5th, and has the 6th in the new rota."""
     h = both  # noqa: F811
@@ -1131,6 +1249,34 @@ def test_a_change_that_no_longer_fits_the_rules_and_people_is_made_anew_or_ends_
     assert titles(h, 'approver').count('Give-away still waits for approval') == int(late)
     approve(h, swap)
     assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
+
+
+def test_a_change_is_not_made_anew_twice_within_ten_minutes(both, monkeypatch):  # noqa: F811
+    h = both  # noqa: F811
+    publication, first, _, _ = _base_source_pair(h)
+    row = agree(h, publication, first, None, 'give')
+    audience_ready(h)
+
+    def leave(day):
+        h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][2], 'kind': 'recorded_leave', 'private_reason': 'Synthetic',
+                                                         'start': f'2026-10-{day:02}T08:00:00+02:00', 'end': f'2026-10-{day:02}T12:00:00+02:00'})
+    leave(7)
+    assert watched(h) == 1  # the first one is made at once
+    audience_ready(h)
+    second = newest(h, row['id'])
+    assert second['id'] != row['id'] and second['status'] == 'reviewing'
+    with transaction(h.app.state.engine) as db:
+        made = aware(db.get(m.SwapRequest, second['id']).created_at)
+    leave(8)
+    freeze_clock(monkeypatch, lambda: made + timedelta(minutes=10, seconds=-1))
+    assert watched(h) == 0 and newest(h, row['id'])['id'] == second['id']
+    freeze_clock(monkeypatch, lambda: made + timedelta(minutes=10))
+    assert watched(h) == 1
+    audience_ready(h)
+    third = newest(h, row['id'])
+    assert third['id'] != second['id'] and watched(h) == 0
+    approve(h, third)
+    assert h.get('staff', '/api/swaps/' + third['id'])['swap']['status'] == 'published'
 
 
 def reminded(h, monkeypatch, row, first):  # noqa: F811

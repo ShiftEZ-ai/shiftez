@@ -115,6 +115,16 @@ The question for every screen: **can a planner tell in ten seconds what to do ne
   (`Tone`: ok, warn, err, info, draft, neutral; `badge()` accepts nothing else, a duty hue aside); a record's state goes
   through `statusBadge`, never a state name or a synonym as a class. `badge()` builds every badge (an icon, a tip, a
   button that opens something); nothing else writes `class:'badge …'` (`tests/test_web_ssot_guards.py`).
+- **A session changed since the last check never looks fine**: until the new check answers, every layout, panel, card and
+  page of paper shows the clock (`waitMark`, "Checking") and none of the old result; beside it only the places still open
+  after the change, which the server counts at the save (`counted_shift_ids`), never "full". A total leaves the rest out
+  and says so ("12 open · 2 being checked"); no action comes from an old result. A check that ended without an answer
+  keeps the clock ("Not checked since the last change") and shows again what was wrong, never what was fine. Read a check
+  only through `findingsNow`, `coverageNow`, `outOfDate` (`planner_logic.ts`) and `coverOf`: `tests/test_client_old_check.py`
+  draws every layout and finds every reader.
+- **A "+N" is never quieter than what it hides**: it carries the worst mark of the people or sessions behind it with the
+  count, the clock of a check under way, and their words in its name; a press on the mark lists them (`carryIssues`;
+  the Schedule's own layouts: `markMore`). `tests/test_client_more_marks.py` draws every one.
 - Words: the Fix list's two levels have one map (`SEVERITY_WORDS` in `issue_marker.ts`: Must fix, Could improve) and a
   rule's strength one wording (`levelWords`: Mandatory, Advisory · high, Strength varies · <the levels>, Strength
   couldn’t be read); "open places", "Fix list" and "session" are the
@@ -1323,7 +1333,8 @@ and a desktop window narrowed below it gets the same rule at once.
     whole words, on as many lines as it needs, with no …, and a pill is never narrower than its longest word. A
     supervisor is weight 600, everyone else 400, with no SUP/TR badge. On screen, one line per person: the name ends in …, and the
     full name is in its tip and accessible name. A Week chip is the pill dressed on the chip's own button (menu, drag,
-    hover card).
+    hover card). Its ⋯ comes with the pointer or the focus and lies over the end of the item, in every layout: what comes
+    on hover takes no room, so nothing moves away from the pointer.
   - **One team** (`teamView` in `team_view.ts`, one renderer). Pairs use one helper (`pairsOf`/`pairWords` in
     `dom.ts`) and one team order (`teamOrder`/`teamText` in `planner_teams.ts`). The supervisor's pill comes first, then the trainees'
     pills one indent in, then a quiet "+N more" pill after the view's "Trainees per team" (`team_rows`). View ›

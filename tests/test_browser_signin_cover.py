@@ -345,6 +345,7 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         page.route('**/api/' + read, lambda route: held.append(route))
         again()
         wait_until(page, lambda: held, 'the page was not drawn afresh')
+        reads_settled(page, held=held)  # the lists and the pulse are read together: `later` is once the lists are there
         end_sessions(h, page)
         page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
         if wait:
@@ -356,8 +357,8 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         expect(page.get_by_text('your session was ended').first).to_be_visible(timeout=20_000)
         expect(page.locator('.login-form form').first).to_be_visible(timeout=20_000)
         reads_settled(page)
-        assert page.locator(SHADE).count() == (read == 'pulse')  # else the sign-in page itself
         assert page.evaluate('() => window.__seen') == 0
+        assert page.locator(SHADE).count() == (read == 'pulse')  # else the sign-in page itself
     finally:
         context.close()
 

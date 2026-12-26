@@ -31,6 +31,15 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
         return (row[0]['id'] not in editable and
                 hasattr(value, 'domain') and value.domain.min() == value.domain.max() == 1)
 
+    def kept(literals):
+        """Work that stays whatever the run decides already makes one of these true."""
+        return any(x.domain.min() == 1 for x in literals)
+
+    def kept_bound(maximum, context, active):
+        """A breach fixed work already makes is report-only: new work may join it but not add to it. Validation
+        reports a breach only where the rule is on, so where new work would switch it on the limit itself holds."""
+        return max(maximum, context) if all(kept([flag]) for flag in active) else maximum
+
     @cache
     def windows_of(a, b, window, days):
         return workload_windows(a, b, {'window': window, 'window_days': days}, zone, data['organisation']['week_start'])
@@ -195,9 +204,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     if policy['definition']['severity'] == 'mandatory':
                         context_count = sum((context_overtime if rule['overtime_only'] else context_weekends).get(day, False)
                                             for day in window)
-                        # A fixed context breach is report-only.  A new duty may
-                        # not add another worked weekend to that same window.
-                        bound = max(rule['maximum'], context_count)
+                        bound = kept_bound(rule['maximum'], context_count, enabled)
                         model.add(expression <= bound).with_name(focal_name()).only_enforce_if(enabled)
                     else:
                         violation = soft_excess(expression, rule['maximum'], enabled, 1, 'weekend_preference')
@@ -221,7 +228,12 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     # consecutive worked days with rota work among them, and vice versa: one sliding
                     # window per day instead of run-length counters.
                     k = rule['maximum']
-                    focal_index = {x.index for xs in focal_terms.values() for x in xs}
+                    focal_ids = {id(row) for row in focal}  # by row: all fixed work shares one constant literal
+                    # Validation reports a run from its first day, so rota work kept earlier in it counts too.
+                    kept_runs = {}
+                    for day in days:
+                        kept_runs[day] = kept(day_terms[day]) and (
+                            kept(focal_terms[day]) or kept_runs.get(day - timedelta(days=1), False))
                     for i in range(len(days) - k):
                         window = days[i:i + k + 1]
                         if window[-1] - window[0] != timedelta(days=k):
@@ -230,8 +242,9 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         if not focal_here:
                             continue
                         context_count = sum(context_days.get(day, False) for day in window)
-                        constraint = model.add(sum(worked[day] for day in window) <= max(k, context_count)).with_name(focal_name())
-                        if not all(x.index in focal_index for day in window for x in day_terms[day]):
+                        bound = max(k, context_count) if kept_runs[window[-1]] else k
+                        constraint = model.add(sum(worked[day] for day in window) <= bound).with_name(focal_name())
+                        if not all(id(row) in focal_ids for day in window for row in groups[day]):
                             constraint.only_enforce_if(either(focal_here))
                     continue
                 previous_run, previous_focus, previous_ordinary = 0, 0, 0
@@ -374,7 +387,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                     if not implied and rule['kind'] == 'max_duties' and rule.get('group_by') in {'supervisor', 'weekday'}:
                         active = enabled() + [either(focused_groups[key])]
                     if policy['definition']['severity'] == 'mandatory':
-                        bound = max(maximum, context_totals.get(key, 0)) if rule['kind'] in {'max_hours', 'max_duties'} else maximum
+                        bound = kept_bound(maximum, context_totals.get(key, 0), active)
                         if allowance is not None:
                             bound += allowance(ceiling)
                         model.add(sum(terms) <= bound).with_name(focal_name()).only_enforce_if(active)

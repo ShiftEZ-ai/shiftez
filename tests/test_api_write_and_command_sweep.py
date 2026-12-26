@@ -140,7 +140,7 @@ COMMAND_ROLE_EXPECTATIONS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("request.decide", "request.decide_many", "workspace.reopen"), roles("coordinator", "approver", "programme_lead")),
     **dict.fromkeys(("staff_import.apply", "staff_import.preview", "staff_import.undo"), roles("coordinator", "credentialer")),
     **dict.fromkeys(("rotation.request_change", "rotation.swap", "timeline.rotation"), roles("staff", "coordinator", "programme_lead")),
-    **dict.fromkeys(("billing.plan.save", "billing.settings.save", "billing.payment.record"), OPERATOR),
+    **dict.fromkeys(("billing.plan.save", "billing.settings.save"), OPERATOR),
     "billing.details.save": BILLING,
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), BILLING),
     **dict.fromkeys(("branding.undo", "branding.update"), INST_ADMIN),
@@ -206,7 +206,7 @@ WRITE_ROUTE_EXPECTATIONS: dict[tuple[str, str], WriteRouteSpec] = {
     ("POST", "/api/series/preview"): WriteRouteSpec(roles("admin", "coordinator", "approver"), csrf=False, mutates=False),
     ("PUT", "/api/organisation/feature-flags/{flag_key}"): WriteRouteSpec(ADMIN | {"installation_admin"}, csrf=True, mutates=True),
     **dict.fromkeys((("POST", "/api/platform/organisations"), *(("POST", "/api/platform/organisations/{organisation_id}/" + step)
-                      for step in ("pause", "reactivate", "invitation"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
+                      for step in ("pause", "reactivate", "invitation", "payments"))), WriteRouteSpec(OPERATOR, csrf=True, mutates=True)),
     ("PUT", "/api/system/monitor-integration"): WriteRouteSpec(OPERATOR, csrf=True, mutates=True),
     ("POST", "/api/tags/{tag_id}/preview"): WriteRouteSpec(COORD, csrf=False, mutates=False),
     ("POST", "/api/time/resolve"): WriteRouteSpec(ALL, csrf=True, mutates=False),

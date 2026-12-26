@@ -29,3 +29,21 @@ def test_an_invoice_opens_beside_the_list_and_prints_alone(h, browser, live_serv
         expect(panel).to_be_visible()
     finally:
         context.close()
+
+
+def test_a_developer_records_a_payment_beside_the_organisation(h, browser, live_server):  # noqa: F811
+    set_up(h, tax_rate_bp=0)
+    choose(h, save_plan(h, person_price_minor=0))
+    context, page = sign_in(browser, live_server, 'operator')
+    try:
+        page.goto(live_server + '/#console/organisations')
+        page.get_by_role('button', name=h.get('operator', '/api/me')['organisation']['name'], exact=True).click(timeout=PAGE_LOAD_MS)
+        page.get_by_role('button', name='Record payment').click()
+        form = page.get_by_role('dialog', name='Record payment')
+        form.get_by_label('Bank reference').fill('SYNTHETIC-1')
+        form.get_by_label('Reason').fill('Synthetic transfer')
+        form.get_by_role('button', name='Record payment').click()
+        expect(page.get_by_role('cell', name='SYNTHETIC-1')).to_be_visible()
+        expect(page.get_by_role('row', name=re.compile('SYN-000001'))).to_contain_text('Paid')
+    finally:
+        context.close()

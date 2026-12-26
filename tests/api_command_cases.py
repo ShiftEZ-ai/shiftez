@@ -427,6 +427,8 @@ def _(h, kind):
 
 @case('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume')
 def _(h, kind):
+    from .test_billing_plans import ready
+    ready(h)
     value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
              'reason': REASON}
     plan = h.command('operator', 'billing.plan.save', value)['record']
@@ -450,18 +452,6 @@ def _(h, kind):
         value |= {'tax_name': 'VAT', 'tax_rate_bp': 1500, 'due_days': 14}
     saved = h.command(role, kind, value)['record']
     return Change(role, {**value, 'address': 'Synthetic street'}, bare(saved['revision']))
-
-
-@case('billing.payment.record')
-def _(h, kind):
-    h.command('operator', 'billing.settings.save', {'name': 'Synthetic seller', 'tax_name': 'VAT', 'tax_rate_bp': 1500,
-                                                    'due_days': 14, 'reason': REASON})
-    plan = h.command('operator', 'billing.plan.save', {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month',
-                                                       'price_minor': 50000, 'available': True, 'reason': REASON})['record']
-    h.command('billing', 'billing.plan.choose', {'trial': False, 'subscription_revision': None, 'reason': REASON},
-              plan['id'], plan['revision'])
-    return Change('operator', {'amount_minor': 57500, 'received_on': h.get('operator', '/api/billing/account')['today'],
-                               'reference': 'SYNTHETIC-1', 'reason': REASON})
 
 
 @case('notification.policy.update')

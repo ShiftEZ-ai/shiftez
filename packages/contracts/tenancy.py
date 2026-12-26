@@ -122,7 +122,7 @@ TABLES = {
     "availability_patterns": Table(DEPARTMENT, "weekdays"),
     "benchmark_results": Table(DEPARTMENT, "workspace_ids report"),
     "billing_details": Table(DIRECT),
-    "billing_invoices": Table(DIRECT, "lines seller buyer"),
+    "billing_invoices": Table(DIRECT, "lines taxes seller buyer"),
     "billing_payments": Table(DIRECT),
     "billing_plans": Table(platform("Plans every organisation can choose from"), "limits"),
     "branding_icon_artifacts": Table(platform("Installation icons"), "content"),

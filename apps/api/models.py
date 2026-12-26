@@ -172,6 +172,8 @@ class OrganisationSubscription(Record, Base):
     ends_on: Mapped[date | None] = mapped_column(Date)
     # How many times a paid plan was agreed to: with a period's first day, it names the period an invoice is for.
     agreement: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # The first day not invoiced yet under this agreement; null until its first period is.
+    invoiced_until: Mapped[date | None] = mapped_column(Date)
     __table_args__ = (CheckConstraint("trial_ends_on IS NOT NULL OR activated_on IS NOT NULL",
                                       name="ck_organisation_subscriptions_state"),)
 
@@ -214,7 +216,7 @@ class BillingInvoice(Record, Base):
     lines: Mapped[list] = mapped_column(JSON)
     subtotal_minor: Mapped[int] = mapped_column(BigInteger)
     tax_name: Mapped[str] = mapped_column(String(20))
-    tax_rate_bp: Mapped[int] = mapped_column(Integer)
+    taxes: Mapped[list] = mapped_column(JSON)
     tax_minor: Mapped[int] = mapped_column(BigInteger)
     total_minor: Mapped[int] = mapped_column(BigInteger)
     seller: Mapped[dict] = mapped_column(JSON)

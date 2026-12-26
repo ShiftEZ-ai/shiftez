@@ -33,7 +33,6 @@ COMMAND_PERMISSIONS = {
     "branding.undo": "branding.configure",
     **dict.fromkeys(("billing.plan.save", "billing.settings.save"), "billing.plans"),
     "billing.details.save": "billing.manage",
-    "billing.payment.record": "billing.payments",
     **dict.fromkeys(("billing.plan.choose", "billing.subscription.end", "billing.subscription.resume"), "billing.manage"),
     **{kind: kind for kind in s.BULK_ITEM_KINDS},
     **dict.fromkeys(('workspace.archive', 'workspace.restore', 'workspace.delete_draft'), 'workspace.archive'),

@@ -5,7 +5,7 @@
 import {alive,area,badge,button,check,confirmAction,el,empty,factLine,field,footerStatus,formButton,formDialog,formatDate,note,notify,opensForm,plural,roleLabel,ruleFacts,sectionHead,select,table,withIcon,type Child} from './dom.js';
 import {command,get} from './api.js';
 import {kindLabel} from './config_kinds.js';
-import {accountParts,detailsForm,invoiceSettingsForm,lastDay,recordPayment} from './billing_account.js';
+import {accountParts,detailsForm,invoiceSettingsForm,lastDay} from './billing_account.js';
 import {digits,money} from './money.js';
 import {PERMISSIONS,PLAN_FIELD_LIMITS,PLAN_LIMITS,type BillingAccount,type BillingOverview,type BillingPlan,type BillingPlanInput,type BillingPlanList,type InvoiceSettingsReply,type PlanTerms} from './generated.js';
 
@@ -91,12 +91,12 @@ export async function billingPage(target:HTMLElement,current:()=>boolean){
 }
 
 export async function plansPage(target:HTMLElement,current:()=>boolean){
-  const read=()=>Promise.all([get<BillingPlanList>('/api/billing/plans').then(x=>x.plans),get<BillingAccount>('/api/billing/account'),
+  const read=()=>Promise.all([get<BillingPlanList>('/api/billing/plans').then(x=>x.plans),
     get<InvoiceSettingsReply>('/api/billing/settings').then(x=>x.settings)]);
-  let [plans,account,settings]=await read();if(!current())return;
+  let [plans,settings]=await read();if(!current())return;
   const body=el('div',{class:'billing'}),count=el('span',{class:'muted'});
   target.append(sectionHead(kindLabel('billing_plans'),'',formButton('Invoice settings',()=>invoiceSettingsForm(settings,reload)),withIcon(formButton('Add plan',()=>edit(null),'primary'),'plus')),body,footerStatus(count));
-  const reload=async()=>{const next=await read();if(!alive(body))return;[plans,account,settings]=next;draw();};
+  const reload=async()=>{const next=await read();if(!alive(body))return;[plans,settings]=next;draw();};
   function draw(){
     count.textContent=plural(plans.length,'plan');
     body.replaceChildren(plans.length?table(['Plan','Price',...LIMITS.map(k=>PLAN_LIMITS[k]),'Trial',''],plans.map(p=>[
@@ -104,8 +104,7 @@ export async function plansPage(target:HTMLElement,current:()=>boolean){
       priceWords(p),...LIMITS.map(k=>limitWords(p,k)),p.trial_days?plural(p.trial_days,'day'):'None',
       el('div',{class:'actions'},formButton('Edit',()=>edit(p),'small',{'aria-label':`Edit ${p.name}`}))]))
       :empty('No plans yet','Until an organisation has a plan, nothing is limited.',null,'layers'),
-      ...settings||!plans.length?[]:[note('No invoice is issued until the invoice settings are saved.','warning')],
-      ...account.invoices.length?[sectionHead(el('h3',{},account.organisation_name),'',formButton('Record payment',()=>recordPayment(account,reload)))]:[],...accountParts(account));
+      ...settings||!plans.length?[]:[note('A plan with a price can be chosen once the invoice settings are saved.','warning')]);
   }
   function edit(p:BillingPlan|null){
     formDialog(p?`Edit ${p.name}`:'Add plan',p?'Organisations already on this plan keep the terms they agreed to.':'',form=>{

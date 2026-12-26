@@ -145,9 +145,6 @@ PERMISSIONS: dict[str, tuple[RoleName, ...]] = {
     "branding.configure": (INSTALLATION_ADMIN_ROLE, *SYSTEM_ROLES),
     "billing.manage": (BILLING_ROLE,),
     "billing.plans": SYSTEM_ROLES,
-    # The account of invoices and payments: read by both sides, and written only by the side that receives the money.
-    "billing.account": (BILLING_ROLE, *SYSTEM_ROLES),
-    "billing.payments": SYSTEM_ROLES,
     "feedback.read_all": ("operator", "auditor"),
     "feedback.triage": ("operator",),
     "feedback.export_github": ("operator",),
@@ -4890,6 +4887,12 @@ class InvoiceLine(Schema):
     quantity: int
     unit_minor: int
     amount_minor: int
+    tax_rate_bp: int
+
+
+class InvoiceTax(Schema):
+    rate_bp: int
+    amount_minor: int
 
 
 class Invoice(Schema):
@@ -4904,7 +4907,8 @@ class Invoice(Schema):
     lines: list[InvoiceLine]
     subtotal_minor: int
     tax_name: str
-    tax_rate_bp: int
+    # One for each rate: unused days are given back at the rate they were charged with.
+    taxes: list[InvoiceTax]
     tax_minor: int
     total_minor: int
     seller: InvoiceParty

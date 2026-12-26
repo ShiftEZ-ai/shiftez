@@ -1,4 +1,5 @@
-"""The platform operator's organisations: list, create, pause and reactivate. Never their content.
+"""The platform operator's organisations: list, create, pause and reactivate, and their
+invoices and payments. Never their content.
 
 Each change checks the operator again under the writer lock (`authorise`), so two operators cannot pause each other,
 then binds its transaction to the organisation it is about and is audited there, where that organisation's own
@@ -11,19 +12,20 @@ from sqlalchemy import func, or_, select
 
 from apps.api import live, models as m
 from apps.api.auth import require_permission
-from apps.api.db import bind_organisation, retry_write
+from apps.api.db import bind_organisation, organisation_engine, retry_write, transaction
 from apps.api.errors import require
 from apps.api.schema import require_current_schema
 from apps.api.serialization import json_value
 from packages.contracts import schemas as s
 from packages.domain.time import aware
-from . import billing
+from . import billing, invoices
 from .audit_log import command_event
 from .departments import is_test_deployment, possible_first_admins
 from .organisations import provision
 
 PERMISSION = 'platform.organisations'
 CREATED, PAUSED, REACTIVATED = 'organisation.create', 'organisation.pause', 'organisation.reactivate'
+PAYMENT = 'organisation.payment.record'
 EVENTS = (CREATED, PAUSED, REACTIVATED, 'account.resend')
 
 
@@ -186,6 +188,27 @@ def set_paused(engine, authorise, organisation_id, paused, reason, correlation_i
         require(organisation_id != actor.organisation_id, 'OWN_ORGANISATION',
                 'You are signed in to this organisation, so it cannot be paused here', 409)
         return _changed(db, actor, change_state(db, actor.identity_id, organisation_id, paused, reason, correlation_id))
+    return _write(engine, authorise, organisation_id, operation, correlation_id)
+
+
+def billing_account(engine, authorise, organisation_id):
+    """What one organisation owes and has paid. Read in a transaction of its own, bound to that organisation."""
+    with transaction(engine) as db:
+        require_permission(authorise(db), PERMISSION)
+        _found(db, organisation_id)
+    with transaction(organisation_engine(engine, organisation_id)) as db:
+        return invoices.account_of(db, _found(db, organisation_id))
+
+
+def record_payment(engine, authorise, organisation_id, value, correlation_id):
+    """Record money the organisation paid outside the app."""
+    def operation(db, actor):
+        organisation, department = _found(db, organisation_id), _first_department(db, organisation_id)
+        invoices.record_payment(db, _acting_in(actor, department), organisation, value)
+        # Its own administrators read this event, so it names no amount and no bank reference.
+        _audit(db, actor.identity_id, department, PAYMENT, value.reason, correlation_id, target_label=organisation.name)
+        db.flush()
+        return invoices.account_of(db, organisation)
     return _write(engine, authorise, organisation_id, operation, correlation_id)
 
 

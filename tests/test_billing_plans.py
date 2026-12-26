@@ -26,7 +26,20 @@ def save_plan(h, target=None, revision=None, status=200, **changes):
     return reply["record"] if status == 200 else reply["error"]
 
 
+SELLER = {"name": "Synthetic seller", "address": "1 Synthetic Street", "tax_number": "SYN-0001", "tax_name": "VAT",
+          "tax_rate_bp": 1500, "due_days": 14, "number_prefix": "SYN-"}
+
+
+def ready(h):
+    """Save the invoice settings, which a plan with a price needs, unless the test has."""
+    with transaction(h.app.state.engine, write=True) as db:
+        if db.scalar(select(m.InvoiceSettings.id)) is None:
+            db.add(m.InvoiceSettings(**SELLER))
+
+
 def choose(h, plan, *, trial=False, role="billing", status=200, seen=..., revision=None):
+    if not trial:
+        ready(h)
     if seen is ...:
         current = h.get(role, "/api/billing")["subscription"]
         seen = current and current["revision"]
@@ -45,7 +58,7 @@ def shift_dates(h, days):
     """As if the subscription had been taken this many days earlier."""
     with transaction(h.app.state.engine, write=True) as db:
         row = db.scalar(select(m.OrganisationSubscription))
-        for key in ("started_on", "trial_ends_on", "activated_on", "ends_on"):
+        for key in ("started_on", "trial_ends_on", "activated_on", "invoiced_until", "ends_on"):
             if (value := getattr(row, key)) is not None:
                 setattr(row, key, value - timedelta(days=days))
 
@@ -239,6 +252,7 @@ def test_nobody_agrees_to_a_price_they_did_not_see(h):
 def test_a_repeated_or_outdated_choice_changes_nothing(h):
     plan, other = save_plan(h), save_plan(h, name="Second synthetic plan", price_minor=70000)
     body = {"trial": False, "subscription_revision": None, "reason": REASON}
+    ready(h)
     first = h.command("billing", "billing.plan.choose", body, plan["id"], plan["revision"], key="synthetic-choice-1")
     again = h.command("billing", "billing.plan.choose", body, plan["id"], plan["revision"], key="synthetic-choice-1")
     assert again["subscription"] == first["subscription"]

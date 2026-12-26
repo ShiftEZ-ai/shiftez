@@ -1,10 +1,10 @@
 /** The account both billing pages show: what is owed, the invoices and the payments, and the forms behind them. */
 import {area,badge,button,check,el,field,formButton,formDialog,formatDate,notify,ruleFacts,table,type Child} from './dom.js';
-import {command} from './api.js';
+import {command,request} from './api.js';
 import {dateValue} from './date_picker.js';
 import {digits,money} from './money.js';
 import {dockPanel} from './side_panel.js';
-import {INVOICE_LIMITS,type BillingAccount,type BillingDetails,type Invoice,type InvoiceSettings} from './generated.js';
+import {INVOICE_LIMITS,type BillingAccount,type BillingDetails,type Invoice,type InvoiceSettings,type PaymentInput} from './generated.js';
 
 const STATUS:Record<Invoice['status'],[string,'ok'|'info'|'err'|'neutral']>={open:['To pay','info'],overdue:['Overdue','err'],paid:['Paid','ok'],credit:['Credit','neutral']};
 /** The last day of a period; the server keeps the first day after it. */
@@ -32,7 +32,7 @@ function invoiceSheet(i:Invoice):HTMLElement{
     ruleFacts([['Issued',formatDate(i.issued_on)],['Due',formatDate(i.due_on)],['Period',`${formatDate(i.period_starts_on)} to ${formatDate(lastDay(i.period_ends_on))}`]]),
     el('table',{class:'plain-table'},el('thead',{},el('tr',{},...['Item','Quantity','Price','Amount'].map((h,n)=>el('th',{scope:'col',class:n?'num':''},h)))),
       el('tbody',{},...i.lines.map(l=>row([l.description,l.quantity.toLocaleString('en-GB'),of(l.unit_minor),of(l.amount_minor)]))),
-      el('tfoot',{},row(['Before '+i.tax_name,'','',of(i.subtotal_minor)]),row([`${i.tax_name} ${percent(i.tax_rate_bp)}`,'','',of(i.tax_minor)]),
+      el('tfoot',{},row(['Before '+i.tax_name,'','',of(i.subtotal_minor)]),...i.taxes.map(t=>row([`${i.tax_name} ${percent(t.rate_bp)}`,'','',of(t.amount_minor)])),
         row(['Total','','',of(i.total_minor)],'invoice-total'))));
 }
 /** Print the invoice and nothing else of the page. The host's id and the body class are the export's (app.css), whose
@@ -78,7 +78,8 @@ export function invoiceSettingsForm(s:InvoiceSettings|null,saved:()=>Promise<voi
   },'Save settings');
 }
 
-export function recordPayment(a:BillingAccount,saved:()=>Promise<void>){
+/** Money the organisation paid outside the app, recorded by the side that received it (Console › Organisations). */
+export function recordPayment(a:BillingAccount,path:string,saved:(account:BillingAccount)=>void){
   const currency=a.currency!,unit=10**digits(currency);
   formDialog('Record payment',`From ${a.organisation_name}.`,form=>{
     const amount=field(`Amount (${currency})`,'number',a.balance_minor>0?(a.balance_minor/unit).toFixed(digits(currency)):'',{required:true,min:0,step:'any'}),
@@ -87,7 +88,8 @@ export function recordPayment(a:BillingAccount,saved:()=>Promise<void>){
     reason.input.required=true;reason.input.minLength=3;reason.input.maxLength=500;
     form.append(amount.wrap,day.wrap,reference.wrap,refund.wrap,reason.wrap);
     return async()=>{const minor=Math.round(Number(amount.input.value)*unit);
-      await command('billing.payment.record',{amount_minor:(refund.input as HTMLInputElement).checked?-minor:minor,received_on:dateValue(day.input),
-        reference:reference.input.value.trim(),reason:reason.input.value.trim()});notify('Payment recorded.');await saved();};
+      const value:PaymentInput={amount_minor:(refund.input as HTMLInputElement).checked?-minor:minor,received_on:dateValue(day.input),
+        reference:reference.input.value.trim(),reason:reason.input.value.trim()};
+      const next=await request<BillingAccount>(path,{method:'POST',body:JSON.stringify(value)});notify('Payment recorded.');saved(next);};
   },'Record payment');
 }

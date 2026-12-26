@@ -5217,6 +5217,17 @@ def create_app(settings: Settings | None = None, engine=None):
         return platform_organisations.set_paused(engine, platform_writer(request), organisation_id, False, data.reason,
                                                  request.state.correlation_id)
 
+    @app.get("/api/platform/organisations/{organisation_id}/billing", response_model=s.BillingAccount)
+    def platform_billing_account(organisation_id: s.ID, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.billing_account(engine, lambda db: actor_for(request, db), organisation_id)
+
+    @app.post("/api/platform/organisations/{organisation_id}/payments", response_model=s.BillingAccount)
+    def record_platform_payment(organisation_id: s.ID, data: s.PaymentInput, request: Request):
+        from .services import platform_organisations
+        return platform_organisations.record_payment(engine, platform_writer(request), organisation_id, data,
+                                                     request.state.correlation_id)
+
     @app.post("/api/platform/organisations/{organisation_id}/invitation", response_model=s.PlatformOrganisationChanged)
     def reissue_platform_invitation(organisation_id: s.ID, data: s.Decision, request: Request):
         from .services import platform_organisations

@@ -1,7 +1,8 @@
 """Add invoices, payments, billing details and the invoice settings.
 
 All four tables are new and empty, so no earlier release reads them. The settings are platform data; the other three
-belong to one organisation and are row-secured from the start. The subscription gains a counter with a default.
+belong to one organisation and are row-secured from the start. The subscription gains a counter with a default and
+an empty date.
 """
 from alembic import op
 import sqlalchemy as sa
@@ -31,6 +32,7 @@ def party():
 
 def upgrade():
     op.add_column('organisation_subscriptions', sa.Column('agreement', sa.Integer(), server_default='0', nullable=False))
+    op.add_column('organisation_subscriptions', sa.Column('invoiced_until', sa.Date()))
     op.create_table('invoice_settings', *record(),
         sa.Column('singleton', sa.Boolean(), server_default=sa.true(), nullable=False, unique=True), *party(),
         sa.Column('tax_name', sa.String(20), nullable=False),
@@ -51,7 +53,7 @@ def upgrade():
         sa.Column('lines', sa.JSON(), nullable=False),
         sa.Column('subtotal_minor', sa.BigInteger(), nullable=False),
         sa.Column('tax_name', sa.String(20), nullable=False),
-        sa.Column('tax_rate_bp', sa.Integer(), nullable=False),
+        sa.Column('taxes', sa.JSON(), nullable=False),
         sa.Column('tax_minor', sa.BigInteger(), nullable=False),
         sa.Column('total_minor', sa.BigInteger(), nullable=False),
         sa.Column('seller', sa.JSON(), nullable=False),

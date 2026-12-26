@@ -124786,13 +124786,18 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "tax_rate_bp": {
+            "title": "Tax Rate Bp",
+            "type": "integer"
           }
         },
         "required": [
           "description",
           "quantity",
           "unit_minor",
-          "amount_minor"
+          "amount_minor",
+          "tax_rate_bp"
         ],
         "title": "InvoiceLine",
         "type": "object"
@@ -124824,6 +124829,25 @@
           "name"
         ],
         "title": "InvoiceParty",
+        "type": "object"
+      },
+      "InvoiceTax": {
+        "additionalProperties": false,
+        "properties": {
+          "rate_bp": {
+            "title": "Rate Bp",
+            "type": "integer"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rate_bp",
+          "amount_minor"
+        ],
+        "title": "InvoiceTax",
         "type": "object"
       }
     },
@@ -124878,9 +124902,12 @@
         "title": "Tax Name",
         "type": "string"
       },
-      "tax_rate_bp": {
-        "title": "Tax Rate Bp",
-        "type": "integer"
+      "taxes": {
+        "items": {
+          "$ref": "#/$defs/InvoiceTax"
+        },
+        "title": "Taxes",
+        "type": "array"
       },
       "tax_minor": {
         "title": "Tax Minor",
@@ -124922,7 +124949,7 @@
       "lines",
       "subtotal_minor",
       "tax_name",
-      "tax_rate_bp",
+      "taxes",
       "tax_minor",
       "total_minor",
       "seller",
@@ -125026,9 +125053,12 @@
             "title": "Tax Name",
             "type": "string"
           },
-          "tax_rate_bp": {
-            "title": "Tax Rate Bp",
-            "type": "integer"
+          "taxes": {
+            "items": {
+              "$ref": "#/$defs/InvoiceTax"
+            },
+            "title": "Taxes",
+            "type": "array"
           },
           "tax_minor": {
             "title": "Tax Minor",
@@ -125070,7 +125100,7 @@
           "lines",
           "subtotal_minor",
           "tax_name",
-          "tax_rate_bp",
+          "taxes",
           "tax_minor",
           "total_minor",
           "seller",
@@ -125099,13 +125129,18 @@
           "amount_minor": {
             "title": "Amount Minor",
             "type": "integer"
+          },
+          "tax_rate_bp": {
+            "title": "Tax Rate Bp",
+            "type": "integer"
           }
         },
         "required": [
           "description",
           "quantity",
           "unit_minor",
-          "amount_minor"
+          "amount_minor",
+          "tax_rate_bp"
         ],
         "title": "InvoiceLine",
         "type": "object"
@@ -125137,6 +125172,25 @@
           "name"
         ],
         "title": "InvoiceParty",
+        "type": "object"
+      },
+      "InvoiceTax": {
+        "additionalProperties": false,
+        "properties": {
+          "rate_bp": {
+            "title": "Rate Bp",
+            "type": "integer"
+          },
+          "amount_minor": {
+            "title": "Amount Minor",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rate_bp",
+          "amount_minor"
+        ],
+        "title": "InvoiceTax",
         "type": "object"
       },
       "Payment": {

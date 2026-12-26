@@ -376,6 +376,8 @@ def _(h, kind):
 
 @case('billing.plan.save', 'billing.subscription.end', 'billing.subscription.resume')
 def _(h, kind):
+    from .test_billing_plans import ready
+    ready(h)
     value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
              'reason': REASON}
     plan = h.command('operator', 'billing.plan.save', value)['record']

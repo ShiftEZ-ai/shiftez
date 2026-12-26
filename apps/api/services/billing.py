@@ -108,7 +108,7 @@ def catalogue(db, actor):
 
 def command(db, actor, command):
     from . import invoices
-    if command.kind.startswith(('billing.settings.', 'billing.details.', 'billing.payment.')):
+    if command.kind.startswith(('billing.settings.', 'billing.details.')):
         return invoices.command(db, actor, command)
     if command.kind == 'billing.plan.save':
         return _save_plan(db, actor, command)
@@ -116,6 +116,7 @@ def command(db, actor, command):
     day = local_today(db, actor.department_id)
     row = _subscription(db, actor.organisation_id, lock=True)
     if command.kind == 'billing.plan.choose':
+        invoices.issue_due(db, actor.organisation_id, day)  # what the old plan still owes, before its dates are gone
         row, reason = _choose(db, actor, command, row, day)
         invoices.issue_due(db, actor.organisation_id, day)
     else:
@@ -165,6 +166,7 @@ def _save_plan(db, actor, command):
 
 
 def _choose(db, actor, command, row, day):
+    from . import invoices
     value = s.PlanChoiceInput.model_validate(command.payload)
     plan = db.get(m.BillingPlan, command.target_id) if command.target_id else None
     require(plan is not None and plan.available, 'PLAN_UNAVAILABLE', 'This plan can no longer be chosen', 409)
@@ -179,6 +181,10 @@ def _choose(db, actor, command, row, day):
                 'This organisation has already had its trial' if now not in {'none', 'trial'} else 'This plan has no trial', 409)
     require(now not in CURRENT or row.plan_id != plan.id or row.terms != terms or (now == 'trial') != value.trial,
             'PLAN_UNCHANGED', 'The organisation is already on this plan', 409)
+    priced = [old for old in (terms, row.terms if row is not None and row.activated_on is not None else {})
+              if old.get('price_minor') or old.get('person_price_minor')]
+    require(value.trial or not priced or invoices.ready(db), 'INVOICES_NOT_SET_UP',
+            'A plan with a price can be chosen once a Developer has saved the invoice settings', 409)
     billed = db.scalar(select(m.BillingInvoice.currency).where(m.BillingInvoice.organisation_id == actor.organisation_id).limit(1))
     require(billed in {None, plan.currency}, 'PLAN_CURRENCY',
             f"This organisation's invoices are in {billed}, so it cannot move to a plan in {plan.currency}", 409)
@@ -195,7 +201,7 @@ def _choose(db, actor, command, row, day):
     row.plan_id, row.terms = plan.id, terms
     if not value.trial:
         row.activated_on, row.ends_on = day, None
-        row.agreement = (row.agreement or 0) + 1
+        row.agreement, row.invoiced_until = (row.agreement or 0) + 1, None
     db.flush()
     return row, value.reason
 

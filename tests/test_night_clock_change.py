@@ -191,12 +191,12 @@ def test_a_chosen_time_that_does_not_fit_says_why_and_can_be_chosen_again(new_yo
     assert several['invalid_duration_reasons'] == why
     refused = h.configure('recurring_series', value, status=422)['error']
     assert (refused['code'], refused['message'], refused['details']['invalid_duration_reasons']) == ('SERIES_TIME_UNRESOLVED', said, why)
-    # Saved while it fitted; the choice no longer does when it is added to a rota.
+    # Saved while it fitted. Half an hour is within the limit, but not the whole duty, when it is added to a rota.
     value['definition']['time_overrides'] = {'2027-03-14': whole}
     series = h.configure('recurring_series', value)['record']
     with transaction(h.app.state.engine, write=True) as db:
         row = db.get(m.RecurringSeries, series['id'])
-        row.definition = {**row.definition, 'time_overrides': {'2027-03-14': {**whole, 'end': '2027-03-14T04:30:00-04:00'}}}
+        row.definition = {**row.definition, 'time_overrides': {'2027-03-14': {**whole, 'end': '2027-03-14T03:30:00-04:00'}}}
     w = h.workspace(start='2027-03-08', end='2027-03-22')
     refused = h.command('coordinator', 'series.expand', {'workspace_id': w['id'], 'series_ids': [series['id']]}, revision=w['revision'], status=422)['error']
     assert (refused['message'], refused['details']['invalid_duration_reasons']) == (said, why)

@@ -3,6 +3,9 @@ duty's supervisor on a line of its own, whole and never cut, at desktop and phon
 switch; the Service image continues a row taller than a page on the next pages at whole sessions, teams or trainees,
 never shrunk and never past its paper (Week and Month, Tree and Box); a staff reader's image holds only the pairs their
 own schedule shows; a group image keeps the People image's line."""
+import csv
+import io
+from pathlib import Path
 import re
 import zipfile
 from dataclasses import replace
@@ -13,9 +16,10 @@ from playwright.sync_api import expect
 from apps.api import models as m
 from apps.api.db import transaction
 from apps.api.main import create_app
-from .test_browser import browser, live_server, sign_in, navigate, view_settings, close_popover, show_names, route_fetch  # noqa: F401
+from .test_browser import browser, live_server, sign_in, navigate, planner_tool, view_settings, close_popover, show_names, route_fetch  # noqa: F401
 from .test_browser_qa_planner import settled
 from .test_browser_schedule_cards import paired
+from .test_browser_export_display import format_as
 from .test_browser_schedule_export import open_export
 from .test_browser_team_box import supervision_layout
 
@@ -185,7 +189,7 @@ def the_team_continues(preview, pages):
         drawn, paper = p.evaluate(PAPER)
         assert drawn <= paper + 1, f'page {k + 1} runs off its paper: {drawn} > {paper}'
     # The rows only: the key repeated below them on every page draws a sample team box of its own.
-    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_inner_texts()]
+    trainees = [t.strip() for t in preview.locator('.export-body .team-box .tm-tr .pchip-name').all_text_contents()]
     assert sorted(trainees) == [f'Fictional Team Trainee {i:02}' for i in range(20)], trainees
     held = [p for p in pages if p.locator('.export-body .team-box').count()]
     assert len(held) >= 2, 'the team fits one page: nothing is continued'
@@ -511,12 +515,11 @@ def test_group_images_keep_the_supervisor_line_of_the_people_image(browser, live
             images = [n for n in bundle.namelist() if n.endswith('.png')]
         saved = page.evaluate('window.saved')
         assert len(images) == len(saved) == 2, (images, saved)
-        for drawn in saved:  # each image is a page of this document
-            assert len(drawn) == 2, drawn
-            for chips, day in zip(drawn, ('2026-10-04', '2026-10-11')):
-                assert sorted((d, line) for d, _, line in chips) == [(day, ''), (day, '↳ ' + SUPERVISOR)], chips
-                label = next(a for _, a, line in chips if line)
-                assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
+        for drawn, day in zip(saved, ('2026-10-04', '2026-10-11')):  # each image is drawn from its own page alone
+            assert len(drawn) == 1, drawn
+            assert sorted((d, line) for d, _, line in drawn[0]) == [(day, ''), (day, '↳ ' + SUPERVISOR)], drawn
+            label = next(a for _, a, line in drawn[0] if line)
+            assert label.startswith(TRAINEE + ' · ') and f'with {SUPERVISOR}' in label and '↳' not in label, label
         expect(dialog).to_have_count(0)
         # Supervision teams off: the People image draws no line, so neither does the group image, nor its key.
         panel = view_settings(page.locator('.planner-toolbar'), 'Properties')
@@ -561,4 +564,129 @@ def test_a_group_image_draws_no_line_when_the_reply_carries_no_pairing(browser, 
         dialog.get_by_role('button', name='Cancel', exact=True).click()
     finally:
         page.unroute_all(behavior='ignoreErrors')
+        context.close()
+
+
+def test_paper_and_data_say_which_trainee_has_no_supervisor(browser, live_server, h):
+    """The screen marks a team's problem with an icon and a tip; Week and Month on paper and the List's CSV say it in words,
+    a missing supervisor in the dashed box of an open place, whole and inside its day."""
+    from .test_browser_team_box import T5, fixture, open_view
+    w, _ = fixture(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f"schedule/week/2026-10-04?edit={w['id']}")
+    try:
+        for view in ('Week', 'Month'):
+            open_view(page, w, view, open_first=False)
+            dialog, preview = open_export(page)
+            said = preview.locator('.export-body .sp-need')
+            expect(said).to_have_count(4)
+            assert sorted(said.all_text_contents()) == ['3 · limit 2', 'Needs supervisor', 'Supervisor not on this session', 'Unpaired'], view
+            expect(preview.locator('.export-body .team-box', has_text='Needs supervisor')).to_contain_text(T5)
+            assert said.evaluate_all("""ns => ns.filter(n => n.scrollWidth > n.clientWidth + 1 || n.getBoundingClientRect().right > n.closest('.wk-cell').getBoundingClientRect().right + 1
+                || n.classList.contains('gap') && getComputedStyle(n).borderTopStyle !== 'dashed').map(n => n.textContent)""") == [], view
+            page.keyboard.press('Escape')
+            expect(dialog).to_have_count(0)
+        open_view(page, w, 'List', open_first=False)
+        dialog, _ = open_export(page)
+        format_as(dialog, 'Data (CSV)')
+        with page.expect_download() as got:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        people = [r['People'] for r in csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'), newline=''))]
+        assert [p for p in people if 'Needs supervisor' in p] == [p for p in people if T5 in p] != [], people
+    finally:
+        context.close()
+
+
+def test_a_published_sheet_counts_who_fills_no_place_and_marks_nobody(browser, live_server, h):
+    """One of two people on a published duty loses the clinic's eligibility after it is issued. The Schedule marks them; paper,
+    which may hang on a wall, says so beside the count alone, and so do its data. Once both have lost it, the number would
+    point at them, and the open place says enough."""
+    from .test_browser_published_changes import published
+    day, _ = published(h)
+    pair = h.seed['people'][:2]
+
+    def lose(person):
+        with transaction(h.app.state.engine) as db:
+            row = db.query(m.Eligibility).filter_by(department_id=h.seed['department_id'], person_id=person, service_id=h.seed['services'][0]).one()
+            target, revision = row.id, row.revision
+        h.command('credentialer', 'eligibility.end', {'ends_on': day.isoformat(), 'reason': 'Authorisation ends before the duty'}, target, revision)
+    lose(pair[0])
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900}, route=f'schedule/week/{day.isoformat()}?edit=none')
+    try:
+        settled(page)
+        expect(page.locator('#schedule-view .pchip .iss-mark').first).to_be_visible()
+        dialog, preview = open_export(page)
+        body = preview.locator('.export-body')
+        for layout in ('As on screen', 'Services by day', 'People by day'):
+            dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name=layout, exact=True).click()
+            expect(body.get_by_text('1 not counted', exact=True).first).to_be_visible()
+            expect(body.locator('abbr', has_text='NC')).to_have_count(0)
+            expect(preview.locator('.export-key').first).to_contain_text('On duty without filling a place')
+        dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name='List', exact=True).click()
+        format_as(dialog, 'Data (CSV)')
+        with page.expect_download() as got:
+            dialog.get_by_role('button', name='Save CSV', exact=True).click()
+        people = [r['People'] for r in csv.DictReader(io.StringIO(Path(got.value.path()).read_text(encoding='utf-8-sig'), newline=''))]
+        assert [p for p in people if p.endswith('; 1 not counted')] == [p for p in people if 'not counted' in p] != [], people
+        lose(pair[1])
+        page.reload(); settled(page)
+        expect(page.locator('#schedule-view .pchip .iss-mark')).to_have_count(2)
+        dialog, preview = open_export(page)
+        for layout in ('Services by day', 'People by day', 'As on screen'):
+            dialog.get_by_role('radiogroup', name='Layout', exact=True).get_by_role('radio', name=layout, exact=True).click()
+            expect(preview.locator('.export-page').first).to_contain_text(re.compile('open'))
+            expect(preview).not_to_contain_text('not counted')
+    finally:
+        context.close()
+
+
+def test_published_paper_waits_for_todays_cover_and_says_when_it_has_none(browser, live_server, h):
+    """The Schedule draws published days first and today's cover when it lands. Paper is kept, so it waits for that read; when
+    the read fails, every sheet says it shows the check from publication, as the screen does, and counts no places filled.
+    With Status off that is still said, and the switch for closed sessions, which then draws nothing, is gone."""
+    from .test_browser_published_changes import published
+    day, _ = published(h)
+    context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 900})
+    try:
+        held, answer = [], {'how': 'hold'}
+        def cover(route):
+            if answer['how'] == 'hold':
+                held.append(route)
+            elif answer['how'] == 'fail':
+                route.fulfill(status=500, json={'error': {'code': 'INTERNAL_ERROR', 'message': 'Not now'}})
+            else:
+                route.continue_()
+        page.route(re.compile(r'/api/publications/[^/]+/coverage$'), cover)
+        navigate(page, f'schedule/week/{day.isoformat()}?edit=none')
+        settled(page)
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        planner_tool(page, 'Export…')
+        preview = dialog.get_by_role('img', name='Preview of the pages', exact=True)
+        expect(preview.get_by_text('Drawing…', exact=True)).to_be_visible()
+        assert held and preview.locator('.export-page').count() == 0
+        answer['how'] = 'pass'
+        for route in held:
+            route.continue_()
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        layouts.get_by_role('radio', name='Services by day', exact=True).click()
+        expect(preview.locator('.xl-cover').first).to_be_visible()
+        expect(preview).not_to_contain_text('check from publication')
+        page.keyboard.press('Escape')
+        expect(dialog).to_have_count(0)
+        answer['how'] = 'fail'
+        page.reload()
+        expect(page.locator('#schedule-view[data-live-unavailable]')).to_be_visible()
+        dialog, preview = open_export(page)
+        layouts = dialog.get_by_role('radiogroup', name='Layout', exact=True)
+        for layout in ('As on screen', 'Services by day', 'Coverage bars'):
+            layouts.get_by_role('radio', name=layout, exact=True).click()
+            expect(preview.locator('.export-page').first).to_contain_text('Showing the check from publication')
+            expect(preview.locator('.xl-cover')).to_have_count(0)
+            assert not re.search(r'\d+/\d+|places filled', preview.locator('.export-page').first.inner_text()), layout
+        dialog.locator('.export-custom summary').click()
+        expect(dialog.get_by_role('checkbox', name='Closed sessions', exact=True)).to_be_visible()
+        dialog.get_by_role('checkbox', name='Status', exact=True).uncheck()
+        expect(dialog.get_by_role('checkbox', name='Closed sessions', exact=True)).to_have_count(0)
+        expect(dialog.get_by_role('checkbox', name='Status', exact=True)).to_be_focused()
+        expect(preview.locator('.export-page').first).to_contain_text('Showing the check from publication')
+    finally:
         context.close()

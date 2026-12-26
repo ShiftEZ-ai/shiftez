@@ -2616,6 +2616,11 @@
             "name": {
               "title": "Name",
               "type": "string"
+            },
+            "code": {
+              "default": "",
+              "title": "Code",
+              "type": "string"
             }
           },
           "required": [

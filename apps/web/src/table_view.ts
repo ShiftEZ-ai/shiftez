@@ -3,7 +3,7 @@ import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {background,command,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
+import {background,command,requireSession,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
 import {openChange,stagedNotice} from './bulk_change.js';
 import {showTheir} from './bulk_children.js';
@@ -427,7 +427,8 @@ const viewDefaults=new Map<string,TableViewDefaults>();
 let defaultsSet=0;
 const putDefaults=(key:string,d:TableViewDefaults)=>{defaultsSet++;viewDefaults.set(key,d);};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail;if(!String(d?.kind).startsWith('table_view.'))return;
-  viewCache.clear();if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
+  viewCache.clear();if(d.result?.view?.id)viewSaved.set(d.result.view.id,d.result.view);
+  if(d.kind==='table_view.set_default'&&d.result?.defaults)putDefaults(d.payload.table_key,d.result.defaults);});
 /** A list's saved views with the default choices of the same read (one snapshot). */
 export type SavedViewList<D>={views:SavedView<D>[];defaults:TableViewDefaults};
 const readViewList=(key:string):ViewRead=>{
@@ -457,6 +458,16 @@ export const keepShown=<D>(next:SavedView<D>[],last:SavedView<D>[],shown:string)
 /** The view is put on screen as it is now. */
 export const takeView=<D>(saved:SavedView<D>[],id:string):SavedView<D>[]=>
   saved.map(({latest,...x})=>x.id===id&&latest?{...x,revision:latest}:latest?{...x,latest}:x);
+// Each saved view as the last save made here left it, and the save of it that is on its way.
+const viewSaved=new Map<string,SavedView<unknown>>(),viewTurns=new Map<string,Promise<void>>();
+/** A saved view as last read, or as a save made here left it since. */
+export const newestView=<D>(id:string,read?:SavedView<D>):SavedView<D>|undefined=>{
+  const saved=viewSaved.get(id) as SavedView<D>|undefined;return saved&&(!read||saved.revision>read.revision)?saved:read;};
+/** Saves of one view take turns, whichever part of the page they come from: each looks up the revision to save over when its
+ *  turn comes. Nothing waits unless one is on its way. One still waiting ends with its session. */
+export function inTurn<T>(id:string,save:()=>Promise<T>):Promise<T>{
+  const session=sessionKey(),before=viewTurns.get(id),run=before?before.then(()=>{requireSession(session);return save();}):save(),done=run.then(()=>{},()=>{});
+  viewTurns.set(id,done);void done.then(()=>{if(viewTurns.get(id)===done)viewTurns.delete(id);});return run;}
 /** fetchViews' one read (cached per session, cleared by any saved-view change; `fresh` asks again) with the defaults it brought. */
 export const fetchViewList=<D>(key:string,fresh=false):Promise<SavedViewList<D>>=>{if(fresh)viewCache.delete(key);return readViewList(key).list as Promise<SavedViewList<D>>;};
 /** Explicit read outcome for a list's saved views: never collapses a failed read into an empty list. */
@@ -1264,7 +1275,7 @@ export function setTableColumns(id:string,c:Partial<TableColumns>|undefined){con
   const v=views.get(id);if(!v){pendingColumns.set(id,next);return;}Object.assign(v,next);save(id,v);}
 const clearTableMemory=()=>{views.clear();openedLists.clear();viewDefaults.clear();missedViews.clear();missedViewErrors.clear();pendingFilters.clear();pendingConditions.clear();pendingSearch.clear();pendingAsOf.clear();pendingColumns.clear();pendingSavedFocus.clear();viewCache.clear();serverTrees.clear();pageStates.clear();};
 // A sign-out forgets the lists' state with the session: the next account starts with no inherited (hidden) filter.
-onSessionReset(clearTableMemory);
+onSessionReset(()=>{clearTableMemory();viewSaved.clear();viewTurns.clear();});
 /** Queries may contain private notes. Keep every local view with its canonical account and department; never adopt
  * unscoped legacy preferences whose owner is unknown. Expiry drops memory while same-account reload retains storage. */
 export function setTableAccount(identity='',department=''){

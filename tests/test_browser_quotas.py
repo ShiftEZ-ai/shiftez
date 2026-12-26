@@ -145,12 +145,12 @@ def test_quota_proposal_activation_publication_and_personal_report(browser, live
         if mode == "prorated":
             expect(personal.get_by_role("cell", name="2 per 28 days × 31 departmental days = 2 → adjusted to 3", exact=True)).to_be_visible()
         # Downloads moved to Insights › Exports.
-        # I-20: staff get only their own calendar; the department's Commitments CSV is the planners'.
+        # I-20: staff get only their own calendar; the department's Commitments is the planners'.
         navigate(staff,"insights/exports")
-        expect(staff.get_by_role("button", name="Download Personal calendar", exact=True)).to_be_visible()
-        expect(staff.get_by_role("button", name="Download Commitments CSV", exact=True)).to_have_count(0)
+        expect(staff.get_by_role("button", name="Download My duties", exact=True)).to_be_visible()
+        expect(staff.get_by_role("button", name="Download Commitments", exact=True)).to_have_count(0)
         navigate(page,"insights/exports")
-        expect(page.get_by_role("button", name="Download Commitments CSV", exact=True)).to_be_visible()
+        expect(page.get_by_role("button", name="Download Commitments", exact=True)).to_be_visible()
         assert not errors and h.detail(w)["workspace"]["status"] == "published"
     finally:
         for context in contexts: context.close()

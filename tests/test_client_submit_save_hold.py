@@ -987,7 +987,9 @@ def test_footer_says_a_refused_save_while_another_is_unconfirmed(client_modules)
     (unless the rota in view was checked)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + r"""
-let dialogs=[];document.querySelectorAll=()=>dialogs;const {automatic}=api,ownSave=()=>true;
+// The sign-in over a kept page is never the window a save was refused in, though it stands on top.
+const cover=new EventTarget();let dialogs=[];document.querySelectorAll=q=>q.includes(':not(.login-resume)')?dialogs:[...dialogs,cover];
+const {automatic}=api,ownSave=()=>true;
 """ + cut(source, CHECK_FRAGMENT) + cut(source, r"\n(let saveErrorIn = null;\nwindow\.addEventListener\('rota-save-failed'.*?)\nwindow\.setInterval") + r"""
 const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'shift.action',code:'INVALID',message:'Refused'}}));
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};
@@ -1159,19 +1161,22 @@ console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBl
     assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
 
 
-@pytest.mark.parametrize('leaves', ['after', 'during'])
-def test_the_next_person_is_not_warned_about_an_edit_of_the_person_before(client_modules, leaves):
-    """Signed out after the edit ended unknown, or while it was still on its way."""
-    got = run_api(client_modules, f"const during={json.dumps(leaves == 'during')};" + r'''
-let lose,sent;const onItsWay=new Promise(r=>{sent=r;});
-globalThis.fetch=()=>during?new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();}):Promise.reject(new TypeError('connection dropped'));
-virtualClock=!during;
+@pytest.mark.parametrize('then,noted', [('signed out', False), ('signed out, another person', False),
+    ('signed out, the same person', True), ('signed in again over the page', True)])
+def test_a_lost_edit_is_remembered_for_its_own_person_only(client_modules, then, noted):
+    """An edit still on its way when the session ends, and lost after it: who sent it is told that it may be stored; the
+    next person is not."""
+    got = run_api(client_modules, f"const then={json.dumps(then)};" + r'''
+let lose,sent,who='first';const onItsWay=new Promise(r=>{sent=r;});
+globalThis.fetch=async path=>path==='/api/me'
+  ?new Response(JSON.stringify({identity_id:who,department:{id:'d1'}}),{headers:{'Content-Type':'application/json','X-Session-Id':'session of '+who}})
+  :new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});
+await api.request('/api/me');
 const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
-if(during)await onItsWay;else await edit;
-const before=api.mayLackOwnSave('A',4);
-api.clearSessionState();
-if(during){lose();await edit;}
-virtualClock=false;
-console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4)}));
+await onItsWay;const before=api.mayLackOwnSave('A',4);
+if(then==='signed in again over the page')(await api.probeSession()).adopt();
+else{api.clearSessionState();if(then.endsWith('person')){if(then.includes('another'))who='second';await api.request('/api/me');}}
+lose();await edit;api.clearUnconfirmedSave('A');  // the page has read the rota since; a window opened before has not
+console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4),newer:api.mayLackOwnSave('A',5)}));
 ''')
-    assert got == {'before': leaves == 'after', 'after': False}
+    assert got == {'before': False, 'after': noted, 'newer': False}

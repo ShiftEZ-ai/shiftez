@@ -1674,8 +1674,13 @@ class Recheck:
         focus = set(data['focus_ids'])
         self.active = {s['id']: s for s in self.prepared['shifts'] if not inactive(s)}
         self.order = {sid: order for order, sid in enumerate(self.active)}
+        closure_policies = active_absence_closure_policies(self.prepared)
+        counted = {s['id']: s for s in self.prepared['shifts']
+                   if inactive(s) and counts_in_workload_targets(self.prepared, s, policies=closure_policies)}
+        self.quota_shifts = {**self.active, **counted}
+        self.quota_order = {sid: order for order, sid in enumerate(self.quota_shifts)}
         self.person_duties = defaultdict(set)
-        for sid, session in self.active.items():
+        for sid, session in self.quota_shifts.items():
             for participant in session['participants']:
                 self.person_duties[participant['person_id']].add(sid)
         self.live_ids = focus & self.active.keys()
@@ -1695,7 +1700,7 @@ class Recheck:
     def _check(self, shift_ids, people, changed=frozenset()):
         def person_shifts(pid):
             ids = self.person_duties.get(pid, set()) | changed
-            return [self.active[sid] for sid in sorted(ids, key=self.order.__getitem__)]
+            return [self.quota_shifts[sid] for sid in sorted(ids, key=self.quota_order.__getitem__)]
 
         r = evaluate({**self.prepared, '_partial': {'shifts': shift_ids, 'people': people,
                      'setup_cache': self.setup_cache, 'person_shifts': person_shifts,

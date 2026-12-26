@@ -5,7 +5,7 @@ from collections import OrderedDict, defaultdict
 from hashlib import sha256
 from threading import Lock
 from weakref import ref
-from packages.domain.recurrence import inactive
+from packages.domain.recurrence import active_absence_closure_policies, counts_in_workload_targets, inactive
 from packages.domain import leadership
 import uuid
 from sqlalchemy import func, select
@@ -1081,12 +1081,21 @@ def people_index(source):
     fast['_supervision_commitments'] = supervision_commitments(fast)
     source = fast
     live = [row for row in source['shifts'] if not inactive(row)]
+    closure_policies = active_absence_closure_policies(source)
+    quota_rows = [row for row in source['shifts']
+                  if not inactive(row) or counts_in_workload_targets(source, row, policies=closure_policies)]
     duties = {}
     for row in live:
         for p in row['participants']:
             duties.setdefault(p['person_id'], []).append((row, p, aware(p['start']), aware(p['end'])))
+    quota_duties = {}
+    for row in quota_rows:
+        for p in row['participants']:
+            quota_duties.setdefault(p['person_id'], []).append((row, p, aware(p['start']), aware(p['end'])))
     for mine in duties.values():
         mine.sort(key=lambda d: d[0]['start'])  # stable: session order within the same start
+    for mine in quota_duties.values():
+        mine.sort(key=lambda d: d[0]['start'])
     rules = fast['policies']
     # Every check below carries each person's complete dated records, so what they hold when (conditions.change_points,
     # fairness.member_days) is worked out once per person: `dates`.
@@ -1105,8 +1114,10 @@ def people_index(source):
                                         or rule['definition']['rule']['kind'] not in NOT_PERSON_RULES else None) for rule in rules]
     return {'live': live, 'by_id': {row['id']: row for row in live},
             'order': {row['id']: i for i, row in enumerate(live)},
+            'quota_order': {row['id']: i for i, row in enumerate(quota_rows)},
             'times': {row['id']: (aware(row['start']), aware(row['end'])) for row in live},
-            'duties': duties, 'rows_of': fast['_person_rows'], 'personal': personal, 'loads': {}, 'dates': {},
+            'duties': duties, 'quota_duties': quota_duties, 'rows_of': fast['_person_rows'],
+            'personal': personal, 'loads': {}, 'dates': {},
             'fast': fast, 'balance_goals': balance_goals}
 
 
@@ -1727,10 +1738,11 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
 
             def quota_person_shifts(subject):
                 # The placement changes attendance, while proration still reads the complete session plan.
-                unchanged = {row['id']: row for row, _, _, _ in duties.get(subject, ()) if row['id'] != shift['id']}
+                unchanged = {row['id']: row for row, _, _, _ in index['quota_duties'].get(subject, ())
+                             if row['id'] != shift['id']}
                 if subject == pid and target['id'] in index['order']:
                     unchanged[target['id']] = target
-                return (unchanged[sid] for sid in sorted(unchanged, key=index['order'].__getitem__))
+                return (unchanged[sid] for sid in sorted(unchanged, key=index['quota_order'].__getitem__))
 
             quota_source = {**quota_facts, '_quota_person_shifts': quota_person_shifts,
                             '_quota_participant_count': quota_facts['_quota_participant_count'] + int(replaced is None)}

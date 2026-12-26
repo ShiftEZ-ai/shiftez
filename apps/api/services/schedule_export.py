@@ -81,19 +81,33 @@ def _live_tag(db, actor, publication, workspace):
                                      db.get(m.Department, actor.department_id))
 
 
+def _published_scope(publication, value, zone):
+    """The days asked for, of the version the reader has seen; refused otherwise."""
+    last, seen = schedule.until(publication), value.source
+    _check_version((publication.sequence, publication.current, last) == (seen.sequence, seen.current, seen.in_force_until))
+    return _scope(publication.starts_on, last, value.range, zone)
+
+
+def _selected(value):
+    return set(value.shift_ids) if "shift_ids" in value.model_fields_set else None
+
+
 def coverage_check(db, actor, value):
     """The List's check of the published rota asked for: kept, or made now within CHECK_SECONDS. None: say "Unknown".
-    A request the download will refuse makes no check; the download itself says why."""
+    What the download refuses is refused here already, before any check is made."""
     from .published_coverage import CheckLate, live_check
     publication = db.scalar(select(m.Publication).where(m.Publication.id == value.source.id,
         m.Publication.department_id == actor.department_id).options(
             defer(m.Publication.validation), defer(m.Publication.snapshot)))
-    if (publication is None or not _reads_live_check(actor, publication)
-            or publication.sequence != value.source.sequence):
+    if publication is None or not _reads_live_check(actor, publication):
         return None
     workspace = db.get(m.Workspace, publication.workspace_id, options=(
         defer(m.Workspace.validation), defer(m.Workspace.review_snapshot)))
     if workspace is None or workspace.archived_at is not None:
+        return None
+    zone = schedule.zone_of(db, actor.department_id)
+    _, _, window = _published_scope(publication, value, zone)
+    if not _bounded_selection(db, schedule.in_force_clause(publication, zone), window, _selected(value)):
         return None
     try:
         return live_check(db, actor, publication, workspace, _live_tag(db, actor, publication, workspace), seconds=CHECK_SECONDS)
@@ -202,10 +216,7 @@ def _published_shifts(db, actor, publication, value, zone, selected, own):
         require(ids, "NOT_FOUND", "Publication not found", 404)
         shifts = schedule_view.published_shifts(db, [publication], zone, *whole, person_id=own, hydrated=hydrated)
         require(shifts, "NOT_FOUND", "Publication not found", 404)
-    supplied = value.source
-    _check_version((publication.sequence, publication.current, last) ==
-                   (supplied.sequence, supplied.current, supplied.in_force_until))
-    first, last, window = _scope(publication.starts_on, last, value.range, zone)
+    first, last, window = _published_scope(publication, value, zone)
     if own is not None:
         lo, hi = window
         shifts = [row for row in shifts if aware(row["start"]) < hi and aware(row["end"]) > lo]
@@ -253,7 +264,7 @@ def _attachment(name, kind, first, last, extension):
 def download(db, actor, value: s.ScheduleExportInput, correlation_id, *, live=None):
     source = value.source
     person_id = value.person_id
-    selected = set(value.shift_ids) if "shift_ids" in value.model_fields_set else None
+    selected = _selected(value)
     zone = schedule.zone_of(db, actor.department_id)
     private = False
     include_coverage = actor.permits(*s.PERMISSIONS["schedule.read_team"])

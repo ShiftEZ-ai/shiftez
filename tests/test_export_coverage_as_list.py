@@ -163,7 +163,12 @@ def test_the_lists_check_is_used_again_and_a_refused_download_makes_none(h, rota
     monkeypatch.setattr(published_coverage, "evaluate", lambda *a, **k: pytest.fail("The List has made this check"))
     assert in_file(h, source) == {both: "Covered", other: "Covered"}
     end_permission(h, 1)
-    download(h, "coordinator", {**source, "sequence": source["sequence"] + 1}, status=409)
+    outside = {"start": "2026-10-04", "end": "2026-12-01"}
+    for asked, scope, status in (({"sequence": source["sequence"] + 1}, {}, 409), ({"current": False}, {}, 409),
+                                 ({"in_force_until": "2026-10-09"}, {}, 409), ({}, {"range": outside}, 422),
+                                 ({}, {"shift_ids": ["not-a-session-of-this-rota"]}, 404)):
+        download(h, "coordinator", {**source, **asked}, status=status, **scope)
+    assert csv_rows(download(h, "coordinator", source, shift_ids=[])) == []  # nothing to say, so nothing to check
     assert set(in_file(h, source, "programme_lead").values()) == {"Covered"}
 
 

@@ -337,6 +337,22 @@ def test_a_file_about_one_person_does_not_say_that_a_colleague_is_absent(h, rota
     assert "bsent" not in download(h, "coordinator", source, person_id=peer).text
 
 
+def test_a_file_about_one_person_does_not_say_that_a_colleague_is_double_booked(h):
+    me, peer = h.seed["people"][:2]
+    first = h.shift(h.workspace("Synthetic older rota"), people=[me, peer])
+    second = h.shift(first["workspace"], "2026-10-04T11:00:00+02:00", "2026-10-04T14:00:00+02:00", people=[peer], service=1, location=1)
+    both, source = first["shift_id"], published_source(h, imported_publication(h, h.lifecycle(second["workspace"], "validate")["workspace"]))
+    assert statuses(h, source, person_id=peer)[both] == ({name_of(h, peer): "Double-booked"}, "Double-booked")
+    people, coverage = statuses(h, source, person_id=me)[both]
+    assert people == {name_of(h, me): "Scheduled"} and coverage not in ("Double-booked", "Covered")
+    assert "ouble-booked" not in download(h, "coordinator", source, person_id=me).text
+
+
+def name_of(h, person):
+    with transaction(h.app.state.engine) as db:
+        return db.get(m.Person, person).display_name
+
+
 def test_no_file_about_one_person_marks_their_supervisor_as_absent():
     """The file may be passed on to that person; one about everybody marks both."""
     from packages.domain import reports

@@ -243,13 +243,14 @@ def _index(validation, *, current=True):
 
 def _coverage_value(shift, validation, *, include_coverage=True, person_id=None):
     """Project only authorized, source-pinned coverage evidence into export-safe labels. `person_id`: the one person a file is
-    about. It is often passed on to them, so it does not say that a colleague is absent."""
+    about. It is often passed on to them, so it does not say that a colleague is absent or double-booked."""
     if not include_coverage:
         return ""
     if shift.get("cancelled") or shift.get("closed"):
         return ""
     # Who is there now comes before what the check once found, in the List's order (planner_tools.ts scheduleView).
-    if double_booked_people(shift):
+    twice = double_booked_people(shift)
+    if twice and (person_id is None or person_id in twice):
         return SESSION_STATE_LABELS["double_booked"]
     if away := absent_people(shift):
         return SESSION_STATE_LABELS["absent" if person_id is None or person_id in away else "needs_cover"]
@@ -277,7 +278,8 @@ def _coverage_value(shift, validation, *, include_coverage=True, person_id=None)
             headcount |= not role
         elif finding.get("severity") == "warning":
             advisory = True
-    if not headcount and not qualification and sid in validation.must:
+    # `twice`: somebody else on it, in a file about one person. Never "Covered", and never who or why.
+    if not headcount and not qualification and (sid in validation.must or twice):
         return SESSION_STATE_LABELS["must"]
     labels = [label for label, on in (("Mandatory headcount gap", headcount), ("Mandatory qualification gap", qualification),
                                       ("Advisory gap", advisory)) if on]

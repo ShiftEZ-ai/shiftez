@@ -4408,6 +4408,8 @@ def lifecycle(db, actor, command, *, validation=None, shared_inputs=None):
         expire_validation(db, m.Job.workspace_id == workspace.id, m.now())
         # A check stores derived findings without invalidating edits open elsewhere.
         db.flush()
+        from .workspace_reads import count_direct_check
+        count_direct_check(db, workspace.id)
         return {'workspace': record(workspace, exclude=('validation',)), 'validation': workspace.validation,
                 'fix_list': rota_fix_list(workspace), 'fix_list_delta': workspace.validation.get('fix_list_delta', {'cleared': [], 'new': []})}
     workspace = scoped(db, m.Workspace, command.target_id, actor)

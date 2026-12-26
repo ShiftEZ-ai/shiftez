@@ -1,6 +1,7 @@
+import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';  // first: its listeners are heard before any other
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {rankedTurnDetails} from './ranked_review.js';
-import {watchJob,watchedJobs,ownChange,serverNow} from './api.js';
+import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,summaryWaits,checkHolds,gateWarns,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
@@ -153,7 +154,7 @@ import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadU
 import {candidateReview,diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
-import {personCard} from './person_card.js';
+import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
 import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
@@ -1106,6 +1107,7 @@ const SIGNED_OUT:Record<string,string>={
   FORBIDDEN:'Your access was revoked. Contact a department admin if this is unexpected.',  // no role is left (/api/me, /api/pulse)
   ORGANISATION_PAUSED:'Access for your organisation is paused. Its data is kept. Contact your organisation’s administrator.',
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
+  [SIGN_IN_UNCHECKED]:'Your sign-in could not be checked. If it still holds, the page comes back by itself.',
 };
 /** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
  *  the address so a reload does not repeat it. */
@@ -1200,6 +1202,7 @@ function forgetSession(){againAnew();pulseDown=false;endRotaVisit();  // while t
   plannerViewId='';plannerPreset='';
   retiredRules=null;retiredVisit++;ruleDetailView.clear();
   renderSerial++;stream?.close();stream=null;me=null;catalogues={people:[]};hydrating=null;catalogueDirty=0;catalogueClean=0;missingCatalogueIds.clear();workspaceId='';publicationId='';publicationPinned=false;insightsScopeSelect=null;insightsScopeRows=[];searchText='';schedSearch=undefined;schedFilters={};schedConditions=null;workspaceListOffset=0;operationsOffset=0;planMode='week';planRange='week';plannerRota=null;schedView='week';viewRange='';viewNames=null;viewDays={...DAYS_DEFAULT};gridColumns='day';gridCells='cards';gridRows='person';gridSubgroup='none';peopleCells='codes';planDay='';pickedDay='';layerMode=LAYER_DEFAULTS.mode;compareId='';mineOnly=LAYER_DEFAULTS.mine;staffAllDuties=false;draftNone=false;draftsShown=LAYER_DEFAULTS.draft;sourcePublication='';phoneReview='';phoneRota='';routeShifts=[];routeTime='';shortFocusScrolled=false;lastScheduleLayer=null;resetLiveCoverage();exportSessions=[];exportVisibleSessions=[];exportServerState={rota:null};selected.clear();clearSessionState();
+  uncover();
   document.querySelectorAll('dialog,body>.asl-result').forEach(d=>d.remove());
   document.querySelectorAll('body>[aria-live]').forEach(n=>n.replaceChildren());}
 /** Signed out mid-work (maintenance): `resume` is the account that was signed in. The page stays as it is, hidden under a
@@ -1214,9 +1217,15 @@ function stopSigninRecovery(){
   recoveryVisit?.abort();recoveryVisit=null;
   recoveryRead?.controller.abort();recoveryRead=null;
 }
+/** Covers the page with the sign-in, or puts `card` in the cover that stands: it is never taken away in between. */
 function showResumeDialog(card:HTMLElement,who:string){
-  const shade=el('dialog',{class:'login-resume','aria-label':'Sign in'},el('section',{class:'login-form-wrap'},card));
-  shade.addEventListener('cancel',e=>e.preventDefault());document.body.append(shade);shade.showModal();
+  const area=el('section',{class:'login-form-wrap'},card);
+  area.querySelector('.notice.warning')?.setAttribute('id','signin-reason');  // why it stands, said with the dialog's name
+  let shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
+  if(shade)shade.replaceChildren(area);
+  else{shade=el('dialog',{class:'login-resume','aria-label':'Sign in','aria-describedby':'signin-reason'},area);
+    document.body.append(shade);coverPage(shade,()=>documentTitle('Sign in'));}
+  recoveryVisit?.abort();
   const visit=recoveryVisit=new AbortController(),options={signal:visit.signal};
   let checked=false;
   const returned=()=>{
@@ -1251,21 +1260,58 @@ function runProviderRecoveryTab(){
   else completed(takeSigninError()||true);
   return true;
 }
-async function showLogin(reason='',resume=''){
+/** Somebody is signing in: a name or a department is given, the password is asked for, or an answer is awaited. */
+const signingIn=(shade:HTMLElement)=>!!shade.querySelector('[aria-busy=true]')
+  ||[...shade.querySelectorAll<HTMLInputElement>('input[type=text],input[type=password],select')].some(i=>!i.closest('[hidden]')&&(i.type!=='text'||!!i.value));
+/** Why the sign-in stands, once the session is known to have ended. */
+const sayExpired=(shade:HTMLElement)=>shade.querySelector('#signin-reason')?.replaceChildren(SIGNED_OUT.SESSION_EXPIRED);
+/** The cover never lifts by itself under somebody who types in it: the next key would reach the page. They lift it, and the
+ *  server is asked again then. The offer stands only as long as its session (`id`, else the page's own) holds. */
+function offerReturn(shade:HTMLElement,who:string,id?:string){
+  if(shade.querySelector('#signin-return')||!me||recoveryAccountKey(me)!==who)return;
+  const said=el('span',{},'You are signed in. '),offer=el('div',{class:'notice info',id:'signin-return',role:'status'},said,button('Continue as '+me.display_name,async()=>{
+    try{await resumeAs(who,false,true);if(shade.isConnected)ended();}
+    catch(e){if(e instanceof ApiError&&e.status===401)ended();else said.textContent=(e as Error).message+' ';}}));
+  // The form says it: the reason above it, and the focus is in it again.
+  const ended=()=>{const held=offer.contains(document.activeElement);offer.remove();sayExpired(shade);
+    if(held||document.activeElement===document.body)[...shade.querySelectorAll<HTMLElement>('form input')].find(i=>!i.closest('[hidden]'))?.focus();};
+  const asking=window.setInterval(async()=>{if(!offer.isConnected){window.clearInterval(asking);return;}
+    if(!document.hidden&&await sessionHolds(id)===false&&offer.isConnected)ended();},5_000);
+  shade.querySelector('.login-form form')?.before(offer);
+}
+/** The session could not be checked: it is asked about while the cover stands on a page in view, which does not count as
+ *  use of it. One that still holds lifts the cover; any other answer ends the asking. */
+function liftWhenChecked(who:string){
+  const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');let asked=false;
+  const asking=window.setInterval(async()=>{if(!shade?.isConnected){window.clearInterval(asking);return;}
+    if(asked||recoveryRead||document.hidden||signingIn(shade)&&shade.querySelector('#signin-return'))return;  // an offer asks for itself
+    asked=true;const holds=await sessionHolds();asked=false;
+    if(holds===null||!shade.isConnected)return;
+    if(!holds){window.clearInterval(asking);sayExpired(shade);return;}
+    if(signingIn(shade))offerReturn(shade,who);
+    else if(me&&recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
+    else if(!recoveryRead)void resumeAs(who,true,true).catch(()=>{/* not reachable yet */});},5_000);
+}
+/** `resume` covers the page at once; the form takes its place in the cover when it is there. `again`: read once more. */
+async function showLogin(reason='',resume='',again=false){
   reason=takeSigninError()||reason;
-  if(resume&&resuming())return;
+  if(resume&&!again&&resuming())return;
   const generation=sessionKey();
-  const stillRecovering=()=>generation===sessionKey()&&!resuming();
   setTableAccount();  // no table search or filter is held while signed out (it may hold private words)
   if(!resume){forgetSession();documentTitle('Sign in');}
+  const why=()=>reason?el('div',{class:'notice warning'},reason):null;
+  const opening=working('Opening sign-in…'),waiting=el('div',{'aria-live':'polite'},opening);opening.removeAttribute('role');  // said once, by the box around it
+  const shade=resume?showResumeDialog(signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),waiting),resume):null;
+  if(shade)stillLoading(waiting,()=>waiting.isConnected);
+  const stillRecovering=()=>generation===sessionKey()&&!!shade?.isConnected;
   let config:{password_login?:boolean;development_login?:boolean;institutional_login:boolean;environment:string;deployment:string};
   try {config=await get('/auth/config');}
   catch(e){
     if(!resume)bootFailure(e,()=>void showLogin(reason));
     else if(stillRecovering()){
-      const error=readFailed('sign-in',e,()=>{stopSigninRecovery();shade.close();shade.remove();void showLogin(reason,resume);});
-      const card=signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),error);
-      const shade=showResumeDialog(card,resume);
+      const error=readFailed('sign-in',e,()=>{stopSigninRecovery();void showLogin(reason,resume,true);});
+      const card=signedOutCard(me?.deployment??null,el('h1',{},'Sign in'),why(),error);
+      showResumeDialog(card,resume);
       error.querySelector('button')?.focus();
     }
     return;
@@ -1343,7 +1389,7 @@ async function showLogin(reason='',resume=''){
     let identified=false,onChip=!!continuing;
     const showPassword=(on:boolean)=>{identified=on;pw.wrap.hidden=!on;pw.input.required=on;username.wrap.hidden=on||onChip;
       whoRow.hidden=!on||onChip;who.textContent=username.input.value.trim();submit.textContent=on?'Sign in':'Continue';};
-    const form=el('form',{}),error=el('div',{id:'login-error','aria-live':'assertive'});form.append(whoRow,username.wrap,password.wrap,error,remember.wrap,submit);
+    const form=el('form',{}),error=el('div',{id:'login-error','aria-live':'assertive'}),step=el('p',{class:'sr-only','aria-live':'polite'});form.append(whoRow,username.wrap,password.wrap,error,remember.wrap,submit);
     let department:Field<HTMLSelectElement>|null=null;
     const forgetDepartment=()=>{department?.wrap.remove();department=null;};
     showPassword(false);
@@ -1390,14 +1436,14 @@ async function showLogin(reason='',resume=''){
         const departments=err instanceof ApiError&&err.code==='DEPARTMENT_REQUIRED'?(err.details as {departments?:{id:string;name:string}[]}|undefined)?.departments:null;
         if(Array.isArray(departments)&&departments.length&&departments.every(d=>d&&typeof d.id==='string'&&typeof d.name==='string')){
           forgetDepartment();department=select('Department',departments.map(d=>({value:d.id,label:d.name})));
-          form.insertBefore(department.wrap,remember.wrap);announce('Choose a department to continue.');department.input.focus();return;
+          form.insertBefore(department.wrap,remember.wrap);step.textContent='Choose a department to continue.';department.input.focus();return;
         }
         refused(err);
         if(err instanceof ApiError&&err.code==='FORBIDDEN'){department?.input.focus();return;}
         if(err instanceof ApiError&&err.code==='UNPROVISIONED_IDENTITY')return;
         if(err instanceof ApiError&&err.code==='SIGNIN_UNAVAILABLE'){submit.focus();return;}
         pw.input.setAttribute('aria-invalid','true');pw.input.setAttribute('aria-describedby',onChip?'login-account-who login-error':'login-error');pw.input.focus();pw.input.select();return;}
-      await boot(root.querySelector<HTMLElement>('.login-layout'));});formWrap.append(form);
+      await boot(root.querySelector<HTMLElement>('.login-layout'));});formWrap.append(form,step);
     // A local countdown belongs to the name it was for: another account starts with Continue available (the server still decides).
     if(continuing)forget=()=>{stopWait();onChip=false;forgetDepartment();username.input.value='';pw.input.value='';remember.input.checked=false;
       error.replaceChildren();pw.input.removeAttribute('aria-invalid');pw.input.removeAttribute('aria-describedby');showPassword(false);username.input.focus();};
@@ -1426,24 +1472,34 @@ function startAsAnother(){
   writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
   location.reload();
 }
-async function resumeAs(who:string,passive=false){
+async function resumeAs(who:string,passive=false,own=false){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
   if(!shade||passive&&recoveryRead&&!recoveryRead.passive)return;
   // Sign-in just wrote a cookie. Its verification must supersede a focus read that could have sent the old cookie.
   recoveryRead?.controller.abort();
   const controller=new AbortController(),check=recoveryRead={controller,passive};
-  let recovered:{account:Me;adopt:()=>void};
+  let recovered:Awaited<ReturnType<typeof probeSession<Me>>>;
   try{recovered=await probeSession<Me>(controller.signal);}
   catch(err){if(controller.signal.aborted)return;throw err;}
   finally{if(recoveryRead===check)recoveryRead=null;}
   if(controller.signal.aborted||!shade.isConnected||signingOutNow())return;
   const {account,adopt}=recovered;
-  if(recoveryAccountKey(account)!==who){startAsAnother();return;}
+  const waits=()=>passive&&signingIn(shade);  // asked again at the last moment before the cover lifts
+  if(recoveryAccountKey(account)!==who){if(!own&&!waits())startAsAnother();return;}  // `own`: only this account's session lifts it
+  if(waits()){offerReturn(shade,who,recovered.id);return;}
   stopSigninRecovery();dropSteps();  // a step the ended session left opening holds nothing here
-  const close=()=>{shade.close();releaseToasts(shade);shade.remove();};
+  const close=()=>{uncover(true);releaseToasts(shade);shade.remove();};
   adopt();
   // Nothing typed to keep: the page is drawn afresh (a read that failed on the way out is asked again).
-  if(!document.querySelector('dialog[open]:not(.login-resume)')&&!unsavedNow()){await boot();close();return;}
+  if(!document.querySelector('dialog[open]:not(.login-resume)')&&!reloadLoses()){
+    await boot();
+    if(!shade.isConnected)return;  // the start itself ended at the sign-in
+    // The session may have changed while it was drawn: the cover stays until that is settled.
+    if(me&&recoveryAccountKey(me)!==who){if(!waits())startAsAnother();return;}
+    if(await sessionHolds()===false){if(waits())sayExpired(shade);else void showLogin(SIGNED_OUT.SESSION_EXPIRED,who,true);return;}
+    if(waits()){offerReturn(shade,who);return;}
+    close();if(!stream)listen();void onPulse();  // no live update was heard under the cover
+    return;}
   if(followAccess(account)){close();return;}
   me=account;manualAccessRead();applyDisplay();close();sessionBack();listen();  // close() returns focus to the kept field
 }
@@ -2116,7 +2172,7 @@ window.addEventListener('rota-save-failed',e=>{if(!ownSave(e))return;const d=(e 
   saveError=String(d.message||'the last change failed');
   // Not confirmed is not "nothing left unsaved": closing the dialog does not clear it, only a save or Check the rota.
   saveUnconfirmed=d.code==='SAVE_UNCONFIRMED';
-  const within=saveErrorIn=saveUnconfirmed?null:[...document.querySelectorAll('dialog[open]')].at(-1)||null;paintSave();
+  const within=saveErrorIn=saveUnconfirmed?null:[...document.querySelectorAll('dialog[open]:not(.login-resume)')].at(-1)||null;paintSave();
   if(ownUnconfirmedNow())holdSteps();
   within?.addEventListener('close',()=>{if(saveErrorIn===within)endSaveRefusal();},{once:true});});
 window.setInterval(()=>{if(lastSaved&&!saveError)paintSave();},15000);
@@ -2458,6 +2514,7 @@ const SESSION_MOVED=(day:string)=>`This session moved to ${day}`,SESSION_REMOVED
 let shiftLink:{id:string;serial:number;rota:string;day:string;person:string;ring?:Ring}|null=null;
 /** `step`: a new Back step even within the same page (the phone notice's "Open the published schedule": Back returns to it). */
 function navigate(target:string,step=false){
+  if(covered()){onceUncovered(()=>navigate(target,step));return;}
   if(!leaving(()=>navigate(target,step),pageName(target)))return;
   const from=pageStep();setRoute(target);applyScheduleRoute();
   // D-075: a bare Schedule (New rota, Open rota: setWorkspace then navigate('schedule')) names the draft it shows at once,
@@ -2741,6 +2798,7 @@ async function refreshOnce(stale=()=>false,readsBefore?:number){
     if(quiet&&readerBusy()){redrawOwed=true;refreshSkipped=true;if(behind.size)payWhenFree();return;}  // still marked as out of date (pressEnds)
     // Drawn from here on, by either path: an owed redraw is paid (else every pulse would refresh again).
     redrawOwed=false;
+    if(view!=='people')personPanel?.redraw();  // People redraws it with its list
     // A "Show their…" child list re-reads in place (keeps Show more; bulk_children.ts). A failed re-read shows its own
     // error and keeps the stale banner.
     const related=routeParts.indexOf('related'),inPlace=related>=0?await refreshRelated(routeParts[related+1]):view==='requests'?await refreshRequests():undefined;
@@ -2838,7 +2896,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     }
     if(justUpdated())notify('Updated to the latest version.','success');  // the silent reload of maintenance landed
     void reconcile();}
-  catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
+  catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();root.replaceChildren(bootScreen());await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
   finally{if(!stale())letEarlierGo();}  // a newer start has its own
 }
 /** Signed in with the frame drawn, a page whose lists did not load says only that, in the page with Retry (as a page
@@ -9712,15 +9770,16 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       toggle!.textContent=pastList.hidden?`Show ended (${past.length})`:'Hide ended';toggle!.setAttribute('aria-expanded',String(!pastList.hidden));},'link-button',{'aria-expanded':'false'}):null;
     return profileSection(title,add,...(now.length?[el('ul',{class:'ph-rows'},...now.map(row))]:[emptyLine(past.length?'None now':'None')]),...(toggle?[toggle,pastList]:[]));
   };
-  const sub=(p:Row,title=p.title)=>[title,sectionLabel(p)].filter(Boolean).join(' · ');
+  const sub=(p:Row)=>[p.title,sectionLabel(p)].filter(Boolean).join(' · ');
+  let held:HTMLElement|null=null;  // the open card, moved into the redrawn panel: it follows its own answer (person_card.ts)
   const parts=(p:Row):ProfileParts=>({
     contact:()=>{
-      // The card (person_card.ts): today, Call / Message / Copy and More, as the server permits this reader.
-      const card=personCard(ctx(),p,{sub:text=>panelHead?.(fullNameOf(p),sub(p,text)),tab:k=>panelTab?.(k),
+      // The card (person_card.ts): everything the server permits this reader, tags included.
+      const card=held||personCard(ctx(),p,{tab:k=>panelTab?.(k),
         leave:may('availability.record')?()=>availabilityForm(ctx(),false,{person_id:p.id}):undefined});
       if(peopleDirectory())return card;
       const facts:[string,Child][]=[];
-      for(const [label,value,shown] of [['Employee number',p.staff_number,p.staff_number],['Short code',true,shortCode(p)],['Tags',(p.tags||[]).length,(p.tags||[]).join(', ')]] as [string,unknown,Child][])
+      for(const [label,value,shown] of [['Employee number',p.staff_number,p.staff_number],['Short code',true,shortCode(p)]] as [string,unknown,Child][])
         if(value)facts.push([label,shown]);
       // Details (P-01): the person's one Edit sits with what it edits (code, tags, directory).
       return el('div',{class:'ph'},card,profileSection('Details',permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?formButton('Edit',()=>catalogueForm(ctx(),'people',p),'ghost small',{'aria-label':'Edit '+fullNameOf(p)}):null,ruleFacts(facts)));
@@ -9742,7 +9801,7 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
     team:()=>{const box=el('div',{},skeleton('lines','Loading their team…')),run=()=>void detailsRecords().then(m=>box.replaceChildren(m.personTeam(p.id)),e=>box.replaceChildren(readFailed('their team',e,run)));run();return box;},
     feed:events=>auditFeed(events,{details:openAuditDetail}),
   });
-  let shown=tab,panelHead:((title:string,sub:string)=>void)|null=null,panelTab:((key:string)=>void)|null=null;
+  let shown=tab,panelTab:((key:string)=>void)|null=null;
   const body=(p:Row)=>{const list=personProfilePanels(ctx(),p,parts(p));if(!list.some(x=>x[0]===shown))shown=list[0][0];
     // Only Overview (a colleague's contact details): no tab strip.
     return list.length>1?personTabs('About '+fullNameOf(p),list,shown,k=>{shown=k;
@@ -9755,14 +9814,21 @@ function personDetails(person:Row,position?:PanelPosition,tab='overview'){
       // to another person (↑ ↓) or arriving by its address replaces it.
       if(view==='people'){const had=routeQuery.get('open');routeQuery.set('open',person.id);
         writeAddress(routeHash(view,routeParts,routeQuery),{push:!had});}
-      panelHead=setHead;
       // Another tab, chosen from inside a tab (the card's Rules): the tab strip's own button, so it behaves as a click.
       panelTab=key=>root.querySelector<HTMLElement>(`[role=tab][id$="-${key}-tab"]`)?.click();
       root.append(body(person));
       personPanel={id:person.id,redraw:()=>{
         // Opened from a page without the people list (Home, the Schedule): the person it opened on stays.
-        const list=peopleDirectory()?directoryRows:rows('people'),p=list?list.find(x=>x.id===person.id):person;if(!p||!aside.isConnected){close();return;}
-        const inside=root.contains(document.activeElement);root.replaceChildren(body(p));setHead(fullNameOf(p),sub(p));
+        const list=peopleDirectory()?directoryRows:rows('people'),p=list?.find(x=>x.id===person.id)||(list&&view==='people'?undefined:person);if(!p||!aside.isConnected){close();return;}
+        // Another page's redraw: only its lists of records follow, and only when they say something new.
+        const card=root.querySelector<HTMLElement>('.pc'),lists=(n:Element)=>[...n.querySelectorAll('.ph-section')].map(x=>x.textContent).join('|');
+        if(view!=='people'&&(shown!=='overview'||!card||!holdsLists(catalogues)))return;
+        const place=el('div');held=card&&shown==='overview'?place:null;const next=body(p) as HTMLElement;held=null;
+        // The card is moved, not drawn again: the browser takes the focus from a control that moves, so it is given back.
+        const on=document.activeElement as HTMLElement|null,back=on&&card?.contains(on)?()=>focusQuietly(on):()=>{};
+        if(view!=='people'){if(lists(next)===lists(root))return;const at=root.scrollTop;swapInPanel(root,()=>{place.replaceWith(card!);root.replaceChildren(next);back();});root.scrollTop=at;setHead(fullNameOf(p),sub(p));return;}
+        if(card)place.replaceWith(card);
+        const inside=root.contains(document.activeElement);root.replaceChildren(next);back();setHead(fullNameOf(p),sub(p));
         // The control that opened a form may be gone: focus lost with it goes to the open tab rather than the page.
         requestAnimationFrame(()=>{const lost=!document.activeElement||document.activeElement===document.body;if(aside.isConnected&&(inside||lost)&&!root.contains(document.activeElement))(root.querySelector<HTMLElement>('[role=tab][aria-selected=true]')||root.querySelector<HTMLElement>('a,button'))?.focus();});
       }};
@@ -14363,7 +14429,11 @@ function selfApprovedPanel(){
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
-  if(me&&!signingOutNow())void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',code==='ACCESS_REVOKED'||code==='FORBIDDEN'?'':recoveryAccountKey(me));});
+  if(!me||signingOutNow())return;
+  const over=code==='ACCESS_REVOKED'||code==='FORBIDDEN',who=recoveryAccountKey(me),covers=!resuming();
+  if(over)root.replaceChildren(bootScreen());  // the page goes at once, before the sign-in form waits on the server
+  void showLogin(SIGNED_OUT[code]||'Your session ended. Sign in to continue where you left off.',over?'':who);
+  if(code===SIGN_IN_UNCHECKED&&covers)liftWhenChecked(who);});
 // In-page skip links move focus to their target landmark/section; they are not route addresses (N-02, WCAG 2.4.1).
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.hash===`#${SECTION_CONTENT_ID}`){const id=location.hash.slice(1);writeAddress(routeHash(view,routeParts,routeQuery));document.getElementById(id)?.focus();return;}
@@ -14609,8 +14679,10 @@ function drawForRoles(roles:string[],keeps?:(panel:string)=>boolean){
   me={...me!,roles};renderSerial++;drops++;  // a draw or a live check begun for the old roles is no answer now
   applyDriftInputs();forgetReads(null);forgetSchedule();forgetDraftFixes(workspaceId);  // read for the old roles, or before a change still waiting to be drawn
   setEarlier([...main?.children||[],...document.querySelectorAll('.topbar :is(.planner-bar,.page-actions)')] as HTMLElement[]);
-  void startForRoles();
-  if(typed.length)showTyped(ACCESS_CHANGED,typed);
+  const who=recoveryAccountKey(me!);
+  void startForRoles().then(()=>{if(!me)return;
+    if(recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
+    else if(typed.length)showTyped(ACCESS_CHANGED,typed);});
 }
 /** The app starts again on the page shown, for the roles the account has now. */
 async function startForRoles(){
@@ -14675,7 +14747,7 @@ function startAgain(said:string){
   dropHoverCard();closePopover();closeDialogs();closeDock();clearOfflineDuties();
   forgetSession();clearSessionState();manualAccessRead();
   root.replaceChildren(el('main',{id:'main',class:'page',tabindex:-1},note(said,'warning')));
-  const started=boot().then(()=>{if(!me)return;
+  const started=boot().then(()=>{if(me?.identity_id!==who)return;  // for the same account
     if(said===NO_ROTA_ACCESS&&me.person_id&&allowed('schedule'))said+=' Your own schedule is still here.';
     notify(said,'info');if(typed.length)showTyped(said,typed);});
   outlived={who,started,ends:FROM_BEST.map(()=>0),told:0,at:0};ended.forEach(sayEnded);
@@ -14730,7 +14802,7 @@ let streamBack=false;
 const staleAfterOutage=()=>refreshFailed||!autoChecking&&!!document.querySelector('.app-footer [data-check-line]');
 let stream:EventSource|null=null,streamJobs=new Set<string>(),streamSeen=0,seenGeneration:number|undefined,streamFailures=0,streamResume=0,streamTimer=0;
 function listen(){
-  stream?.close();stream=null;streamJobs=new Set();if(!me||typeof EventSource==='undefined')return;
+  stream?.close();stream=null;streamJobs=new Set();if(!me||resuming()||typeof EventSource==='undefined')return;  // it waits with the page
   const query=new URLSearchParams();for(const id of watchedJobs()){query.append('job_id',id);streamJobs.add(id);}
   // EventSource cannot send headers: the stream's unread count names the notice kinds this tab shows in its query.
   query.set(NOTICE_KINDS_HEADER,DUTY_REMINDER_EVENT_ID);
@@ -14762,7 +14834,8 @@ function listen(){
     window.clearTimeout(streamTimer);streamTimer=window.setTimeout(()=>{streamTimer=0;if(me&&!stream&&document.visibilityState!=='hidden')listen();},wait);});
   source.addEventListener('expired',()=>{source.close();if(stream!==source)return;
     void renew().then(rotated=>{if(stream!==source)return;stream=null;streamJobs=new Set();
-      if(rotated)listen();else window.dispatchEvent(new CustomEvent('session-expired'));});});
+      // null: the server could not be asked, so the session may still be good. The periodic check opens the stream again.
+      if(rotated)listen();else if(rotated===false)window.dispatchEvent(new CustomEvent('session-expired'));});});
 }
 // Unwatching a finished job keeps the open stream and its cursor; only a newly watched job reconnects (dropping old job_ids).
 window.addEventListener('job-subscriptions-changed',()=>{if(me&&stream&&watchedJobs().some(id=>!streamJobs.has(id)))listen();});
@@ -15079,12 +15152,12 @@ async function onPulse(given?:Row){
 }
 // Installable app: the worker keeps only the app's own files for starting offline and shows push alerts. An alert's tap
 // hands its address here: an in-app address goes through the same unsaved-changes guard as any link.
-startWorker(target=>void (async()=>{const url=new URL(target,location.origin);if(url.origin!==location.origin)return;
+startWorker(target=>onceUncovered(async()=>{const url=new URL(target,location.origin);if(url.origin!==location.origin)return;
   // /n/{id}: the server says where it leads now, after its own access checks; gone or private opens the inbox.
   const n=me?await alertNotification(url):undefined;
   if(n!==undefined){if(n)openNoteTarget(n as Row);else navigate('inbox');return;}
   if(url.pathname===location.pathname&&url.hash){if(location.hash!==url.hash)location.hash=url.hash;return;}
-  if(leaving(()=>location.assign(url.href)))location.assign(url.href);})());
+  if(leaving(()=>location.assign(url.href)))location.assign(url.href);}));
 // Every dropdown in the app opens the one searchable picker (picker.ts).
 enhanceSelects();
 enhanceTooltips();
@@ -15096,7 +15169,7 @@ const preauth=capturePreauthFromLocation(location.href);
 if(preauth.captured&&preauth.nextUrl)writeAddress(preauth.nextUrl);
 const initialConsent=parseConsentHash(location.hash);
 // Send feedback from anywhere: the reporter on error messages, Ctrl Shift F, and what a report calls a page.
-installFeedback({me:()=>me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
+installFeedback({me:()=>covered()?null:me,navigate,zone:()=>me?zone():'UTC',pageLabel:route=>{const r=parseRoute(route.replace(/^#?\/?/,'#'));const tab=PAGE_TABS[r.page]?.find(t=>t.key===r.parts[0]);
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.

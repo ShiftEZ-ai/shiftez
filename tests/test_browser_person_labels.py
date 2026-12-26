@@ -120,10 +120,7 @@ def test_where_is_everyone_rows_show_the_label(browser, live_server, h, view, sc
         expect(name).to_have_attribute('data-tip', full[pid])
         shown = name.evaluate('n=>n.firstChild.textContent')
         assert shown != full[pid] and shown.endswith(full[pid].split()[-1]), shown
-        if view['width'] > 720:
-            expect(who).to_have_accessible_name(re.compile(f'^{re.escape(shown)}(, [^:]+)?: {re.escape(full[pid])}, (.+, )?open$'))  # what it shows, then the full name
-        else:  # a phone: the name is not a button (M29); the full name is read after the label
-            expect(name).to_contain_text(f'{shown}, {full[pid]}')
+        expect(who).to_have_accessible_name(re.compile(f'^{re.escape(shown)}(, [^:]+)?: {re.escape(full[pid])}, (.+, )?open$'))  # what it shows, then the full name, on a phone too
         shot(page, 'where-is-everyone', view, scheme)
     finally:
         context.close()
@@ -211,6 +208,7 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
     row's tip is the full name. The grid and print share this rule (person_label.ts distinctNames)."""
     from .test_browser_qa_planner import clinic, settled
     from .test_browser import pick_view
+    from .test_browser_person_hover import reads_whole
     clash, unique = 'Dr Fictional Avery Lewis', 'Dr Fictional Avery Example'
     first, second, other = ((lambda c: (c.get('record') or c)['id'])(h.configure('people', {'display_name': n})) for n in (FULL, clash, unique))
     typ = clinic(h)
@@ -227,6 +225,6 @@ def test_grid_expands_only_the_short_labels_that_clash_and_keeps_the_full_name_a
         name = lambda pid: page.locator(f'#schedule-view .pg-row[data-row-person="{pid}"] .pg-name strong')
         for pid, full, shown in ((first, FULL, FULL), (second, clash, clash), (other, unique, 'Dr F. Example')):
             expect(name(pid)).to_have_text(shown)
-            expect(name(pid)).to_have_attribute('title', full)
+            reads_whole(page, name(pid), full)
     finally:
         context.close()

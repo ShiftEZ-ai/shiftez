@@ -1764,6 +1764,10 @@ export function roving(grid:HTMLElement,scroller:HTMLElement){
       const pool={find:(is:(n:HTMLElement)=>unknown)=>every.find(n=>is(n)&&(!any||drawn(n)))},cell=(n:HTMLElement)=>!!n.closest('[role=gridcell]');
       current=pool.find(n=>lastRoving&&focusKey(n)===lastRoving)||pool.find(n=>cell(n)&&n.closest('.today'))||pool.find(cell)||pool.find(()=>true)||null;}
     for(const n of all){const at=(grip(n)?n.parentElement===current:n===current)?'0':'-1';if(n.getAttribute('tabindex')!==at)n.setAttribute('tabindex',at);}
+    // Chrome leaves the cells of a row away from the view out of the accessibility tree until it comes near: each row says
+    // its place among all.
+    if(grid.classList.contains('far-rows')){const rows=[...grid.querySelectorAll(':scope>[role=row]')],set=(n:Element,name:string,v:number)=>{if(n.getAttribute(name)!==String(v))n.setAttribute(name,String(v));};
+      set(grid,'aria-rowcount',rows.length);rows.forEach((n,i)=>set(n,'aria-rowindex',i+1));}
     if(current)scroller.removeAttribute('tabindex');else scroller.tabIndex=0;
     if(lost)current?.focus({preventScroll:true});};
   // Drawn after this returns (the grid is filled in, then mounted): settle once it is in the page, and again on changes.

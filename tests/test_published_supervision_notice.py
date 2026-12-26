@@ -3,8 +3,9 @@ import pytest
 
 from .governance_support import identity
 from .test_own_role_after_swap_and_move import LATER, Department
-from .test_published_replace_hands_over import told
-from .test_reason_stays_with_its_person import rota, send  # noqa: F401
+from .test_published_replace_hands_over import booked, colleague, listed, publish, replace, told
+from .test_reason_stays_with_its_person import FIRST, SECOND, issued, rota, send, undo  # noqa: F401
+from .unit_seed import fast_publish, fast_shift, fast_workspace
 
 
 def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_duty_that_is_over(monkeypatch):
@@ -48,3 +49,47 @@ def test_a_trainee_hears_once_that_their_supervisor_was_swapped(rota, way):  # n
     assert ['new supervisor' in notice['message'] for notice in notices] == [True]
     assert [duty['supervisor'] for duty in notices[0]['duty_changes']['added']] == ['Fictional further supervisor']
     assert rota.get('staff_T', '/api/notifications')['notifications'] == notices
+
+
+@pytest.mark.parametrize('way,words,now', [
+    ('replaced by one who may', 'new supervisor', 'Fictional newcomer'),
+    ('handed over to a colleague there', 'new supervisor', 'Fictional colleague'),
+    ('replaced, nobody named', 'no supervisor yet', None),
+    ('absent', 'no supervisor yet', None),
+    ('moved away', 'no supervisor yet', None),
+    ('only a colleague is replaced', None, None)])
+def test_a_trainee_hears_once_of_each_way_their_supervisor_changes(rota, way, words, now):  # noqa: F811
+    """A planner changes the published duty; the trainee's own part of it stays. Without a change for them there is no notice."""
+    h = rota
+    old, ordinary, trainee = h.seed['people']
+    identity(h, 'trainee_login', ['staff'], trainee)
+    h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    here, new = colleague(h, 'Fictional colleague'), colleague(h, 'Fictional newcomer', supervises=way == 'replaced by one who may')
+    typ = h.configure('assignment_types', {'name': 'Duty with a trainee', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [{'minimum': 1}], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']['id']
+    w = fast_shift(h, fast_workspace(h), *FIRST, typ=typ, people=[old, here, booked(trainee, supervisor_person_id=old)])['workspace']
+    if way == 'moved away':
+        w = fast_shift(h, w, *SECOND, people=[ordinary])['workspace']
+    publication_id, duty, *other = issued(h, fast_publish(h, w)['publication_id'])
+
+    def again(revision=None):
+        if way in {'absent', 'moved away'}:
+            place = next(p['id'] for p in duty['participants'] if p['person_id'] == old)
+            return h.command('coordinator', 'publication.change', {'shift_id': duty['id'], 'assignment_id': place, 'reason': 'Arrange cover',
+                **({'kind': 'move', 'target_shift_id': other[0]['id']} if other else {'kind': 'absence', 'absence_reason': 'sick'})},
+                target=publication_id, revision=revision)
+        leaving = here if words is None else old
+        _, workspace = listed(h, publication_id, leaving, revision)
+        pairs = {'replaced by one who may': {trainee: new}, 'handed over to a colleague there': {trainee: here},
+                 'replaced, nobody named': {trainee: None}}.get(way)
+        return replace(h, publication_id, duty, leaving, new, workspace, pairs=pairs)
+    changed = again()
+    taken_back = undo(h, publication_id, changed, changed)
+    seats = next(shift for shift in h.detail(taken_back['workspace'])['shifts'] if len(shift['participants']) == 3)['participants']
+    assert {p['person_id']: p['supervisor_person_id'] for p in seats} == {old: None, here: None, trainee: old}
+    changed = again(taken_back['workspace']['revision'])
+    notices = told(h, publish(h, publication_id, changed)[0], 'trainee_login')
+    assert [words in notice['message'] for notice in notices] == ([True] if words else [])
+    assert [duty.get('supervisor') for notice in notices for duty in notice['duty_changes']['added']] == ([now] if words else [])
+    assert h.get('trainee_login', '/api/notifications')['notifications'] == notices

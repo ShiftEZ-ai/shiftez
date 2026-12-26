@@ -905,9 +905,6 @@ def command(db, actor, command, settings):
                  'end': changed[1]['end'], 'segments': [], 'team_lead': False, 'supervisor_person_id': None,
                  **joining_fields(data, changed[1], selected['person_id'])}
         source['participants'].remove(selected)
-        for p in source['participants']:  # their trainee stays, and is left without a supervisor for the check to say
-            if p.get('supervisor_person_id') == selected['person_id']:
-                p['supervisor_person_id'] = None
         changed[1]['participants'].append(moved)
     elif value.kind == 'swap':
         other = db.get(m.Assignment, value.target_assignment_id)
@@ -918,6 +915,10 @@ def command(db, actor, command, settings):
         data = domain_snapshot(db, workspace)
         for sh in changed:
             sh['participants'] = joined_participants(data, sh, replacements)
+    if value.kind in {'absence', 'move'}:
+        for p in source['participants']:  # their trainee stays, and is left without a supervisor for the check to say
+            if p.get('supervisor_person_id') == selected['person_id']:
+                p['supervisor_person_id'] = None
     # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
     stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
     for sh in changed:

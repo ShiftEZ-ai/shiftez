@@ -337,7 +337,7 @@ def supervision_text(duty, removed):
     supervisor, trainees = (duty.get(key) for key in PAIRING)
     said = []
     if was is not None and was.get('supervisor_person_id') != supervisor:
-        said.append('new supervisor' if supervisor else 'no named supervisor')
+        said.append('new supervisor' if supervisor else 'no supervisor yet')
     if (was or {}).get('trainee_person_ids') != trainees:
         said.append(f"you supervise {len(trainees)} trainee{'s' if len(trainees) > 1 else ''}" if trainees
                     else 'you no longer supervise a trainee')

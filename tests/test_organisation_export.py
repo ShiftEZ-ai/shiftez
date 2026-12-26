@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 import pytest
-from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select
+from sqlalchemy import Column, ForeignKey, Integer, MetaData, String, Table, create_engine, func, select, text
 
 from apps.api.services.organisation_export import (_digest, export_organisation_bundle, restore_organisation)
 from packages.contracts import tenancy
@@ -97,3 +97,79 @@ def test_restore_does_not_touch_a_second_organisation():
             restore_organisation(db, source, target_organisation_id="org-b", metadata=metadata, inventory=inventory)
         assert db.scalar(select(metadata.tables["organisations"].c.name).where(
             metadata.tables["organisations"].c.id == "org-b")) == "B"
+
+
+def test_restore_waits_for_immutable_history_parents():
+    metadata = MetaData()
+    Table("organisations", metadata, Column("id", String, primary_key=True))
+    Table("departments", metadata, Column("id", String, primary_key=True),
+          Column("organisation_id", ForeignKey("organisations.id"), nullable=False))
+    Table("planning_settings_versions", metadata, Column("id", String, primary_key=True),
+          Column("department_id", ForeignKey("departments.id"), nullable=False),
+          Column("previous_id", ForeignKey("planning_settings_versions.id")),
+          Column("revision", Integer, nullable=False))
+    inventory = {
+        "organisations": tenancy.Table(tenancy.Owner("organisation", scope="id")),
+        "departments": tenancy.Table(tenancy.DIRECT),
+        "planning_settings_versions": tenancy.Table(tenancy.DEPARTMENT),
+    }
+    source_engine = create_engine("sqlite://")
+    metadata.create_all(source_engine)
+    with source_engine.begin() as db:
+        db.execute(metadata.tables["organisations"].insert(), {"id": "org-a"})
+        db.execute(metadata.tables["departments"].insert(), {"id": "dept-a", "organisation_id": "org-a"})
+        db.execute(metadata.tables["planning_settings_versions"].insert(), [
+            {"id": "z-parent", "department_id": "dept-a", "previous_id": None, "revision": 1},
+            {"id": "a-child", "department_id": "dept-a", "previous_id": "z-parent", "revision": 2},
+        ])
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+
+    target_engine = create_engine("sqlite://")
+    metadata.create_all(target_engine)
+    with target_engine.begin() as db:
+        db.execute(text("""
+            CREATE TRIGGER planning_settings_no_update BEFORE UPDATE ON planning_settings_versions
+            BEGIN SELECT RAISE(ABORT, 'immutable planning configuration'); END
+        """))
+        result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
+        assert result["readback_content_sha256"] == bundle["content_sha256"]
+        assert db.scalar(select(func.count()).select_from(metadata.tables["planning_settings_versions"])) == 2
+
+
+def test_restore_published_workspace_loads_draft_before_shifts():
+    metadata = MetaData()
+    Table("organisations", metadata, Column("id", String, primary_key=True))
+    Table("departments", metadata, Column("id", String, primary_key=True),
+          Column("organisation_id", ForeignKey("organisations.id"), nullable=False))
+    Table("workspaces", metadata, Column("id", String, primary_key=True),
+          Column("department_id", ForeignKey("departments.id"), nullable=False),
+          Column("status", String, nullable=False))
+    Table("shifts", metadata, Column("id", String, primary_key=True),
+          Column("workspace_id", ForeignKey("workspaces.id"), nullable=False), Column("label", String))
+    inventory = {
+        "organisations": tenancy.Table(tenancy.Owner("organisation", scope="id")),
+        "departments": tenancy.Table(tenancy.DIRECT),
+        "workspaces": tenancy.Table(tenancy.DEPARTMENT),
+        "shifts": tenancy.Table(tenancy.WORKSPACE),
+    }
+    source_engine = create_engine("sqlite://")
+    metadata.create_all(source_engine)
+    with source_engine.begin() as db:
+        db.execute(metadata.tables["organisations"].insert(), {"id": "org-a"})
+        db.execute(metadata.tables["departments"].insert(), {"id": "dept-a", "organisation_id": "org-a"})
+        db.execute(metadata.tables["workspaces"].insert(),
+                   {"id": "workspace-a", "department_id": "dept-a", "status": "published"})
+        db.execute(metadata.tables["shifts"].insert(), {"id": "shift-a", "workspace_id": "workspace-a", "label": "A"})
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+
+    target_engine = create_engine("sqlite://")
+    metadata.create_all(target_engine)
+    with target_engine.begin() as db:
+        db.execute(text("""
+            CREATE TRIGGER shifts_published_guard BEFORE INSERT ON shifts
+            WHEN (SELECT status FROM workspaces WHERE id = NEW.workspace_id) IN ('published', 'superseded')
+            BEGIN SELECT RAISE(ABORT, 'published duties are immutable'); END
+        """))
+        result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
+        assert result["readback_content_sha256"] == bundle["content_sha256"]
+        assert db.scalar(select(metadata.tables["workspaces"].c.status)) == "published"

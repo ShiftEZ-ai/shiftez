@@ -915,10 +915,10 @@ def test_an_exchange_checks_group_authority_before_any_pairing(h):
                   for row in db.scalars(select(m.AuditEvent).where(m.AuditEvent.id.notin_(audit_ids)))]
     assert audits == 2 * [('command.refused', 'GROUP_EDIT_AUTHORITY', h.seed['identities']['coordinator'], 'draft.swap')]
     w = exchange(own, third)['workspace']  # allowed: both seats in the owner's group, no link
-    exchange(outsider, third, role='admin')
+    exchange(outsider, third, role='admin')  # the owner holds the third person's place since then, and comes from it
     with transaction(h.app.state.engine) as db:
         came = db.get(m.Assignment, seats[outsider])
-        assert (came.person_id, came.supervisor_person_id) == (third, None)
+        assert (came.person_id, came.supervisor_person_id) == (own, None)
 
 
 LATER_DAY = ('2026-10-06T08:00:00+02:00', '2026-10-06T12:00:00+02:00')

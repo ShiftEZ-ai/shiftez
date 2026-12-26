@@ -65,6 +65,11 @@ def neutral_notification_title(title):
     return neutral_rota_name(title) + outcome
 
 
+def shortened(text, room):
+    """`text` within `room` letters; one that was cut says so ("…")."""
+    return text if len(text) <= room else text[:room - 1].rstrip() + "…"
+
+
 def rota_names(db, roles, person_id, labels):
     """{workspace_id: label} for this reader, from {workspace_id: stored label}, with one query per table.
 
@@ -83,8 +88,14 @@ def rota_names(db, roles, person_id, labels):
         base, row = neutral_rota_name(name), swaps.get(workspace_id)
         if row is None:
             return base
-        direction = "→" if row.kind == "give" else "↔"
-        return f"{base}{SWAP_SUFFIX}{people.get(row.proposer_person_id, 'colleague')} {direction} {people.get(row.recipient_person_id, 'colleague')}"[:160]
+        # Words, not an arrow: they keep who gives before who takes in whatever letters the names are written.
+        direction = "to" if row.kind == "give" else "with"
+        giver, taker = (people.get(pid, 'colleague') for pid in (row.proposer_person_id, row.recipient_person_id))
+        # At most 160 letters: the rota's name gives way first, down to 20, then the longer of the two people's names.
+        room = 160 - len(f"{SWAP_SUFFIX} {direction} ") - min(len(base), 20)
+        giver, taker = (shortened(giver, max(room // 2, room - len(taker))), shortened(taker, max(room // 2, room - len(giver))))
+        swap = f"{SWAP_SUFFIX}{giver} {direction} {taker}"
+        return shortened(base, 160 - len(swap)) + swap
     return {workspace_id: label(workspace_id, name) for workspace_id, name in labels.items()}
 
 

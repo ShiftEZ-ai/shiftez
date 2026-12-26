@@ -179,7 +179,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     if(x.kind==='both'&&sides.length===2)body.append(...clash(g,sides[0],sides[1]));
     else body.append(...sides.slice(0,4).map(l=>side(l,()=>r.open(l.id),`Open line ${lines().indexOf(l)+1}`)));
     const choices=list.choices(x).filter(c=>c.stages||x.kind!=='both');
-    out.push(el('section',{class:'wr-settle','aria-label':`${kind.label}, ${at+1} of ${n}`},head,x.kind==='both'?'':el('p',{},list.what(x)),body,
+    out.push(el('section',{class:'wr-settle','aria-label':`${kind.label}, ${at+1} of ${n}`},head,x.kind==='both'?'':el('p',{},underTitle(kind.label,list.what(x))),body,
       choices.length?el('div',{class:'wr-more'},...choices.map(c=>{const b=linkButton(c.label+(g.length>1&&c.stages?' (this clinic)':''),c.run);if(c.recommended)b.prepend(wbIcon('star',12));return b;})):''));
     return out;
   }
@@ -208,6 +208,8 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   const setTable=(on:boolean)=>{on?asTable.add(e.id):asTable.delete(e.id);refresh();};
   return {rule:r,root,refresh,setTable,ids:()=>asTable.has(e.id)&&own?own.ids():ids(),position:id=>asTable.has(e.id)&&own?own.position(id):position(id),reveal};
 }
+/** A finding's sentence under its title: "Line 1 at least 3; …" where the sentence begins with the title itself. */
+const underTitle=(title:string,said:string)=>said.startsWith(title+': ')?said.slice(title.length+2).replace(/^./,c=>c.toUpperCase()):said;
 /** "≤ 5" of "≤ 5 duties per calendar week": the unit is the card's own. */
 const shortNumber=(said:string)=>/^[≤≥=→]?\s*[\d.,]+(?:\s*[–-]\s*[\d.,]+)?/.exec(said)?.[0].trim()||said.split(' · ')[0];
 type Setting=RuleLine['numbers'][string];

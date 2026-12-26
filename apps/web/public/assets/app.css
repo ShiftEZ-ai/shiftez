@@ -6288,7 +6288,7 @@ button.tl-ag-item{cursor:pointer}
 .export-studio .export-split{flex:1;gap:0}
 .export-studio .export-left{padding:var(--space-4);background:var(--sub)}
 .export-studio .export-left>.export-preview{flex:1;height:auto;min-height:0;padding:var(--space-4);background:none;border-radius:0}
-.export-preview[aria-busy=true]>:not(.export-wait){opacity:.55;transition:opacity .15s ease}
+.export-preview[aria-busy=true]>:not(.export-wait){filter:grayscale(1);cursor:progress;transition:filter .15s ease .3s}
 .export-studio .export-form{width:320px;max-height:none;padding:var(--space-4);border-left:1px solid var(--line)}
 /* A message sits above the foot: "Page 1 saved" never covers Save. */
 .dialog:has(.export-studio) #toast-tray{bottom:96px}

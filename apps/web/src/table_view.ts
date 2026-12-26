@@ -3,7 +3,7 @@ import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated.js';
-import {background,command,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
+import {background,command,requireSession,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
 import {openChange,stagedNotice} from './bulk_change.js';
 import {showTheir} from './bulk_children.js';
@@ -464,9 +464,9 @@ const viewSaved=new Map<string,SavedView<unknown>>(),viewTurns=new Map<string,Pr
 export const newestView=<D>(id:string,read?:SavedView<D>):SavedView<D>|undefined=>{
   const saved=viewSaved.get(id) as SavedView<D>|undefined;return saved&&(!read||saved.revision>read.revision)?saved:read;};
 /** Saves of one view take turns, whichever part of the page they come from: each looks up the revision to save over when its
- *  turn comes. Nothing waits unless one is on its way. */
+ *  turn comes. Nothing waits unless one is on its way. One still waiting ends with its session. */
 export function inTurn<T>(id:string,save:()=>Promise<T>):Promise<T>{
-  const before=viewTurns.get(id),run=before?before.then(save):save(),done=run.then(()=>{},()=>{});
+  const session=sessionKey(),before=viewTurns.get(id),run=before?before.then(()=>{requireSession(session);return save();}):save(),done=run.then(()=>{},()=>{});
   viewTurns.set(id,done);void done.then(()=>{if(viewTurns.get(id)===done)viewTurns.delete(id);});return run;}
 /** fetchViews' one read (cached per session, cleared by any saved-view change; `fresh` asks again) with the defaults it brought. */
 export const fetchViewList=<D>(key:string,fresh=false):Promise<SavedViewList<D>>=>{if(fresh)viewCache.delete(key);return readViewList(key).list as Promise<SavedViewList<D>>;};

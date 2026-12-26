@@ -4,7 +4,7 @@
 import {notify,ownDefault,phoneQuery,CAPABILITY} from './dom.js';
 import {ApiError,command,ownErrors,onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {bulkContext} from './bulk.js';
-import {fetchViewList,inTurn,keepPageState,keepShown,keptPageState,takeView,viewsNow,type SavedView} from './table_view.js';
+import {fetchViewList,inTurn,keepPageState,keepShown,keptPageState,newestView,takeView,viewsNow,type SavedView} from './table_view.js';
 import type {TableViewDefaults,TableViewDefinition,ViewTabs} from './generated.js';
 import {canonical,extraOf,fromSaved,layoutIcon,rulesBuiltIns,rulesDefaults,scheduleBuiltIns,scheduleDefaults,toSaved,withDefaults,withExtra,
   type BuiltIn,type RulesView,type ScheduleView,type ViewMeta,type WbExtra,type WbView} from './wb_view.js';
@@ -210,8 +210,11 @@ export class ViewStore<V extends WbView=WbView>{
   #say(what:StoreEvent){for(const f of [...this.#listeners])f(what);}
   #extra(id:string,next:Partial<WbExtra>){this.#kept.extras[id]={...this.#kept.extras[id],...next};this.#build();this.#keep();this.#say('tabs');}
   #free(name:string){const names=new Set(this.#tabs.map(t=>t.meta.name));let out=name,n=2;while(names.has(out))out=`${name} ${n++}`;return out;}
-  /** What a save of this tab is laid over once its turn has come. */
-  #rowNow(t:Tab<V>):Saved{return this.#tab(t.meta.id)?.row||t.row!;}
+  /** What a save of this tab is laid over once its turn has come: as it was when asked for, or as saves made here left it since.
+   *  A list read meanwhile may have brought somebody else's change, which nobody here has seen. */
+  #rowNow(t:Tab<V>):Saved{const row=this.#tab(t.meta.id)?.row||t.row!;
+    if(row.revision!==t.row!.revision&&newestView(row.id)?.revision!==row.revision)throw new ApiError('STALE_REVISION',changedWords(row.name),409);
+    return row;}
   #changedByOthers(t:Tab<V>){if(!t.row?.latest)return false;notify(changedWords(t.meta.name),'warning');return true;}
   /** A save of its own: the reply updates the tabs, so its announcement does not read them again. Any other save's does, an
    *  Undo during this one included. */

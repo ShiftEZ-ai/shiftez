@@ -40,15 +40,6 @@ const kindBadge=(k:string)=>{const d=KINDS[k as Kind];return el('span',{class:'f
 // Stored routes are canonical ("/access/people"); older reports kept the hash ("#access/people"): the app's own address either way.
 const ADDRESS=(route:string)=>route.replace(/^#?\/?/,''),PATH=(route:string)=>ADDRESS(route).split('?')[0];
 
-/** The session-ended sign-in is a modal cover over the kept page. Shortcuts behind it must not open a page
- * or feedback dialog, even when this module was loaded after the shell's own keyboard listener. */
-const sessionEndedCoverOpen=()=>!!document.querySelector<HTMLDialogElement>('dialog.login-resume')?.open;
-const blockedCoverShortcut=(e:KeyboardEvent)=>{
-  if(!sessionEndedCoverOpen()||!(e.ctrlKey||e.metaKey)||e.altKey)return false;
-  const key=e.key.toLowerCase();
-  return key==='k'||(e.shiftKey&&key==='f');
-};
-
 /** Sets up every way in: the error reporter on toasts and notices, and the keyboard shortcut. */
 export function installFeedback(h:FeedbackHost){
   host=h;
@@ -56,14 +47,8 @@ export function installFeedback(h:FeedbackHost){
   // The stylesheet and fonts the picture needs are read while the browser is idle (the browser tests await __fbWarm).
   const warm=()=>{(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();};
   if('requestIdleCallback' in window)requestIdleCallback(warm,{timeout:4000});else setTimeout(warm,2000);
-  // Capture before app.ts's document listener. This is intentionally a blocker only. Ctrl K remains owned by
-  // app.ts, and Ctrl Shift F remains owned by this module once the cover has gone.
   document.addEventListener('keydown',e=>{
-    if(!blockedCoverShortcut(e))return;
-    e.preventDefault();e.stopImmediatePropagation();
-  },true);
-  document.addEventListener('keydown',e=>{
-    if(!host?.me()||sessionEndedCoverOpen()||!(e.ctrlKey||e.metaKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=='f')return;
+    if(!host?.me()||!(e.ctrlKey||e.metaKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=='f')return;
     e.preventDefault();openFeedback();
   });
 }

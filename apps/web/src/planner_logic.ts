@@ -128,6 +128,8 @@ export function awayOn(s:Row,status:string,findings:readonly Row[],name:(id:stri
  *  beside the absences absentFrom reads; and how paper says it, without the reason: beside their name on a draft, as a number
  *  beside the count on published paper, which may hang on a wall. */
 export const NO_PLACE_CODES:ReadonlySet<string>=new Set(['NOT_ELIGIBLE','RESTRICTION']);
+/** Assigned and not there, beside a name on paper. */
+export const ABSENT_WORD='absent';
 export const UNCOUNTED='not counted',OVER_KEY='More people than needed: 5 for 2 places',
   UNCOUNTED_KEY='On duty without filling a place',NC={kind:'mark',key:'nc',short:'NC',label:'Not counted: does not fill a place',colour:'slate',on:true,order:5} as const;
 export type AwayPerson={person_id:string;code?:string;codes?:string[];fully_unavailable?:boolean;leave?:Pick<WhyLeave,'type'>|null};

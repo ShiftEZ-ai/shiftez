@@ -261,6 +261,7 @@ export function peopleTimeline(ctx:Context,data:WorkspaceData,visible:Row[],hook
     const personById=new Map(ctx.catalogues.people.map(p=>[p.id,p]));
     let people=ctx.catalogues.people.filter(p=>byPerson.has(p.id)||(!filtered&&p.active!==false));
     if(q)people=people.filter(p=>findsPerson(p,q,hooks.code));
+    weekView.rowPeople=people.map(p=>p.id);
     const leadOf=(shift:Row,p:Row)=>personById.get(supervisorOn(shift,p));
     // The view's names: only people whose labels clash among the rows shown expand (person_label.ts distinctNames); on
     // paper, among the supervisors its duties name too, so a supervisor reads the same on every duty and on their row.

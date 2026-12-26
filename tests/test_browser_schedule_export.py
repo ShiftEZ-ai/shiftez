@@ -1249,25 +1249,26 @@ def test_picking_another_set_while_one_draws_shows_the_set_picked(browser, live_
         dates('Dates', '2026-10-05', '2026-10-18')
         expect(preview.locator('.export-page').first).to_be_visible()
         dialog.get_by_role('button', name='Add dates', exact=True).click()
-        dates('Dates 2', '2026-10-19', '2026-10-25')
+        dates('Dates 2', '2026-10-19', '2026-11-01')
         # Sets: Every day × each dates, then Weekdays only × each dates; the first is the one drawn so far.
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(4)
         expect(preview.locator('.export-page').first).to_be_visible()
-        # Weekdays only, 5-18 Oct: its first week waits for its sessions while Weekdays only, 19-25 Oct, is picked.
+        # Weekdays only, 19 Oct-1 Nov: its first week, read by no set before, waits for its sessions while Weekdays only, 5-18 Oct,
+        # is picked.
         page.route(re.compile(r'/api/schedule/sessions\?'), lambda route: held.append(route) if hold[0] else route.continue_())
-        older = re.compile(r'/api/schedule/sessions\?start=2026-10-05&end=2026-10-10(&|$)')
+        older = re.compile(r'/api/schedule/sessions\?start=2026-10-19&end=2026-10-26(&|$)')
         with page.expect_request(older):
-            sets.nth(2).click()
-        sets.nth(3).click()
-        expect(sets.nth(3)).to_have_attribute('aria-selected', 'true')
+            sets.nth(3).click()
+        sets.nth(2).click()
+        expect(sets.nth(2)).to_have_attribute('aria-selected', 'true')
         # The older set's read answers first, as in the failure; only then are the other reads let through.
         with page.expect_response(older):
             release(older.search)
         hold[0] = False
         release()
-        # The Schedule behind the dialog ends on the picked set's week, and its page is previewed.
-        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
+        # The Schedule behind the dialog ends on the picked set's last week, and its page is previewed.
+        expect(page.get_by_role('group', name='Schedule', exact=True)).to_contain_text(re.compile(r'Mon 12 Oct\W+Fri 16 Oct'))
         expect(preview.locator('.export-page').first).to_be_visible()
         expect(preview.locator('.export-wait')).to_have_count(0)
     finally:
@@ -1299,30 +1300,30 @@ def test_picking_back_the_set_drawn_while_another_draws_draws_it_again(browser, 
         dates(dialog, 'Dates', '2026-10-05', '2026-10-18')
         expect(preview.locator('.export-page').first).to_be_visible()
         dialog.get_by_role('button', name='Add dates', exact=True).click()
-        dates(dialog, 'Dates 2', '2026-10-19', '2026-10-25')
+        dates(dialog, 'Dates 2', '2026-10-19', '2026-11-01')
         sets = dialog.get_by_role('listbox', name='Sets', exact=True).get_by_role('option')
         expect(sets).to_have_count(4)
         expect(preview.locator('.export-page').first).to_be_visible()
         schedule = page.get_by_role('group', name='Schedule', exact=True)
         # Every day, 5-18 Oct, is drawn: the Schedule behind ends on its last week, weekend included.
         expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
-        # Weekdays only, 5-18 Oct: its first week is drawn behind the dialog, its second waits for its sessions.
-        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-12&'),
+        # Weekdays only, 19 Oct-1 Nov, read by no set before: its first week is drawn behind the dialog, its second waits for its sessions.
+        page.route(re.compile(r'/api/schedule/sessions\?start=2026-10-26&'),
                    lambda route: held.append(route) if hold[0] else route.continue_())
-        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-12&')):
-            sets.nth(2).click()
-        expect(schedule).to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
+        with page.expect_request(re.compile(r'/api/schedule/sessions\?start=2026-10-26&')):
+            sets.nth(3).click()
+        expect(schedule).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
         # Every day, 5-18 Oct, is picked back, then a setting that keeps its days changes, all while that week waits.
         sets.nth(0).click()
         expect(sets.nth(0)).to_have_attribute('aria-selected', 'true')
         dialog.get_by_role('radiogroup', name='Colour').get_by_role('radio', name='Greyscale').click()
         expect(preview.locator('.export-doc')).to_have_class(re.compile(r'\bgrey\b'))
-        expect(schedule).to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
+        expect(schedule).to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
         hold[0] = False
         release()
         # The picked set is drawn again behind the dialog, not left on the other set's week, and its page is previewed.
         expect(schedule).to_contain_text(re.compile(r'Mon 12 Oct\W+Sun 18 Oct'))
-        expect(schedule).not_to_contain_text(re.compile(r'Mon 5 Oct\W+Fri 9 Oct'))
+        expect(schedule).not_to_contain_text(re.compile(r'Mon 19 Oct\W+Fri 23 Oct'))
         expect(preview.locator('.export-page').first).to_be_visible()
         expect(preview.locator('.export-wait')).to_have_count(0)
     finally:

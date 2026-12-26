@@ -946,6 +946,11 @@ html:has(>body>dialog:modal:not(.login-resume)){background:var(--bg-dimmed)}
 .run-metrics>div{min-width:80px}
 .run-phases{font-size:var(--text-xs);margin:calc(-1 * var(--space-1-5)) 0 var(--space-3)}
 .quota-head{display:inline-block;margin-right:var(--space-0-5);vertical-align:middle}.quota-head+.icon-button{vertical-align:middle}
+/* An answer and its "?" (Insights): the words wrap beside the button, which never goes onto a line of its own, where the pull
+   below would lay it over the words above; a badge goes under them. The line is as high as the button, less the gaps around it. */
+:is(.fx-verdict-words,.fx-answer):has(>[data-help])>strong{max-width:calc(100% - 22px - max(26px,var(--target,0px)) - 2*var(--space-2))}
+:is(.fx-verdict-words,.fx-answer)>.icon-button[data-help]{flex:none;align-self:center;margin-block:calc(-1 * var(--space-1))}
+.fx-verdict-words>.badge{order:1}
 /* A help button inside running text keeps its full target but adds no height to its line. */
 p>.icon-button[data-help]{vertical-align:middle;margin-block:calc(-1 * var(--space-3))}
 .run-metrics strong{display:block;color:var(--ink);font-size:var(--text-lg);font-weight:600;margin-top:var(--space-0-5)}
@@ -4023,10 +4028,13 @@ th>.rk-mark,.ag-head>.rk-mark,.pg-day>.rk-mark{margin-left:var(--space-1-5)}
 @media screen{
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]),.cause-focus [data-session]:not(.cause-ring),
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :not(.rk-hit,.rk-hit *),.cause-focus [data-session]:not(.cause-ring) *{--duty-bg:var(--sub);--duty-ink:var(--muted);color:var(--muted)}
+  /* The new Schedule's places have a fill of their own, not the duty's. */
+  .rk-dim :is(.wl-cell,.wl-mark,.wl-session,.wl-yc,.wl-line:is(.bad,.short))[data-rk]:not(.rk-hit){background:var(--sub)}
+  .rk-dim .wl-session[data-rk]:not(.rk-hit){border-color:var(--line)}
   .rk-dim [data-rk]:not(.rk-hit):not([data-rk-quiet]) :is(svg,.dot):not(button *),.cause-focus [data-session]:not(.cause-ring) :is(svg,.dot):not(button *){opacity:.38}
 }
-.rk-dim .pchip.rk-hit,.rk-dim .pg-chip.rk-hit,.rk-dim .cov-cell.rk-hit,.rk-dim .ag-item.rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
-.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
+.rk-dim :is(.pchip,.pg-chip,.cov-cell,.ag-item,.wl-cell,.wl-line,.wl-mark,.wl-session,.wl-card,.wl-yc,.mx-duty,.mx-time).rk-hit{box-shadow:0 0 0 2px var(--accent);position:relative;z-index:1}
+.rk-dim .wk-day.rk-hit,.rk-dim .wk-rowhead.rk-hit,.rk-dim .pg-name.rk-hit,.rk-dim .wk-group-head.rk-hit,.rk-dim th.rk-hit,.rk-dim .pg-day.rk-hit,.rk-dim .ag-head.rk-hit,.rk-dim .wl-day-head.rk-hit{background:var(--accent-soft);box-shadow:inset 0 -2px 0 var(--accent)}
 .rk-dim tr.rk-hit>td{background:var(--accent-soft)}
 .rk-spot{position:sticky;top:0;z-index:8;display:flex;align-items:center;gap:var(--space-2-5);margin:0 0 var(--space-2);padding:calc(var(--space-2) - var(--space-px)) var(--space-2) calc(var(--space-2) - var(--space-px)) var(--space-2-5);border:1px solid var(--accent-ring);border-radius:var(--r);background:color-mix(in srgb,var(--surface) 88%,var(--accent-soft));box-shadow:var(--sh-sm);font-size:calc((var(--text-xs) + var(--text-sm)) / 2);animation:pop .14s var(--ease)}
 .rk-spot.locked{border-color:var(--accent)}
@@ -4361,7 +4369,7 @@ html:has(.selection-bar:not([hidden])) .rk-spot{bottom:calc(var(--status-footer-
 /* Phone (I-27): full-width name on line 1 (no mid-name cut), bar with value, expected and status on line 2;
    the status says its icon and signed gap (its words stay in the row's name) */
 @media (max-width:720px){
-  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-verdict-words>.badge{order:1}.fx-own{min-height:44px}
+  .fx-loads{grid-template-columns:minmax(0,1fr) max-content max-content}.fx-loads.with-days{grid-template-columns:minmax(0,1fr) max-content max-content max-content}.fx-load{min-height:44px;row-gap:var(--space-1)}.fx-load-heads>.fx-track-head{display:none}.fx-load .fx-track{grid-column:1/-1;order:1}.fx-verdict .fx-verdict-words{font-size:var(--text-xl)}.fx-own{min-height:44px}
   .fx-dhead,.fx-drow{grid-template-columns:minmax(0,1fr) 5.75em 5.75em 4.5em;gap:var(--space-1) var(--space-1-5)}
   .fx-dhead span:nth-child(2){display:none}
   .fx-drow{min-height:44px;padding-block:var(--space-1-5);grid-template-areas:"name name name name" "track val exp status"}
@@ -5152,6 +5160,7 @@ b.tl-more{color:var(--accent-text)}
 .tl-day li{display:flex;align-items:center;gap:var(--space-2)}.tl-day .pg-chip{width:34px;flex:none}
 /* Card properties (View settings › Properties) and trainee pairing marks. */
 .pchip-meta{font-size:var(--text-3xs);font-weight:600;flex:none}
+.wk-uncounted{color:var(--muted);font-size:var(--text-2xs);white-space:nowrap}
 .pchip-sub{flex-basis:100%;min-width:0;max-width:100%;font-size:var(--text-3xs);color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pchip:has(.pchip-sub){flex-wrap:wrap}
 .wk-tag.icon{display:inline-grid;place-items:center;padding:0 var(--space-0-5)}.wk-tag.icon .icon{width:10px;height:10px}
@@ -6671,7 +6680,7 @@ button.tl-ag-item{cursor:pointer}
 .xl-web .xl-table thead th{position:sticky;top:0;z-index:2}
 .xl-web .xl-table :is(.xl-head,.xl-corner){position:sticky;left:0;z-index:2}.xl-web .xl-table thead .xl-corner{z-index:3}
 .xl-web .xl-row{break-inside:avoid}
-.xl-web .xl-table:not(.xl-bars){width:auto;min-width:min(100%,720px)}.xl-web .xl-item{min-width:88px;max-width:clamp(150px,calc((100vw - 370px)/var(--cols,1)),240px);overflow-wrap:break-word}.xl-web .xl-head>*,.xl-web .xl-group-name{max-width:260px}.xl-web .xl-group-name{display:block}.xl-web :is(.xl-head,.xl-group-head)[colspan]>*{max-width:none}
+.xl-web .xl-table:not(.xl-bars){width:auto;min-width:min(100%,max(720px,var(--cols,1)*240px))}.xl-web .xl-item{min-width:max(88px,100%);max-width:clamp(150px,calc((100vw - 370px)/var(--cols,1)),240px);overflow-wrap:break-word}.xl-web .xl-head>*,.xl-web .xl-group-name{max-width:260px}.xl-web .xl-group-name{display:block}.xl-web :is(.xl-head,.xl-group-head)[colspan]>*{max-width:none}
 /* A month's seven days share the window: no sideways scroll on a laptop. */
 .xl-web .xl-table.xl-calendar{table-layout:fixed;width:100%;min-width:0;overflow-wrap:anywhere}
 @media screen and (min-width:721px){.xl-web .xl-table.xl-calendar{width:calc(100vw - 48px);min-width:960px}}
@@ -6686,7 +6695,7 @@ button.tl-ag-item{cursor:pointer}
      counts keep their columns and scroll beside the names. */
   .xl-web{width:auto;padding:var(--space-4)}
   .xl-web:has(.xl-bars,.xl-counts){width:max-content}
-  .xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}
+  .xl-web>.xl-mast,.xl-web .export-run,.xl-web-key{left:var(--space-4);max-width:calc(100vw - 32px)}.xl-web .xl-mast-side{align-items:flex-start;max-width:none;text-align:left}.xl-web .xl-mast .export-draft{justify-content:flex-start;max-width:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts),.xl-web .xl-table:not(.xl-bars,.xl-counts) :is(tbody,tr,th,td){display:block;width:auto;max-width:none;border:0}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) thead{display:none}
   .xl-web .xl-table:not(.xl-bars,.xl-counts) .xl-row{padding:var(--space-2) 0;border-bottom:1px solid var(--line)}
@@ -6703,6 +6712,8 @@ button.tl-ag-item{cursor:pointer}
 .export-body .wk-grid{min-width:0}
 .export-body :is(.tl,.ppl,.wk-scroller,.week-scroller,.table-scroll,.calendar-scroll,.rc-scroll,.sd-tl-scroll){overflow:visible;max-height:none}
 .export-body :is(.wk-head>*,.wk-rowhead,.wk-group-head,.wk-open-head,.pg-head>*,.pg-name,.pg-group-head,.rc-head>*,th){position:relative;top:auto;bottom:auto;left:auto}
+.export-body .dt-table .dt-check+:is(td,th){left:auto;box-shadow:none}  /* nothing is ticked or held in place on paper */
+.export-body .dt-table .dt-check{display:none}
 .export-key{flex:none}
 .export-key .view-legend{position:relative;bottom:auto;display:flex;flex-wrap:wrap;align-items:center;gap:var(--space-0-5) var(--space-2-5);margin:0;padding:0;border-top:0;overflow:visible;font-size:calc(var(--text-xl) / 2);line-height:1.35;color:var(--ink-2)}
 .export-key .view-legend li{flex:none;max-width:none}

@@ -285,6 +285,17 @@ def _organisation_foreign_keys(metadata: MetaData, inventory: Mapping[str, tenan
             yield parent, tuple(element.parent.name for element in elements), tuple(element.column.name for element in elements)
 
 
+def _column_values(table: Table, row: Mapping[str, Any]) -> dict[str, Any]:
+    """Translate database-column names in a bundle to SQLAlchemy column keys."""
+    values = {}
+    for column in table.c:
+        if column.name in row:
+            values[column.key] = row[column.name]
+        elif column.key in row:
+            values[column.key] = row[column.key]
+    return values
+
+
 def _validate_foreign_keys(db, bundle: Mapping[str, Any], metadata: MetaData,
                            inventory: Mapping[str, tenancy.Table]) -> None:
     rows_by_table = _bundle_rows(bundle)
@@ -388,7 +399,7 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
                     saved_status = row["status"]
                     row["status"] = "draft"
                     deferred_workspace_status.append((table, row, saved_status))
-                db.execute(table.insert().values(row))
+                db.execute(table.insert().values(_column_values(table, row)))
                 inserted_rows[name].append(row)
                 counts[name] += 1
                 progressed = True
@@ -400,7 +411,7 @@ def _insert_rows(db, bundle: Mapping[str, Any], target_id: str, metadata: MetaDa
             raise OrganisationExportError("Organisation restore has an unresolvable foreign-key cycle")
 
     for table, inserted, original in deferred:
-        values = {column: value for column, value in original.items() if column in table.c}
+        values = _column_values(table, original)
         pk = {column.name: inserted[column.name] for column in table.primary_key}
         db.execute(table.update().where(and_(*[table.c[key] == value for key, value in pk.items()])).values(values))
     for table, inserted, status in deferred_workspace_status:

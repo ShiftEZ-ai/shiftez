@@ -173,3 +173,33 @@ def test_restore_published_workspace_loads_draft_before_shifts():
         result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
         assert result["readback_content_sha256"] == bundle["content_sha256"]
         assert db.scalar(select(metadata.tables["workspaces"].c.status)) == "published"
+
+
+def test_restore_maps_database_names_to_sqlalchemy_column_keys():
+    metadata = MetaData()
+    Table("organisations", metadata, Column("id", String, primary_key=True))
+    Table("departments", metadata, Column("id", String, primary_key=True),
+          Column("organisation_id", ForeignKey("organisations.id"), nullable=False))
+    Table("contact_types", metadata, Column("id", String, primary_key=True),
+          Column("department_id", ForeignKey("departments.id"), nullable=False),
+          Column("validation_format", String, key="format"))
+    inventory = {
+        "organisations": tenancy.Table(tenancy.Owner("organisation", scope="id")),
+        "departments": tenancy.Table(tenancy.DIRECT),
+        "contact_types": tenancy.Table(tenancy.DEPARTMENT),
+    }
+    engine = create_engine("sqlite://")
+    metadata.create_all(engine)
+    with engine.begin() as db:
+        db.execute(metadata.tables["organisations"].insert(), {"id": "org-a"})
+        db.execute(metadata.tables["departments"].insert(), {"id": "dept-a", "organisation_id": "org-a"})
+        db.execute(metadata.tables["contact_types"].insert(), {
+            "id": "contact-a", "department_id": "dept-a", "format": "phone"})
+        bundle = export_organisation_bundle(db, "org-a", metadata=metadata, inventory=inventory)
+
+    target = create_engine("sqlite://")
+    metadata.create_all(target)
+    with target.begin() as db:
+        result = restore_organisation(db, bundle, metadata=metadata, inventory=inventory)
+        assert result["readback_content_sha256"] == bundle["content_sha256"]
+        assert db.scalar(select(metadata.tables["contact_types"].c.format)) == "phone"

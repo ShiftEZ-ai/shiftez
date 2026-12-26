@@ -304,3 +304,34 @@ out.recordBlank = [
 
     # Structured/blank recordText values all agree on the single em dash.
     assert out['recordBlank'] == ['—', '—', '—', '—', '—']
+
+
+def test_bulk_editor_number_cell_keeps_invalid_text_and_explains_the_error(client_modules):
+    """Letters in a numeric cell stay visible long enough for the editor to explain the invalid value instead of
+    turning the edit into a silent clear."""
+    out = _run_node(
+        client_modules,
+        {'bulkMod': 'bulk.js', 'sheetMod': 'sheet.js'},
+        r"""
+bulkMod.setBulkContext({conditionFields: () => [], choices: () => undefined, permits: () => true, labelOf: (_, id) => id});
+const row = {id: 'p1', revision: 1, display_name: 'Staff 01(test)', directory_order: 12};
+const grid = sheetMod.sheetGrid({collection: 'people', table: 'number-error', rows: [row], columns: ['directory_order'], refresh: () => {}});
+document.body.append(grid);
+const numberCell = grid.querySelector('tbody tr').children[1];
+numberCell.dispatchEvent(new Event('focusin', {bubbles: true}));
+numberCell.dispatchEvent(Object.assign(new Event('keydown', {bubbles: true, cancelable: true}), {key: 'Enter'}));
+const input = grid.querySelector('.cellbar input');
+out.editorType = input?.getAttribute('type') ?? null;
+out.editorMode = input?.getAttribute('inputmode') ?? null;
+input.value = 'letters';
+input.dispatchEvent(Object.assign(new Event('keydown', {bubbles: true, cancelable: true}), {key: 'Enter'}));
+out.keptText = input.value;
+out.staged = sheetMod.stagedItems('people').items.length;
+out.error = document.querySelector('#toast-tray')?.textContent ?? '';
+""",
+    )
+    assert out['editorType'] == 'text', out
+    assert out['editorMode'] == 'decimal', out
+    assert out['keptText'] == 'letters', out
+    assert out['staged'] == 0, out
+    assert 'Directory order: enter a valid value.' in out['error'], out

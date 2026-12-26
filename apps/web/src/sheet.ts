@@ -397,9 +397,9 @@ export function sheetGrid(o:{collection:string;table:string;rows:unknown[];refre
       if(f.maxLength)x.input.maxLength=f.maxLength;if(f.required)x.input.required=true;
       wrap=x.wrap;focus=x.input;read=()=>x.input.value===''?null:x.input.value;
       if(seed!==undefined)x.input.value=seed;}
-    else{const x=field(label,f.kind==='number'?'number':f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
+    else{const x=field(label,f.kind==='date'?'date':'text',isBlank(v)?'':String(v),{...(f.kind==='number'?{inputmode:'decimal'}:{}),...(f.maxLength?{maxlength:f.maxLength}:{}),...(f.required?{required:true}:{})});
       if(f.lastDay)lastDayIncluded(x.input);
-      wrap=x.wrap;focus=x.input;read=()=>{const t=dateValue(x.input);return t===''?null:f.kind==='number'?Number(t):t;};
+      wrap=x.wrap;focus=x.input;read=()=>{const t=dateValue(x.input).trim();return t===''?null:f.kind==='number'?Number(t):t;};
       if(seed!==undefined&&f.kind!=='date')x.input.value=seed;}
     wrap.querySelector('label')?.classList.add('sr-only');
     const at={...cur};

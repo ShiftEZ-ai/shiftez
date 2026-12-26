@@ -752,6 +752,7 @@ def test_a_notice_to_acknowledge_is_work_in_needs_you(browser, live_server, h):
         main = page.locator('#main')
         row = main.locator('.home-needs-list li[data-need=acknowledge]')
         expect(row).to_contain_text('Notice to acknowledge')
+        expect(row).to_contain_text('Read the new handover rule')
         expect(main.locator('.home-clear')).to_have_count(0)
         expect(page.locator('.app-footer .page-status')).not_to_contain_text('Nothing needs you')
         item = main.locator('.home-notice-list li').filter(has_text='Read the new handover rule')

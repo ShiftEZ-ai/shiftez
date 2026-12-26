@@ -4,18 +4,21 @@
  *  the rules' drafts and is proposed together ("Propose N changes"): one version per rule, each approved by another
  *  person. */
 import {mayDecide} from './independence.js';
-import {CAPABILITY,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
-import {TABLE_CONDITION_DEFINITIONS,type Conditions} from './generated.js';
+import {CAPABILITY,collator,el,orHeld,checkTarget,badge,helpButton,statusTone,disabledWhy,type BadgeTone,button,formButton,segmented,check,compact,confirmAction,empty,footerStatus,formatDate,icon,labelOf,notify,plural,relabel,routineReason,sectionHead,armed,closeOrphanPopover,keepFocus,type Child,popup} from './dom.js';
+import {type Conditions} from './generated.js';
 import {ApiError,command,holdUndo,maybeSavedKind,sessionKey,sessionChanged,type Undone} from './api.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {savingMark,failedMark,conflict} from './loading.js';
 import {collectionToolbar,conditionFilter,holds,joinFilter,mentions,savedViewItems,fetchViews,readViews,openingView,type SavedView,type SortKey} from './table_view.js';
 import {selectionBar,type SelectionAction} from './selection_bar.js';
 import {setTriState,triStateOf} from './check_tree.js';
 import {columnHeader,wrapAllColumns,columnGrip,sized,sizeColumn} from './table_menu.js';
-import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,ruleLevels,capturedRuleLevels,whoWins,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine,splitMaximum} from './rule_catalogue.js';
+import {ruleMark,proposalPanel,movedNotes,groupings,specificFirst,exceptionTree,ruleCounts,capturedRuleLevels,reachNode,levelOf,validFacets,effectiveOf,proposeTip,proposeButton,replacedWords,whenWords,unitWords,setsSafety,safetyLock,endsIn,tickGates,isNegatedTree,displayLineNote,staysListed,hasRunOut,learnRunOut,renewedLine,splitMaximum} from './rule_catalogue.js';
+import {ruleLevels,whoWins,unitText,allowedRanksApply,appliesWord,numberLabel,measureText,periodText,countingEndText} from './rule_words.js';
 import {openPicker} from './picker.js';
 import {unexplainedLine,type DepartmentRules,type RuleSummary} from './rules_explained.js';
-import {levelBadge,levelWords} from './rule_view.js';
+import {levelBadge} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import {issueGlyph,levelCounts} from './issue_marker.js';
 import {tagsFor} from './tags.js';
 import {ruleProposing,ruleKey,redrawWhenSettled} from './bulk.js';
@@ -28,9 +31,8 @@ import {exportDialog} from './schedule_export.js';
 import {rulesPackHost,type RuleScope} from './rules_pack.js';
 import type {RuleLine,RulesViewSettings} from './generated.js';
 import type {Row} from './types.js';
-import {WAITING,linesOf,isOn,numberText,noLimitWords,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,namer,treeText,pills,numbersText,numbersNode,sourceWords,daysText,validText,
-  newLine,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,changeList,leaving,missingNeeds,settingsOf,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,
-  type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
+import {WAITING,isOn,draftOf,draftView,keepDraft,discardDraft,rememberProposed,restoreProposedDrafts,changesOf,draftVersion,changesIn,changedRules,pills,numbersNode,sourceWords,newLinePicker,propose,moreActions,checkBeforeProposing,checkWords,leaving,missingNeeds,numbersPopover,datesDialog,barButton,keptRules,otherRulesContext,capturedRulesContext,ruleViewKey,validNode,olderPending,olderEffect,mayReviewOlder,reviewOlder,unlistedRules,unlistedName,unlistedNote,type Catalogue,type Entry,type Issue,type Fix,type Options,type Chosen,type Namer,type Draft} from './rule_catalogue.js';
+import {linesOf,numberText,noLimitWords,namer,treeText,numbersText,daysText,validText,newLine,changeList,settingsOf} from './rule_words.js';
 import {lastIncludedDate} from './date_picker.js';
 import {ruleNotice,writeAddress} from './routes.js';
 import {ruleProblemMark,ruleProblemWords,runsOut} from './rule_notices.js';
@@ -62,6 +64,12 @@ const read=<T>(key:string,fallback:T):T=>{try{return {...fallback,...JSON.parse(
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{/* this browser keeps nothing: the defaults apply */}};
 let state:State|null=null,viewId='',preset='',treeSession=-1,treeStore='';
 let treePosition:{scope:string;layout:'rules'|'issues';left:number;top:number}|null=null;
+/** An opened rule's lines past this many wait (`rt-far`: the browser skips their style and layout) until they are near
+ *  the view: a rule can hold a thousand. Find and Tab reach them all. A screen reader has every line in its list, but in
+ *  Chrome a line's words only once it is near. */
+const NEAR_LINES=40;
+const nearView=()=>{const seen=new IntersectionObserver(rows=>{for(const r of rows)if(r.isIntersecting){r.target.classList.remove('rt-far');seen.unobserve(r.target);}},
+  {rootMargin:'800px 0px',scrollMargin:'800px 0px'} as IntersectionObserverInit);return seen;};
 // The open Rules page's print watch; a new render replaces it.
 let printWatch:AbortController|null=null;
 /** Page renderers prepare detached content; native coordinates are restored only after the page is mounted. */
@@ -512,9 +520,14 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
   const shownLeaves=(x:Shown)=>!editable(x.e)?[]:x.lines.length?x.lines.map(({line})=>'l:'+line.id):leaves(x.e);
   function sorting(v:State){
     const sorts=v.sort?[v.sort,...v.then_sort]:[],lineSorts=sorts.filter(([k])=>k in LINE_SORT),ruleSorts=sorts.filter(([k])=>['name','reach','lines','attention'].includes(k));
+    // What a line sorts by, once per line and sort: read per comparison it was most of a long rule's draw.
+    const texts=new Map<RuleLine,string[]>(),ranks=new Map<RuleLine,number>();
+    const textsOf=(e:Entry,l:RuleLine)=>{let t=texts.get(l);if(!t)texts.set(l,t=lineSorts.map(([k])=>LINE_SORT[k](e,l)));return t;};
+    const rankOf=(l:RuleLine)=>{let n=ranks.get(l);if(n===undefined)ranks.set(l,n=specificFirst(l));return n;};
     const compareLines=(e:Entry,a:RuleLine,b:RuleLine)=>{
-      if(!lineSorts.length)return specificFirst(a)-specificFirst(b);
-      for(const [k,dir] of lineSorts){const n=LINE_SORT[k](e,a).localeCompare(LINE_SORT[k](e,b),undefined,{numeric:true})*(dir==='desc'?-1:1);if(n)return n;}
+      if(!lineSorts.length)return rankOf(a)-rankOf(b);
+      const x=textsOf(e,a),y=textsOf(e,b);
+      for(let i=0;i<lineSorts.length;i++){const n=collator.compare(x[i],y[i])*(lineSorts[i][1]==='desc'?-1:1);if(n)return n;}
       return 0;
     };
     return {ruleSorts,compareLines};
@@ -673,7 +686,7 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
     const one=levels(e,x.lines.map(i=>i.line)).length<=1,sorted=[s.sort,...s.then_sort].some(k=>!!k&&k[0] in LINE_SORT);
     const region=el('div',{class:'rt-lines',id,role:'region','aria-label':`${e.name} lines`});
     const set=(l:RuleLine)=>!!l.where?.conditions?.length,groups=new Map<string,Shown['lines']>();
-    for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';groups.set(k,[...(groups.get(k)||[]),it]);}
+    for(const it of x.lines){const k=set(it.line)?JSON.stringify(it.line.where):'';const at=groups.get(k);if(at)at.push(it);else groups.set(k,[it]);}
     [...groups.values()].sort((a,b)=>Number(set(a[0].line))-Number(set(b[0].line))).forEach((g,i)=>{
       const where=g[0].line.where;
       region.append(el('div',{class:'rt-wh'},el('span',{class:'rt-wh-label'},'Where'),pills(ctx,where,names,'All clinics',openTag,'Where',isNegatedTree(where)?2:3,marks),el('span',{class:'dt-group-count'},String(g.length)),
@@ -691,6 +704,8 @@ export function rulesDatabase(ctx:Context,target:HTMLElement,data:Catalogue,o:Op
           ...(always.length?[el('li',{class:'rt-sub'},el('span',{class:'rt-always-word','aria-hidden':'true'},'Always applies'),el('ol',{class:'rt-lns rt-always','aria-label':`Always applies: ${plural(always.length,'line')}`},...always.map(item)))]:[])];
       }
     });
+    const far=[...region.querySelectorAll('.rt-ln')].slice(NEAR_LINES);
+    if(far.length){const seen=nearView();for(const row of far){row.classList.add('rt-far');seen.observe(row);}}
     if(editable(e)&&!s.q){const add:HTMLButtonElement=button(`+ New line in ${e.name}`,()=>{const d=draftOf(e);newLinePicker(ctx,e,add,d,()=>{keepDraft(e,d);if(!d.on&&!e.rule)d.on=true;s.open=[...new Set([...s.open,e.id])];redraw();},lid=>o.navigate(`rules/${e.id}/${lid}`));},'',{class:'link-button rt-add'});
       region.append(el('div',{class:'rt-new'},add));}
     else if(canEdit&&e.proposed&&!s.q)region.append(el('div',{class:'rt-new'},disabledWhy(button(`+ New line in ${e.name}`,()=>undefined,'',{class:'link-button rt-add'}),`${e.name} already has a change waiting for approval`,

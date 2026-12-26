@@ -6,6 +6,7 @@ when one of them reads such a table too early (`watched`). A new function that o
 tests/test_worker_background_readers.py says so, and its case then has to run it."""
 import ast
 from contextlib import contextmanager
+import importlib
 from pathlib import Path
 import re
 import sys
@@ -25,6 +26,8 @@ READERS = {
     'main.dispatch_pending': 'main loop',
     'main.dispatch_due': 'main loop',
     'main.catch_up_dropped_alerts': 'main loop',
+    'main.due_cover_checks': 'main loop',
+    'main.switched_off_jobs': 'main loop',
     'main.oldest_queued_job': 'main loop',
     'main.check_admitted': 'main loop',
     'main.claim_pending': 'main loop',
@@ -37,9 +40,12 @@ READERS = {
     'main._supersessions_done': 'main loop',
     'main._mark_supersessions_done': 'main loop',
     'push_delivery.dispatch_pending': 'main loop',
+    'push_delivery.claim_pending': 'main loop',
     'push_delivery._send': 'main loop',
     'email_delivery.dispatch_one': 'main loop',
     'read_projection_warming.warm_one': 'main loop',
+    'read_projection_warming._organisations': 'main loop',
+    'read_projection_warming._warm_organisation': 'main loop',
     'read_projection_warming.warm_process': 'start',
     'main.prepare_deferred_generation': 'generation',
     'main.persist_generation_candidate': 'generation',
@@ -70,7 +76,9 @@ WITHIN = {
     'main.dispatch_batch': 'main loop',
     'cover_alerts.due_checks': 'main loop',
     'cover_alerts.prepare': 'main loop',
-    'cover_alerts.has_dropped': 'main loop',
+    'cover_alerts.organisations_with_dropped': 'main loop',
+    'main.organisations_to_notify': 'main loop',
+    'push_delivery.next_batch': 'main loop',
     'cover_alerts.catch_up': 'dropped alerts',
     'push_delivery.claim_batch': 'main loop',
     'email_delivery.dispatch': 'main loop',
@@ -95,6 +103,14 @@ WITHIN = {
     'workspace_merge.execute': 'merge_apply',
     'score_check.claim_job': 'file reading',
 }
+
+
+def guard_published_rotas(owner):
+    """Switch on row security for published rotas as a later migration will. Their tables are then guarded ones too."""
+    with owner.begin() as db:
+        for table in importlib.import_module('migrations.versions.0170_published_rota_ownership').TABLES:
+            db.exec_driver_sql(f'ALTER TABLE {table} ENABLE ROW LEVEL SECURITY')
+            db.exec_driver_sql(f'ALTER TABLE {table} FORCE ROW LEVEL SECURITY')
 
 
 def defined(paths):

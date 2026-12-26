@@ -15,10 +15,12 @@ NOTE = 'Note for the approver (optional)'  # the submit note, labelled for its r
 
 
 def end_sessions(h, page):
-    """Ends the browser's session only: the harness's own API sessions (h.detail) stay signed in."""
+    """Ends the browser's session only: the harness's own API sessions (h.detail) stay signed in. Its last activity is set
+    too: a newer one, noted once a minute beside the session (session_activity.py), would keep it alive."""
     token = next(c['value'] for c in page.context.cookies() if c['name'] == 'rota_session')
     with h.app.state.engine.begin() as db:
-        db.execute(update(Session).where(Session.token_hash == digest(token)).values(expires_at=now() - timedelta(minutes=1)))
+        db.execute(update(Session).where(Session.token_hash == digest(token)).values(
+            expires_at=now() - timedelta(minutes=1), last_active_at=now()))
 
 
 def submit_typed(page, h, w, typed):
@@ -37,6 +39,7 @@ def submit_typed(page, h, w, typed):
 def identify_again(shade, username):
     """The sign-in is identifier first: the username or email (prefilled and hidden on a remembered account's chip),
     Continue, then the password step. Returns the password field and its Sign in button."""
+    expect(shade.locator('form')).to_be_visible()  # the page is covered before the form is there
     field = shade.get_by_label('Username or email', exact=True)
     if field.is_visible():
         field.fill(username)

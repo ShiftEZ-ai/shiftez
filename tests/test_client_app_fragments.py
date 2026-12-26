@@ -40,10 +40,11 @@ def node(script):
     return json.loads(out.stdout)
 
 
-# No button is held down: refreshOnce as compiled finds no press to wait for and nothing marked as out of date (dom.ts).
+# No button is held down and no person's panel is open: refreshOnce as compiled finds no press to wait for, nothing marked
+# as out of date (dom.ts) and no panel to bring up to date.
 NO_PRESS = r"""
 const frameKey=()=>JSON.stringify([me.identity_id,me.roles]),pressing=()=>false,behind=new Map(),setBehind=()=>{},endPresses=()=>{},
-  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{};
+  pressEnds=async()=>{throw new Error('waited for a press that is not there');},payWhenFree=()=>{},personPanel=null;
 """
 
 
@@ -746,6 +747,29 @@ const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page
 const draws=[draw(),draw()];
 answer();await Promise.all(draws);
 console.log(JSON.stringify({built,stopped}));""") == {'built': [2], 'stopped': [1]}
+
+
+def test_the_wait_for_the_page_that_shows_a_save_always_ends(client_modules):
+    """#5136: a save's message waits for the Schedule drawn after it; a page left or a read that fails ends the wait."""
+    asks = cut((client_modules / 'app.js').read_text(encoding='utf-8'), r'\n(onSaveDrawn\(.*?\n\}\);)')
+    assert node(r"""
+let ask,view,ownSaveCount,shownSaves,refreshFailed,redrawOwed,latestRender,reading;
+const onSaveDrawn=f=>{ask=f;},schedSubPage=()=>false,refreshes={running:()=>reading};
+""" + asks + r"""
+async function said(end){
+  view='schedule';ownSaveCount=1;shownSaves=0;refreshFailed=redrawOwed=false;latestRender=Promise.resolve();
+  let settle,answer='waits';reading=new Promise((ok,no)=>{settle=error=>{reading=null;error?no(error):ok();};});
+  void ask().then(fresh=>{answer=fresh;});
+  await new Promise(done=>setTimeout(done,5));const before=answer;end(settle);
+  await new Promise(done=>setTimeout(done,5));return [before,answer];
+}
+const out={shown:await said(settle=>{shownSaves=1;settle();}),
+  left:await said(settle=>{view='home';settle(new Error('PAGE_LEFT'));}),  // leaving a page aborts its reads
+  failed:await said(settle=>{refreshFailed=true;settle(new Error('offline'));}),
+  heldBack:await said(settle=>{redrawOwed=true;settle();})};
+shownSaves=1;out.there=ask();shownSaves=0;view='home';out.elsewhere=ask();
+console.log(JSON.stringify(out));""") == {'shown': ['waits', True], 'left': ['waits', True], 'failed': ['waits', False],
+                                          'heldBack': ['waits', False], 'there': None, 'elsewhere': None}
 
 
 def test_in_place_schedule_redraw_under_held_pulse_keeps_hydrated_catalogues_until_popover_closes_or_navigation(client_modules):
@@ -2153,7 +2177,8 @@ def test_refused_and_outdated_background_redraws_keep_an_unsaved_page(client_mod
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     drawn = cut(source, r'\n(function drawnGuard\(serial, shown\) \{.*?\})\n')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*\}$')
+    # What the draw ends with, letting the page it replaced go (#4993), belongs to none of the failures below.
+    catch_block = cut(draw_page, r'\n(\s*catch \(e\) \{[\s\S]*\})\s*finally \{\s*shownBefore = previous = \[\];\s*frameShown = null;\s*\}\s*\}$')
     action = cut(source, r'\n(function drawFailureAction\([^\n]*\) \{.*?\n\})\n')
     restore_frame = cut(draw_page, r'\n(\s*const restoreFrame = \(\) => \{.*?\n\s*\};)\n')
     restore_shown = cut(draw_page, r'\n(\s*const restoreShown = \(\) => \{.*?\n\s*\};)\n')
@@ -2468,7 +2493,7 @@ def test_a_page_read_again_at_its_own_address_stays_until_it_is_drawn(client_mod
     """What drawPage leaves on screen (not to be used) while the new page is read. After a save made on any page, that page
     stays. Another address, rota or role starts empty, and so does a page that never loaded."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
-    rule = cut(source, r'\n(    const draftIn = .*?\n    const previous = [^\n]*\n)')
+    rule = cut(source, r'\n(    const draftIn = .*?\n    let previous = [^\n]*\n)')
     got = node(r"""
 const kept=({view='people',shown=view,tab='',shownTab=tab,hash='#'+view,drawn=hash,waited=true,changedPage=shown!==view,earlier=false,keep=false,homeNow=null,sub=false,nodes=['list']}={})=>{
   const routeParts=tab?[tab]:[],renderedHash=drawn,location={hash},schedSubPage=()=>sub;
@@ -3167,7 +3192,7 @@ def test_autocheck_settle_reschedules_only_when_its_own_redraw_was_held_and_neve
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     show_block = cut(
         source,
-        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*// Redraw immediately",
+        r"\n\s*(const settled = renderSerial;\n\s*const show = \(\) => \{.*?\n\s*\};)\n\s*show\(\);",
     )
     got = node(r"""
 async function run(mode) {

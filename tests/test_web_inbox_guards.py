@@ -53,7 +53,8 @@ def test_configuration_nav_is_never_inert_while_a_section_loads():
     render = body('drawPage')
     assert 'body.inert=waited' not in render
     assert 'staleShown(body).inert=waited' in render
-    assert re.search(r"const staleShown=\(kept:HTMLElement\)=>kept\.querySelector<HTMLElement>\('\.config-pane'\)\|\|kept;", APP)
+    # What staleShown picks is never the menu: seen on the page, beside a section and beside the first load's grey preview
+    # (test_browser_settings_search.py, test_a_slow_section_leaves_the_menu_as_it_is_and_marks_the_pressed_one).
 
 
 def test_person_label_switch_sits_with_the_names_default():

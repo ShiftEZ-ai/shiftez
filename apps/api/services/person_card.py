@@ -66,7 +66,7 @@ def read(db, actor, person_id, upcoming=3, *, person=None, partial=False):
     if planner:
         W, S, A = m.Workspace, m.Shift, m.Assignment
         drafts = list(db.execute(select(W.id, W.status).where(W.department_id == actor.department_id,
-            W.status.in_(schedule.LIVE), W.archived_at.is_(None), W.starts_on < end, W.ends_on > day)))
+            W.status.in_(schedule.LIVE), W.archived_at.is_(None), schedule.own_rota(), W.starts_on < end, W.ends_on > day)))
         states.update(dict(drafts))
         duties += shift_records(db, db.scalars(select(S).where(S.workspace_id.in_(dict(drafts)),
             S.cancelled.is_(False), S.start < local_midnight(end, zone), S.end > lo,

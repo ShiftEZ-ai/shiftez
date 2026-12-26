@@ -22,7 +22,7 @@ from pydantic_core import to_jsonable_python
 
 from packages.contracts.rule_catalogue import _MODELS, CATALOGUE_BY_ID, NUMBER_ORDER, catalogue_entry, slot_for_number as _slot
 from packages.contracts.schemas import DEFAULT_QUOTA_PRORATION_BASIS, BlockQuota, NEVER_OVERRIDDEN, QUOTA_PRORATION_FIELDS, SAFETY_STRICTNESS, PolicyDefinition, RANKED_TURNS, RuleLine, _canonical_tree, safety_rule
-from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, absolute_values, active_rules
+from .conditions import FLAT_ONE, INHERITED_LEVEL, OUTRANKED, OWN_LINE, absolute_values, active_rules, and_scope_conditions, covers_throughout
 
 LEVELS = ('off', 'low', 'medium', 'high', 'critical', 'mandatory')
 # Private resolver guards retained on expanded v2 copies for idempotency and mixed-source verification.
@@ -321,20 +321,22 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
         if has_default or listed:
             policies[position] = {**base, '_v2_source_projection_only': True}
         else:
-            row_people = sorted({fact['person_id'] for fact in all_facts if fact.get('person_id')})
+            rule = base['definition']['rule']
+            named, dated = _outside_own_rows(source_id, _held_days(base, *([rule] if rule['kind'] == 'block_quota' else [])), all_facts)
+            outside = named + dated
             definition = deepcopy(base['definition'])
             definition['per_person'] = []
             scope = definition['scope']
-            if row_people:
-                exclusion = {'field': 'person_ids', 'op': 'none', 'values': row_people}
+            if outside:
                 existing = scope.get('conditions')
                 if existing and existing.get('match', 'all') == 'all':
-                    scope['conditions'] = {**existing, 'conditions': [*(existing.get('conditions') or []), exclusion]}
+                    scope['conditions'] = {**existing, 'conditions': [*(existing.get('conditions') or []), *outside]}
                 else:
-                    scope['conditions'] = {'match': 'all', 'conditions': ([existing] if existing else []) + [exclusion]}
+                    scope['conditions'] = {'match': 'all', 'conditions': ([existing] if existing else []) + outside}
             policies[position] = {**base, 'definition': {**definition, 'scope': scope}}
         templates = dict(enumerate(base['definition'].get('per_person') or []))
-        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts)
+        replacements = _projected_facts(source_id, base.get('revision', 1), base.get('name'), templates, all_facts,
+                                        _rule_numbers(base, all_facts))
         policies[position + 1:position + 1] = replacements
         shift = len(replacements)
         if shift:
@@ -342,9 +344,76 @@ def _native_facts(policies, facts, *, match_goal_sources, strict_goal_ids=frozen
     return policies
 
 
-def _projected_facts(source_id, revision, name, templates, all_facts):
+def _held_days(*rows):
+    """The days [first, last) on which all of these hold: a rule, its counting block and a line of it."""
+    return max(str(row.get('starts_on') or '') for row in rows), min(str(row.get('ends_on') or '\uffff') for row in rows)
+
+
+def _fact_days(fact):
+    line = fact['data']['line']
+    return _held_days(line, (line.get('settings') or {}).get('block_quota') or {})
+
+
+def _outside_own_rows(source_id, days, facts):
+    """Conditions that leave the people of these personal entries out of the source rule's number on the days of their own rows:
+    [by name, for those whose rows cover all of its `days`], [by those rows, for the others]."""
+    spans = {}
+    for fact in facts:
+        if fact.get('person_id'):
+            spans.setdefault(fact['person_id'], []).append(_fact_days(fact))
+    whole = sorted(person for person, held in spans.items() if covers_throughout(held, *days))
+    return ([{'field': 'person_ids', 'op': 'none', 'values': whole}] if whole else [],
+            [{'field': OWN_LINE, 'op': 'none', 'values': [source_id]}] if len(whole) < len(spans) else [])
+
+
+def _row_pin(fact):
+    return next(iter(((fact.get('data') or {}).get('line') or {}).get('source_bindings', {}).values()), {})
+
+
+def _rule_numbers(base, facts):
+    """{(row, person): (number key, number)} for the rows of an old rule that set no number: the rule's own holds on their days, as
+    in the written rule and after its conversion. A person's approved entry of the rule itself comes before the stored rule.
+    A rule for its listed rows only has no number of its own: one that was cleared there later means no limit."""
+    from packages.contracts.schemas import line_field
+    from .rule_catalogue_migration import CATALOGUE_BY_ID, entry_of, numbers_of, row_number_key
+
+    d = base['definition']
+    field = line_field(d)
+    if d['rule']['kind'] == 'catalogue' or field is None:
+        return {}
+    entry = CATALOGUE_BY_ID[entry_of(base)]
+    numbers, _ = numbers_of(entry, d['rule'], d, field)
+    key = row_number_key(entry, d['rule']['kind'], numbers, field)
+    if key is None:
+        return {}
+    approved = {fact.get('person_id'): fact['data']['line']['numbers'].get(key) for fact in facts if _row_pin(fact).get('line_index') is None}
+    rows = d.get('per_person') or []
+    out = {}
+    for fact in facts:
+        index = _row_pin(fact).get('line_index')
+        if d.get('listed_only') and index is not None and (index >= len(rows) or rows[index].get('amount') is not None):
+            continue
+        if index is not None and (fact['data']['line']['numbers'].get(key) or {}).get('value') is None:
+            own = approved.get(fact.get('person_id')) or {}
+            out[index, fact.get('person_id')] = (key, own if own.get('value') is not None else numbers[key])
+    return out
+
+
+def _with_rule_number(fact, rule_numbers):
+    held = rule_numbers.get((_row_pin(fact).get('line_index'), fact.get('person_id')))
+    if held is None:
+        return fact
+    key, number = held
+    fact = deepcopy(fact)
+    numbers = fact['data']['line']['numbers']
+    numbers[key] = {**number, **{k: v for k, v in (numbers.get(key) or {}).items() if v is not None}}
+    return fact
+
+
+def _projected_facts(source_id, revision, name, templates, all_facts, rule_numbers):
     """Project personal destinations while conversion records are still in transit."""
     replacements = []
+    all_facts = [_with_rule_number(fact, rule_numbers) for fact in all_facts]
     grouped = {}
     for fact in all_facts:
         line = (fact.get('data') or {}).get('line') or {}
@@ -364,26 +433,29 @@ def _projected_facts(source_id, revision, name, templates, all_facts):
         merged['data']['line'] = _fact_line_people(merged['data']['line'], people)
         merged['person_id'] = None
         facts_for_source.append(merged)
-    row_people = sorted({fact['person_id'] for fact in all_facts
-                         if next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {}).get('line_index') is not None
-                         and fact.get('person_id') and not _safety_fact(fact.get('data') or {})})
+    own_rows = [
+        fact for fact in all_facts
+        if next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), {}).get('line_index') is not None
+        and not _safety_fact(fact.get('data') or {})]
     for fact in facts_for_source:
         pin = next(iter((fact.get('data') or {}).get('line', {}).get('source_bindings', {}).values()), None)
         index = pin.get('line_index') if pin else None
         fact_for_policy = fact
-        if index is None and row_people and not _safety_fact(fact.get('data') or {}):
+        named, dated = _outside_own_rows(source_id, _fact_days(fact), own_rows) if index is None and not _safety_fact(fact.get('data') or {}) else ([], [])
+        if named:
             fact_for_policy = deepcopy(fact)
             line = fact_for_policy.setdefault('data', {}).setdefault('line', {})
             who = line.get('who')
-            exclusion = {'field': 'person_ids', 'op': 'none', 'values': row_people}
             # Exclusions constrain the entire predicate, never another branch of an authored ANY.
             if who and who.get('match', 'all') == 'all' and who.get('count') != 'each':
-                line['who'] = {**who, 'conditions': [*who['conditions'], exclusion]}
+                line['who'] = {**who, 'conditions': [*who['conditions'], *named]}
             else:
-                line['who'] = {'match': 'all', 'conditions': ([who] if who else []) + [exclusion]}
-        replacement = fact_policy(fact_for_policy)
+                line['who'] = {'match': 'all', 'conditions': ([who] if who else []) + named}
+        replacement = {**fact_policy(fact_for_policy), **({'_v2_base_exclusions': dated} if dated else {})}
         template = templates.get(index)
         replacement['_v2_template_line'] = {**template, 'line': index} if template is not None else None
+        if held := [[person, *number] for (row, person), number in rule_numbers.items() if row == index]:
+            replacement['_v2_rule_numbers'] = held
         replacements.append({**replacement, 'id': source_id, 'revision': revision,
                              'name': name or replacement.get('name')})
     return replacements
@@ -1384,12 +1456,14 @@ def _bound_policies(policies, context, *, match_goal_sources, strict_goal_ids, f
     if repeated:
         for (ident, revision), rows in projections.items():
             supplied = assembled.get(ident, [])
-            templates = {}
+            templates, rule_numbers = {}, {}
             for policy in supplied:
                 template = policy.get('_v2_template_line') or policy.get('template_line')
                 if template and isinstance(template, dict) and type(template.get('line')) is int:
                     templates[template['line']] = template
-            expected = _projected_facts(ident, revision, None, templates, rows)
+                    for person, *number in policy.get('_v2_rule_numbers') or ():
+                        rule_numbers[template['line'], person] = number
+            expected = _projected_facts(ident, revision, None, templates, rows, rule_numbers)
             _check_personal_copies(expected, supplied, [({}, row) for row in rows], context)
         return original_policies
     remaining = []
@@ -1551,7 +1625,7 @@ def named_people(line):
 
 
 def unconditional_people(line):
-    """Only an unconditional person list replaces that person's entire quota block."""
+    """Only an unconditional person list can replace a broader quota for that person for good (`_replaced_throughout`)."""
     who = line.get('who') or {}
     while len(who.get('conditions') or []) == 1 and 'conditions' in who['conditions'][0]:
         who = who['conditions'][0]
@@ -2166,6 +2240,41 @@ def both_apply(policy, *, same=None, include_safety=False):
     return sorted(out)
 
 
+def weaker_lines(policy, would):
+    """[(n, k, numbers)]: a more specific safety line that allows more than a broader one counting the same, for somebody both
+    reach today (`would`: line id → people). Safety lines all apply, so the broader number holds there. The one reading, for
+    Needs attention and the check as you edit."""
+    from packages.contracts.schemas import line_key
+    rule = policy['definition']['rule']
+    entry, lines = _entry(rule), rule.get('lines') or []
+    tiers = [tier(line) for line in lines]
+    if not entry['safety'] or len(set(tiers)) < 2:
+        return []
+    # Where, days, hours and what a line counts; how specific its who is.
+    same = {}
+    for n, line in enumerate(lines):
+        counted = line_key(rule['id'], {**line, 'who': None}), json.dumps(measure(rule, line), sort_keys=True, default=str)
+        same.setdefault(counted, {}).setdefault(tiers[n], []).append(n)
+    kinds = [{key: _slot(entry, key, rule, line, line['numbers'])['kind'] for key in ('min', 'max') if has_value(line, key)} for line in lines]
+    dates, out = {}, []
+
+    def on(n):
+        if n not in dates:
+            dates[n] = when(rule, lines[n])
+        return dates[n]
+    for by_tier in same.values():
+        for own, members in by_tier.items():
+            broader = sorted(k for t, others in by_tier.items() if t < own for k in others)
+            for n, k in ((n, k) for n in members for k in broader):
+                # A more specific minimum cover counts a different pool, so it is a separate requirement.
+                numbers = [key for key, kind in kinds[n].items() if kind in NEVER_OVERRIDDEN and kind == kinds[k].get(key)
+                           and (lines[n]['numbers'][key]['value'] > lines[k]['numbers'][key]['value'] if key == 'max' else
+                                kind != 'minimum_cover' and lines[n]['numbers'][key]['value'] < lines[k]['numbers'][key]['value'])]
+                if numbers and would.get(lines[n]['id'], set()) & would.get(lines[k]['id'], set()) and _overlap(on(n), on(k)):
+                    out.append((n, k, numbers))
+    return sorted(out)
+
+
 def inherited(policy, would=None):
     """{line id: {number: {value, level, from}}} — the numbers a line leaves blank and takes from a broader line that
     counts the same thing there (`_group`: where, days, hours and the measure the number would write on this line; the
@@ -2226,12 +2335,16 @@ def inherited(policy, would=None):
 def contradictions(policy, would=None):
     """[(line index, the inherited numbers at fault, inherited(…) of that line)]: a blank number taken from a broader
     line that contradicts the line's own, min ≤ target ≤ max read on effective numbers (a "max 0" taking a minimum).
-    The one reading, for Needs attention and the check as you edit."""
+    The one reading, for Needs attention and the check as you edit. Safety numbers are never taken over: every line holds
+    as it stands, so "no maximum" on one changes nothing (rule_conflicts.cannot_be_met names the pairs that clash)."""
     from packages.contracts.rule_catalogue import number_range_errors
-    lines, out = policy['definition']['rule'].get('lines') or [], []
+    rule = policy['definition']['rule']
+    entry, lines, out = _entry(rule), rule.get('lines') or [], []
+    by_id = {line['id']: line for line in lines}
     got_all = inherited(policy, would)
     for n, line in enumerate(lines):
-        got = got_all.get(line['id'], {})
+        got = {k: v for k, v in got_all.get(line['id'], {}).items()
+               if _slot(entry, k, rule, by_id[v['from']], list(by_id[v['from']]['numbers']))['kind'] not in NEVER_OVERRIDDEN}
         numbers = {**{k: v['value'] for k, v in got.items()}, **{k: v['value'] for k, v in line['numbers'].items() if has_value(line, k)}}
         bad = sorted(k for k in got if k in ('min', 'target', 'max'))
         if bad and number_range_errors(numbers):
@@ -2330,10 +2443,11 @@ def expand(policy, outrank=True, *, stored_goal=True):
         d = c['definition']
         has_template = '_v2_template_line' in c
         template = c.get('_v2_template_line')
-        item = {k: v for k, v in c.items() if k != '_v2_template_line'}
+        item = {k: v for k, v in c.items() if k not in ('_v2_template_line', '_v2_base_exclusions')}
+        scope = and_scope_conditions(d['scope'], policy.get('_v2_base_exclusions') or [])
         out.append({**item, 'template_line': (deepcopy(template) if template is not None else {}) if has_template else dict(c['template_line']),
                     **({'_apply_quality': dict(c['_apply_quality'])} if '_apply_quality' in c else {}),
-                    'definition': {**d, 'scope': dict(d['scope']), 'rule': dict(d['rule'])}})
+                    'definition': {**d, 'scope': scope, 'rule': dict(d['rule'])}})
     return out
 
 
@@ -2431,6 +2545,23 @@ def _apply_quality_line(policy, line):
             'line_id': line.get('_source_identity', line['id']), 'apply_max_deficit': line['apply_max_deficit']}
 
 
+def _replaced_throughout(direct, lines, sources, policy, line):
+    """The person lines of `direct` that replace `line` on every day it holds, alone or one after the other, and their people.
+    A person line with other dates replaces it on its own days only: before and after them the broader number still holds."""
+    def held(row):
+        source = sources[source_key(policy, row)]
+        return str(source['starts_on'] or ''), str(source['ends_on'] or '\uffff')
+
+    first, last = held(line)
+    named, spans = {w: named_people(lines[w]) for w in direct}, {}
+    for w in direct:
+        for person in named[w]:
+            spans.setdefault(person, []).append(held(lines[w]))
+
+    people = {person for person, days in spans.items() if covers_throughout(days, first, last)}
+    return {w for w in direct if people.issuperset(named[w])}, sorted(people)
+
+
 def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sources, selector, stored_goal=True):
     from .conditions import and_scope_conditions, effective_severity
 
@@ -2507,7 +2638,7 @@ def _copy(policy, line, n, kind, level, numbers, settings, winners, lines, sourc
     if winners:
         direct = {w for w, guard in winners if kind == 'block_quota' and guard is None and unconditional_people(lines[w])
                   and _slot(_entry(d['rule']), numbers[0][2], d['rule'], lines[w], list(lines[w]['numbers']))['kind'] == kind}
-        people = sorted({p for w in direct for p in named_people(lines[w])})
+        direct, people = _replaced_throughout(direct, lines, sources, policy, line)
         dynamic = [guard or source_key(policy, lines[w]) for w, guard in winners if w not in direct]
         extra = ([{'field': 'person_ids', 'op': 'none', 'values': people}] if people else []) + (
             [{'field': OUTRANKED, 'op': 'none', 'values': dynamic}] if dynamic else [])
@@ -2640,7 +2771,7 @@ def resolved_overtime_offers(data, person_id, start, end, shift=None, *, prepare
 
 # Needs attention: what the checks above find in the rules in force, with fixes. ------
 
-ATTENTION = ('inherits', 'shadowed', 'both', 'duplicate', 'ending', 'counting_ends', 'nobody', 'blocks')
+ATTENTION = ('impossible', 'inherits', 'shadowed', 'both', 'weaker', 'duplicate', 'ending', 'counting_ends', 'calendar_day', 'nobody', 'blocks')
 
 
 def counting_attention(policy):
@@ -2660,7 +2791,8 @@ def counting_attention(policy):
 
 
 def _fix(kind, recommended=False, ops=(), **more):
-    """One way to settle an issue: `ops` change lines ({line_id, remove} or {line_id, numbers / ends_on}); none = keep."""
+    """One way to settle an issue: `ops` change lines ({line_id, remove}, {line_id, split}: its maximum on a line of its own,
+    or {line_id, numbers / ends_on}); none = keep."""
     return {'kind': kind, 'recommended': recommended, 'ops': list(ops), **more}
 
 
@@ -2679,17 +2811,22 @@ def ending_facts(line, day):
     return {'last_day': str(last), 'days': (last - date.fromisoformat(str(day))).days}
 
 
-def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
+def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None, data=None):
     """Issues in the catalogue rules in force, each with a recommended fix and alternatives, in a stable order (kind,
     then the rule's catalogue order, then its lines). Read through the same checks as propose: `both_apply`,
     `duplicates`; `would` is the people each line holds for today alone (line id → set). Kinds:
-    shadowed (every number replaced for everyone today), both (equal tiers both apply), duplicate,
+    impossible (two staffing lines no session can meet together; `data`: the places and date sets they name),
+    shadowed (every number replaced for everyone today), both (equal tiers both apply), weaker (a safety line that allows
+    more than a broader one, which holds all the same; `covers`: the strictest such line for each number and, where it is
+    shorter, its dates; `always`: for all of the line's people on every day; `today`: for how many of them today), duplicate,
     ending (its last day within `soon` days; also a mandatory limit the app ends that is over, or that a rota being
-    planned outlasts: `planned`, the day after the last of them), nobody (valid today, holds for no one: keep, as dated memberships may change),
+    planned outlasts: `planned`, the day after the last of them), calendar_day (a mandatory maximum of hours or duties
+    in one day beside a minimum or target: it counts from midnight to midnight, not any 24 hours), nobody (valid today, holds for no one: keep, as dated memberships may change),
     blocks (mandatory lines have errors in rotas being planned, one issue per set of lines with
     the drafts inside: `findings` carry `workspace_id`, `workspace` and the validator's `rule_id`, `detail.line`).
     Words are the client's: an issue carries facts and line ids only."""
     from datetime import date, timedelta
+    from .rule_conflicts import cannot_be_met
     from .validation import finding_observations
     order = {e: n for n, e in enumerate(CATALOGUE_BY_ID)}
     today = date.fromisoformat(str(today))
@@ -2710,6 +2847,13 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             return {'id': f"{kind}:{row['id']}:{key or '+'.join(ids[n] for n in at)}", 'kind': kind, 'rule_id': row['id'],
                     'catalogue_id': rule['id'], 'lines': list(at), 'line_ids': [ids[n] for n in at], 'people': count,
                     'facts': facts or {}, 'fixes': _ranked(list(fixes))}
+        for x in cannot_be_met(row, data or {}, today):
+            # A person decides which number is right, so neither is recommended.
+            at = [x['line'], *(o['line'] for o in x['others'])]
+            out.append(issue('impossible', at, {'number': x['number'], 'need': x['need'], 'limits': [o['limit'] for o in x['others']], **({'from': x['first_day']} if x['later'] else {})}, fixes=[
+                _fix(c['kind'], False, [{'line_id': ids[l['line']], 'numbers': l['numbers']} for l in c['lines']],
+                     lines=[{'line_id': ids[l['line']], **{k: l[k] for k in ('number', 'from', 'to')}} for l in c['lines']])
+                for c in x['choices']] or [_fix('change', line_id=ids[x['line']])]))
         for n, bad, got in contradictions(row, would):
             line = lines[n]
             none = {**line['numbers'], **{k: {'value': None, 'level': got[k].get('level', 'mandatory')} for k in bad}}
@@ -2734,6 +2878,33 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             fixes = [_fix('remove', False, [{'line_id': ids[x], 'remove': True}], line_id=ids[x]) for x in (k, n)]
             out.append(issue('both', [k, n], {'same_numbers': same, 'covered': False}, count=len(met),
                              fixes=fixes + [_fix('acknowledge', True)]))
+        weaker = {}
+        for n, k, numbers in weaker_lines(row, would):
+            for key in numbers:
+                value, held = lines[k]['numbers'][key]['value'], weaker.setdefault(n, {}).get(key)
+                if held is None or (value < held[0] if key == 'max' else value > held[0]):
+                    weaker[n][key] = value, k
+        if weaker:
+            from .rule_no_effect import Selector, without_effect
+            # Nobody's groups are known to stay as they are today, so only what holds for anybody on any day counts as proof.
+            idle, spans, who = without_effect(row, would, same_groups=frozenset(), only=weaker), _spans(rule, lines, row), {}
+        for n, held in weaker.items():
+            # Removing the line is offered only where the rota check says the same without it, for everybody and every day.
+            idle_here = idle.get(n) if held.keys() == lines[n]['numbers'].keys() else None
+            held = {key: (lines[idle_here[key][0]]['numbers'][key]['value'], idle_here[key][0]) for key in held} if idle_here else held
+            covers, always, reach = [], True, []
+            for key, (value, k) in sorted(held.items()):
+                for x in (n, k):
+                    who.setdefault(x, Selector(lines[x].get('who')))
+                shorter = spans[k][0] > spans[n][0] or spans[k][1] < spans[n][1]
+                always = always and not shorter and who[n].inside(who[k])
+                reach.append(len(people[n] & people[k]))
+                covers.append({'number': key, 'value': value, 'line_id': ids[k],
+                               **({edge: str(day) for edge, day in zip(('starts_on', 'ends_on'), when(rule, lines[k])) if day} if shorter else {})})
+            at = sorted({k for _, k in held.values()})
+            gone = [_fix('remove', False, [{'line_id': ids[n], 'remove': True}], line_id=ids[n])] if idle_here else []
+            out.append(issue('weaker', [n, *at], {'covers': covers, 'always': always, 'today': {'reach': reach, 'of': len(people[n])}},
+                             count=len(people[n] & set().union(*(people[k] for k in at))), fixes=[_fix('acknowledge', True), *gone]))
         for k, n in duplicates(rule):
             out.append(issue('duplicate', [k, n], fixes=[_fix('remove', True, [{'line_id': ids[n], 'remove': True}], line_id=ids[n]),
                                                        _fix('remove', False, [{'line_id': ids[k], 'remove': True}], line_id=ids[k])]))
@@ -2742,6 +2913,12 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
             if n in counting_ends:
                 out.append(issue('counting_ends', [n], {key: counting_ends[n][key] for key in ('counting_end', 'validity_end')},
                                  fixes=[_fix('acknowledge', True)]))
+            block, most = _settings(rule, line).get('block_quota', {}), (line.get('numbers') or {}).get('max') or {}
+            # Not of a maximum of 0: any work breaks it, however its day is counted, so there is nothing to ask.
+            if (active[n] and most.get('value') not in (None, 0) and most.get('level', 'mandatory') in (None, 'mandatory') and _kinds(rule, line) == ['block_quota']
+                    and block.get('window_days') == 1 and block.get('window_alignment', 'rolling') == 'rolling' and block.get('metric') in ('duties', 'scheduled_hours')):
+                out.append(issue('calendar_day', [n], {'max': most['value'], 'metric': block['metric']}, fixes=[
+                    _fix('own_line', False, [{'line_id': ids[n], 'split': True}], line_id=ids[n]), _fix('acknowledge')]))
             end = end and date.fromisoformat(str(end))
             soon_over = end and today < end and (end - today).days - 1 <= soon
             if n in running_out or soon_over and not (one_block(rule, line) and _continued(lines, n, today)):
@@ -2786,7 +2963,7 @@ def attention(rows, would, today, findings=(), soon=ENDING_DAYS, planned=None):
 
 
 # Facts that move with the day or a rota, not with the rule: they never expire an acknowledgement.
-_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered'})
+_VOLATILE = frozenset({'days', 'count', 'drafts', 'covered', 'today'})
 
 
 def fingerprint(issue, lines):

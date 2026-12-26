@@ -170,9 +170,7 @@ def _legacy_projection_scope(projected, original, indexes):
     definition = projected["definition"]
     if definition["rule"]["kind"] == "block_quota":
         projected["_quota_line_indices"] = indexes
-        if len(indexes) < len(original):
-            projected["_quota_template_people"] = sorted({line["person_id"] for line in original if line.get("person_id")})
-    elif not definition.get("listed_only") and len(indexes) < len(original):
+    if not definition.get("listed_only") and len(indexes) < len(original):
         kept = set(indexes)
         projected["_legacy_shadow_rows"] = [
             *projected.get("_legacy_shadow_rows", []),

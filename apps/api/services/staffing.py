@@ -985,8 +985,8 @@ def fill_options(db, actor, value: s.FillOptionsInput, *, progress=None, cancell
     rows, _ = check_people(source, shift, replaced, candidates, index=index, finding=finding,
                           supervisor_person_id=value.supervisor_person_id, include_reason_short=True,
                           prohibits_override=prohibits_override, progress=page if progress else None, cancelled=cancelled,
-                          own_role=change_list)
-    return {**base, 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
+                          own_role=change_list, nobody=(left := {}))
+    return {**base, **({'handover': left} if left else {}), 'evaluated_at': m.now().isoformat(), 'candidates': ready_rows(rows)}
 
 
 def fill_slot(shift, replaced=None):
@@ -1295,7 +1295,7 @@ def supervision_plan(index, shift, kept, candidate, info, *, selected=None, reta
 
 def check_people(source, shift, replaced, candidates, best=False, index=None, *, retain_assignment=False, finding=None,
                  supervisor_person_id=None, include_reason_short=False, session_safety=True, prohibits_override=None,
-                 progress=None, cancelled=None, holds=None, own_role=False):
+                 progress=None, cancelled=None, holds=None, own_role=False, nobody=None):
     """Each of `candidates` (not already on the session) checked for one place on it: eligibility, then only the
     findings adding them creates (see fill_options). Returns (rows in name order, the slot they would take).
 
@@ -1310,6 +1310,7 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
     `retain_assignment`: Why compares the same seat, including its named supervisor and lead flag.
     `holds` (issues.seat_duties): each candidate is tried leading and supervising as the person replaced did.
     `own_role`: each candidate is checked as `joining_fields` says and the change then makes them (a published duty, and Replace).
+    `nobody`: a dict that receives who may take over from the person replaced if nobody comes (published duties only).
     `finding`: a server-validated current session issue; resolves is unknown unless the existing covered trial
     checks all its constraints. Only session-local minimum cover is supported for additions, not replacements."""
     from datetime import timedelta
@@ -1617,12 +1618,14 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                         'start': lo.isoformat(), 'end': hi.isoformat()}
         return None
 
-    def handing_over(candidate):
+    def handing_over(candidate=None):
         """Who takes the lead and the trainees if this person comes: they do where they may, else somebody already here.
+        Without a candidate nobody comes.
 
         Returns the other seats and the candidate as they are then, and the answer for the list: per role everybody who
         may take it, and the one it goes to unless the coordinator chooses (None: they have to, or nobody can)."""
-        pid = candidate['person_id']
+        comes = [candidate] if candidate else []
+        pid = candidate and candidate['person_id']
         def person(ident):
             return {'person_id': ident, 'display_name': source['people'][ident]['display_name']}
         def taker(able):
@@ -1630,32 +1633,35 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 ident != pid, source['people'][ident]['display_name'].casefold(), ident))]
             return rows, pid if pid in able else rows[0]['person_id'] if len(rows) == 1 else None
         seats, answer = kept, {}
-        if led and not leadership.still_led(lead_data, {**shift, 'participants': [*kept, candidate]}):
+        if led and not leadership.still_led(lead_data, {**shift, 'participants': [*kept, *comes]}):
             others = [p for p in kept if not p.get('team_lead')]
             if not leadership.has_rule(lead_data, shift):
                 # No rule asks for a lead: nobody has to be named and nobody is, unless the coordinator wants one.
-                answer['team_lead'] = {'choices': taker({p['person_id'] for p in (candidate, *others)})[0],
+                answer['team_lead'] = {'choices': taker({p['person_id'] for p in (*comes, *others)})[0],
                                        'person_id': None, 'optional': True}
             else:
                 able = set()
-                for seat in (candidate, *others):
-                    duty = {**shift, 'participants': [p for p in (*kept, candidate) if p is not seat]}
+                for seat in (*comes, *others):
+                    duty = {**shift, 'participants': [p for p in (*kept, *comes) if p is not seat]}
                     if not leadership.nomination_failures(lead_data, duty, seat,
                                                           boundaries=leadership.lead_order_boundaries(lead_data, duty)):
                         able.add(seat['person_id'])
                 choices, chosen = taker(able)
                 answer['team_lead'] = {'choices': choices, 'person_id': chosen}
                 trial = chosen or next((row['person_id'] for row in choices), None)
-                seats, [candidate] = hand_over(seats, trial, {}), hand_over([candidate], trial, {})
+                seats, comes = hand_over(seats, trial, {}), hand_over(comes, trial, {})
         for ident in trainees:
             trainee = {**next(p for p in seats if p['person_id'] == ident), 'supervisor_person_id': None}
-            others = [p for p in seats if p['person_id'] != ident] + [candidate]
+            others = [p for p in seats if p['person_id'] != ident] + comes
             # The same choices as for a trainee who joins: grant, rank, capacity and pairing are the validator's.
             plan = supervision_plan(index, shift, others, trainee, {}, choices_only=True)
             choices, chosen = taker({row['supervisor_person_id'] for row in plan['supervision']['choices']} if plan else ())
             answer.setdefault('supervision', []).append({**person(ident), 'choices': choices, 'supervisor_person_id': chosen})
             seats = hand_over(seats, None, {ident: chosen or next((row['person_id'] for row in choices), None)})
-        return seats, candidate, answer
+        return seats, comes[0] if comes else None, answer
+
+    if nobody is not None and (led or trainees):
+        nobody.update(handing_over()[2])
 
     def check(pid, mine, week, hours, qualification=None, exclusion=None, *, cover=False):
         def explained(row, report=None):

@@ -16612,6 +16612,19 @@
         "default": null,
         "title": "Assignment Stamp"
       },
+      "handover": {
+        "anyOf": [
+          {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Handover"
+      },
       "evaluated_at": {
         "format": "date-time",
         "title": "Evaluated At",
@@ -111654,7 +111667,7 @@
     "$defs": {
       "DutyHandover": {
         "additionalProperties": false,
-        "description": "Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty.",
+        "description": "Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards.",
         "properties": {
           "team_lead_person_id": {
             "anyOf": [
@@ -111725,7 +111738,8 @@
           "move",
           "cancel",
           "add",
-          "swap"
+          "swap",
+          "supervise"
         ],
         "title": "Kind",
         "type": "string"

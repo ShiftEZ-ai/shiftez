@@ -14,9 +14,9 @@ import {personPill} from './person_pill.js';
 import type {Row} from './types.js';
 import {pendingChanges,makeChange,undoChange,submitChanges,withdrawChanges,replaceOptions,supervisorQuestions,type SupervisorQuestion,
   type ChangeSet,type ChangeCommand,type ChangeReply,type PublishedChange,type Urgency,absenceWords,absenceCategoryWord,type AbsenceCategory} from './published_changes_api.js';
-import {ABSENCE_CATEGORIES,type StaffingSupervisionPlan} from './generated.js';
+import {ABSENCE_CATEGORIES,type DutyHandover,type StaffingSupervisionPlan} from './generated.js';
 import {PARTICIPATION} from './terms.js';
-import {handoverCommand,handoverWords} from './handover.js';
+import {handoverCommand,handoverFields,handoverOpen,handoverWords,type Handover} from './handover.js';
 import {menu as openMenu,opens} from './dom.js';  // the shared menu (UX › controls S2b)
 import {segmented,select} from './dom.js';  // the one segmented choice (UX › controls S6)
 import {panelSearch} from './dom.js';  // the one search box in a panel (UX › controls S10)
@@ -146,7 +146,9 @@ function changeWhat(c:PublishedChange,hooks:PublishedHooks,byId:Map<string,Row>)
   const comes=(id?:string)=>id?hooks.name(id)+roleWords(c.joined?.find(j=>j.person_id===id),hooks.name):'?';
   return c.kind==='replace'?[`${old?hooks.name(old):'?'} → ${c.person_id?hooks.name(c.person_id):'?'}${roleWords(c,hooks.name)}`,...handoverWords(c.handover,hooks.name,ledBy(s,c.assignment_id))].join(' · '):c.kind==='add'?`+ ${c.person_id?hooks.name(c.person_id):''}${roleWords(c,hooks.name)}`
     :c.kind==='swap'?`${comes(old)} ⇄ ${comes(other)}`:c.kind==='cancel'?(s?s.type_snapshot.name:'Session')+' · closed'
-    :c.kind==='move'?`${comes(old)} → ${t?sessionWhen(t,hooks.zone):'another session'}`:`${old?hooks.name(old):'?'} · absent${absentWhy(c)}`;
+    :c.kind==='move'?`${comes(old)} → ${t?sessionWhen(t,hooks.zone):'another session'}`
+    :c.kind==='supervise'?`${c.person_id?hooks.name(c.person_id):'?'} · supervised by ${c.supervisor_person_id?hooks.name(c.supervisor_person_id):'?'}`
+    :[`${old?hooks.name(old):'?'} · absent${absentWhy(c)}`,...handoverWords(c.handover,hooks.name,ledBy(s,c.assignment_id))].join(' · ');
 }
 
 /** The top bar's chip: "2 changes · not sent" (teal, opens the list) or "1 change waiting" (gold). `shown` is the rota on
@@ -238,11 +240,13 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
     const away=awayOn(s),awayP=closing?[]:(s.participants as Row[]).filter(p=>away.has(String(p.person_id))&&!changed.has(p.id));
     // SW3-A-18: a staged absence keeps its Replace (cover added on top of it) after leaving the Replace step.
     const absentP=closing?[]:(s.participants as Row[]).filter(p=>changes.some(c=>c.kind==='absence'&&c.status==='draft'&&c.assignment_id===p.id));
+    const unsupervised=closing?[]:[...new Set(changes.flatMap(c=>(c.status==='draft'?c.must_fix||[]:[]).filter(f=>f.code==='SUPERVISION_PAIRING').map(f=>String(f.person_id))))];
     // One ⋯ per person (the shared menu); none while a change to this session waits for approval or it is being closed,
     // nor for a person this session's changes already move (their change has its own Undo).
     const menu=(p:Row)=>{if(inReview||closing||changed.has(p.id))return null;const who=hooks.name(p.person_id),isAway=away.has(String(p.person_id));
       const b:HTMLButtonElement=opens(iconButton(`Change ${who} on this session`,'dots',()=>openMenu(b,`Change ${who}`,[
         {label:'Replace…',icon:'people',run:()=>pick(p)},{label:'Swap with another duty…',icon:'swap',run:()=>swap(p,b)},
+        ...(p.participation==='trainee'?[{label:'Change supervisor…',icon:'people' as const,run:()=>supervise(String(p.person_id))}]:[]),
         // SW3-A-28: why they are absent is asked once, here (one press each, acting at once with Undo), never again on Replace.
         ...(isAway?[]:REASONS.map(r=>({label:`Mark absent · ${absenceCategoryWord(r)}`,icon:'leave' as const,run:()=>void absent(p,r)}))),{label:'Move to another session…',icon:'route',run:()=>move(p,b)}],{placement:'below-end'}),{class:'bare'}),'menu');
       return b;};
@@ -266,6 +270,8 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
       :closing?[el('span',{class:'grow'}),button('Open in Changes',()=>openChanges(pub,hooks),'secondary small')]
       :[...awayP.map(p=>withIcon(button(`Replace ${hooks.name(p.person_id)}…`,()=>pick(p),'primary small'),'people')),
         ...absentP.map(p=>withIcon(button(`Replace ${hooks.name(p.person_id)}…`,()=>pick(undefined,true,p),'primary small'),'people')),
+        // A trainee who stays and has lost their supervisor: named here, beside the problem it solves (#5095).
+        ...unsupervised.map(id=>withIcon(button(`Choose who supervises ${hooks.name(id)}…`,()=>supervise(id),'primary small'),'people')),
         withIcon(button('Add a person',()=>pick(),'secondary small'),'plus'),el('span',{class:'grow'}),button('Close the session…',()=>cancel(),'ghost danger small')])));
   }
   const wasNow=(c:PublishedChange)=>{const old=personOf(s,c.assignment_id);
@@ -368,8 +374,10 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
    *  D38 reviewed: an absence never closes a session by itself. When nobody is left on it (maintenance
    *  `sessions[].closes_session`), that is said before anything is sent, with Replace as the primary; closing it is only
    *  the coordinator's explicit "Close the session" (the audited, undoable cancellation). */
-  async function absent(p:Row,why:AbsenceCategory){const who=hooks.name(p.person_id);
-    const r=await makeChange(pub,{kind:'absence',shift_id:s.id,assignment_id:p.id,absence_reason:why,reason:`${who} absent`},set()).catch(e=>{reportError(e);return null;});
+  async function absent(p:Row,why:AbsenceCategory,handover?:DutyHandover){const who=hooks.name(p.person_id);
+    // Others depend on them: who takes over is asked first, among those who stay (#5095). Nobody has to be named.
+    if(!handover&&(p.team_lead||(s.participants as Row[]).some(q=>q.supervisor_person_id===p.person_id)))return takeOver(p,why);
+    const r=await makeChange(pub,{kind:'absence',shift_id:s.id,assignment_id:p.id,absence_reason:why,reason:`${who} absent`,handover},set()).catch(e=>{reportError(e);return null;});
     if(!r)return;after(r);
     if(!r.change.sessions?.some(x=>(x as {closes_session?:boolean}).closes_session)){session();notify(`${who} marked absent. The change is not sent yet.`,'success',{label:'Undo',run:()=>undo(r.change.id)});return;}
     setHead(`${who} absent`,stepSub,back);
@@ -379,12 +387,27 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
         button('Close the session…',()=>cancel(true),'secondary small'),
         withIcon(button(`Replace ${who}…`,()=>pick(undefined,true,p),'primary small'),'people')));}
 
+  /** Before an absence: who leads and who supervises the trainees, from those who stay (the same fields as on Replace). */
+  function takeOver(p:Row,why:AbsenceCategory){const who=hooks.name(p.person_id),step=el('div',{class:'pc-step'},working('Checking who can take over…'));
+    setHead(`${who} absent`,stepSub,back);show(step);
+    replaceOptions(pub,s,p,set()).then(({result,set:ready})=>{keep(pub,ready);if(!step.isConnected)return;
+      if(!result.handover)return absent(p,why,{team_lead_person_id:null,supervisors:[]});  // another lead stays, and no trainee
+      const left={handover:result.handover} as unknown as Row,go=withIcon(button('Mark absent',()=>absent(p,why,handoverCommand(left)),'primary small'),'leave');
+      const paint=()=>{const h=left.handover as Handover|undefined,open=handoverOpen(left)||(h?.supervision||[]).some(t=>!t.supervisor_person_id)||!!h?.team_lead&&!h.team_lead.optional&&!h.team_lead.person_id;
+        step.replaceChildren(handoverFields(left,paint)||'',open?el('p',{class:'muted'},'With nobody named, this stays open and cannot be sent.'):'');};
+      paint();show(step,el('footer',{class:'form-footer pc-foot'},button('Cancel',()=>session(),'ghost small'),el('span',{class:'grow'}),go));
+      (step.querySelector<HTMLElement>('select')||go).focus();
+    }).catch(e=>{step.replaceChildren(note((e as Error).message,'error',e),button('Try again',()=>takeOver(p,why),'secondary small'));});
+  }
+  /** A trainee who stays gets another supervisor from the duty. The only one who may is named at once; several are asked. */
+  const supervise=(person:string)=>{void exchange({kind:'supervise',shift_id:s.id,person_id:person,reason:`Another supervisor for ${hooks.name(person)}`},hooks.name(person)).catch(reportError);};
+
   /** Swap and Move pick their other side with the shared picker, from this publication's future sessions in view. */
   const others=()=>hooks.sessions().filter(x=>x.id!==s.id&&changeable(x)&&(x.publication_id||pub)===(s.publication_id||pub));
   /** Adds a swap or a move. Where several people may supervise a trainee who comes, nothing is saved yet: they are chosen
    *  here, and it is sent again with them. */
   async function exchange(cmd:ChangeCommand,who:string){
-    const word=cmd.kind==='swap'?'Swap':'Move';
+    const word=cmd.kind==='swap'?'Swap':cmd.kind==='move'?'Move':'Supervisor';
     let r:ChangeReply;
     try{r=await makeChange(pub,cmd,set());}
     catch(error){
@@ -393,9 +416,10 @@ export function publishedSession(dock:Dock,s:Row,pub:string,hooks:PublishedHooks
       const go=button(word,()=>{},'primary small',{type:'submit',form:'pc-supervisor'});
       const form=el('form',{class:'pc-step',id:'pc-supervisor'},...fields.nodes,failed) as HTMLFormElement;
       form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;go.disabled=true;
-        try{await exchange({...cmd,supervisors:{...cmd.supervisors,...fields.values()}},who);}
+        const named=fields.values();
+        try{await exchange(cmd.kind==='supervise'?{...cmd,supervisor_person_id:named[cmd.person_id!]}:{...cmd,supervisors:{...cmd.supervisors,...named}},who);}
         catch(err){go.disabled=false;failed.replaceChildren(failure(err,`The ${word.toLowerCase()} was not added.`));}});
-      setHead(`${word} ${who}`,stepSub,back);
+      setHead(cmd.kind==='supervise'?`Supervisor for ${who}`:`${word} ${who}`,stepSub,back);
       show(form,el('footer',{class:'form-footer pc-foot'},button('Cancel',()=>session(),'ghost small'),el('span',{class:'grow'}),go));
       fields.nodes[0]?.querySelector('select')?.focus();
       return;

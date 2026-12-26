@@ -6735,6 +6735,8 @@ class FillOptionsResult(Schema):
     slot: dict[str, Any]
     source_fingerprint: Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
     assignment_stamp: AssignmentStamp | None = None
+    # Replacing somebody on a published duty: who may take over from them if nobody comes (as each candidate's `handover`).
+    handover: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     evaluated_at: datetime
     candidates: list[dict[str, Any]]
     basis: str
@@ -7117,13 +7119,14 @@ class HandoverSupervisor(Schema):
 
 
 class DutyHandover(Schema):
-    """Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty."""
+    """Who leads, and who supervises each trainee of the person who leaves, among those on the duty afterwards."""
     team_lead_person_id: ID | None = None
     supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
 
 
 class PublicationChangeInput(Decision):
-    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
+    # `supervise`: somebody already on the duty (`supervisor_person_id`) supervises a trainee who stays on it (`person_id`).
+    kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap', 'supervise']
     shift_id: ID
     assignment_id: ID | None = None
     person_id: ID | None = None
@@ -7134,7 +7137,7 @@ class PublicationChangeInput(Decision):
     # Swap and Move: who supervises each trainee who comes.
     supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
-    # Replace only: asked for when others depend on the person who leaves. Never decided silently.
+    # Replace: asked for when others depend on the person who leaves. Absence: named or left open. Never decided silently.
     handover: DutyHandover | None = None
 
 

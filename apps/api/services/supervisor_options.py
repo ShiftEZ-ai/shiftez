@@ -345,12 +345,12 @@ def supervisor_choices(db, actor, workspace, proposed, *, shift_id, trainee_pers
                            input_token=source.get('fingerprint') if has_prep else None)
 
 
-def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pick=False):
+def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pick=False, besides=None):
     """Name a supervisor for each trainee among `comers` ([(session id, person id)]) in this `proposed` draft content.
 
     The one in `chosen` ({trainee: supervisor}), else the only one who may. Where several may, whoever plans chooses, so
     nothing is saved before; with `pick`, for a swap between two colleagues, the one already named stays while they may, else
-    `pick_order` decides, and nobody is asked. Where nobody may, the trainee has none, for the check to say. Changes the comers' places in `proposed` only."""
+    `pick_order` decides, and nobody is asked. `besides` is never named: the one a trainee has now. Where nobody may, the trainee has none, for the check to say. Changes the comers' places in `proposed` only."""
     data, chosen, open_choices, trainees = None, dict(chosen or {}), [], set()
     shifts = {row['id']: row for row in proposed['shifts']}
     for shift_id, person_id in comers:
@@ -362,7 +362,7 @@ def name_supervisors(db, actor, workspace, proposed, comers, chosen=None, *, pic
         if not verdict['is_trainee']:
             continue
         trainees.add(person_id)
-        able = verdict['eligible_ids']
+        able = [ident for ident in verdict['eligible_ids'] if ident != besides]
         if person_id in chosen:
             require(chosen[person_id] in able, 'SUPERVISOR_SELECTION_INVALID',
                     'This supervisor cannot take this pairing; choose a current option.', 422)

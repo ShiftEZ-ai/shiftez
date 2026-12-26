@@ -2647,6 +2647,7 @@ export type FillOptionsResult = {
   "slot": Record<string, unknown>;
   "source_fingerprint": string;
   "assignment_stamp"?: string | null;
+  "handover"?: Record<string, unknown> | null;
   "evaluated_at": string;
   "candidates": Array<Record<string, unknown>>;
   "basis": string;
@@ -5040,7 +5041,7 @@ export type PublicationAudiencePreview = {
 
 export type PublicationChangeInput = {
   "reason": string;
-  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap";
+  "kind": "replace" | "absence" | "move" | "cancel" | "add" | "swap" | "supervise";
   "shift_id": string;
   "assignment_id"?: string | null;
   "person_id"?: string | null;

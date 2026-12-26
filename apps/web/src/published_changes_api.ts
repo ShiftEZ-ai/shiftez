@@ -8,7 +8,7 @@ import {fillOptions} from './candidates.js';
 import type {Row} from './types.js';
 import {ABSENCE_CATEGORIES,ABSENCE_CATEGORY_LABELS,type AbsenceReportInput,type DutyHandover,type PublicationChangeReach} from './generated.js';
 
-export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add';
+export type ChangeKind='replace'|'swap'|'absence'|'cancel'|'move'|'add'|'supervise';
 export type ChangeStatus='draft'|'submitted'|'approved'|'published'|'withdrawn';
 export type Urgency='urgent'|'routine';
 /** One change of a publication's list. The changed sessions (and the changed people's other duties) are what is checked,

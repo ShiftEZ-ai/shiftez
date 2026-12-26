@@ -6492,6 +6492,8 @@ export type RuleRelaxInput = {
   "workspace_id": string;
   "person_id": string;
   "binding_line_id": string;
+  "conflict_job_id"?: string | null;
+  "conflict_key"?: string | null;
   "number"?: "min" | "max" | "target" | "priority" | "session_priority" | "lead_priority" | "apply" | null;
   "starts_on": string;
   "ends_on": string;

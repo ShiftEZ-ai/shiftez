@@ -11751,7 +11751,10 @@ const reasonLine=(x:Row)=>{const m=String(x.message||'');
 function shortfallBlock(r:Row,next:string,limit=3):HTMLElement{
   const s:Row=r.summary||{},places=Number(s.open_places_count||0),sessions=Number(s.sessions_affected||0);
   const reasons=rankedReasons(s),proven=Math.min(places,Number(s.proven_open_places||0));
-  const title=!places?'Some places cannot be filled':proven>=places?`${plural(places,'place')} cannot be filled with the current people and rules`
+  const title=!places?'Some places cannot be filled':r.status==='requirements_conflict'&&proven<places
+    ?(proven?`${plural(proven,'place')} cannot be filled with the current people and rules · ${plural(places-proven,'other open place')} not decided`
+      :`${plural(places,'open place')} remain undecided`)
+    :proven>=places?`${plural(places,'place')} cannot be filled with the current people and rules`
     :`${plural(places,'place')} could not be filled${proven?` · ${proven} of them cannot be with the current people and rules`:''}`;
   return el('div',{class:'shortfall'},outcome('err',title,[sessions?`${plural(sessions,'session')} affected.`:'',next].filter(Boolean).join(' ')),
     reasons.length?el('ul',{class:'shortfall-reasons','aria-label':'Main reasons'},...reasons.slice(0,limit).map(x=>el('li',{},reasonLine(x),
@@ -11950,7 +11953,7 @@ function proposalSummary(data:WorkspaceData|null,job:Row,o:{editable:boolean;opt
   // `applied`: the run is history; what the draft did after it is said beside the saved draft (savedDraft).
   const facts=runFacts(job),saved=s.score_saved??s.score,absence=facts.keptAbsence,now=data||o.now||null,applied=job.status==='applied';
   const retained=data&&o.panel&&absence?runIssueCard(data,absence,byId.get(absence.shift_id),close,o.strict):undefined;
-  const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false))):'';
+  const clash=isClash(facts)&&now?clashCard(facts.conflict!,clashHooks(now,close,!applied&&!(data&&o.strict!==false),String(job.id))):'';
   // Everything the review counts and lists is the run's own; the saved draft has its own place after it (savedDraft).
   const found=runFindings(job,facts,{person:id=>name('people',id),why:!clash,at:o.panel?'panel':'dialog'});
   const fixed=resultHead(facts,{changes,scoreDelta:saved?scoreDelta(s.score_before,saved):null,stale:drifted(job)||!data,optimality:o.optimality,proofSaid:proofSaid(r),strict:o.strict,nextIssue:retained?.words,kept,from:found.from});
@@ -12038,9 +12041,9 @@ const mayEditDraft=(w:Row)=>w.status==='draft'&&!w.archived_at&&may('planning.dr
  *  people eligible, open the rules. Nothing changes without the coordinator's press; a relax re-reads the rota. Who may
  *  not change the draft gets none of them (mayEdit), only the ways to the pages they may open. `changed`: the draft is
  *  another than the run read. */
-function clashHooks(data:WorkspaceData,close:()=>void,changed=false):ClashHooks{
+function clashHooks(data:WorkspaceData,close:()=>void,changed=false,jobId?:string):ClashHooks{
   const go=(run:()=>unknown)=>()=>{close();return run();};
-  return {mayEdit:mayEditDraft(data.workspace),changed,again:go(()=>setUpRun(data.workspace.id)),ruleName:(id:string)=>String(find('policies',id)?.name||''),person:(id:string)=>name('people',id),
+  return {mayEdit:mayEditDraft(data.workspace),changed,jobId,again:go(()=>setUpRun(data.workspace.id)),ruleName:(id:string)=>String(find('policies',id)?.name||''),person:(id:string)=>name('people',id),
     ...(allowed('rules')?{openRule:(id:string,opts?:RuleSourceTarget)=>go(()=>openRuleSource(id,opts).catch(reportError))()}:{}),
     ...(allowed('people')?{eligibility:()=>go(()=>{openFiltered('people',{status:['Active']});navigate('people');})()}:{}),
     clinic:(id:string)=>name('services',id),
@@ -12098,7 +12101,7 @@ async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/
     const again=()=>{const id=rota!.workspace.id;close();if(!directCheck(rota!.workspace,'Checked again from an older check',()=>openIssues(id)))openIssues(id);};
     body.append(findingsBlock(r as unknown as Evaluation,{...checkOf,age:checkAge(result,rota?.current_fingerprint)},currentDraft?again:undefined),details);return;}
   const reviewable=!sequenceStepResult(result)&&!!r.validation&&['candidate_feasible','candidate_with_gaps','unknown_time_limit'].includes(r.status);
-  if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close,!!stale)):'');}
+  if(r.status==='requirements_conflict'){const facts=runFacts(result);body.append(shortfallBlock(r,'',Infinity),isClash(facts)&&rota?clashCard(facts.conflict!,clashHooks(rota,close,!!stale,String(result.id))):'');}
   else if(r.status==='needs_more_time')body.append(outcome('neutral','More search time needed',result.sequence_bound?'The linked scheduling step stopped.':GENERATION_RESUME_NOTE));
   else if(sequenceStepResult(result)&&r.validation)body.append(linkedStepOutcome(result));
   else if(reviewable)body.append(proposalSummary(stale?null:rota,result,{editable,now:rota,strict:!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint),optimality:candidateOptimality(result,!!rota&&currentGeneration(result,rota)&&strictlyCurrent(result,rota.current_fingerprint)),panel:false,close}));
@@ -13344,10 +13347,11 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
           more.input.addEventListener('input',()=>{again.textContent=`Run again for ${said()}`;});
           continuation=again;feedback.append(more.wrap);
         }
-      }else if(infeasible){shortfall=latest;const firstId=(result.summary?.open_places||[])[0]?.shift_id||placeShortages(result.diagnostics).find(d=>d.shift_id)?.shift_id,
+      }else if(infeasible){shortfall=latest;const facts=runFacts(latest),conflictSessionIds=((facts.conflict?.causes||[]) as Row[]).flatMap(c=>(c.session_ids||[]) as string[]),
+          firstId=conflictSessionIds[0]||(result.summary?.open_places||[])[0]?.shift_id||placeShortages(result.diagnostics).find(d=>d.shift_id)?.shift_id,
           first=data.shifts.find(x=>x.id===firstId);
         reasons=shortfallBlock(result,continuationAllowed?'Fill everything else now; these places stay open for you.':'Nothing was changed.');
-        const facts=runFacts(latest),clash=isClash(facts),act=clash&&continuationAllowed;
+        const clash=isClash(facts),act=clash&&continuationAllowed;
         // Nothing more happens until the person chooses (on_conflict 'report', the owner's default). A clash: two choices.
         // Stop and fix the rules (this rota's rules beside the schedule), or Fill everything else (each broken rule a
         // must-fix that blocks publishing). Without a clash the footer offers Fill everything else (shortfall).
@@ -13355,7 +13359,7 @@ async function schedulingPanel(target:HTMLElement,data:WorkspaceData,editable:bo
         const choices=act?el('section',{class:'auto-choices','aria-label':'Rules conflict'},el('div',{class:'actions'},
             button('Stop and fix rules',()=>openRotaRules(),'secondary'),button('Fill everything else',()=>fillRest(latest),'primary',{disabled:!runnable(),why:runReason()})),
           el('p',{class:'hint'},icon('alert'),CONFLICT_COST)):'';
-        feedback.append(reasons,clash?clashCard(facts.conflict!,{...clashHooks(data,()=>{}),...(act?{leaveOpen:()=>fillRest(latest)}:{})}):'',choices,
+        feedback.append(reasons,clash?clashCard(facts.conflict!,{...clashHooks(data,()=>{},false,String(latest.id)),...(act?{leaveOpen:()=>fillRest(latest)}:{})}):'',choices,
           el('div',{class:'actions'},first?button('Show on schedule',()=>showOnSchedule(first),'secondary small'):'',
             allowed('people')?button('Open People',()=>navigate('people'),'secondary small'):''),
           // A hand-off, not a dead end: who can change eligibility when it is not you (no extra authority is given here).

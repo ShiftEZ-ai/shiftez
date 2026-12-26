@@ -947,15 +947,46 @@ def relax_seed(db, actor, policy_id, value):
             'SAFETY_EXCEPTION', 'Safety rules cannot be relaxed for a person', 422)
     workspace = scoped(db, m.Workspace, value.workspace_id, actor)
     require(workspace.status == 'draft' and workspace.archived_at is None, 'WORKFLOW_STATE', 'Only a current draft can be adjusted', 409)
-    require(workspace.starts_on <= value.starts_on < value.ends_on <= workspace.ends_on,
-            'RELAX_PERIOD', 'Choose the blocker period inside this rota', 422)
     data = domain_snapshot(db, workspace)
+    source_cause = None
+    if value.conflict_job_id:
+        source = db.scalar(select(m.Job).where(
+            m.Job.id == value.conflict_job_id, m.Job.workspace_id == workspace.id,
+            m.Job.department_id == actor.department_id, m.Job.kind == 'generation',
+            m.Job.status == 'succeeded'))
+        require(source is not None, 'CONFLICT_SOURCE_REQUIRED', 'The conflict source is not a completed run for this draft', 409)
+        result = source.result if isinstance(source.result, dict) else {}
+        conflict = result.get('conflict') if isinstance(result.get('conflict'), dict) else None
+        require(source.input_fingerprint == data.get('fingerprint') and conflict and conflict.get('proven') is True,
+                'CONFLICT_SOURCE_STALE', 'Run the auto-schedule again before previewing this adjustment', 409)
+        source_key = value.conflict_key
+        source_cause = next((cause for cause in conflict.get('causes', [])
+                             if isinstance(cause, dict) and cause.get('key') == source_key), None)
+        require(source_cause is not None, 'CONFLICT_SOURCE_REQUIRED', 'The adjustment is not one of the proven conflict choices', 409)
+        allowed = any(d.get('kind') == 'propose_cap_change'
+                      and d.get('rule_id') == policy.id
+                      and d.get('line_id') == line['id']
+                      and value.person_id in (d.get('person_ids') or [])
+                      for d in source_cause.get('decisions', []) if isinstance(d, dict))
+        require(allowed, 'CONFLICT_SOURCE_REQUIRED', 'The adjustment is not one of the proven conflict choices', 409)
+    # A conflict may cover a wider period than this rota.  The preview is for
+    # the intersection only, while the normal rule-page flow remains bounded by
+    # the same two sources of truth.
+    line_start, line_end = when(policy.definition['rule'], line)
+    line_start = date.fromisoformat(str(line_start)) if line_start else None
+    line_end = date.fromisoformat(str(line_end)) if line_end else None
+    starts_on = max((x for x in (value.starts_on, workspace.starts_on, line_start) if x is not None))
+    ends_on = min((x for x in (value.ends_on, workspace.ends_on, line_end) if x is not None))
+    require(starts_on < ends_on, 'RELAX_PERIOD', 'Choose a period inside this rota and binding line', 422)
+    if starts_on != value.starts_on or ends_on != value.ends_on:
+        value = value.model_copy(update={'starts_on': starts_on, 'ends_on': ends_on})
     validation = evaluate(data, _skip_rounds=True)
     no = policy.definition['rule']['lines'].index(line)
     blockers = [f for f in finding_observations(validation) if f.get('severity') == 'error' and
         f.get('rule_id') == policy.id and f.get('person_id') == value.person_id and
         ((f.get('detail') or {}).get('line') == no or (f.get('detail') or {}).get('line_id') == line['id'])]
-    require(blockers, 'BINDING_LINE_REQUIRED', 'Choose the binding line of this person’s current blocker', 409)
+    if not source_cause:
+        require(blockers, 'BINDING_LINE_REQUIRED', 'Choose the binding line of this person’s current blocker', 409)
     numbers = {key for finding in blockers for key in (finding.get('detail', {}).get('slot') or '').split('+')
                if key in line['numbers']}
     numbers = numbers or set(line['numbers'])

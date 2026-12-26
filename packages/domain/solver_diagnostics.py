@@ -127,6 +127,20 @@ def explain_conflict(model, data, control, seconds):
         control.diagnostic_deadline = previous
 
 
+def merge_decisions(decisions):
+    """Keep shared choices grouped while retaining one cap choice per person."""
+    import json
+    merged = {}
+    for row in decisions:
+        excluded = ('session_ids',) if row.get('kind') == 'propose_cap_change' else ('person_ids', 'session_ids')
+        key = json.dumps({k: v for k, v in row.items() if k not in excluded}, sort_keys=True)
+        target = merged.setdefault(key, {**row, 'person_ids': set(), 'session_ids': set()})
+        for field in ('person_ids', 'session_ids'):
+            target[field].update(row[field])
+    return [{**row, 'person_ids': sorted(row['person_ids']), 'session_ids': sorted(row['session_ids'])}
+            for row in merged.values()]
+
+
 def _explain_conflict(model, data, control, seconds, started):
     deadline = started + seconds
     control.check()
@@ -234,15 +248,7 @@ def _explain_conflict(model, data, control, seconds, started):
                               'person_ids': [], 'session_ids': session_ids, 'places': places,
                               'requires_approval': False, 'effect_status': 'not_checked'})
     import hashlib
-    import json
-    merged = {}
-    for row in decisions:
-        key = json.dumps({k: v for k, v in row.items() if k not in ('person_ids', 'session_ids')}, sort_keys=True)
-        target = merged.setdefault(key, {**row, 'person_ids': set(), 'session_ids': set()})
-        for field in ('person_ids', 'session_ids'):
-            target[field].update(row[field])
-    decisions = [{**row, 'person_ids': sorted(row['person_ids']), 'session_ids': sorted(row['session_ids'])}
-                 for row in merged.values()]
+    decisions = merge_decisions(decisions)
     people_ids = sorted({pid for r in requirements for pid in r['person_ids']})
     session_ids = {sid for r in requirements for sid in r['session_ids']}
     cause_session_ids, cause_service_ids = session_context(

@@ -211,7 +211,7 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
                                 'required': need, 'open': missing, 'unusable': {}, 'exclusion_counts': [], 'people': [], 'blocked_by': [],
                                 'message': message})
             continue
-        unusable, blocked, unexplained, tried, people = Counter(), Counter(), 0, 0, []
+        unusable, blocked, unexplained, unchecked, tried, eligible_count, people = Counter(), Counter(), 0, 0, 0, 0, []
         exclusions = {}
         for row in evidence_by_shift[sid]:
             check()
@@ -228,8 +228,9 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
                 if REASON_KIND.get(code, 'NOT ELIGIBLE') != 'NOT ELIGIBLE':
                     people.append({'person_id': pid, 'kind': REASON_KIND[code], 'code': code, 'rule_id': None, 'rule': None})
                 continue
+            eligible_count += 1
             if tried >= trial_limit:
-                unexplained += 1
+                unchecked += 1
                 continue
             tried += 1
             found = sorted(blocking(shift, pid), key=lambda f: (f['code'], f['rule_id'] or ''))
@@ -253,10 +254,11 @@ def summarise(data, validation, evidence, editable, *, diagnostics=(), explain_l
         parts += [_people(n) + ' ' + label for label, n in unusable.most_common()]
         if blocked:
             parts.append('blocked by ' + ', '.join(f'{name} ({n})' for name, n in blocked.most_common()))
-        if unexplained and not shortages_by_shift[sid]:
-            parts.append(_people(unexplained, 'other eligible ') + ' needed elsewhere or for supervision')
+        if unchecked and not shortages_by_shift[sid]:
+            parts.append(f'{tried} of {eligible_count} eligible people checked; {unchecked} not checked')
         open_places.append({'shift_id': sid, 'start': shift['start'], 'end': shift['end'], **duty_labels(data, shift),
                             'required': need, 'open': missing, 'unusable': dict(unusable), 'people': people[:people_limit],
+                            'checked': tried, 'eligible': eligible_count, 'unchecked': unchecked,
                             'exclusion_counts': [{'code': code, 'service_id': service, 'rule_id': rule, 'people': len(ids)}
                                 for (code, service, rule), ids in exclusions.items()],
                             'blocked_by': [{'name': name, 'people': n} for name, n in blocked.most_common()],

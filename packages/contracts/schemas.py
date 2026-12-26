@@ -12814,6 +12814,11 @@ class RuleRelaxInput(Schema):
     workspace_id: ID
     person_id: ID
     binding_line_id: ID
+    # A cap shown from a proven auto-schedule clash may be previewed before the
+    # draft itself exceeds the cap.  The source is optional for the existing
+    # rule-page adjustment flow.
+    conflict_job_id: ID | None = None
+    conflict_key: str | None = None
     number: Literal['min', 'max', 'target', 'priority', 'session_priority', 'lead_priority', 'apply'] | None = None
     starts_on: date
     ends_on: date

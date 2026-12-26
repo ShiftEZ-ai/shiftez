@@ -111,6 +111,10 @@ export function stricterBehind(large:Shown[],others:Shown[]):string{
 }
 /** A rule without a number: the first sentence of what it asks, and where, when that sentence does not say it. */
 function wordsOf(l:DayLine,name:Name):string{
+  if(l.rule.kind==='balance_goal'){
+    const metric=String(l.rule.metric||'duties').replace(/_/g,' ');
+    return `${l.name} · ${metric}, by days available`;
+  }
   const w=whereOf(l,name),said=ruleSentence(l.rule,{scope:l.scope} as unknown as Row,name).split('. ')[0].replace(/\.$/,'');
   const place=[w.clinics.length&&!said.includes(w.clinics[0])?few(w.clinics):'',...w.rest.split(', ').filter(x=>!said.includes(x.split(' +')[0])),said.includes(w.when)?'':w.when];
   return [said,...place,night(l.until)].filter(Boolean).join(' · ');
@@ -128,7 +132,7 @@ export function dayTopics(lines:DayLine[],person:string,name:Name):Topic[]{
     const drawn=numbered?shown(holds,person,name,true).sort(order):[],most=foremost(drawn);
     if(drawn.some(s=>s.where))for(const s of drawn)s.where||='In all';
     const [title,unit]=titleOf(all[0]);
-    return {title,unit,mandatory:holds.some(l=>l.severity==='mandatory'&&!l.exception?.whole),holds:drawn,most,
+    return {title,unit,mandatory:holds.some(l=>l.severity==='mandatory'),holds:drawn,most,
       replaced:numbered?shown(of('replaced'),person,name,false).sort(order):[],idle:numbered?shown(of('no_effect'),person,name,true,coverOf).sort(order):[],
       words:numbered?[]:[...new Set(holds.map(l=>wordsOf(l,name)))]};
   }).filter(t=>t.holds.length||t.words.length||t.replaced.length);
@@ -208,8 +212,9 @@ function topicEl(t:Topic,lines:DayLine[],o:DayOptions,hits:DayLine[]):HTMLElemen
   // What a finding is about is never behind a press.
   const large=t.holds.filter(s=>t.most.includes(s)||about(s)),others=t.holds.filter(s=>!large.includes(s)),numbers=t.holds.map(s=>numberEl(s,o,false,hit));
   const more=others.length?opens([`+${others.length} also hold`,stricterBehind(large,others)].filter(Boolean).join(', '),numbers.filter((_,i)=>others.includes(t.holds[i]))):'';
-  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},t.unit?`${t.title} · ${t.unit}`:t.title,mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
-    el('div',{},el('div',{class:'pd-nums'},...numbers,more,...words.slice(0,2),words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
+  const fairShare=t.title==='Fair share'&&t.words.length===1,heading=fairShare?t.words[0]:(t.unit?`${t.title} · ${t.unit}`:t.title);
+  return el('section',{class:'pd-topic'+(t.words.length?' pd-plain':'')},el('h3',{},heading,mine.length>1?el('span',{class:'pd-this'},badge('This finding','warn')):''),
+    el('div',{},el('div',{class:'pd-nums'},...numbers,more,...(fairShare?[]:words.slice(0,2)),fairShare?'':words.length>2?el('span',{class:'muted'},`+${words.length-2}`):'',
       !t.holds.length&&!words.length?el('span',{class:'muted'},'No limit'):'',idle.length?opens(`${idle.length} not used`,unused,idle.some(about),'pd-unused'):''),...unused),
     '');
 }

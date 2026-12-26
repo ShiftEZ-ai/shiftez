@@ -16,14 +16,19 @@ from apps.api.auth import _local_today, require_role
 from apps.api.errors import Problem, require
 from apps.api.serialization import record
 from apps.api.snapshots import snapshot_hash, workspace_shifts
-from packages.domain.time import aware
 from packages.contracts import schemas as s
-from packages.domain.time import local_stamp
+from packages.domain.time import aware, local_stamp
 from packages.domain.validation import person_active_on
+
 from . import catalogue, former_staff, imports, planning
 from .common import expected, scoped
 from .people import active_people_on
-from .score_check_parser import prepare_score_check_file, parse_score_check_file, person_match_days, ScoreCheckParseError
+from .score_check_parser import (
+    ScoreCheckParseError,
+    parse_score_check_file,
+    person_match_days,
+    prepare_score_check_file,
+)
 
 
 _ROW_REFUSAL_CODES = {'OUTSIDE_WORKSPACE', 'CONFIGURED_DURATION_REQUIRED', 'DURATION_LIMIT'}
@@ -482,7 +487,8 @@ def update(db, actor, command, settings):
             extraction = copy.deepcopy(source.extraction)
             extraction['files'][0]['group'] = source.group
             source.extraction = extraction
-        if {'starts_on', 'ends_on'} & edit.model_fields_set and source.format in {'csv', 'tsv', 'xlsx'}:
+        if ({'starts_on', 'ends_on'} & edit.model_fields_set
+                and source.format in {'csv', 'tsv', 'xlsx'} and source.extraction_job_id is None):
             source.extraction = parse_score_check_file(source.content, source.file_name, file_ref=source.file_ref,
                                                        **extraction_context(db, actor, source, dated_people=True))
     batch.revision += 1

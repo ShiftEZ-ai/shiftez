@@ -9,7 +9,7 @@ import {onSessionReset,serverChecking} from './api.js';
 import {supervisedBy} from './planner_teams.js';
 import {describePerson,fullNameOf} from './person_label.js';
 import {leaveLayer} from './planner_people.js';
-import {absentFrom,isClosed} from './planner_logic.js';
+import {absentFrom,isClosed,findingsNow} from './planner_logic.js';
 import {attendance,benchFill,coverOf,hourFacts,NOT_ALONE,restFact,rotaWords,shortRest,SHORT_REST,dutyColour,lacking,openPlaces,resolveQueue,roving,type Duty,type WeekHooks} from './planner_week.js';
 import {leftToChoose,moreReasons,reasonLines,reasonsCut,sayFinding as findingWords} from './findings.js';
 import {rankOn} from './team_view.js';
@@ -111,11 +111,11 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   // Set against the person's own limit of duties, else of hours, where the rota's rules give one for these days.
   const quotaOf=indexQuotas(w.validation?.quota_report?.rows||[],days,w);
   const loadNode=(pid:string,work:Load)=>{
-    const near=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),own=near[0],over=near.some(x=>quotaOver(x.m!.row,x.n));
-    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row.amount);};
+    const all=(['duties','hours'] as const).map(k=>({k,m:quotaOf(pid,k),n:work[k]})).filter(x=>x.m&&!x.m.period),near=all.filter(x=>x.m!.row),own=near[0],over=all.some(x=>x.m!.over||quotaOver(x.m!.row,x.n));
+    const say=(k:'duties'|'hours')=>{const m=near.find(x=>x.k===k);return totalText(k,work[k],m?.m!.row!.amount);};
     const node=el('span',{class:'wg-load'+(over?' over':''),'data-tip':`${say('duties')} ${work.duties===1&&!near.some(x=>x.k==='duties')?'duty':'duties'} · ${say('hours')} on these days${over?' · over their limit':''}`},
       own?say(own.k):work.duties?`${work.duties} · ${shorten(work.hours)} h`:'0',over?el('span',{class:'sr-only'},' over their limit'):null);
-    if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.m!.row.amount))));node.append(bar);}
+    if(own){const bar=el('span',{class:'pg-bar'+(over?' over':''),'aria-hidden':'true'},el('span',{}));(bar.firstChild as HTMLElement).style.setProperty('--fill',String(Math.min(1,own.n/Math.max(1e-9,own.m!.row!.amount))));node.append(bar);}
     return node;};
   const live=()=>hooks.live?.()||h.data,sessionNow=(id:string)=>live().shifts.find(s=>s.id===id&&!s.context);
   const sessionName=(s:Row)=>labelOf(services.get(s.service_ids?.[0]))||String(s.type_snapshot.name);
@@ -173,15 +173,15 @@ export function peopleBench(h:BenchHost,top?:number):HTMLElement{
   /** Who is away from a duty they still hold on these days, and how many. */
   function away():Map<string,number>{
     const out=new Map<string,number>(),d=live(),found=new Map<string,Row[]>();
-    for(const f of (d.workspace.validation?.findings||[]) as unknown as Row[])if(f.shift_id)found.set(f.shift_id,[...(found.get(f.shift_id)||[]),f]);
-    for(const s of rota)if(!s.context&&!isClosed(s)&&!s.locked&&shown.has(h.dayOf(s)))for(const id of absentFrom(s,String(d.workspace.status),found.get(s.id)))if(people.has(id))out.set(id,(out.get(id)||0)+1);
+    for(const f of findingsNow(d.workspace))if(f.shift_id)found.set(f.shift_id,[...(found.get(f.shift_id)||[]),f]);
+    for(const s of rota)if(!s.context&&!isClosed(s)&&!s.locked&&shown.has(h.dayOf(s)))for(const id of absentFrom(s,String(d.workspace.status),found.get(s.id)||[]))if(people.has(id))out.set(id,(out.get(id)||0)+1);
     return out;
   }
   function coverButton(id:string,name:string,n:number):HTMLElement{
     const b=button(n>1?`Cover all ${n}`:'Cover',()=>{cover={workspace:w.id,person:id};place=null;done=null;find='';redraw();kept();},'secondary small');
     b.setAttribute('aria-label',`${b.textContent}: ${name}`);return b;}
   const fillPlace=(s:Row,replace:string)=>{if(!choosePlace(w.id,s.id,replace))h.fill(s,replace||undefined);};
-  const found=(shift:string)=>((live().workspace.validation?.findings||[]) as unknown as Row[]).filter(f=>f.shift_id===shift);
+  const found=(shift:string)=>findingsNow(live().workspace).filter(f=>f.shift_id===shift);
   /** Who the place needs: what the one leaving did for the others, or what the check says is missing. */
   const needs=(shift:Row,leaving?:Row):string=>leaving?.team_lead?'Team lead':leaving&&(shift.participants as Row[]).some(p=>p.supervisor_person_id===leaving.person_id)?'Supervisor':lacking(found(shift.id));
   const problems=()=>resolveQueue(live(),null).filter(i=>!i.shift.locked);

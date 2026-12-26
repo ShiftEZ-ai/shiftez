@@ -23,6 +23,7 @@ def page(client_modules, body):
 const {el,icon,note,button,footerStatus,addStepHold,whenPressEnds}=await loadModule('dom.js');
 const {ApiError,notReadable,transientRead}=await loadModule('api.js');
 const {fixPills,fixGate}=await loadModule('fix_list.js'),againRead=()=>{};
+const {gateBusy,gateWarns}=await loadModule('rule_check_api.js');
 const {errorWords,toLocal,formatDay}=await loadModule('dom.js');
 const CAPABILITY={COORDINATOR:'coordinator',APPROVER:'approver',PROGRAMME_LEAD:'programme_lead',ADMIN:'admin'},permits=(...ks)=>ks.includes('coordinator');
 const view='schedule',routeParts=['issues'],NEWER_VERSION='',keep=false,startTick=()=>{};
@@ -32,7 +33,7 @@ const readsDone=()=>reads,readsAsked=()=>asked,renderStarted=0,zone=()=>'UTC',fo
 const schedulingSettings={},manualRequests=new Map(),fixCache=new Map(),scheduleCache={drafts:new Map()};
 const held=()=>({workspace:{id:'r1',status:'draft',revision:3,starts_on:'2027-03-01',validation_current:true},shifts:[]});
 const rows=()=>[],activeOn=()=>true,choices=()=>[],departmentToday=()=>'2027-03-01',sidePanel=()=>{},focusOn=()=>{},fixHooks=()=>({}),planningOf=()=>null;
-const lastFixList=()=>null,readyStep=()=>'submit',checkStopFor=()=>null,followCheck=()=>{},gateBusy=()=>false,rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
+const lastFixList=()=>null,readyStep=()=>'submit',checkStopFor=()=>null,followCheck=()=>{},rotaFixGateCheck=()=>({kind:'idle'}),closedSessionReview=()=>[];
 const list={summary:{must:0,could:0,score:72.7,checked_at:'2027-03-01T08:00:00Z'},causes:[]};let listsRead=0;
 const fixListPage=async(column,id,hooks)=>{const l=await hooks.read();column.append(el('div',{class:'fix-body'},fixGate(l.summary,undefined,undefined,hooks.step)));return l;};
 const fixListFor=async()=>{listsRead++;reads+=opts.memory?0:1;return list;};
@@ -105,7 +106,7 @@ console.log(JSON.stringify(await draw(failed({status},'{code}'))));""")
 def test_only_the_same_rotas_fix_list_stays_when_a_read_fails(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    kept = ''.join(re.findall(r'\n(\s*const draftIn = [^\n]*)\n', draw_page)) + '\n' + cut(draw_page, r'\n(\s*const shownBefore = [^\n]*)\n')
+    kept = ''.join(re.findall(r'\n(\s*const draftIn = [^\n]*)\n', draw_page)) + '\n' + cut(draw_page, r'\n(\s*let shownBefore = [^\n]*)\n')
     got = run_node(client_modules, r"""
 const {el}=await loadModule('dom.js');
 const main=el('main',{id:'main','data-loaded-view':'schedule','data-loaded-tab':'issues'},el('p',{},'The list'));document.body.append(main);

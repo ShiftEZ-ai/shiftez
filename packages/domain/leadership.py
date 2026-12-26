@@ -7,6 +7,8 @@ from .conditions import (absolute_values, active_rules, change_points, reported_
 from .staffing_selection import first_tier
 from .time import aware, local_midnight
 from .participation import presence_intervals
+from .generation_scope import pooled_anchor
+from .recurrence import inactive
 
 
 LEAD_QUALIFICATION_MESSAGE = 'This team lead does not meet who may lead this duty'
@@ -51,28 +53,32 @@ def concurrent_groups(data, shift, a=None, b=None):
     bounds are swept from all duty and requirement boundaries, so staggered and
     partial overlaps are evaluated independently. The current duty is always in
     its own group; callers deduplicate rows by ``key/start/end``.
+    A cancelled or closed duty does not take place: it has no group and joins none.
+    A line's obligation comes in one part per local day and clock window. Every part is swept, or an overnight duty
+    would not be cut where another begins or ends after midnight.
     """
+    if inactive(shift):
+        return []
     a, b = aware(a or shift['start']), aware(b or shift['end'])
-    base = [r for r in requirements(data, shift, a, b) if _concurrent(r)]
+    base = {}
+    for r in requirements(data, shift, a, b):
+        if _concurrent(r):
+            base.setdefault(requirement_key(r), r)
     if not base:
         return []
-    all_shifts = [s for s in data.get('shifts', ()) if s.get('id')]
+    all_shifts = [s for s in data.get('shifts', ()) if s.get('id') and not inactive(s)]
     from .validation import coverage_boundaries, coverage_boundary_inputs
     boundary_inputs = coverage_boundary_inputs(data)
     rows = []
-    seen = set()
-    for requirement in base:
-        key = requirement_key(requirement)
+    for key, requirement in base.items():
         matches = []
         for other in all_shifts:
             oa, ob = aware(other['start']), aware(other['end'])
             lo, hi = max(a, oa), min(b, ob)
             if lo >= hi:
                 continue
-            other_req = next((r for r in requirements(data, other, lo, hi)
-                              if _concurrent(r) and requirement_key(r) == key), None)
-            if other_req is not None:
-                matches.append((other, other_req, max(lo, other_req['start']), min(hi, other_req['end'])))
+            matches.extend((other, r, r['start'], r['end']) for r in requirements(data, other, lo, hi)
+                           if _concurrent(r) and requirement_key(r) == key)
         if not matches:
             continue
         points = {a, b}
@@ -86,24 +92,15 @@ def concurrent_groups(data, shift, a=None, b=None):
             duties = [(other, req) for other, req, x, y in matches if x <= lo and hi <= y]
             if not duties:
                 continue
-            marker = (key, lo, hi)
-            if marker in seen:
-                continue
-            seen.add(marker)
             rows.append({'start': lo, 'end': hi, 'key': key, 'requirement': requirement, 'duties': duties})
     return rows
 
 
-def is_group_anchor(data, shift, requirement, a, b):
-    """Only the first duty reports a shared finding for a group interval."""
-    key = requirement_key(requirement)
-    peers = []
-    for candidate in data.get('shifts', ()):
-        lo, hi = max(aware(a), aware(candidate['start'])), min(aware(b), aware(candidate['end']))
-        if lo < hi and any(requirement_key(r) == key and _concurrent(r)
-                           for r in requirements(data, candidate, lo, hi)):
-            peers.append(candidate)
-    return not peers or shift['id'] == min(s['id'] for s in peers)
+def group_anchor(group, selected_ids, focus_ids):
+    """The one duty that reports a shared finding: always one being checked, so the finding is never lost.
+
+    The validator, the solver and the rule map share this choice."""
+    return pooled_anchor((duty['id'] for duty, _ in group['duties']), selected_ids, focus_ids)
 
 
 def concurrent_peer_participants(data, shift):
@@ -111,6 +108,8 @@ def concurrent_peer_participants(data, shift):
 
     Mirrors ``concurrent_groups``: every duty overlapping this one with the same concurrent line.
     """
+    if inactive(shift):
+        return ()
     # Legacy duty-type leads always count one duty; only rule lines can count concurrent duties.
     if not any(_concurrent(policy['definition']['rule']) for policy in _policies(data)):
         return ()
@@ -120,7 +119,7 @@ def concurrent_peer_participants(data, shift):
         return ()
     peers = []
     for other in data.get('shifts', ()):
-        if not other.get('id') or other['id'] == shift['id']:
+        if not other.get('id') or other['id'] == shift['id'] or inactive(other):
             continue
         lo, hi = max(start, aware(other['start'])), min(end, aware(other['end']))
         if lo < hi and any(_concurrent(r) and requirement_key(r) in keys for r in requirements(data, other, lo, hi)):
@@ -129,8 +128,14 @@ def concurrent_peer_participants(data, shift):
 
 
 def lead_turn_pairs(data, shifts=None):
-    """Return flagged assignments counted as one lead turn per shared line/person."""
-    shifts = list(data.get('shifts', ()) if shifts is None else shifts)
+    """Return flagged assignments counted as one lead turn per shared line/person.
+
+    `shifts`: the duties whose turns count, by default those that take place. A closed duty the caller still counts
+    (an absence closure kept in workload targets) is credited as planned."""
+    if shifts is None:
+        shifts = [s for s in data.get('shifts', ()) if not inactive(s)]
+    else:
+        shifts = [{**s, 'cancelled': False, 'closed': False} if inactive(s) else s for s in shifts]
     counted = {(shift['id'], p['person_id']) for shift in shifts for p in shift.get('participants', ())
                if p.get('team_lead')}
     if not counted:

@@ -70,8 +70,16 @@ def test_the_review_adds_up_within_the_run_and_the_saved_draft_stands_apart(brow
         expect(draft).not_to_contain_text('Changed since')
         shot(page, 'review-draft-then-1440', full_page=False)
 
-        _apply(page, h, panel, re.compile(r'^Apply \d+ changes$'))
+        # The results window keeps what decides in view, however long its list (F28).
         dialog = page.get_by_role('dialog', name='Auto-schedule results')
+        page.set_viewport_size({'width': 1440, 'height': 900})
+        panel.get_by_role('button', name='Review latest result', exact=True).click()
+        expect(dialog.get_by_role('button', name='Apply all 5 changes', exact=True)).to_be_in_viewport(ratio=1)
+        shot(page, 'review-window-buttons-1440', full_page=False)
+        dialog.get_by_role('button', name='Close dialog', exact=True).click()
+        page.set_viewport_size({'width': 1440, 'height': 1000})
+
+        _apply(page, h, panel, re.compile(r'^Apply \d+ changes$'))
         panel.get_by_role('button', name='Review latest result', exact=True).click()
         expect(dialog).to_contain_text('Applied to this draft.')
         expect(dialog).not_to_contain_text('Apply checks it')  # applied: nothing is left to check or apply

@@ -653,8 +653,9 @@ function rotaStrip(ctx:Context,today:string,say:(text:string)=>void){
         for(const [a,b] of ranges)barFills.push(key.mark(fill(at(a),`${((Date.parse(b)-Date.parse(a))/864e5+1)/length*100}%`,'published'),'published','lg-rota-published','Published',1));
       }else if(shownRota){
         if(isDraft){
-          if(pct===null)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
-          else if(pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
+          const emptyDraft=shownRota.health?.fresh&&shownRota.health.summary?.session_count===0;
+          if(pct===null&&!emptyDraft)barFills.push(key.mark(fill('0%','100%','draft unknown'),'draft-unknown','lg-rota-draft-unknown','Draft (fill unknown)',3));
+          else if(pct!==null&&pct>0)barFills.push(key.mark(fill('0%',`${pct}%`,'draft'),'draft','lg-rota-draft','Draft',2));
         }else{
           const fromDay=shownRota.starts_on>start?shownRota.starts_on:start,toDay=shownRota.ends_on<end?shownRota.ends_on:end;
           if(outdatedOf(shownRota))barFills.push(key.mark(fill(at(fromDay),span(fromDay,toDay),'outdated'),'outdated','lg-rota-outdated',statusLabel('outdated'),5));

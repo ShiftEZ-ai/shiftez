@@ -325,9 +325,13 @@ def test_the_question_whether_the_session_holds_is_no_use_of_it(client_modules):
       globalThis.fetch=async(path,o)=>{asked.push([path,o.method||'GET',new Headers(o.headers).get('X-Session-Id')]);return answer();};
       const seen=[await api.sessionHolds()];await api.request('/api/me');asked.length=0;
       for(answer of [()=>new Response(null,{status:204,headers}),()=>new Response(null,{status:204,headers:{'X-Session-Id':'other'}}),
-        ()=>new Response(null,{status:401}),()=>new Response(null,{status:503}),()=>{throw new TypeError('no answer');}])seen.push(await api.sessionHolds());
+        ()=>new Response(null,{status:401}),()=>new Response(null,{status:503}),()=>{throw new TypeError('no answer');},
+        ()=>new Response('<html>',{headers:{'Content-Type':'text/html'}})])seen.push(await api.sessionHolds());
+      const real=globalThis.setTimeout;globalThis.setTimeout=(run,ms)=>real(run,ms/1000);  // a minute without an answer
+      globalThis.fetch=(path,o)=>new Promise((_,no)=>o.signal.addEventListener('abort',()=>no(new DOMException('late','AbortError'))));
+      seen.push(await api.sessionHolds());
       console.log(JSON.stringify({seen,asked:[...new Set(asked.map(String))]}));
     """
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
     assert out.returncode == 0, out.stderr
-    assert json.loads(out.stdout) == {'seen': [False, True, False, False, None, None], 'asked': ['/auth/session,HEAD,original-session']}
+    assert json.loads(out.stdout) == {'seen': [False, True, False, False, None, None, None, None], 'asked': ['/auth/session,HEAD,original-session']}

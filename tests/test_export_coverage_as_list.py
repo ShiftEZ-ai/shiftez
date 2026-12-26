@@ -61,8 +61,8 @@ def test_every_combination_reads_the_same_in_the_file_and_in_the_list(client_mod
     findings.append({"code": "SCOPED_COVERAGE_GAP", "severity": "error", "detail": {"affected_shift_ids": ["s0"], "required": 2, "available": 1}})
     # What is grouped under a finding, in short form or naming a session of its own.
     findings.append({"code": "MIN_REST", "severity": "warning", "shift_id": "s1", "detail": {"derived_findings": [
-        {"message": "Synthetic"}, {"code": "MIN_REST", "severity": "error", "shift_id": "s2", "person_id": None, "rule_id": None},
-        {"code": "LEAD_GAP", "severity": "error", "shift_id": "s3", "person_id": None, "rule_id": None}]}})
+        {"message": "Synthetic", "detail": {}}, {"code": "MIN_REST", "severity": "error", "shift_id": "s2", "person_id": None, "rule_id": None, "detail": {}},
+        {"code": "LEAD_GAP", "severity": "error", "shift_id": "s3", "person_id": None, "rule_id": None, "detail": {}}]}})
     index = files.live_coverage_index({"engine_version": ENGINE_VERSION, "contracts": check_contracts(), "coverage": coverage,
                                        "findings": findings})
     assert index is not None
@@ -166,7 +166,7 @@ def test_the_lists_check_is_used_again_and_a_refused_download_makes_none(h, rota
     outside = {"start": "2026-10-04", "end": "2026-12-01"}
     for asked, scope, status in (({"sequence": source["sequence"] + 1}, {}, 409), ({"current": False}, {}, 409),
                                  ({"in_force_until": "2026-10-09"}, {}, 409), ({}, {"range": outside}, 422),
-                                 ({}, {"shift_ids": ["not-a-session-of-this-rota"]}, 404)):
+                                 ({}, {"shift_ids": [m.uid()]}, 404)):
         download(h, "coordinator", {**source, **asked}, status=status, **scope)
     assert csv_rows(download(h, "coordinator", source, shift_ids=[])) == []  # nothing to say, so nothing to check
     assert set(in_file(h, source, "programme_lead").values()) == {"Covered"}
@@ -214,7 +214,10 @@ def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules)
     draft = h.lifecycle(h.detail(full_workspace(h, full))["workspace"], "validate")["workspace"]
     source = draft_source(draft)
     assert heads(h, source) == ["Coverage"]
-    assert in_file(h, source) == {short: "Mandatory headcount gap", full: "Covered"}
+    detail = h.detail(draft)
+    before = in_file(h, source)
+    assert before == the_list_says(client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft")
+    assert before[short].startswith("Mandatory headcount gap") and before[full] == "Covered"
 
     h.policy({"kind": "min_rest", "hours": 11})
     running = h.command("coordinator", "job.create", {"workspace_id": draft["id"], "kind": "validation"},
@@ -228,7 +231,7 @@ def test_an_older_check_says_what_is_wrong_and_that_it_is_old(h, client_modules)
     assert heads(h, source) == ["Coverage (not checked since the last change)"]
     detail = h.detail(draft)
     assert detail["workspace"]["validation_current"] is False
-    assert in_file(h, source) == {short: "Mandatory headcount gap", full: "Unknown"} == the_list_says(
+    assert in_file(h, source) == {short: before[short], full: "Unknown"} == the_list_says(
         client_modules, detail["shifts"], detail["workspace"]["validation"], status="draft", fresh=False)
 
 

@@ -1046,3 +1046,69 @@ def test_department_switch_hides_consent_before_fetching_client_metadata(h, tmp_
     h.app.state.agent_clients = {}
     monkeypatch.setattr(oidc, "public_json", lambda *args, **kwargs: pytest.fail("Unexpected metadata fetch"))
     assert urlsplit(browser_start(h)).fragment == "agent-consent?error=off"
+
+
+def test_unclaimed_consent_cannot_be_claimed_across_identity_department_or_organisation(h, tmp_path):
+    from tests.conftest import TEST_PASSWORD
+
+    enable(h, tmp_path)
+    identity(h, "same_dept_other_user", ["staff"], h.seed["people"][1])
+    with transaction(h.app.state.engine, write=True) as db:
+        dept2 = m.Department(organisation_id=h.seed["organisation_id"], name="Synthetic second department",
+                             agent_access_enabled=True)
+        org2 = m.Organisation(name="Synthetic other organisation", timezone="UTC", week_start=0)
+        db.add_all([dept2, org2])
+        db.flush()
+        db.add(m.RoleBinding(identity_id=h.seed["identities"]["staff"], department_id=dept2.id,
+                             role="staff", starts_on=date(2020, 1, 1)))
+        org2_dept = m.Department(organisation_id=org2.id, name="Synthetic other org department",
+                                 agent_access_enabled=True)
+        org2_person = m.Person(organisation_id=org2.id, display_name="Fictional other org person")
+        db.add_all([org2_dept, org2_person])
+        db.flush()
+        dept2_id, org2_dept_id, org2_person_id = dept2.id, org2_dept.id, org2_person.id
+    identity(h, "other_dept_user", ["staff"], h.seed["people"][1], department=dept2_id)
+    identity(h, "other_org_user", ["staff"], org2_person_id, department=org2_dept_id)
+
+    def login_client(username, department_id=None):
+        client = TestClient(h.app, base_url=h.settings.public_origin)
+        client.headers["origin"] = h.settings.public_origin
+        body = {"username": username, "password": TEST_PASSWORD}
+        if department_id is not None:
+            body["department_id"] = department_id
+        response = client.post("/auth/login", json=body)
+        assert response.status_code == 200, response.text
+        client.headers["x-csrf-token"] = client.cookies["rota_csrf"]
+        return client
+
+    owner_client = login_client("staff", h.seed["department_id"])
+    same_user_other_dept = login_client("staff", dept2_id)
+    same_user_second_session = login_client("staff", h.seed["department_id"])
+
+    path = consent_path(browser_start(h, owner_client, state="owned-state"))
+    consent_id = path.rsplit("/", 1)[1]
+
+    # Before first claim, no other identity, department, or organisation may view or decide the consent.
+    for intruder in (h.client("same_dept_other_user"), h.client("other_dept_user"),
+                     same_user_other_dept, h.client("other_org_user")):
+        assert intruder.get(path).status_code == 404
+        assert intruder.post(path, json={"allow": True}).status_code == 404
+
+    with transaction(h.app.state.engine) as db:
+        row = db.get(m.AgentConsent, consent_id)
+        assert row is not None and row.session_id is None and row.used_at is None
+
+    # Explicit decision semantics: owner still cannot POST before GET claims the consent.
+    assert owner_client.post(path, json={"allow": True}).status_code == 404
+
+    # Happy path: owner claims in session 1; a second session of the same identity is then rejected.
+    details = owner_client.get(path)
+    assert details.status_code == 200, details.text
+    assert same_user_second_session.get(path).status_code == 404
+    assert same_user_second_session.post(path, json={"allow": True}).status_code == 404
+
+    approved = owner_client.post(path, json={"allow": True})
+    assert approved.status_code == 200, approved.text
+    query = parse_qs(urlsplit(approved.json()["redirect_to"]).query)
+    assert query["state"] == ["owned-state"]
+    assert swap_token(h, code=query["code"][0]).status_code == 200

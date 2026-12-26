@@ -773,3 +773,57 @@ def test_availability_override_respects_person_rows_source_lengths():
     })
     assert availability_rows_overrideable(data, pid, START, END, require_match=True) is False
     assert assignment_reason_allowed(data, finding) is False
+
+
+def test_assignment_override_does_not_fall_back_across_template_lines():
+    """An explicit template line/slot on a finding must never fall back to another line's policy for the same rule_id."""
+    from packages.domain.assignment_override import (
+        assignment_override_allowed,
+        assignment_reason_allowed,
+        policy_override_allowed,
+    )
+
+    line1 = {
+        'id': 'rule-1#1', '_source_policy_id': 'rule-1',
+        'template_line': {'id': 'l1', 'line': 1, 'slot': 'max'},
+        'definition': {'severity': 'mandatory', 'exception_allowed': False,
+                       'rule': {'kind': 'max_duties_per_period', 'maximum': 2}},
+    }
+    line2 = {
+        'id': 'rule-1#2', '_source_policy_id': 'rule-1',
+        'template_line': {'id': 'l2', 'line': 2, 'slot': 'max'},
+        'definition': {'severity': 'mandatory', 'exception_allowed': True,
+                       'rule': {'kind': 'max_duties_per_period', 'maximum': 4}},
+    }
+    base_finding = {
+        'code': 'MAX_DUTIES', 'severity': 'error', 'rule_id': 'rule-1',
+        'person_id': 'person-1', 'start': START, 'end': END,
+    }
+    data = {'_active_policies': [line1, line2]}
+
+    # Exact match on line 1 (exception_allowed=False) is refused even though line 2 allows exceptions.
+    finding_line1 = {**base_finding, 'detail': {'line': 1, 'slot': 'max', 'maximum': 2}}
+    assert policy_override_allowed(data, finding_line1) is False
+    assert assignment_reason_allowed(data, finding_line1) is False
+    assert assignment_override_allowed(data, finding_line1) is False
+
+    # Missing exact line/slot match must NOT fall back to line 2's exception_allowed=True policy.
+    finding_line1_other_slot = {**base_finding, 'detail': {'line': 1, 'slot': 'min', 'maximum': 2}}
+    assert policy_override_allowed(data, finding_line1_other_slot) is False
+    assert assignment_reason_allowed(data, finding_line1_other_slot) is False
+    assert policy_override_allowed({'_active_policies': [line2]}, finding_line1) is False
+    assert assignment_reason_allowed({'_active_policies': [line2]}, finding_line1) is False
+
+    # Exact match on line 2 (exception_allowed=True) is still allowed, with full or line-only detail.
+    finding_line2 = {**base_finding, 'detail': {'line': 2, 'slot': 'max', 'maximum': 4}}
+    assert policy_override_allowed(data, finding_line2) is True
+    assert assignment_reason_allowed(data, finding_line2) is True
+    assert assignment_override_allowed(data, finding_line2) is True
+    assert policy_override_allowed(data, {**base_finding, 'detail': {'line': 2}}) is True
+    assert policy_override_allowed(data, {**base_finding, 'detail': {'line': 1}}) is False
+
+    # Line-agnostic findings (no explicit line or slot) still match across policies with the same rule_id.
+    finding_agnostic = {**base_finding, 'detail': {'maximum': 4}}
+    assert policy_override_allowed(data, finding_agnostic) is True
+    assert assignment_reason_allowed(data, finding_agnostic) is True
+    assert policy_override_allowed({'_active_policies': [line1]}, finding_agnostic) is False

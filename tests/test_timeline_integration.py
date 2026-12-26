@@ -10,7 +10,7 @@ from packages.domain.time import aware
 from packages.domain.validation import evaluate
 
 
-def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
+def test_bulk_planned_leave_routes_to_approval_without_bulk_undo(h):
     pid = h.seed['people'][0]
     programme = h.configure('programmes', {'name': 'Synthetic bulk rotation', 'starts_on': '2026-01-01'})['record']
     cohort = h.configure('cohorts', {'name': 'Synthetic bulk cohort', 'programme_id': programme['id'],
@@ -26,7 +26,7 @@ def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
         'private_reason': 'Synthetic pending bulk leave'}}], 'reason': 'Synthetic bulk preview and Undo'}
     preview = h.client('coordinator').post('/api/commands/preview', json={'kind': 'bulk.apply', 'payload': payload})
     assert preview.status_code == 200, preview.text
-    assert preview.json()['counts']['ready'] == 1
+    assert preview.json()['counts']['waiting'] == 1
     with transaction(h.app.state.engine) as db:
         assert db.scalar(select(func.count()).select_from(m.RequestRecord)) == 0
     applied = h.command('coordinator', 'bulk.apply', payload)
@@ -35,10 +35,9 @@ def test_bulk_planned_leave_routes_to_approval_and_undo_withdraws_request(h):
         request_id = request.id
         assert request.status == 'submitted' and request.details['availability_kind'] == 'recorded_leave'
         assert db.scalar(select(func.count()).select_from(m.Availability)) == 0
-    undo = applied['undo']
-    h.command('coordinator', undo['kind'], undo['payload'], undo.get('target_id'), undo.get('expected_revision'))
+    assert applied['counts']['waiting'] == 1 and applied['undo'] is None
     with transaction(h.app.state.engine) as db:
-        assert db.get(m.RequestRecord, request_id).status == 'withdrawn'
+        assert db.get(m.RequestRecord, request_id).status == 'submitted'
 
 
 @pytest.mark.parametrize('kind', ['actual_absence', 'external_commitment', 'off_duty'])

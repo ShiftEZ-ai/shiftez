@@ -777,6 +777,8 @@ class DepartmentContent(Record, Effective, DepartmentRecord, Base):
 
 class EventType(Record, Effective, DepartmentRecord, Base):
     __tablename__ = "event_types"
+    # Keep the ORM metadata aligned with migrations/versions/0082_events.py.
+    active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     name: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text, default="")
     colour: Mapped[str] = mapped_column(String(16), default="", server_default="")
@@ -2326,7 +2328,7 @@ class CalendarFeed(Record, DepartmentRecord, Base):
     identity_id: Mapped[str] = mapped_column(ForeignKey("identities.id"), index=True)
     person_id: Mapped[str] = mapped_column(ForeignKey("people.id"))
     token_hash: Mapped[str] = mapped_column(String(64), unique=True)
-    revoked: Mapped[bool] = mapped_column(Boolean, default=False)
+    revoked: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     hidden_event_type_ids: Mapped[list] = mapped_column(JSON, default=list, server_default="[]")
     detail: Mapped[str] = mapped_column(String(16), default="generic", server_default="generic")

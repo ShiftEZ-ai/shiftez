@@ -780,6 +780,7 @@ class Eligibility:
         self.concerned = [f.get("person_id") for f in findings]  # whom each finding is about; never part of the answer
         findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
                     for f in findings]
+        findings = list({(f["code"], f["message"]): f for f in findings}.values())  # Two gaps can read the same.
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
                                  findings=findings).model_dump()
 

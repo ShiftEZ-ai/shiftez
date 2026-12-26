@@ -1516,6 +1516,7 @@ def switch_account(page, username):
     from .conftest import TEST_PASSWORD
     page.get_by_role('button', name=re.compile(r'^Account menu, ')).click()
     page.get_by_role('menuitem', name='Sign out', exact=True).click()
+    expect(page.get_by_role('button', name='Continue', exact=True)).to_be_visible()  # shown with or without a remembered account
     another = page.get_by_role('button', name='Use another account')
     if another.count():
         another.click()

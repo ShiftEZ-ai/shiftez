@@ -337,7 +337,7 @@ CACHES = {
     "session:person_test_flags": scoped("people"),
     "session:swap_steps": scoped("outbox"),
     **_names("projection", """
-        fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
+        direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
         summary_check_v2 warm workspace_score
     """, scoped("workspace_read_projections")),
@@ -356,11 +356,11 @@ CACHES = {
     **_names("web/src/app", "publishedCache scheduleCache baselineDriftCache academicCache fixCache",
              scoped("departments")),
     "web/src/dom:ruleCache": scoped("departments"),
-    **_names("web/src/person_label", "codeCache levelCache narrowCache", scoped("departments")),
+    **_names("web/src/person_label", "codeCache nowCache narrowCache", scoped("departments")),
+    "web/src/kept_answers:answersCache": scoped("workspaces"),
     "web/src/planner_people:rotationCache": scoped("departments"),
     "web/src/planner_week:ruleCache": scoped("workspaces"),
     "web/src/planner_why:cache": scoped("workspaces"),
-    "web/src/schedule:coverCache": scoped("workspaces"),
     "web/src/table_view:viewCache": scoped("table_views"),
     "web/public/assets/sw:SHELL": platform("Public application shell"),
     "api/oidc:_JWKS_CACHE": platform("Sign-in verification keys"),
@@ -397,12 +397,13 @@ CACHES = {
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
-    **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
+    **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _own_bucket", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
     "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),
     **_names("domain/rule_lines", "_valid _sources _expanded", scoped("policies")),
     "domain/rule_lines:_defaults": platform("Rule schema defaults"),
+    "domain/rule_conflicts:_answer": scoped("policies"),
     "domain/rule_damage:_judged": scoped("policies"),
     **_names("domain/time", "_parsed local_midnight _local_stamp local_clock zone_info parse_date", platform("Calendar arithmetic")),
     **_names("domain/validation", "_authority_intervals _workload_windows", platform("Calendar arithmetic")),

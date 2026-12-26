@@ -303,7 +303,7 @@ const refresh=async()=>{calls.push(['refresh']);};
 let onReadReview=async()=>({o:{conflict:null,drafts:[]},fix:{revision:1,summary:{}}});
 const readRotaReview=async()=>await onReadReview();
 const rotaReviewSummary=()=>({ack:false,gaps:0,blocked:()=>false,payload:()=>({})});
-const area=()=>({input:{value:'',maxLength:0},wrap:el('div')});
+const area=()=>({input:{value:'',maxLength:0,dataset:{}},wrap:el('div')});
 const routineReason=v=>v||'Routine update',plural=(n,s)=>`${n} ${s}`;
 let capturedConfirm=null;
 const formDialog=(title,_sub,build)=>{calls.push(['dialog',title]);const form=el('form');capturedConfirm=build(form);};
@@ -987,7 +987,9 @@ def test_footer_says_a_refused_save_while_another_is_unconfirmed(client_modules)
     (unless the rota in view was checked)."""
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     got = run_api(client_modules, HELD_REPLIES + CHECK_STUBS + r"""
-let dialogs=[];document.querySelectorAll=()=>dialogs;const {automatic}=api,ownSave=()=>true;
+// The sign-in over a kept page is never the window a save was refused in, though it stands on top.
+const cover=new EventTarget();let dialogs=[];document.querySelectorAll=q=>q.includes(':not(.login-resume)')?dialogs:[...dialogs,cover];
+const {automatic}=api,ownSave=()=>true;
 """ + cut(source, CHECK_FRAGMENT) + cut(source, r"\n(let saveErrorIn = null;\nwindow\.addEventListener\('rota-save-failed'.*?)\nwindow\.setInterval") + r"""
 const footer=()=>[saveUnconfirmed,saveError],refuse=()=>window.dispatchEvent(new CustomEvent('rota-save-failed',{detail:{kind:'shift.action',code:'INVALID',message:'Refused'}}));
 const closed=()=>{const d=new EventTarget();dialogs=[d];return ()=>{dialogs=[];d.dispatchEvent(new Event('close'));};};
@@ -1141,3 +1143,40 @@ await orHeld(new Promise(()=>{}));got.already=listening.size;
 setBehind(part,false);console.log(JSON.stringify(got));process.exit(0);
 """)
     assert got == {'ended': 0, 'failed': 'Refused', 'afterFailure': 0, 'meanwhile': 1, 'told': 0, 'already': 0}
+
+
+@pytest.mark.parametrize('body', [
+    "{items:[{target_id:'p1'},{target_id:'p2'}],item_kind:'catalogue.update',common:{catalogue:'people'}}",
+    "{items:[{item_kind:'rule.propose',target_id:'p1',payload:{}}]}",
+])
+def test_an_unconfirmed_bulk_edit_of_records_holds_every_rota_and_names_none(client_modules, body):
+    """As the same edit sent for one record: a person's or a rule's id is never read as a rota's."""
+    got = run_api(client_modules, r'''
+globalThis.fetch=async()=>{throw new TypeError('connection dropped')};
+virtualClock=true;
+const result=await api.command('bulk.apply',''' + body + r''').catch(e=>e.code);
+virtualClock=false;
+console.log(JSON.stringify({result,ids:api.unconfirmedRotaIds(),a:api.stepSaveBlock('A')?.kind}));
+''')
+    assert got == {'result': 'SAVE_UNCONFIRMED', 'ids': [], 'a': 'unconfirmed'}
+
+
+@pytest.mark.parametrize('then,noted', [('signed out', False), ('signed out, another person', False),
+    ('signed out, the same person', True), ('signed in again over the page', True)])
+def test_a_lost_edit_is_remembered_for_its_own_person_only(client_modules, then, noted):
+    """An edit still on its way when the session ends, and lost after it: who sent it is told that it may be stored; the
+    next person is not."""
+    got = run_api(client_modules, f"const then={json.dumps(then)};" + r'''
+let lose,sent,who='first';const onItsWay=new Promise(r=>{sent=r;});
+globalThis.fetch=async path=>path==='/api/me'
+  ?new Response(JSON.stringify({identity_id:who,department:{id:'d1'}}),{headers:{'Content-Type':'application/json','X-Session-Id':'session of '+who}})
+  :new Promise((_ok,no)=>{lose=()=>no(new TypeError('connection dropped'));sent();});
+await api.request('/api/me');
+const edit=api.command('shift.update',{workspace_id:'A',shift_id:'s1'},undefined,4).catch(e=>e.code);
+await onItsWay;const before=api.mayLackOwnSave('A',4);
+if(then==='signed in again over the page')(await api.probeSession()).adopt();
+else{api.clearSessionState();if(then.endsWith('person')){if(then.includes('another'))who='second';await api.request('/api/me');}}
+lose();await edit;api.clearUnconfirmedSave('A');  // the page has read the rota since; a window opened before has not
+console.log(JSON.stringify({before,after:api.mayLackOwnSave('A',4),newer:api.mayLackOwnSave('A',5)}));
+''')
+    assert got == {'before': False, 'after': noted, 'newer': False}

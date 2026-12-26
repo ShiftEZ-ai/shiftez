@@ -1,3 +1,4 @@
+import './signin_cover.js';  // first: every part of the app uses this file, so its listeners are heard before any other
 import {TERMS,UNLINKED_STAFF} from './terms.js';
 import {adoptPicker,closeOrphanPicker,enhanceSelects,openPicker,LONG_LIST} from './picker.js';
 import {sameControl,type ControlKey} from './focus_key.js';
@@ -56,6 +57,8 @@ const iconPaths = {
   monitor:'M3 5h18v11H3zM8 20h8M12 16v4',
   phone:'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM11 18h2',
   pin:'M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6ZM12 15v6',
+  // A place on a duty (Home's next duty).
+  place:'M12 21s7-6.3 7-11.5a7 7 0 0 0-14 0C5 14.7 12 21 12 21ZM14.5 9.5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0Z',
   chevronUp:'m7 15 5-5 5 5',
   chevronDown:'m6 9 6 6 6-6',
   logout:'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
@@ -1112,7 +1115,9 @@ export function signedOutCard(deployment?:string|null,...children:Child[]):HTMLE
   }
   return card;
 }
-let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean} | null = null;
+let openPopover: {node: HTMLElement; anchor: HTMLElement; close: () => void; tryClose: () => void; key?: string; place: () => void; rehome: () => boolean;
+  /** Its unsaved-changes guard, for whatever would close it: another popover, a page change (askDirtyDialog). */
+  dirty: () => boolean; ask: (next: () => void) => void} | null = null;
 /** Whether a menu or popover is open that a redraw of the page would close: one with a key moves to its button drawn again. */
 export const popoverWouldClose=()=>!!openPopover&&!openPopover.key;
 /** The bottom edge of the usable viewport: the status footer's top (its height is --status-footer-height).
@@ -1343,23 +1348,37 @@ export const panelHighlight={
   clear(){for(const n of explained)n.classList.remove('is-explained');explained=[];},
 };
 /** Anchored popover. Closes on Escape, outside click or when another opens; focus returns to the anchor.
- *  A form inside it with unsaved changes is guarded (see guard()): outside click / Escape asks first.
+ *  A form inside it with unsaved changes is guarded (see guard()): outside click / Escape / another popover asks first.
+ *  With `edits`, so is every field in it: its controls wait for its own button (Apply, Keep, Save) and act on nothing before.
  *  With a `key`, a screen that redraws itself can hand the open popover to its new button (adoptPopover).
  *  With `keep` (menu()), the popover itself finds the button that replaced its own after a redraw, or closes. */
-export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: () => void) => void, options: {label: string; placement?: Placement; key?: string; keep?: () => HTMLElement | null} = {label: 'Menu'}) {
+export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: () => void) => void, options: {label: string; placement?: Placement; key?: string; edits?: boolean; keep?: () => HTMLElement | null} = {label: 'Menu'}): (() => void) | undefined {
   // maintenance: a panel taken off the page without close() (a shell redraw) leaves no state behind to toggle "closed".
   if (openPopover && !openPopover.node.isConnected) openPopover.close();
   if (openPopover?.anchor === anchor) { openPopover.tryClose(); return; }
   // Replacing a popover removes its contents: keep the outer opener as the new panel's visible anchor.
   if (openPopover?.node.contains(anchor)) anchor = openPopover.anchor;
-  openPopover?.close();
+  const before = openPopover;
+  if (before?.dirty()) {  // it asks; Discard changes goes on to this one
+    let shut: (() => void) | undefined;
+    before.ask(() => { before.close(); if (anchor.isConnected) shut = popover(anchor, build, options); });
+    return () => shut?.();
+  }
+  before?.close();
   const panel = el('div',{class:'popover',role:'dialog','aria-label':options.label});
-  const g = guard(panel, close, true);
+  const g = guard(panel, close, !options.edits);
+  // A choice of one (segmented) says nothing a field would: it counts here, as nothing in this panel acts at once.
+  if (options.edits) panel.addEventListener('click', e => { if ((e.target as Element).closest('[role=radio][aria-checked=false]')) g.touch(); }, true);
   // preventDefault: a popover inside a modal dialog closes alone (a cancelled Escape keydown is no close request for the dialog).
   // A menu opened from inside this panel (childMenu) closes first, on its own.
   // A search box with text in it (panelSearch) takes Esc first: it clears, the panel stays.
-  const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape' || (e.target as HTMLInputElement | null)?.matches?.('input[type=search]') && (e.target as HTMLInputElement).value) return; e.preventDefault(); e.stopPropagation(); if (childMenu) childMenu.close(true); else g.tryClose(); };
+  // Under the sign-in over a kept page it waits with the page: no key or press there closes it.
+  const waits = () => !panel.closest('.login-resume') && !!document.querySelector('.login-resume');
+  // A window opened over this panel (it stays while it asks) has its own Esc.
+  const beneath = () => { const top = [...document.querySelectorAll('dialog[open]')].at(-1); return !!top && !top.contains(panel); };
+  const onKey = (e: KeyboardEvent) => { if (e.key !== 'Escape' || waits() || beneath() || (e.target as HTMLInputElement | null)?.matches?.('input[type=search]') && (e.target as HTMLInputElement).value) return; e.preventDefault(); e.stopPropagation(); if (childMenu) childMenu.close(true); else g.tryClose(); };
   const onDown = (e: Event) => {
+    if (waits()) return;
     const t = e.target as Node;
     // Its own button toggles it (menu()); anywhere else closes it first.
     if (childMenu) { if (childMenu.node.contains(t) || childMenu.anchor.contains(t)) return; childMenu.close(false); }
@@ -1396,7 +1415,7 @@ export function popover(anchor: HTMLElement, build: (panel: HTMLElement, close: 
     state.anchor.setAttribute('aria-expanded','false'); state.anchor.classList.remove('is-open');
     state.anchor = next; next.setAttribute('aria-expanded','true'); placer?.place(); return true;
   };
-  const state = {node: panel, anchor, close, tryClose: g.tryClose, key: options.key, place: () => {}, rehome};
+  const state = {node: panel, anchor, close, tryClose: g.tryClose, key: options.key, place: () => {}, rehome, dirty: g.dirty, ask: g.tryCloseThen};
   // maintenance: a build that throws still opens, saying so, and reports the error: never a press that does nothing.
   try { build(panel, close); } catch (e) { panel.replaceChildren(el('p',{class:'popover-section muted',role:'alert'},'This could not be shown. '+((e as Error)?.message||''))); reportError(e); }
   // A modal dialog is in the top layer: a panel opened from inside it must live in it, or it renders underneath.
@@ -2211,8 +2230,9 @@ export function notifyUndone(done:Undone,message:string|[before:string,name:stri
 /** An on-screen keyboard covers the lower part of the page (pinch zoom is not one). */
 const keyboardOpen=()=>{const v=window.visualViewport;return !!v&&innerHeight-v.height*v.scale>120;};
 /** Toasts live in the top-most open modal dialog (a modal makes the rest of the page inert, so an Undo behind it could
- *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order. */
-function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal'));return open[open.length-1]||document.body;}
+ *  not be pressed, e.g. a change made from the People side panel), else in the page. Dialogs open in document order.
+ *  Never in the sign-in over a kept page (signin_cover.ts): they wait with the page. */
+function trayHost():HTMLElement{const open=[...document.querySelectorAll('dialog')].filter(d=>d.open&&d.matches(':modal')&&!d.classList.contains('login-resume'));return open[open.length-1]||document.body;}
 /** Moves the tray to the top-most host. While it sits in a dialog, the dialog's closing or removal by any path (a redraw,
  *  page change) hands the tray back, so its toasts and their Undo survive. */
 let trayWatch:MutationObserver|null=null;
@@ -2809,9 +2829,10 @@ export function trackStatusFooter(footer:HTMLElement|null){
 }
 // A reversible save the screen did not report: say so, with Undo.
 if (typeof window !== 'undefined') window.addEventListener('undo-unclaimed', e => notify(String((e as CustomEvent).detail) + '.'));
-/** The live regions announce() keeps (one each; a removed one is put back) and where they belong: the top modal, else the page. */
+/** The live regions announce() keeps (one each; a removed one is put back) and where they belong: the top modal, else the page.
+ *  Never the sign-in over a kept page: nothing of the page is said while it stands. */
 const liveRegions = new Map<string, HTMLElement>();
-const topModal = (): HTMLElement => { const modals = document.querySelectorAll<HTMLElement>('dialog:modal'); return modals[modals.length - 1] || document.body; };
+const topModal = (): HTMLElement => { const modals = [...document.querySelectorAll<HTMLElement>('dialog:modal')].filter(d => !d.classList?.contains('login-resume')); return modals[modals.length - 1] || document.body; };
 /** Say something to screen readers only; `polite` waits for what is being said (a form's problem after its focus move). */
 export function announce(message: string, polite = false) {
   const id = polite ? 'sr-live-polite' : 'sr-live';
@@ -2932,7 +2953,8 @@ const valueOf = (c: Control) => c instanceof HTMLInputElement && (c.type === 'ch
  *  Changes: a field whose value differs from when it opened, a picker choice, or an Add…/Remove…/toggle button
  *  (search boxes and row selection do not count).
  *  A successful form save counts as its new starting point; unrelated commands never clear unsaved edits.
- *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters). */
+ *  `formsOnly` counts only what is inside a <form> (popovers whose other controls apply at once, like filters; one whose
+ *  fields wait for its button opens with `edits`). */
 const guarded = new WeakMap<HTMLElement,() => boolean>();
 /** Whether anything guarded on the page (a dialog, a popover, a side panel) holds unsaved changes. */
 export const guardedDirty = () => [...document.querySelectorAll<HTMLElement>('[data-guarded]')].some(root => guarded.get(root)?.());
@@ -2967,6 +2989,8 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
   });
   const saved=(e:Event)=>{e.stopPropagation();if(e.target instanceof Element)reset(e.target);};
   root.addEventListener('rota-form-saved',saved);
+  // What was discarded in a popover on this window is no change of the window; what its button kept is.
+  root.addEventListener('rota-discarded',e=>{if(e.target!==root)for(const t of touched)if((e.target as Element).contains(t))touched.delete(t);});
   const dispose=()=>{root.removeEventListener('rota-form-saved',saved);if(guarded.get(root)===dirty)guarded.delete(root);};
   const dirty = () => [...touched].some(t => !t.isConnected || !isControl(t) || !initial.has(t) || valueOf(t) !== initial.get(t));
   function tryCloseThen(next:()=>void) {
@@ -2976,7 +3000,7 @@ export function guard(root: HTMLElement, close: () => void, formsOnly = false) {
     if (bar) { bar.querySelector('button')?.focus(); return; }
     const made = unsavedBar(' Close anyway?',
       () => { bar?.remove(); bar = null; afterClose=close; ([...touched].find(t => t.isConnected && t instanceof HTMLElement) as HTMLElement | undefined)?.focus(); },
-      () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; next(); });
+      () => { bar?.remove(); bar = null; const next=afterClose; afterClose=close; root.dispatchEvent(new Event('rota-discarded',{bubbles:true})); next(); });
     bar = made.bar; root.append(bar); made.keep.focus();
   }
   root.dataset.guarded='';guarded.set(root,dirty);
@@ -3480,7 +3504,7 @@ export function showDialog(title: string, description: string, build: (body:HTML
 export function closeDialog(d:HTMLDialogElement){(closers.get(d)||(()=>{d.close();releaseToasts(d);d.remove();}))();}
 /** Going to another page closes the dialogs left open on the previous one, each through its own close (its `onClose`
  *  runs now, before the next page reads the state). `keepWords`: but not the window with someone's own words (showTyped). */
-export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
+export function closeDialogs(keepWords=false){for(const d of document.querySelectorAll<HTMLDialogElement>('dialog[open]:not(.login-resume)'))if(!keepWords||!('typed' in d.dataset))closeDialog(d);}
 /** Text fields someone types in (never a pick from a list or a search), with what each held before they did and what it
  *  held after their last touch: what the page filled in and nobody touched is not theirs. */
 const TYPED_FIELD='textarea,input:is([type=text],:not([type])):not([role=combobox],[aria-autocomplete],[list])';
@@ -3514,7 +3538,7 @@ export const typedWords=(scopes:readonly ParentNode[]):string[]=>{
   return [...(settings.length?[settings.join('\n')]:[]),...typedTexts(scopes).filter(w=>!settings.some(line=>line.endsWith(': '+w)))];
 };
 const typedTexts=(scopes:readonly ParentNode[])=>[...new Set(scopes.flatMap(s=>[...s.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>(TYPED_FIELD)]))]
-  .map(f=>{const h=typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
+  .map(f=>{const h=f.closest('.login-resume')?null:typedIn.get(f);if(!h?.own||h.before===f.value||!sameText(h.last,f.value))return '';
     return h.before&&f.matches(OTHERS_TEXT)?addedWords(h.before,f.value):f.value.trim();}).filter(Boolean);
 /** Gives them back once the form around them had to go: the words alone. */
 export function showTyped(why:string,words:string[]):HTMLDialogElement{
@@ -3524,15 +3548,19 @@ export function showTyped(why:string,words:string[]):HTMLDialogElement{
 }
 /** Leaving a page (Back, a link, the menu) while an open form dialog holds unsaved changes: that dialog asks its own
  *  "Close anyway?" and nothing else happens; Discard changes closes it and goes on to `then`. Windows above it, unchanged,
- *  close first so the question can be answered. False when no open form has unsaved changes (leaving closes them all). */
+ *  close first so the question can be answered. A changed popover asks the same way, before the window it lies on, and what
+ *  is under an answered one asks next. False when nothing open has unsaved changes (leaving closes them all). */
 export function askDirtyDialog(then?:()=>void){
   // Only a form loses what was entered (a window of kept settings, Print or export, closes as before). A form whose save
   // is under way (its Save busy) is on its way to the server: its own save may go on to the next page.
   const open=[...document.querySelectorAll<HTMLDialogElement>('dialog[open]')].reverse(),
     at=open.findIndex(d=>d.querySelector('form')&&guards.get(d)?.dirty()&&!d.querySelector('button[type=submit][aria-busy]'));
-  if(at<0)return false;
+  const pop=openPopover?.node.isConnected&&openPopover.dirty()?openPopover:null,host=pop?open.findIndex(d=>d.contains(pop.node)):-1;
+  const over=host<0?open.length:host,on=()=>{if(!askDirtyDialog(then))then?.();};
+  if(at<0&&!pop)return false;
+  if(pop&&(at<0||over<=at)){for(const d of open.slice(0,over))closers.get(d)?.();pop.ask(()=>{pop.close();on();});return true;}
   for(const d of open.slice(0,at))closers.get(d)?.();
-  const d=open[at];guards.get(d)!.tryCloseThen(()=>{closers.get(d)?.();then?.();});
+  const d=open[at];guards.get(d)!.tryCloseThen(()=>{closers.get(d)?.();on();});
   return true;
 }
 /** A dialog opens on what it is for (WCAG 2.4.3): an [autofocus] control, else its first field, else its primary button,
@@ -3569,10 +3597,12 @@ const dialogOpeners=new WeakMap<HTMLDialogElement,Opener|null>();
 const INTERACTIVE_TRIGGER='button,a[href],[role=button],[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=tab],[role=option],[role=gridcell],[tabindex]';
 let busyOpener:Opener|null=null;
 let recentTrigger:{opener:Opener;at:number}|null=null;
-/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. */
+/** Walk out of ephemeral popovers and child menus to their visible trigger on the page. It runs on every press: a panel
+ *  whose own button lies inside it, or inside its submenu, ends the walk at the element met twice. */
 function resolveTrigger(node:HTMLElement|null):HTMLElement|null{
-  let cur=node;
-  while(cur){
+  let cur=node;const seen=new Set<HTMLElement>();
+  while(cur&&!seen.has(cur)){
+    seen.add(cur);
     if(childMenu?.node.contains(cur)){cur=childMenu.anchor;continue;}
     if(openPopover?.node.contains(cur)){cur=openPopover.anchor;continue;}
     break;
@@ -3727,16 +3757,17 @@ export type HistoryVersion={version:number;saved:string;actor_id?:string;by?:str
  *  a time. Every Configuration section shows its versions through this, so they read and behave the same. */
 export function historyDialog(title:string,valueLabel:string,read:(offset:number)=>Promise<{versions:HistoryVersion[];more:boolean}>,description=''){
   return showDialog(title,description,(body,close)=>{
-    const out=el('div',{}),rows:Child[][]=[];let offset=0,names:Promise<Map<string,string>>|null=null;
-    const failed=(e:unknown)=>{if(!sessionChanged(e))out.replaceChildren(note((e as Error).message,'error',e));};
+    const out=el('div',{}),problem=el('div',{}),rows:Child[][]=[];let offset=0,names:Promise<Map<string,string>>|null=null;
+    // What is shown stays, and the same button asks again.
+    const failed=(e:unknown)=>{if(sessionChanged(e))return;problem.replaceChildren(note((e as Error).message,'error',e));more.textContent='Try again';more.hidden=false;};
     const more=button('Show more',()=>void page().catch(failed),'secondary small');
     const page=async()=>{more.hidden=true;const r=await read(offset);offset+=r.versions.length;
       const who=r.versions.some(v=>!v.by&&v.actor_id)?await (names||=get<{identities:{id:string;display_name?:string}[]}>('/api/access')
         .then(a=>new Map(a.identities.map(i=>[i.id,String(i.display_name||'')])),()=>new Map<string,string>())):new Map<string,string>();
       rows.push(...r.versions.map(v=>[String(v.version),dateUnits([v.saved]),v.by||who.get(v.actor_id||'')||'—',v.value,v.reason,
         v.restore?button('Restore',()=>v.restore!(close),'secondary small',{'aria-label':`Restore version ${v.version}`}):'']));
-      out.replaceChildren(table(['Version','Saved','By',valueLabel,'Reason',''],rows,'No changes yet.'));more.hidden=!r.more;};
-    body.append(out,more);void page().catch(failed);});
+      out.replaceChildren(table(['Version','Saved','By',valueLabel,'Reason',''],rows,'No changes yet.'));problem.replaceChildren();more.textContent='Show more';more.hidden=!r.more;};
+    body.append(out,problem,more);void page().catch(failed);});
 }
 type RefusalAction=(error:unknown,close:()=>void)=>HTMLButtonElement|undefined;
 export function formDialog(title: string, description: string, build: (form:HTMLFormElement)=>()=>Promise<void>, submitLabel='Save', refusalAction?:RefusalAction) {

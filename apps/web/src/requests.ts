@@ -1,4 +1,4 @@
-import {keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
+import {bidi,keptListFailed,hasAccess,CAPABILITY,capabilityForRole,roleForCapability,departmentToday} from './dom.js';
 import {readFailed,alive,unavailableNote,reportError} from './dom.js';  // a failed read: refused (403) or an error with Retry (maintenance)
 /** Requests: leave, unavailability, weekly availability, wishes, swaps and other requests in one list with one status flow
  *. Staff see their own; coordinators and approvers review everyone's, waiting
@@ -630,7 +630,7 @@ function overtimeFields(ctx:Context,form:HTMLElement,chosen:string,allowed?:Elig
     }
     const missing=asked.filter(d=>!result.data.offers.some(o=>o.starts_on===d));
     if(missing.length){
-      status.append(note(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${missing.length-3} more days`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`,'warning'));
+      status.append(note(`${person_id===ctx.me.person_id?'You':fullNameOf(ctx.catalogues.people?.find(p=>p.id===person_id))} can’t be offered overtime on ${missing.slice(0,3).map(d=>formatDate(d)).join(', ')}${missing.length>3?` and ${plural(missing.length-3,'more day')}`:''}: no overtime rule covers ${missing.length>1?'these days':'that day'}.`,'warning'));
       return false;
     }
     status.textContent='Overtime rules cover the selected dates.';
@@ -750,6 +750,11 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
+/** The duties a swap names, in reading order; `named` draws a duty's name (on its own, so its letters never move the date). */
+function swapParts<T>(r:Row,zone:string,named:(name:string)=>T):(T|string)[]{
+  const duty=(a:Row|null)=>a?[named(String(a.type)),` ${formatDate(a.start,zone)}`]:['a duty in return'];
+  return [...duty(r.offered_assignment),...(r.kind==='give'?[' given away']:[' for ',...duty(r.counteroffered_assignment)]),...(r.reason?[' · ',named(r.reason)]:[])];
+}
 function detail(r:Row,zone:string,ctx?:Context){
   if(isOvertime(r))return overtimeWords(r);
   if(r.source==='scheduling_fact'){
@@ -758,7 +763,7 @@ function detail(r:Row,zone:string,ctx?:Context){
   }
   if(r.source==='pattern')return `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}${r.note?' · '+r.note:''}`;
   if(r.source==='wish')return `${plural(r.points,'point')}${r.note?' · '+r.note:''}`;
-  if(r.source==='swap'){const duty=(a:Row|null)=>a?`${a.type} ${formatDate(a.start,zone)}`:'a duty in return';return `${duty(r.offered_assignment)}${r.kind==='give'?' given away':' for '+duty(r.counteroffered_assignment)}${r.reason?' · '+r.reason:''}`;}
+  if(r.source==='swap')return swapParts(r,zone,name=>name).join('');
   // Recorded leave: its note when the department shows reviewers the details (the server decides); its type only when
   // the title does not already say it ("Annual" / "Details: Annual" said it twice).
   if(r.source==='availability')return [leaveTypeName(r)===title(r)?'':leaveTypeName(r),r.private_reason].filter(Boolean).join(' · ');
@@ -776,7 +781,7 @@ export function requestDetailNode(r:Row,zone:string,ctx:Context,full=true):(Node
     if(r.proposer_name||r.proposer_person_id)parts.push(...(parts.length?[' · ']:[]),'proposed by ',personRef(r.proposer_person_id,r.proposer_name,ctx.navigate,{full,missing:'Someone'}));
     return parts;
   }
-  return detail(r,zone,ctx);
+  return r.source==='swap'?swapParts<Node>(r,zone,name=>bidi(name)):detail(r,zone,ctx);
 }
 const detailNode=requestDetailNode;
 /** Duties on rotas still being planned that the request overlaps (schedule_impact: sent to coordinators and approvers). */
@@ -869,7 +874,7 @@ function bulkDecide(ctx:Context,rows:Row[]):BulkAction[]{
       confirmAction(`Approve ${plural(open.length,'request')}`,'Each person is told.',
         reason=>approveWithBalance(undefined,confirmations=>holdUndo(()=>command<{records:Row[]}>('request.decide_many',{
           items:open.map(r=>({id:r.id,expected_revision:r.revision,source:r.source,balance_confirmation:confirmations.get(r.id)})),decision:'approve',reason})),
-          async reply=>{done();notify(`${reply.records.length} requests approved.`);await ctx.refresh();}),'Approve all',undefined,true,false,'Reason',true);}}));
+          async reply=>{done();notify(`${plural(reply.records.length,'request')} approved.`);await ctx.refresh();}),'Approve all',undefined,true,false,'Reason',true);}}));
 }
 /** Decline several: the required reason, what it does to the schedule, and the armed confirm; a dialog on a desktop and
  *  a bottom sheet on a phone. */
@@ -878,12 +883,12 @@ function declineMany(ctx:Context,open:Row[],done:()=>void){
     const reason=area('Reason','',3);reason.input.required=true;reason.input.minLength=3;
     const places=open.reduce((n,r)=>n+(Number(r.impact_count)||0),0),affected=open.filter(affects).length;
     const impact=el('div',{class:'bulk-sheet-impact',role:'status'},icon(affected?'alert':'check'),
-      affected?`${plural(affected,'request')} touch the schedule${places?` · ${plural(places,'place')}`:''}. Declining keeps those duties as they are.`:'No duty is affected.');
+      affected?`${plural(affected,'request touches','requests touch')} the schedule${places?` · ${plural(places,'place')}`:''}. Declining keeps those duties as they are.`:'No duty is affected.');
     // One decision in flight: the button says Saving… and cannot send it twice.
     const go=armed(button(`Decline ${open.length}`,async()=>{if(!reason.input.reportValidity())return;
       go.disabled=true;go.replaceChildren('Saving…');
       try{await holdUndo(async()=>{const reply=await command<{records:Row[]}>('request.decide_many',{items:open.map(r=>({id:r.id,expected_revision:r.revision,source:r.source})),decision:'reject',reason:reason.input.value});
-        close();done();notify(`${reply.records.length} requests declined.`);await ctx.refresh();});}
+        close();done();notify(`${plural(reply.records.length,'request')} declined.`);await ctx.refresh();});}
       finally{if(go.isConnected){go.disabled=false;go.replaceChildren(`Decline ${open.length}`);}}},'danger'),`Confirm decline ${open.length}?`);
     body.append(reason.wrap,impact,el('div',{class:'form-footer'},button('Cancel',tryClose,'secondary'),go));reason.input.focus();});
   if(phoneQuery.matches)dialog.classList.add('bulk-sheet');

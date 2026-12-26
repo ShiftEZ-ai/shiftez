@@ -58,3 +58,18 @@ const search=document.querySelector('.picker-search');search.value='Juniors';sea
 document.querySelector('.picker-actions').querySelectorAll('button').find(b=>b.textContent==='Select all 6 shown').click();
 assert.deepEqual([...selected].sort(),juniors);
 """)
+
+
+def test_holding_backspace_does_not_remove_more_than_one_chosen_person(client_modules):
+    """An initial Backspace removes one chip, while a repeated key leaves the remaining choices intact."""
+    run(client_modules, r"""
+const {openPicker}=await mod('picker.js');
+const anchor=document.createElement('button');main.append(anchor);
+const selected=new Set(['p1','p2']),changes=[];
+openPicker(anchor,main,{label:'People',choices:Array.from({length:8},(_,i)=>({value:'p'+i,label:'Person '+i})),multiple:true,
+  selected,onPick(){},onToggle:(values,on)=>changes.push([values,on])});
+const search=document.querySelector('.picker-search');
+const press=repeat=>{const e=new Event('keydown',{bubbles:true});Object.defineProperties(e,{key:{value:'Backspace'},repeat:{value:repeat}});search.dispatchEvent(e);};
+press(true);assert.deepEqual([...selected],['p1','p2']);assert.deepEqual(changes,[]);
+press(false);assert.deepEqual([...selected],['p1']);assert.deepEqual(changes,[[['p2'],false]]);
+""")

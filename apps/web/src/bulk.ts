@@ -452,5 +452,5 @@ export function byCondition(anchor:HTMLElement,noun:[string,string],base:Selecti
       catch(e){if(!sessionChanged(e)&&mine===turn)count.textContent=(e as Error).message;}},300);};
     b.root.addEventListener('change',recount);
     panel.append(el('div',{class:'dt-pop-label'},'Select by condition'),b.root,count,el('div',{class:'actions'},...acts.reverse()));
-  },{label:'Select by condition',placement:'below'});
+  },{label:'Select by condition',placement:'below',edits:true});
 }

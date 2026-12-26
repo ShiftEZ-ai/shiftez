@@ -425,12 +425,12 @@ def _withdraw_retracted_approval(db, actor, absence):
     must not stay Approved without its leave."""
     request = _record_request(db, actor, absence)
     A = m.Availability
-    if request is None or request.kind != "leave" or request.status != "approved" or db.scalar(select(A.id).where(
+    if request is None or request.kind not in LEAVE_APPROVAL_REQUEST_KINDS or request.status != "approved" or db.scalar(select(A.id).where(
             A.request_id == request.id, A.id != absence.id, A.retracted.is_(False)).limit(1)):
         return
     request.details = {**(request.details or {}), "withdrawn_by": actor.identity_id,
                        "withdrawn_approval": _withdrawn_approval(request, [absence], retracted_record=absence.id)}
-    request.status, request.decision_reason, request.decided_at = "withdrawn", REQUEST_WITHDRAWAL_REASON, m.now()
+    request.status, request.decision_reason, request.decided_at = "withdrawn", withdrawal_wording(request.kind), m.now()
     request.revision += 1
     _request_event(db, actor, request, "request.withdraw", RECORD_RETRACTED_REASON)
 

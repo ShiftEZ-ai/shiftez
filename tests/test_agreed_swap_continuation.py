@@ -18,6 +18,7 @@ from .governance_support import add_department_people, identity, route, swap_aut
 from .test_open_offer_continuation import change_published_by_a_person, continued, give, published_shifts, swap_published_automatically
 from .test_open_swaps import (_base_source_pair, _open_swaps_pg_pool, _open_swaps_sqlite_pool, audience_ready, both, h, payload,  # noqa: F401
                               pg)
+from .test_published_changes import change
 from .test_staff_swaps import fixed_clock  # noqa: F401
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -182,6 +183,48 @@ def test_another_publication_before_the_change_is_prepared_again_keeps_its_step(
     swap = newest(h, row['id'])
     assert swap['status'] == 'reviewing' and h.detail(swap['workspace_id'])['workspace']['status'] == 'submitted'
     assert ended_notices(h, 'staff') == []
+
+
+@pytest.mark.parametrize('first_out', ['the swap', 'the change'])
+def test_an_agreed_swap_and_a_waiting_change_of_the_same_duty_both_go_on_until_one_is_published(both, first_out):  # noqa: F811
+    """A third change is published while both wait. Then the first of the two counts, and the other one ends with its reason."""
+    h = both  # noqa: F811
+    publication, first, second, _ = _base_source_pair(h)
+    one, two, three = h.seed['people'][:3]
+    row = agree(h, publication, first, second)
+    duty = next(shift for shift in published_shifts(h, publication) if shift['participants'][0]['id'] == first)
+
+    def waiting(version):
+        return h.get('coordinator', f'/api/publications/{version}/pending-changes')
+
+    def submit(version):
+        return h.command('coordinator', 'publication.changes.submit', {'reason': 'Review the cover'}, target=version,
+                         revision=waiting(version)['workspace']['revision'])['workspace']
+    change(h, publication, duty, person_id=three)
+    submit(publication)
+    audience_ready(h)
+    latest = unrelated_change(h, publication)
+    audience_ready(h)
+    swap, (cover,) = newest(h, row['id']), waiting(latest)['changes']
+    assert swap['id'] != row['id'] and swap['status'] == swap['effective_status'] == 'reviewing'
+    assert cover['status'] == 'draft' and cover['send_again'] and [ended_notices(h, role) for role in READERS] == [[], [], []]
+
+    def on_duty(version):
+        return [[p['person_id'] for p in shift['participants']] for shift in
+                sorted(published_shifts(h, version), key=lambda shift: shift['start'])[:2]]
+    if first_out == 'the swap':
+        approve(h, swap)
+        done = h.get('staff', '/api/swaps/' + swap['id'])['swap']
+        assert done['status'] == 'published' and on_duty(done['result_publication_id']) == [[two], [one]]
+        ended, = waiting(done['result_publication_id'])['changes']
+        assert (ended['status'], ended['ended']['code']) == ('withdrawn', 'person_left')
+        assert [ended_notices(h, role) for role in READERS] == [[], [], []]
+        return
+    final = h.lifecycle(h.lifecycle(submit(latest), 'approve', 'approver')['workspace'], 'publish')['publication_id']
+    audience_ready(h)
+    assert on_duty(final) == [[three], [two]] and newest(h, row['id'])['status'] == 'withdrawn'
+    all_hear(h, swaps.DUTY_REASSIGNED)
+    assert h.detail(swap['workspace_id'])['workspace']['archived_at']
 
 
 @pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])

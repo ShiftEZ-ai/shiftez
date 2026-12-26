@@ -8,6 +8,7 @@ from .test_client_autoschedule_live import GLOBALS
 from .test_client_empty_picker_next_steps import run
 
 DIST = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&metric=duties'
+AIMED = '/api/fairness/distribution?starts_on=2026-10-01&ends_on=2026-11-01&goal_id=g1&workspace_id=w1'
 GOALS = '/api/fairness/goals?starts_on=2026-10-01&ends_on=2026-11-01'
 
 
@@ -41,6 +42,20 @@ def test_a_rebuilt_insights_page_shares_each_read_until_a_change_can_alter_it(cl
     got = json.loads(out.stdout.strip().splitlines()[-1])
     assert got == {'inFlight': 2, 'answered': 2, 'draft': 3, 'published': 5, 'unnamed': 6, 'signedOut': 7,
                    'goals': 3, 'dist': 4, 'unscoped': 8, 'unscopedChanged': 9}
+
+
+def test_a_goals_own_figures_follow_the_draft_they_count_as_its_card_does(client_modules):
+    api, fairness = ((client_modules/name).as_uri() for name in ('api.js', 'fairness.js'))
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};const sent=[];"
+        "globalThis.fetch=async p=>{sent.push(p);return new Response(JSON.stringify({people:[]}),{status:200});};"
+        f"const api=await import({json.dumps(api)}),f=await import({json.dumps(fairness)});const A={json.dumps(AIMED)},D={json.dumps(DIST)};"
+        "for(const p of [A,A,D])await f.fairnessRead(p);const kept=sent.length;"
+        "api.forgetReads(new Set(['workspace']));await f.fairnessRead(A);await f.fairnessRead(D);"
+        "console.log(JSON.stringify({kept,aimed:sent.filter(p=>p===A).length,guide:sent.filter(p=>p===D).length}));")
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout.strip().splitlines()[-1]) == {'kept': 2, 'aimed': 2, 'guide': 1}
 
 
 def test_fairness_month_year_and_unit_pluralization(client_modules):
@@ -93,7 +108,7 @@ console.log(JSON.stringify({
     assert got == {
         'month': 'Oct 2026',
         'rows': [['Person A', '2.5', '50%'], ['Person B', '5', '100%'], ['Person C', '0', '0%']],
-        'highlighted': 'b', 'action': 'Person B: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
+        'highlighted': 'b', 'action': 'Person B, 5: 5 h in Oct 2026. Show sessions', 'opened': ['b', 'a'],
         'one': 'Person A · Oct 2026 · 2.5 h', 'charts': 0,
     }
 

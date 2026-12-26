@@ -118,7 +118,7 @@ export function keptExisting(job:Row|null|undefined):boolean{
 export function nothingWhy(r:Row|null|undefined,kept=false):string{
   const status=String(r?.status||''),valid=r?.validation;
   if(['translation_error','implementation_error','model_invalid'].includes(status))return `The run's result failed the final rule check${valid?.error_count?` (${mustWords(valid.error_count)})`:''}, so it was not offered. ${jobStop('generation',status).next}`;
-  if(status==='requirements_conflict')return 'Some places can’t be filled by anyone, so nothing else was changed. Review the run to see who and why.';
+  if(status==='requirements_conflict')return 'The mandatory rules cannot all be met together, so nothing else was changed. Review the run to see who and why.';
   if(status==='unknown_time_limit'||status==='needs_more_time'){
     if(r&&stopReason(r)==='operator_stop')return `The search ${GENERATION_STOP_REASONS.operator_stop} before it found a usable rota. Continue the search.`;
     return 'The search time ran out before a better rota was found. Run again with more search time.';
@@ -191,7 +191,7 @@ export function stageReceipt(r:Row):HTMLElement|null{
  *  The clash card relaxes inline (R4); the Fix list's adjust_rota for several people opens adjustForRotaDialog (one
  *  person: the rule line panel, rule_catalogue.ts relaxForPerson). The maintenance calls are rule_check_api.ts's. */
 export type AdjustScope={rule_id:string;line_id?:string|null;slot?:string|number|null;person_ids?:string[];starts_on?:string|null;ends_on?:string|null;
-  expected_policy_revision?:number|null;finding_key?:string|null;evidence_hash?:string|null};
+  expected_policy_revision?:number|null;finding_key?:string|null;evidence_hash?:string|null;conflict_job_id?:string;conflict_key?:string};
 type EffectCounts={cleared:number;added:number};
 type Preview={adjustment:Adjustment|null;effect:ReadOutcome<EffectCounts>|null;fit:RankedFit[]};
 /** The relax seed for one person (maintenance /relax: exact scope and binding number) and what raising it by one would do to
@@ -199,7 +199,8 @@ type Preview={adjustment:Adjustment|null;effect:ReadOutcome<EffectCounts>|null;f
 export async function relaxPreview(d:AdjustScope,person:string|undefined,w:{id:string;revision:number},fit:string[]=[]):Promise<ReadOutcome<Preview>>{
   if(!d.line_id||!person)return {status:'empty',data:{adjustment:null,effect:null,fit:[]}};
   const seedOutcome=await readOutcome(()=>readRelax({rule_id:d.rule_id,person_id:person,binding_line_id:d.line_id!,number:d.slot!=null?String(d.slot):undefined,
-    week_from:d.starts_on||undefined,week_to:d.ends_on||undefined,workspace_id:w.id}),s=>!s?.adjustment);
+    week_from:d.starts_on||undefined,week_to:d.ends_on||undefined,workspace_id:w.id,
+    conflict_job_id:d.conflict_job_id,conflict_key:d.conflict_key}),s=>!s?.adjustment);
   if(seedOutcome.status==='unavailable')return {status:'unavailable',error:seedOutcome.error};
   if(seedOutcome.status==='empty')return {status:'empty',data:{adjustment:null,effect:null,fit:[]}};
   const a=seedOutcome.data.adjustment!;
@@ -446,6 +447,8 @@ export interface ClashHooks{
   eligibility?:(personIds:string[])=>unknown;
   /** The draft the clash belongs to, and what to do once a relax is saved (re-read the rota, footer and Fix list). */
   workspace:{id:string;revision:number};done:()=>Promise<unknown>;
+  /** The generation run that supplied this proven clash, when the card is on a run result. */
+  jobId?:string;
   /** A clinic's name, for where a cause is. */
   clinic:(id:string)=>string;
   /** The person exception flow for one person_exception decision (null where the rule allows none). */
@@ -500,7 +503,7 @@ let relaxSerial=0;
  *  anything applies ("Checking…" while the server works it out, never a guess). `caps`: the server's
  *  propose_cap_change decisions for one non-safety line, one per person. The new limit is one more than the binding
  *  number from the relax seed; without a seed it is typed. */
-function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
+function relaxCard(caps:Row[],h:ClashHooks,conflictKey?:string):HTMLElement{
   const first=caps[0],id=`relax-${++relaxSerial}`;
   const words=el('small',{}),effect=el('p',{class:'relax-effect',role:'status'});
   const reason=el('textarea',{id:id+'-why',rows:2,required:true,minlength:3,class:'relax-reason'}) as HTMLTextAreaElement;
@@ -523,7 +526,8 @@ function relaxCard(caps:Row[],h:ClashHooks):HTMLElement{
     disabledWhy(go,checking?'Checking…':!(amount()>=0)?'Give an amount first.':reason.value.trim().length<3?'Give a reason (3 characters or more).':'');};
   // The first read also ranks every person in the clash (the same adjustment for each); later reads only re-check one.
   const read=(rank=false)=>{const mine=++turn;checking=true;previewOutcome=null;sync();
-    void relaxPreview({...chosen,rule_id:String(chosen.rule_id)} as AdjustScope,person(chosen),h.workspace,rank&&caps.length>1?caps.map(person).filter((x):x is string=>!!x):[])
+    void relaxPreview({...chosen,rule_id:String(chosen.rule_id),...(h.jobId&&conflictKey?{conflict_job_id:h.jobId,conflict_key:conflictKey}: {})} as AdjustScope,
+      person(chosen),h.workspace,rank&&caps.length>1?caps.map(person).filter((x):x is string=>!!x):[])
       .then(outcome=>{if(mine!==turn)return;previewOutcome=outcome;checking=false;if(outcome.status!=='unavailable'&&outcome.data.fit.length)ranked(outcome.data.fit);sync();})
       .catch(e=>{if(!sessionChanged(e))throw e;});};
   async function save(){if(!(amount()>=0))return;
@@ -571,7 +575,7 @@ export function clashCard(conflict:Row,h:ClashHooks):HTMLElement{
   // One relax card per non-safety line (its people are the server's cap decisions for that line).
   const lines=new Map<string,Row[]>();
   if(edit)for(const d of decided)if(d.kind==='propose_cap_change'&&!safe.some(r=>r.rule_id===d.rule_id)){const k=`${d.rule_id}|${d.line_id??d.line}`;lines.set(k,[...(lines.get(k)||[]),d]);}
-  for(const caps of lines.values())decisions.push(relaxCard(caps,h));
+  for(const caps of lines.values())decisions.push(relaxCard(caps,h,cause.key));
   // The server's review_eligibility decision: the people in the clash, for a credentialer to check who may work it.
   const elig=decided.find(d=>d.kind==='review_eligibility'),who=(elig?.person_ids||[]) as string[];
   if(who.length&&h.eligibility)decisions.push(row(edit?'Review who is eligible':'People',`${plural(who.length,'person','people')} in this clash · a credentialer decides`,

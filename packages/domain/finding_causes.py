@@ -794,8 +794,12 @@ class FindingCauses:
                         and scope_matches_throughout(data, policy['definition']['scope'], pid, peer, a, b)}
                 population.update(population_choices)
                 if key not in self.qualified_pools:
+                    # A service-group may combine duty types with different
+                    # rank/programme requirements.  Qualification belongs to
+                    # this peer session, never the first session in the group.
+                    peer_definition = _effective_type_definition_view(data, peer)
                     self.qualified_pools[key] = {pid for pid in data['people'] if qualified(
-                        data, pid, peer, definition, a, b)}
+                        data, pid, peer, peer_definition, a, b)}
                 qualified_population.update(set(population_choices) & self.qualified_pools[key])
             capacity = self.capacity(peer, a, b)
             unbounded |= capacity is None

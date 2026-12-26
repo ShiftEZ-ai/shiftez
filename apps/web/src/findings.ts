@@ -390,7 +390,7 @@ const OUTSIDE=new Set(['marked inactive','without current department membership'
  *  work it cannot, then why nobody can (a missing skill before a rank before clinic eligibility). */
 export function placeReason(p:Row,who:(id:string)=>string):{text:string;fix:PlaceFix}{
   const people:Row[]=p.people||[],free=people.filter(x=>x.kind==='FREE');
-  if(free.length)return {text:free.length===1?`${who(free[0].person_id)} could work it, but the schedule needs them elsewhere`:`${free.length} people could work it, but the schedule needs them elsewhere`,fix:'free'};
+  if(free.length)return {text:free.length===1?`${who(free[0].person_id)} could work it`:`${free.length} people could work it`,fix:'free'};
   if(people.length){
     const counts=new Map<string,number>();
     // Protected time names its rule when one rule protects them all (the server counts "restricted by <rule>").

@@ -62,6 +62,18 @@ def test_disabled_checks_say_nobody_was_checked():
     assert {(r['code'], r['category']) for r in blocked['reasons']} == {('MAX_DUTIES', 'quota_cap')}
 
 
+def test_summary_marks_candidates_after_the_trial_limit_as_unchecked():
+    data = _four_tier_cross_location_world(people=[{'id': _id(f'candidate-{i}'), 'name': f'Candidate {i}'} for i in range(3)])
+    shift = data['shifts'][0]
+    from packages.domain.candidate_evidence import candidate_evidence
+    evidence = [candidate_evidence(data, pid, shift) for pid in data['people']]
+    summary = summarise(data, evaluate(data), evidence, {shift['id']}, trial_limit=1)
+    place = summary['open_places'][0]
+    assert place['checked'] == 1 and place['eligible'] == 3 and place['unchecked'] == 2
+    assert 'needed elsewhere' not in place['message']
+    assert '1 of 3 eligible people checked' in place['message']
+
+
 def _lead_world(*, goals=(), selection_order=None, people=('a', 'b'), categories=None, availability=None, second=False):
     people_specs = [{'id': _id(f'lead-{p}'), 'name': f'Lead {p.upper()}',
                      **({'category_id': _id(f'cat-{categories[p]}')} if categories else {})} for p in people]

@@ -292,7 +292,8 @@ export const lineReachPath=(policyId:string,lineId:string,day:string)=>
 // ---- Relax for this person (B4) ----
 export type RelaxTarget={rule_id:string;person_id:string;person_name?:string;binding_line_id:string;binding_line_no?:number;
   /** The blocker's number slot when the line has several (the server infers it only when unambiguous). */number?:string;
-  week_from?:string;week_to?:string;workspace_id:string;workspace_name?:string;workspace_revision?:number;relax_allowed?:boolean};
+  week_from?:string;week_to?:string;workspace_id:string;workspace_name?:string;workspace_revision?:number;relax_allowed?:boolean;
+  conflict_job_id?:string;conflict_key?:string};
 /** D16: the rota-scoped adjustment (workspace.rule_adjust, line/person/period scope); the person supplies the amount. */
 export type Adjustment={policy_id:string;mode:'set'|'off'|'clear';amount?:number;line_id:string;number:string;person_id?:string;starts_on?:string;ends_on?:string};
 /** The read-only prefill: the person line from the binding line (its where, settings and strength; the person; the
@@ -305,7 +306,8 @@ export type RelaxSeed={catalogue_id:string;catalogue_version:number;expected_pol
 export const promoteSeed=(policyId:string,input:PromoteAdjustmentInput)=>request<PromoteAdjustmentSeed>(`/api/policies/${encodeURIComponent(policyId)}/promote-adjustment`,
   {method:'POST',body:JSON.stringify(input)});
 export const relaxSeed=(t:RelaxTarget)=>request<RelaxSeed>(`/api/policies/${encodeURIComponent(t.rule_id)}/relax`,{method:'POST',
-  body:JSON.stringify({workspace_id:t.workspace_id,person_id:t.person_id,binding_line_id:t.binding_line_id,number:t.number,starts_on:t.week_from,ends_on:t.week_to})});
+  body:JSON.stringify({workspace_id:t.workspace_id,person_id:t.person_id,binding_line_id:t.binding_line_id,number:t.number,starts_on:t.week_from,ends_on:t.week_to,
+    ...(t.conflict_job_id?{conflict_job_id:t.conflict_job_id}:{}),...(t.conflict_key?{conflict_key:t.conflict_key}:{})})});
 
 /** Applies the adjustment to the draft at once (checks and auto-schedule use it); reviewed with the rota (D16). */
 export const applyAdjustment=(workspaceId:string,revision:number,a:Adjustment,amount:number,reason:string)=>command('workspace.rule_adjust',

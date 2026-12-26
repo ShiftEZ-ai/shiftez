@@ -9,7 +9,7 @@ from ortools.sat.python import cp_model
 from packages.contracts.schemas import GenerationOptions, SolverConflictExplanation
 from packages.domain.cp_sat import generate, _prepare
 from packages.domain.solver_control import SolverControl
-from packages.domain.solver_diagnostics import explain_conflict
+from packages.domain.solver_diagnostics import explain_conflict, merge_decisions
 from packages.domain.solver_provenance import policy_name
 from .unit_seed import (
     PgTemplatePool,
@@ -107,6 +107,13 @@ def test_unknown_explanation_keeps_strict_infeasibility_without_inventing_names(
     assert proof['strict_status'] == 'INFEASIBLE' and proof['explanation_status'] == 'UNKNOWN'
     assert not proof['proven'] and not proof['requirements'] and not proof['causes']
     SolverConflictExplanation.model_validate(proof)
+
+
+def test_cap_choices_stay_separate_for_each_person_on_one_line():
+    shared = {'kind': 'propose_cap_change', 'rule_id': 'cap', 'line_id': 'line-1', 'line': 0,
+              'slot': 'maximum', 'session_ids': ['s1'], 'requires_approval': True}
+    merged = merge_decisions([{**shared, 'person_ids': ['p1']}, {**shared, 'person_ids': ['p2']}])
+    assert [row['person_ids'] for row in merged] == [['p1'], ['p2']]
 
 
 def test_conditionally_disabled_impossibility_is_never_a_constant_named_proof():

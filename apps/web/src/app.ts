@@ -6138,10 +6138,10 @@ async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStar
       active:on.map(([,key,value])=>({name:'Only',value,remove:()=>{weekView[key]=false;refilter();}}))};}});
   // What the view drew, as it says itself, taken once and kept with this drawing of this rota. Side by side draws two rotas with
   // the same grids, each after the page, so it has none. A view that says nothing (Year) offers no file of what is shown.
-  const drew=sideBySide||!weekView.kept?null:new Set(weekView.kept),late=new Set(weekView.outside),on=new Set(period.days),hidden=askedDays(planDay,ws).filter(d=>!on.has(d));
+  const drew=sideBySide||!weekView.kept?null:new Set(weekView.kept),on=new Set(period.days),hidden=askedDays(planDay,ws).filter(d=>!on.has(d));
   exportBefore=()=>{const {names=[],rows}=leftNow().left||{},drawn=rows&&new Set(rows.drawn);
     // A row for each person (searched without another drawing) leaves out the sessions nobody shown is on.
-    return {sessions:rota.filter(s=>on.has(toLocal(s.start,zone()).slice(0,10))),names,hidden,shown:drew?rota.filter(s=>drew.has(String(s.id))&&!late.has(String(s.id))
+    return {sessions:rota.filter(s=>on.has(toLocal(s.start,zone()).slice(0,10))),names,hidden,shown:drew?rota.filter(s=>drew.has(String(s.id))
       &&(!drawn||!s.participants.length||s.participants.some(p=>drawn.has(String(p.person_id))))):undefined};};
   // The view's name for the View settings button: the built-in view, its range when it differs, and the drafts layer.
   const viewLabel=SCHED_VIEWS.find(v=>v.key===schedView)!.label+(viewRange?' · '+RANGE_NAMES.find(r=>r[0]===viewRange)![1]:'')+(w&&layerMode!=='edit'?` · ${layerMode==='side'?'Side by side':'Overlay'}`:'');

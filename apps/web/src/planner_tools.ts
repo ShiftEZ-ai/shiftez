@@ -297,8 +297,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
   const v=data.workspace.validation;
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
-  // The List has a night that began the day before; People draws a duty on its first day alone. Week and Coverage say themselves.
-  weekView.kept=visible.filter(s=>layout!=='person'||period.days.includes(toLocal(s.start,zone).slice(0,10))).map(s=>String(s.id));
+  // The List and a phone's day list have them all; Week, People and Coverage then say themselves what they draw.
+  weekView.kept=visible.map(s=>String(s.id));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{

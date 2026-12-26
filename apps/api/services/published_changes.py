@@ -18,7 +18,9 @@ from apps.api.snapshots import (COVER_AUTHORITY_KEYS, COVER_EVIDENCE_FIELDS, COV
                                  domain_snapshot, issued_type_definition, project_series_shifts, snapshot_hash,
                                  workspace_content, workspace_shifts)
 from packages.contracts import schemas as s
+from packages.domain import leadership
 from packages.domain.time import DEFAULT_TIME_ZONE, aware, local_midnight
+from packages.domain.participation import depends_on, hand_over
 from packages.domain.assignment_override import assignment_override_allowed
 from packages.domain.candidate_evidence import candidate_evidence
 from packages.domain.validation import STAFFING_RULE_KINDS
@@ -772,6 +774,29 @@ def change_assignment_blockers(data, before, after):
     return findings
 
 
+def replaced_by(data, duty, leaving, person_id, handover):
+    """The people of a duty after somebody takes a seat. The lead and the trainees of whoever leaves go only to the people
+    named for them, on this duty; whether those may take them is for the check, as for any assignment. The lead goes to
+    nobody while another team lead still leads the duty. Where no rule asks for a lead, naming one is up to the coordinator."""
+    from packages.domain.validation import joined_participants
+    led, trainees = depends_on(duty['participants'], leaving)
+    seats = [{**p, 'team_lead': False} if p['id'] == leaving['id'] else p for p in
+             joined_participants(data, duty, {leaving['id']: person_id})]
+    led = led and not leadership.still_led(data, {**duty, 'participants': seats})
+    needed = led and leadership.has_rule(data, duty)
+    require(handover is not None or not needed and not trainees, 'HANDOVER_REQUIRED',
+            'Name who leads and who supervises the trainees after this change', 422,
+            {'team_lead': needed, 'trainee_person_ids': trainees})
+    if handover is None:
+        return seats
+    lead, supervisors = handover.team_lead_person_id, {row.trainee_person_id: row.supervisor_person_id for row in handover.supervisors}
+    here = {p['person_id'] for p in seats} | {None}
+    require(lead in here and (led or lead is None) and sorted(supervisors) == trainees and len(handover.supervisors) == len(trainees)
+            and all(supervisor in here and supervisor != trainee for trainee, supervisor in supervisors.items()),
+            'HANDOVER_INVALID', 'Only somebody on this duty can take the lead or a trainee of the person who leaves', 422)
+    return hand_over(seats, lead, supervisors)
+
+
 def command(db, actor, command, settings):
     if command.kind == 'absence_report.settings':
         return save_report_settings(db, actor, command)
@@ -841,6 +866,7 @@ def command(db, actor, command, settings):
             'Only Replace and Add name a supervisor', 422)
     require(not value.supervisors or value.kind in {'swap', 'move'}, 'SUPERVISOR_SELECTION_INVALID',
             'Only Swap and Move name a supervisor for each person who comes', 422)
+    require(value.handover is None or value.kind == 'replace', 'HANDOVER_INVALID', 'Only Replace hands over a role', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
@@ -857,11 +883,11 @@ def command(db, actor, command, settings):
         require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
         # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
         # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
-        from packages.domain.validation import joined_participants, joining_fields, trainee_intervals
+        from packages.domain.validation import joining_fields, trainee_intervals
         data = domain_snapshot(db, workspace)
         joining = joining_fields(data, source, value.person_id, selected)
         if selected:
-            source['participants'] = joined_participants(data, source, {selected['id']: value.person_id})
+            source['participants'] = replaced_by(data, source, selected, value.person_id, value.handover)
         else:
             source['participants'].append({
                 'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
@@ -915,7 +941,7 @@ def command(db, actor, command, settings):
         name_supervisors(db, actor, workspace, {**before, 'shifts': [now.get(sh['id'], sh) for sh in before['shifts']]}, came,
                          value.supervisors)
     restore_rows(db, actor, workspace, changed)
-    if value.supervisor_person_id or value.kind in {'move', 'swap'}:
+    if value.supervisor_person_id or value.kind in {'move', 'swap'} or value.handover and value.handover.supervisors:
         planning.require_pairing_authority(db, actor, workspace, [
             row for row in workspace_shifts(db, workspace.id) if row['id'] in ids], planning.saved_sessions(before))
     absences = []
@@ -1211,8 +1237,27 @@ def personal_changes(db, previous, publication):
     return personal_shift_changes(before, after, previous.snapshot, publication.snapshot)
 
 
+def supervision_of(shift, person):
+    """Who supervises this person on the session and whom they supervise there: a change of either is a change of their
+    duty. Ids only: whoever reads it names them."""
+    supervisor = person.get('supervisor_person_id')
+    trainees = sorted(p['person_id'] for p in shift['participants'] if p.get('supervisor_person_id') == person['person_id'])
+    return {**({'supervisor_person_id': supervisor} if supervisor else {}), **({'trainee_person_ids': trainees} if trainees else {})}
+
+
+def only_changed(change):
+    """Without the duties that are the same on both sides: only somebody else on their session changed."""
+    removed, added = [], list(change['added'])
+    for duty in change['removed']:
+        if duty in added:
+            added.remove(duty)
+        else:
+            removed.append(duty)
+    return {'removed': removed, 'added': added}
+
+
 def personal_shift_changes(before, after, before_snapshot, after_snapshot):
-    result = {}
+    result, now = {}, m.now()
     for change in delta(before, after):
         for side, key, snapshot in (('before', 'removed', before_snapshot), ('after', 'added', after_snapshot)):
             shift = change[side]
@@ -1221,11 +1266,14 @@ def personal_shift_changes(before, after, before_snapshot, after_snapshot):
             service_ids = sorted(shift['service_ids'])
             for person in shift['participants']:
                 entry = {k: person[k] for k in ('start', 'end', 'participation', 'overtime')}
+                if aware(person['end']) > now:  # who supervised a duty that is over is no news
+                    entry.update(supervision_of(shift, person))
                 entry.update(type=shift['type_snapshot']['name'], location=snapshot['locations'][shift['location_id']]['name'],
                              segments=person.get('segments', []), location_id=shift['location_id'], service_ids=service_ids,
                              services=[snapshot['services'][sid]['name'] for sid in service_ids])
                 result.setdefault(person['person_id'], {'removed': [], 'added': []})[key].append(entry)
-    return {pid: change for pid, change in result.items() if change['removed'] != change['added']}
+    changes = {pid: only_changed(change) for pid, change in result.items()}
+    return {pid: change for pid, change in changes.items() if change['removed'] or change['added']}
 
 
 def reported_duties(db, department_id, *filters):

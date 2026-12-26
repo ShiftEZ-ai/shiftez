@@ -242,3 +242,45 @@ process.exit(0);
     assert diff['sharedChangedNodes'] == 1
     assert diff['changedNodeAttrs'] == {'sr': True, 'hidden': 'true', 'text': 'changed in this amendment'}
     assert diff['anyAriaDescription'] == 0
+
+
+def test_the_approver_reads_who_supervises_somebody_who_joins(client_modules):
+    """Somebody takes a trainee's duty: whom they are named to there is part of what the approver decides."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const taken=words([seat('A'),seat('T','A')],[seat('A'),seat('X','A')]);
+assert.match(taken,/Staff T → Staff X/);
+assert.match(taken,/Staff X: supervised by Staff A/);
+assert.doesNotMatch(words([seat('A')],[seat('B')]),/supervised/);
+""")
+
+
+def test_the_approver_reads_who_supervises_somebody_who_stays(client_modules):
+    """A duty that goes to another supervisor changes two things: who has it, and whom the trainee is named to."""
+    from tests.test_client_read_recovery import run as run_with_dom
+    run_with_dom(client_modules, r"""
+const m=await mod('published_changes.js');
+const at={id:'sh-1',start:'2026-10-04T08:00:00Z',end:'2026-10-04T12:00:00Z',location_id:'lo',type_snapshot:{name:'Clinic'}};
+const seat=(person_id,supervisor_person_id=null)=>({person_id,supervisor_person_id});
+const words=(was,now)=>m.changedSessions({sessions:[{before:{...at,participants:was},after:{...at,participants:now}}]},
+  {zone:'UTC',name:id=>'Staff '+id,place:()=>'Room'}).querySelector('li').textContent;
+const both=words([seat('A'),seat('T','A')],[seat('B'),seat('T','B')]);
+assert.match(both,/Staff A → Staff B/);
+assert.match(both,/Staff T: supervised by Staff B, was Staff A/);
+const link=words([seat('A'),seat('B'),seat('T','A')],[seat('A'),seat('B'),seat('T','B')]);
+assert.match(link,/Supervision changed/);
+assert.match(link,/Staff T: supervised by Staff B, was Staff A/);
+assert.match(words([seat('A'),seat('T','A')],[seat('A'),seat('T')]),/Staff T: no named supervisor, was Staff A/);
+assert.doesNotMatch(words([seat('A'),seat('T','A')],[seat('B'),seat('T','A')]),/supervis/);
+// Who leads is part of it too.
+const lead=(id,team_lead)=>({person_id:id,supervisor_person_id:null,team_lead});
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',true)]),/Team lead: Staff B, was Staff A/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('A',false),lead('B',true)]),/Team lead changed/);
+assert.match(words([lead('A',true),lead('B',false)],[lead('C',false),lead('B',false)]),/Team lead: nobody, was Staff A/);
+assert.doesNotMatch(words([lead('A',true)],[lead('A',true),lead('B',false)]),/lead/i);
+""")

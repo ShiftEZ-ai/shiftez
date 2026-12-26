@@ -111651,6 +111651,65 @@
     "type": "object"
   },
   "PublicationChangeInput": {
+    "$defs": {
+      "DutyHandover": {
+        "additionalProperties": false,
+        "description": "Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty.",
+        "properties": {
+          "team_lead_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Team Lead Person Id"
+          },
+          "supervisors": {
+            "items": {
+              "$ref": "#/$defs/HandoverSupervisor"
+            },
+            "maxItems": 100,
+            "title": "Supervisors",
+            "type": "array"
+          }
+        },
+        "title": "DutyHandover",
+        "type": "object"
+      },
+      "HandoverSupervisor": {
+        "additionalProperties": false,
+        "properties": {
+          "trainee_person_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "title": "Trainee Person Id",
+            "type": "string"
+          },
+          "supervisor_person_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Supervisor Person Id"
+          }
+        },
+        "required": [
+          "trainee_person_id",
+          "supervisor_person_id"
+        ],
+        "title": "HandoverSupervisor",
+        "type": "object"
+      }
+    },
     "additionalProperties": false,
     "properties": {
       "reason": {
@@ -111757,6 +111816,17 @@
         "maxLength": 500,
         "title": "Absence Reason",
         "type": "string"
+      },
+      "handover": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/DutyHandover"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
       }
     },
     "required": [

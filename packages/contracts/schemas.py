@@ -7111,6 +7111,17 @@ class ApprovalNote(ApprovalText):
         return self
 
 
+class HandoverSupervisor(Schema):
+    trainee_person_id: ID
+    supervisor_person_id: ID | None
+
+
+class DutyHandover(Schema):
+    """Who leads, and who supervises each trainee of the person who leaves, once somebody else is on the duty."""
+    team_lead_person_id: ID | None = None
+    supervisors: list[HandoverSupervisor] = Field(default_factory=list, max_length=100)
+
+
 class PublicationChangeInput(Decision):
     kind: Literal['replace', 'absence', 'move', 'cancel', 'add', 'swap']
     shift_id: ID
@@ -7123,6 +7134,8 @@ class PublicationChangeInput(Decision):
     # Swap and Move: who supervises each trainee who comes.
     supervisors: SwapSupervisors = Field(default_factory=dict)
     absence_reason: str = Field(default='', max_length=500)
+    # Replace only: asked for when others depend on the person who leaves. Never decided silently.
+    handover: DutyHandover | None = None
 
 
 class PublicationChangeUndo(Decision):

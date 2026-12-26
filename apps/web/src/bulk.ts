@@ -254,7 +254,7 @@ export function bulkSelection(noun:[string,string],actions:(ids:string[])=>BulkA
     if(on){if(!e.exclude.delete(id)&&!member(e,id))e.include.add(id);}else if(!e.include.delete(id)&&member(e,id))e.exclude.add(id);};
   const count=(sel:SelectionValue)=>{const k=JSON.stringify(sel);let c=counts.get(k);if(!c){c=resolveSelection(sel).then(r=>r.count);counts.set(k,c);c.catch(()=>counts.delete(k));}return c;};
   const clear=()=>{bump();everything=null;selected.clear();boxes.forEach((_,id)=>paint(id));sync();};
-  const roll=(box:HTMLInputElement,ids:string[])=>setTriState(box,triStateOf(ids.filter(id=>selected.has(id)).length,ids.length));
+  const roll=(box:HTMLInputElement,ids:string[])=>{let count=0;for(const id of ids)if(selected.has(id))count++;setTriState(box,triStateOf(count,ids.length));};
   function sync(){
     const every=matching(),srv=o.server?.()||null;
     if(everything&&(!srv||JSON.stringify(srv)!==everything.base)){everything=null;if(o.key&&kept.has(o.key))kept.get(o.key)!.whole=null;}

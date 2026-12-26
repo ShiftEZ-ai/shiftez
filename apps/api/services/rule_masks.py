@@ -1,8 +1,8 @@
 """Per-person rule masks shared between one rota's requests in this process.
 
 Every assignment save and every rule-map rebuild asks, for each person and rule, on which rota days the person side
-of the rule holds. Those masks never depend on who is assigned, so an edit, its Undo and the rule-map reads after them
-share one computation. Entries are keyed by database, organisation, rota and packages.domain.rule_map.mask_token,
+of the rule holds, and for each rule, which sessions it selects. Neither depends on who is assigned, so an edit, its
+Undo and the rule-map reads after them share one computation. Entries are keyed by database, organisation, rota and packages.domain.rule_map.mask_token,
 a digest of the snapshot without the assignment-only fields: any rule, person, fact or session change makes a new
 token, and the old entry is never read again and ages out.
 """
@@ -12,7 +12,7 @@ from weakref import ref
 
 from apps.api import models as m
 
-LIMIT = 32  # rotas x input versions
+LIMIT = 64  # rotas x input versions x two parts: the masks, and the sessions (about 2 bytes for each one selected)
 # Masks held across all entries. Each costs about 200 bytes, so this is about 100 MB per API process. One rota at
 # the target scale (about 1,000 rules x 150 people) holds about 150,000 in its save entry and as many in its rule-map
 # entry, and both must stay for an edit, its Undo and the reads after them to share them.
@@ -39,7 +39,7 @@ def rule_masks(db, workspace):
                         _MASKS.pop(existing, None)
                     elif existing[:3] == scope:
                         same_scope.append(existing)
-                while len(same_scope) >= 2:
+                while len(same_scope) >= 4:  # two input versions, two parts each
                     _MASKS.pop(same_scope.pop(0), None)
                 _MASKS[key] = {}
             # Entries fill after they are returned, so every call checks the total. The entry asked for is the

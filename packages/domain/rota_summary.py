@@ -1116,6 +1116,55 @@ def blocking_without_open_places(findings, deficits, legacy_open):
         finding_observations({'findings': [f]}) if o['severity'] == 'error') for f in findings)
 
 
+def _session_places(check):
+    """Each session's places in a normalised check, with what `rota_summary` needs beside them."""
+    from .validation import finding_observations
+    sessions, deficits, legacy_open = {}, {}, {}
+    coverage_has_supervision = set()
+    for row in check.get('coverage', []):
+        if row['status'] in {'cancelled', 'closed'}:
+            continue
+        first_interval = row['shift_id'] not in sessions
+        session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
+            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False,
+            'supervisor_count': 0, 'trainee_count': 0, 'pairing_credit': 0})
+        # Historical checks may only retain a gap status: it still represents at least one required place.
+        required = row['places_needed']
+        session['places_needed'] = max(session['places_needed'], required)
+        deficit = row['places_open']
+        session['places_open'] = max(session['places_open'], deficit)
+        if 'supervisor_count' in row or 'trainee_count' in row or 'pairing_credit' in row:
+            coverage_has_supervision.add(row['shift_id'])
+            session['supervisor_count'] = max(session['supervisor_count'], row.get('supervisor_count', 0))
+            session['trainee_count'] = max(session['trainee_count'], row.get('trainee_count', 0))
+            row_credit = row.get('pairing_credit', 0)
+            if row.get('supervisors') and (not session.get('supervisors') or row_credit >= session['pairing_credit']):
+                session['supervisors'] = row['supervisors']
+            session['pairing_credit'] = max(session['pairing_credit'], row_credit)
+        if row.get('start') and row.get('end') and row['status'] == 'gap':
+            deficits[row['shift_id'], aware(row['start']), aware(row['end'])] = deficit
+        if first_interval and not row.get('start') and not row.get('end'):
+            legacy_open[row['shift_id']] = deficit
+        else:
+            legacy_open.pop(row['shift_id'], None)
+        session['has_gap'] |= row['status'] == 'gap'
+    for finding in finding_observations(check):
+        session = sessions.get(finding.get('shift_id'))
+        if finding['code'] == 'OPEN_EXTRA_COVER' and session is not None:
+            detail = finding.get('detail') or {}
+            session['extra_cover_places_open'] = max(session['extra_cover_places_open'],
+                max(0, detail.get('required', 0) - detail.get('available', 0)))
+    for session in sessions.values():
+        session['places_filled'] = session['places_needed'] - session['places_open']
+        session['other_gaps'] = session['has_gap'] and not session['places_open']
+    return sessions, deficits, legacy_open, coverage_has_supervision
+
+
+def session_places(validation):
+    """`rota_summary(validation)['sessions']` alone, without its issue, cause and Fix list work."""
+    return list(_session_places(normalized_check(validation) or {})[0].values())
+
+
 def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, cache=None):
     """A place is one required person on a session, filled throughout its required intervals.
 
@@ -1157,44 +1206,7 @@ def rota_summary(validation, shifts=None, accepted_issues=(), *, compact=False, 
     check = normalized_check(validation) or {}
     from .validation import finding_observations
     from .supervision_teams import session_supervision_summary
-    sessions, deficits, legacy_open = {}, {}, {}
-    coverage_has_supervision = set()
-    for row in check.get('coverage', []):
-        if row['status'] in {'cancelled', 'closed'}:
-            continue
-        first_interval = row['shift_id'] not in sessions
-        session = sessions.setdefault(row['shift_id'], {'shift_id': row['shift_id'],
-            'places_needed': 0, 'places_open': 0, 'extra_cover_places_open': 0, 'has_gap': False,
-            'supervisor_count': 0, 'trainee_count': 0, 'pairing_credit': 0})
-        # Historical checks may only retain a gap status: it still represents at least one required place.
-        required = row['places_needed']
-        session['places_needed'] = max(session['places_needed'], required)
-        deficit = row['places_open']
-        session['places_open'] = max(session['places_open'], deficit)
-        if 'supervisor_count' in row or 'trainee_count' in row or 'pairing_credit' in row:
-            coverage_has_supervision.add(row['shift_id'])
-            session['supervisor_count'] = max(session['supervisor_count'], row.get('supervisor_count', 0))
-            session['trainee_count'] = max(session['trainee_count'], row.get('trainee_count', 0))
-            row_credit = row.get('pairing_credit', 0)
-            if row.get('supervisors') and (not session.get('supervisors') or row_credit >= session['pairing_credit']):
-                session['supervisors'] = row['supervisors']
-            session['pairing_credit'] = max(session['pairing_credit'], row_credit)
-        if row.get('start') and row.get('end') and row['status'] == 'gap':
-            deficits[row['shift_id'], aware(row['start']), aware(row['end'])] = deficit
-        if first_interval and not row.get('start') and not row.get('end'):
-            legacy_open[row['shift_id']] = deficit
-        else:
-            legacy_open.pop(row['shift_id'], None)
-        session['has_gap'] |= row['status'] == 'gap'
-    for finding in finding_observations(check):
-        session = sessions.get(finding.get('shift_id'))
-        if finding['code'] == 'OPEN_EXTRA_COVER' and session is not None:
-            detail = finding.get('detail') or {}
-            session['extra_cover_places_open'] = max(session['extra_cover_places_open'],
-                max(0, detail.get('required', 0) - detail.get('available', 0)))
-    for session in sessions.values():
-        session['places_filled'] = session['places_needed'] - session['places_open']
-        session['other_gaps'] = session['has_gap'] and not session['places_open']
+    sessions, deficits, legacy_open, coverage_has_supervision = _session_places(check)
     findings = check.get('findings', [])
     issue_refs, observations, tasks, cause_refs = [], [], [], []
     if not compact:

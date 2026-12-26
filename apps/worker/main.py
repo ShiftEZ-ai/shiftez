@@ -222,13 +222,14 @@ def describe(db, event, publication, identity, *, wishes=None, rota_label=None, 
             from apps.api.services.swaps import AUDIENCE_FAILED_MESSAGE, AUDIENCE_FAILED_TITLE
             return AUDIENCE_FAILED_TITLE, AUDIENCE_FAILED_MESSAGE
         if event.payload['notice'] == 'ended':
-            from apps.api.services.swaps import ALREADY_DONE, can_offer
+            from apps.api.services.swaps import ALREADY_DONE, can_offer, reason_for
             row = db.get(m.SwapRequest, event.payload['swap_id'])
             zone = db.get(m.Organisation, db.get(m.Department, event.department_id).organisation_id).timezone
             own = identity.person_id is not None and identity.person_id in event.payload['person_ids']
             done = event.payload['reason'] == ALREADY_DONE
             return (f"{'Your' if own else 'A'} {'give-away' if row.kind == 'give' else 'swap'} {'is already done' if done else 'ended'}",
-                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']], ended_words(event)
+                    notification_summary('', [('', duty_text(duty, zone)) for duty in event.payload['duties']],
+                        ended_words(event, reason_for(event.payload['reason'], event.payload.get('detail'), identity.person_id, not own))
                         + (' The duty can be offered again.' if own and can_offer(db, row, identity.person_id) else '')))
         if event.payload['notice'] in {'approval_due', 'still_waits'}:
             row = db.get(m.SwapRequest, event.payload['swap_id'])
@@ -341,10 +342,9 @@ SWAP_STEP_WORDS = {
     'nobody': 'Nobody can approve it: whoever may has worked on it or is one of the two. Ask for another approver or decline it.'}
 
 
-def ended_words(event):
+def ended_words(event, said):
     """The end of a swap as it reads when it is sent: a worker that comes back late speaks of a duty that has begun."""
-    said, moved = event.payload['reason'], event.payload.get('moved')
-    start = event.payload.get('duty_start')
+    moved, start = event.payload.get('moved'), event.payload.get('duty_start')
     if start is not None and aware(start) <= m.now() and not moved:
         return f' It ended before its first duty began. {said} Nothing was swapped, the published rota counted.'
     return f" {said} The published rota counts{'' if moved else ', nothing was swapped'}. Open Schedule for the current duties."

@@ -53,6 +53,19 @@ def notices(h, role):
     return h.get(role, '/api/notifications?kind=swap')['notifications']
 
 
+def all_hear(h, reason, *, about=None, roles=READERS):
+    """One notice each about the end. A reason about a person (`about`: their sign-in) is read by that person and by whoever
+    plans or decides; the other one gets the common sentence, in the notice and in the history alike."""
+    for role in roles:
+        notice, = ended_notices(h, role)
+        mine = about is None or role in (about, 'approver', 'coordinator')
+        assert (reason if mine else swaps.ENDED_FOR_THE_OTHER) in notice['message'], role
+        assert mine or reason not in notice['message'], role
+        ended = [event for event in h.get(role, '/api/swaps/' + notice['link']['swap_id'])['events'] if event['action'] == 'ended']
+        assert len(ended) == 1 and ended[0]['detail'] is None, role
+        assert mine == (reason in ended[0]['reason']) and (mine or ended[0]['reason'] == swaps.ENDED_FOR_THE_OTHER), role
+
+
 def ended_notices(h, role):
     return [item for item in notices(h, role) if item['title'].endswith(' ended')]
 
@@ -215,9 +228,8 @@ def test_a_person_who_lost_access_ends_the_swap_and_the_other_one_hears_it_witho
     unrelated_change(h, publication)
     audience_ready(h)
     assert h.get('staff', '/api/swaps/' + row['id'])['swap']['status'] == 'withdrawn'
-    for role in ('staff', 'approver'):
-        notice, = ended_notices(h, role)
-        assert swaps.PERSON_UNAVAILABLE in notice['message'] and name not in notice['message']
+    all_hear(h, swaps.PERSON_UNAVAILABLE, about='staff_two', roles=('staff', 'approver'))
+    assert name not in ended_notices(h, 'staff')[0]['message'] + ended_notices(h, 'approver')[0]['message']
 
 
 @pytest.mark.parametrize('prepare', [False, True], ids=['agreed', 'in review'])
@@ -231,12 +243,14 @@ def test_leave_recorded_meanwhile_ends_the_swap_without_saying_so(both, prepare)
     unrelated_change(h, publication)
     audience_ready(h)
     assert newest(h, row['id'])['status'] == 'withdrawn'
+    all_hear(h, swaps.ONE_NOT_FREE, about='staff_two')
     for role in READERS:
         notice, = ended_notices(h, role)
-        assert swaps.ONE_NOT_FREE in notice['message']
         assert not {'leave', 'private', 'unavailable', 'absence'} & set(notice['message'].lower().replace('.', ' ').split())
-    history = str(h.get('staff', '/api/requests/all?id=' + row['id']))
-    assert swaps.ONE_NOT_FREE in history and 'private cause' not in history
+    for role, words in (('staff', swaps.ENDED_FOR_THE_OTHER), ('staff_two', swaps.ONE_NOT_FREE), ('coordinator', swaps.ONE_NOT_FREE)):
+        history = str(h.get(role, '/api/requests/all?id=' + row['id'])['history'])
+        assert words.replace("'", '') in history.replace("'", '') and 'private cause' not in history
+    assert swaps.ONE_NOT_FREE not in str(h.get('staff', '/api/requests/all?id=' + row['id']))
 
 
 def test_a_worker_that_comes_back_after_the_duty_began_still_says_once_that_the_swap_ended(both, monkeypatch):  # noqa: F811
@@ -726,9 +740,7 @@ def test_a_trainees_swap_ends_when_the_taker_may_not_be_paired_with_the_new_supe
     another_supervisor()
     audience_ready(h)
     assert newest(h, row['id'])['status'] == 'withdrawn'
-    for role in ('staff_three', 'staff_four', 'approver'):
-        notice, = ended_notices(h, role)
-        assert swaps.NOT_A_PAIR in notice['message']
+    all_hear(h, swaps.NOT_A_PAIR, about='staff_four', roles=('staff_three', 'staff_four', 'approver'))
 
 
 def test_a_trainees_swap_never_goes_on_without_a_supervisor(h):  # noqa: F811
@@ -741,9 +753,7 @@ def test_a_trainees_swap_never_goes_on_without_a_supervisor(h):  # noqa: F811
     audience_ready(h)
     swap = newest(h, row['id'])
     assert swap['status'] == 'withdrawn' and swap['workspace_id'] is None
-    for role in ('staff_three', 'staff_four', 'approver'):
-        notice, = ended_notices(h, role)
-        assert swaps.NO_SUPERVISOR in notice['message']
+    all_hear(h, swaps.NO_SUPERVISOR, about='staff_four', roles=('staff_three', 'staff_four', 'approver'))
 
 
 BROKEN_BY = {
@@ -773,9 +783,7 @@ def test_a_swap_that_would_now_break_a_mandatory_limit_is_refused_and_ends_with_
     assert transition(h, swap, 'prepare', 'coordinator', status=422)['error']['code'] == 'SWAP_INVALID'
     audience_ready(h)
     assert newest(h, row['id'])['status'] == 'withdrawn'
-    for role in READERS:
-        notice, = ended_notices(h, role)
-        assert words in notice['message']
+    all_hear(h, words, about=('staff', 'staff_two')[gets_it])
     assert published_shifts(h, latest) == issued
     versions = h.get('coordinator', '/api/publications')['publications']
     assert max(versions, key=lambda item: item['sequence'])['id'] == latest
@@ -987,9 +995,7 @@ def test_a_new_rota_after_the_duties_that_leaves_too_little_rest_ends_the_swap(b
     november_rota_from(h, publication, 6, (6, 0))
     audience_ready(h)
     assert newest(h, row['id'])['status'] == 'withdrawn'
-    for role in READERS:
-        notice, = ended_notices(h, role)
-        assert 'too little rest' in notice['message']
+    all_hear(h, 'too little rest', about='staff')
 
 
 def test_a_declined_swap_comes_back_by_undo_after_the_reply_deadline(both, monkeypatch):  # noqa: F811
@@ -1022,9 +1028,7 @@ def test_a_swap_that_cannot_go_on_says_the_true_reason(h, monkeypatch, code, rea
         gate.setattr(swaps, 'assert_live', refused)
         swaps.prepare_again(db, db.get(m.SwapRequest, row['id']))
     audience_ready(h)
-    for role in READERS:
-        notice, = ended_notices(h, role)
-        assert reason in notice['message']
+    all_hear(h, reason, about='somebody' if code == 'SWAP_ACCESS_REVOKED' else None)
 
 
 def test_no_reminder_while_the_change_is_still_being_prepared(h, monkeypatch):  # noqa: F811
@@ -1075,9 +1079,7 @@ def test_a_change_that_no_longer_fits_the_rules_and_people_is_made_anew_or_ends_
     swap = newest(h, row['id'])
     if what == 'a new rule it breaks':
         assert swap['status'] == 'withdrawn'
-        for role in READERS:
-            notice, = ended_notices(h, role)
-            assert 'too little rest' in notice['message']
+        all_hear(h, 'too little rest', about='staff_two')
         assert 'still waits' not in ' '.join(titles(h, 'approver'))
         return
     assert swap['status'] == 'reviewing' and swap['workspace_id'] != row['workspace_id']

@@ -10,7 +10,7 @@ from apps.api.services import rota_adjustments, swaps
 from apps.worker import main as worker
 from .clock_support import freeze_clock
 from .governance_support import identity, transition
-from .test_agreed_swap_continuation import (agreed_by_an_earlier_release, done_notices, ended_notices, expiry, newest, notices,
+from .test_agreed_swap_continuation import (agreed_by_an_earlier_release, all_hear, done_notices, expiry, newest, notices,
                                             waiting_notices, watched)
 from .test_block_quotas import quota
 from .test_open_swaps import audience_ready
@@ -414,9 +414,7 @@ def test_a_swap_prepared_without_the_limits_meets_them_when_another_change_is_pu
     assert not [notice for role in readers for notice in waiting_notices(h, role) + done_notices(h, role)]
     if swap == "against the limits":
         assert now["status"] == "withdrawn" and set(fresh.values()) == {1}
-        for role in readers:
-            notice, = ended_notices(h, role)
-            assert "too little rest" in notice["message"]
+        all_hear(h, "too little rest", about=taker, roles=readers)
     else:
         assert set(fresh.values()) == {0}
     if swap == "within the limits":

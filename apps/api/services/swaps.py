@@ -67,6 +67,7 @@ ENDED_WORDS = {COLLEAGUE_NOT_FREE: ONE_NOT_FREE, "MAX_HOURS": TOO_MANY_HOURS, **
 CONTINUED = "A new version of the rota was published. Both duties are unchanged, so the swap goes on."
 NOT_DECIDED = "It was not approved and published before its first duty began."
 STILL_WAITS = "Both people agreed. It waits for approval until its first duty begins."
+ENDED_FOR_THE_OTHER = "This swap can't go ahead any more. Please ask your coordinator."
 BEING_PREPARED = ("Something changed after this swap was sent, such as approved leave. Its rota change is being prepared again: "
                   "look again in a few minutes. If the swap no longer fits, it ends and both people are told.")
 NOT_CHECKED = "The agreed swap could not be checked against the new version of the rota."
@@ -551,6 +552,10 @@ def events_for(db, actor, row, thread=False):
                        .order_by(m.SwapEvent.created_at, m.SwapEvent.seq))
     result = [record(event) for event in events if event.action != "reopened" or not rows[event.swap_id].reopened_from_id
               or involved(db.get(m.SwapRequest, rows[event.swap_id].reopened_from_id))]
+    for event in result:
+        if event["action"] == "ended":
+            event["reason"] = reason_for(event["reason"], event["detail"], actor.person_id, reviewer)
+            event["detail"] = None  # it says whom the reason is about
     if not can_read_private_time(actor):
         for event in result:
             if event["action"] in {"prepare_refused", "publish_refused"}:
@@ -772,6 +777,7 @@ class Eligibility:
         self.offered_blocked = any(f["code"] in RECIPIENT_DUTY_CODES and f.get("shift_id") == one["id"]
                                    and f.get("person_id") == recipient_id for f in errors)
         findings = staff_overlap_labels(errors)
+        self.concerned = [f.get("person_id") for f in findings]  # whom each finding is about; never part of the answer
         findings = [{"code": f["code"], "message": self.explain(f, {one["id"]} if public_only else changed)}
                     for f in findings]
         return s.SwapEligibility(eligible=not findings, message=findings[0]["message"] if findings else None,
@@ -1067,18 +1073,19 @@ def prepare_again(db, row):
 def carry_on(db, row, publication, same, reason=None):
     """A swap between two named people after a publication: on at the same step while both duties and both people are as
     they were, else ended for `reason`. The rules are checked by a job, outside the publication (settle_agreed)."""
-    again = None
+    again = about = None
     if reason is None:
         again = successor(row, publication, same)
         try:
             assert_live(db, again)
             if again.recipient_id is None and not available_staff(db, again.recipient_person_id, again.department_id):
-                reason = PERSON_UNAVAILABLE
+                reason, about = PERSON_UNAVAILABLE, [again.recipient_person_id]
         except Problem as exc:
+            about = unavailable_parties(db, again) if exc.code == "SWAP_ACCESS_REVOKED" else None
             reason = {"SWAP_ACCESS_REVOKED": PERSON_UNAVAILABLE, "SWAP_ASSIGNMENT_UNAVAILABLE": DUTY_UNAVAILABLE,
                       "SWAP_ALREADY_STARTED": DUTY_BEGUN}.get(exc.code, NOT_POSSIBLE)
     if reason is not None:
-        end_swap(db, row, reason)
+        end_swap(db, row, reason, about=about)
         return
     row.status, row.revision = "withdrawn", row.revision + 1
     archive_amendment(db, row, "Automatic archive: the published rota changed and the swap goes on with a change made anew")
@@ -1093,14 +1100,31 @@ def carry_on(db, row, publication, same, reason=None):
                      kind="swap_audience", input_snapshot=inputs, input_fingerprint=snapshot_hash(inputs)))
 
 
-def end_swap(db, row, reason):
-    """Close a swap that cannot go on. Both people and whoever decides swaps get one notice, however late it is sent."""
-    extra = ending(db, row, reason)
+def unavailable_parties(db, row):
+    return [person for identity, person in ((row.proposer_id, row.proposer_person_id), (row.recipient_id, row.recipient_person_id))
+            if identity and not staff_identity(db, identity, person, row.department_id)]
+
+
+def reason_for(reason, detail, person_id, reviewer):
+    """The end of a swap as this reader gets it: a reason about the rota as it is, one about a person for that person and
+    for whoever plans or decides, and one common sentence for everybody else."""
+    about = (detail or {}).get("about")
+    return detail["reason"] if about is not None and (reviewer or person_id in about) else reason
+
+
+def end_swap(db, row, reason, *, about=None):
+    """Close a swap that cannot go on. Both people and whoever decides swaps get one notice, however late it is sent.
+
+    `about`: the people whom the reason is about, if it is not about the rota (reason_for)."""
+    detail = None if about is None else {"reason": reason, "about": [pid for pid in about if pid]}
+    extra = {**ending(db, row, reason), "detail": detail}
+    if detail is not None:
+        extra["reason"] = reason = ENDED_FOR_THE_OTHER
     starts = min(aware(duty["start"]) for duty in extra["duties"])
     row.status, row.revision = "withdrawn", row.revision + 1
     archive_amendment(db, row)
     drop_unsent(db, row)
-    event(db, system_actor(db, row.department_id), row, "ended", reason, extra={**extra, "duty_start": starts.isoformat()})
+    event(db, system_actor(db, row.department_id), row, "ended", reason, detail, extra={**extra, "duty_start": starts.isoformat()})
 
 
 def drop_unsent(db, row):
@@ -1328,15 +1352,17 @@ def check_agreed(db, swap_id):
     row = bound_swap(db, swap_id)
     state = effective_status(db, row) if row is not None else None
     if state == "access_revoked":
-        return {"refusal": PERSON_UNAVAILABLE}
+        return {"refusal": PERSON_UNAVAILABLE, "about": unavailable_parties(db, row)}
     if state != "accepted":
         return {"refusal": None}
-    result = Eligibility(db, db.get(m.Publication, row.publication_id)).pair(
+    preview = Eligibility(db, db.get(m.Publication, row.publication_id))
+    result = preview.pair(
         row.first_assignment_id, row.second_assignment_id, recipient_id=row.recipient_person_id)
     if result["eligible"]:
         return {"refusal": None}
-    findings = staff_refusal(result["findings"])
-    return {"refusal": next((ENDED_WORDS[f["code"]] for f in findings if f["code"] in ENDED_WORDS), findings[0]["message"])}
+    found = [(staff_refusal(f), pid) for f, pid in zip(result["findings"], preview.concerned)]
+    finding, person_id = next((one for one in found if one[0]["code"] in ENDED_WORDS), found[0])
+    return {"refusal": ENDED_WORDS.get(finding["code"], finding["message"]), "about": [person_id] if person_id else None}
 
 
 def settle_agreed(db, swap_id, result, error=None):
@@ -1347,7 +1373,7 @@ def settle_agreed(db, swap_id, result, error=None):
     if row is None or row.status != "accepted" or effective_status(db, row) not in {"accepted", "access_revoked"}:
         return
     if not error and result["refusal"]:
-        end_swap(db, row, result["refusal"])
+        end_swap(db, row, result["refusal"], about=result.get("about"))
         return
     prepared = last_prepared(db, row)
     if prepared is None and not db.get(m.Department, row.department_id).swap_auto_prepare:

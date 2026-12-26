@@ -508,12 +508,12 @@ def test_the_lines_stay_in_reach_in_a_low_window(browser, live_server, h):
             for width, height in sizes:
                 page.set_viewport_size({'width': width, 'height': height})
                 wait_until(page, lambda: page.evaluate(PRESSED) == [True, True], lambda: f'{width}x{height}: {page.evaluate(PRESSED)}', 10)
-        in_reach((390, 664), (390, 844), (1280, 600), (1440, 900))
+        in_reach((390, 664), (390, 844), (1280, 600), (1280, 720), (1024, 768), (1440, 900))
         cell(everyone, 'Max').click()
         dialog = page.get_by_role('dialog', name='Edit Max')
         dialog.get_by_role('radio', name='Advisory').click()
         dialog.get_by_role('button', name='Save').click()
         expect(page.locator('#main .rc-leavers')).to_be_visible()
-        in_reach((1440, 900), (1280, 600), (390, 844), (390, 664))
+        in_reach((1440, 900), (1024, 768), (1280, 720), (1280, 600), (390, 844), (390, 664))
     finally:
         context.close()

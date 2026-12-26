@@ -286,8 +286,12 @@ class _Versions:
         return None if complete and version else (version, False)
 
     def _before(self, version):
-        found = self.db.scalar(select(self.model.definition).where(self.of, self.model.id == version.previous_id))
-        return None if found is None else self.part(found)
+        """What the version before this one holds; None where there is none, or it is not valid today."""
+        if version.previous_id is None:
+            return None
+        near = {row.id: row.definition for row, _ in (*self.top, *self.held)}
+        return self.part(near[version.previous_id] if version.previous_id in near else self.db.scalar(
+            select(self.model.definition).where(self.of, self.model.id == version.previous_id).limit(1)))
 
     def _below(self, revision, count=1):
         query = self.query if revision is None else self.query.where(self.key < revision)

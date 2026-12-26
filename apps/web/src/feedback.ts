@@ -41,12 +41,19 @@ const kindBadge=(k:string)=>{const d=KINDS[k as Kind];return el('span',{class:'f
 const ADDRESS=(route:string)=>route.replace(/^#?\/?/,''),PATH=(route:string)=>ADDRESS(route).split('?')[0];
 
 /** Sets up every way in: the error reporter on toasts and notices, and the keyboard shortcut. */
+const sessionEndedCoverOpen=()=>!!document.querySelector<HTMLDialogElement>('dialog.login-resume')?.open;
+const blockedCoverShortcut=(e:KeyboardEvent)=>{
+  if(!sessionEndedCoverOpen()||!(e.ctrlKey||e.metaKey)||e.altKey)return false;
+  const key=e.key.toLowerCase();
+  return key==='k'||(e.shiftKey&&key==='f');
+};
 export function installFeedback(h:FeedbackHost){
   host=h;
   setProblemReporter({available:()=>!!host?.me()&&!document.querySelector('.fb-dialog'),report:error=>openFeedback({kind:'problem',error})});
   // The stylesheet and fonts the picture needs are read while the browser is idle (the browser tests await __fbWarm).
   const warm=()=>{(window as unknown as {__fbWarm?:Promise<boolean>}).__fbWarm=warmCapture();};
   if('requestIdleCallback' in window)requestIdleCallback(warm,{timeout:4000});else setTimeout(warm,2000);
+  document.addEventListener('keydown',e=>{if(!blockedCoverShortcut(e))return;e.preventDefault();e.stopImmediatePropagation();},true);
   document.addEventListener('keydown',e=>{
     if(!host?.me()||!(e.ctrlKey||e.metaKey)||!e.shiftKey||e.altKey||e.key.toLowerCase()!=='f')return;
     e.preventDefault();openFeedback();

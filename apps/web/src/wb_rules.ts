@@ -5,7 +5,7 @@ import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
-import {askFirst,closeDock,dockLeave} from './side_panel.js';
+import {askFirst,closeDock} from './side_panel.js';
 import {writeAddress} from './routes.js';
 import {loadStyle} from './wb_switch.js';
 import {rulesStore} from './wb_store.js';
@@ -258,12 +258,13 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     s.setAttribute('aria-valuenow',String(value()));return s;
   }
   // Another view closes the open line. One with changes of its own asks first, as leaving it any other way does: until it
-  // is answered the page stays at the view it was at.
+  // is answered the page stays at the view it was at. An open small panel is asked before the line (askFirst).
   let at={id:store.meta.id,layout:store.view.layout},turning=false;
   function heldBack():boolean{
     const to={id:store.meta.id,layout:store.view.layout};if(turning||to.id===at.id&&to.layout===at.layout){at=turning?at:to;return turning;}
     const turn=(x:typeof to)=>{if(store.meta.id!==x.id)store.open(x.id);if(store.view.layout!==x.layout)store.change(v=>{v.layout=x.layout;});};
-    if(dockLeave(()=>turn(to))){at=to;return false;}
+    let now=true,free=false;askFirst(()=>{if(now)free=true;else turn(to);});now=false;
+    if(free){at=to;return false;}
     turning=true;turn(at);turning=false;return true;
   }
   let ticked=store.meta.id,viewed=store.view;

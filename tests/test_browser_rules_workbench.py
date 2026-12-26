@@ -795,7 +795,7 @@ def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_
         context.close()
 
 
-@pytest.mark.parametrize('step', ['another rule', 'back', 'undo'])
+@pytest.mark.parametrize('step', ['another rule', 'another view', 'back', 'undo'])
 def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_server, h, step):
     """What waits in a popover for its own button (Numbers…, Settings) is never dropped by a step that stays on the page."""
     flag(h, legacy=False)
@@ -810,7 +810,8 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
         elif step == 'back':
             view(page, 'Table')
             page.locator('.rt-rule-link', has_text='Workload limit').press('Enter')
-        press = {'another rule': page.locator('.wr-nav .wr-item').filter(has_text='Days in a row'), 'back': page.get_by_role('button', name='All rules', exact=True),
+        tab = page.get_by_role('tab', name=re.compile('^To settle'))
+        press = {'another rule': page.locator('.wr-nav .wr-item').filter(has_text='Days in a row'), 'another view': tab, 'back': page.get_by_role('button', name='All rules', exact=True),
                  'undo': page.get_by_role('button', name='Undo your last change')}[step]
         expect(press).to_be_visible()
         before = page.url
@@ -825,10 +826,14 @@ def test_an_open_popover_is_asked_about_before_a_step_on_the_page(browser, live_
         expect(waiting.locator('.unsaved-bar')).to_be_visible()
         expect(number).to_have_value('7')
         assert page.url == before and off.count() == (step == 'undo')  # nothing has moved behind the question
+        if step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'false')
         waiting.get_by_role('button', name='Discard changes', exact=True).click()
         expect(waiting).to_have_count(0)
         if step == 'undo':
             expect(off).to_have_count(0)
+        elif step == 'another view':
+            expect(tab).to_have_attribute('aria-selected', 'true')
         else:
             expect(page).not_to_have_url(before)
         assert errors == []

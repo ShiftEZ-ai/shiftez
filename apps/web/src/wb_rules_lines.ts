@@ -8,7 +8,7 @@ import {markOpen,rowMark,type PanelPosition} from './side_panel.js';
 import {tier,setsSafety,lineFacts,validText,numbersText,appliesWord,unitText,hasRunOut,endsIn,type Entry,type Issue,type LinesView,type RuleLines} from './rule_catalogue.js';
 import {RULE_ENDING_DAYS} from './terms.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
-import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,type RulesDesk} from './wb_rules_model.js';
+import {whenShort,placeKey,sayKey,only,placeIcon,placeName,isEnded,bigNumber,replacedBy,lockOf,whoPills,wherePills,reachMark,linkButton,cellOf,daysOf,wholeDay,lineState,ownClashes,numberShown,numberSaid,type RulesDesk} from './wb_rules_model.js';
 import {staffingTable,preferenceTable,orderCell,SHEET_FROM} from './wb_rules_sheet.js';
 import type {Condition,Conditions,RuleLine} from './generated.js';
 
@@ -118,8 +118,9 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
     const reached=g.map(x=>r.reach(x)),reach=reached.some(x=>x==null)?null:g.length===1?reached[0]:Math.max(...reached as number[]);
     const when=show.when?[whenShort(e,l,r.draft.settings),validText(l)==='Always'?'':validText(l)].filter(Boolean).join(' · '):'';
     const facts=lineFacts(r.ctx,e,l,r.names,r.draft.settings,big.number.classList.contains('is-words')),said=[...facts.slice(0,4),...(facts.length>4?[`+${facts.length-4}`]:[]),...(show.note&&l.note?[l.note]:[])].join(' · ');
-    const label=`${proposed?'Proposed line':`Line ${n+1}`}: ${numbersText(l,r.inherited(l.id),appliesWord(e),unitText(e,l,r.draft.settings),r.applied(l.id))||big.number.textContent}`;
-    const press=el('button',{type:'button',class:'wr-num','data-key':'line:'+l.id,'aria-label':label,'data-focus-key':'wr-line:'+l.id},big.number,big.unit?el('small',{},big.unit):'');
+    const all=numbersText(l,r.inherited(l.id),appliesWord(e),unitText(e,l,r.draft.settings),r.applied(l.id)),shown=numberSaid(big);
+    const label=`${proposed?'Proposed line':`Line ${n+1}`}: ${all.includes(shown)?all:[shown,...big.levels.map(b=>b.textContent)].join(' · ')}`;
+    const press=el('button',{type:'button',class:'wr-num','data-key':'line:'+l.id,'aria-label':label,'data-focus-key':'wr-line:'+l.id},...numberShown(big));
     const box=el('div',{class:'wr-card'+(fares&&!(safe&&fares==='replaced')?` is-${fares}`:'')+(bad?' is-bad':'')+(r.draft.on?'':' is-off')+(proposed?' is-proposed':'')+(g.some(x=>x.id===r.pointed())?' is-pointed':''),'data-line':l.id,'data-row':l.id},
       press,el('div',{class:'wr-says'},el('div',{class:'wr-who'},lockOf(e,l),whoPills(r,l),where&&show.where&&(l.where?.conditions?.length||g.length>1)?g.length>1?clinicsMark(g.length):wherePills(r,l):''),
         when?el('small',{class:'muted'},when):''),
@@ -150,7 +151,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
       const show=desk.view().show,lines12=[...shared,...personal],at=named&&ps.flat().includes(named)?lines12.find(l=>l===named||tier(l)<3&&sayKey(l)===sayKey(named)):undefined,said=lines12.filter((l,i)=>i<12||l===at).map(l=>({l,big:bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),d:show.when?whenShort(e,l,r.draft.settings):''}));
       const level=(x:typeof said[number])=>x.big.levels.map(b=>b.textContent).join(),one=said.every(x=>level(x)===level(said[0]));
       return el('li',{},go,el('div',{class:'wr-also-says'},...said.map(({l,big,d})=>{
-        const num=el('button',{type:'button',class:'wr-mini'+(l===at?' is-pointed':''),'aria-label':`Line ${lines().indexOf(l)+1}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
+        const num=el('button',{type:'button',class:'wr-mini'+(l===at?' is-pointed':''),'aria-label':`Line ${lines().indexOf(l)+1}, ${big.number.textContent}: open`,'data-focus-key':'wr-line:'+l.id,'data-tip':big.unit||undefined},big.number);num.addEventListener('click',()=>r.open(l.id));
         return el('span',{class:'wr-also-one'},whoPills(r,l,1),num,d?el('small',{class:'muted'},d):'',...(show.strength&&!one?big.levels:[]),ending(l));}),lines12.length>said.length?el('span',{class:'muted'},`+${lines12.length-said.length}`):''),
         el('span',{class:'wr-also-end'},...(show.strength&&one?said[0]?.big.levels||[]:[]),bad?el('span',{class:'wr-warn',role:'img','aria-label':'has a finding'},wbIcon('triangle-alert',14)):''));},'li'));
   }
@@ -187,7 +188,7 @@ export function ruleLines(desk:RulesDesk,r:RuleLines,table:()=>LinesView):OpenLi
   const stands=(x:Issue)=>{if(!x.line_ids.length)return true;if(x.line_ids.some(id=>!lineOf(id)))return false;if(!x.line_ids.some(id=>r.changedLine(lineOf(id)!))||!r.checked())return true;
     return x.kind==='both'?r.issues(x.line_ids[0]).some(i=>i.kind==='both'&&i.other===x.line_ids[1]):x.kind==='duplicate'?r.issues(x.line_ids[0]).some(i=>i.kind==='same'):false;};
   function side(l:RuleLine,run:()=>void,label:string,tip='',strength=false):HTMLElement{
-    const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),press=el('button',{type:'button',class:'wr-num','aria-label':label,'data-tip':tip||undefined},big.number,big.unit?el('small',{},big.unit):'');
+    const big=bigNumber(e,l,lines,r.names,r.draft.settings,r.inherited(l.id),r.applied(l.id)),press=el('button',{type:'button',class:'wr-num','aria-label':`${label}: ${numberSaid(big)}`,'data-tip':tip||undefined},...numberShown(big));
     press.addEventListener('click',run);const box=el('div',{class:'wr-pickside'},press,...(strength?big.levels:[]),whoPills(r,l),l.where?.conditions?.length&&!only(l,'service_ids')?wherePills(r,l,1):'');
     box.addEventListener('click',ev=>{if(!(ev.target as HTMLElement).closest('button,a,[role=button]'))run();});return box;}
   /** Either side can win, by leaving its people out of the other; or both stay and the stricter binds. */

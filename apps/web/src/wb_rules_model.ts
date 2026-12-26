@@ -56,6 +56,11 @@ export function bigNumber(e:Entry,l:RuleLine,lines:()=>RuleLine[],names:Namer,se
   n.classList.toggle('is-words',!/\d/.test(n.textContent||''));
   return {number:n,unit,levels};
 }
+type BigNumber={number:HTMLElement;unit:string};
+/** A line's number and unit as they stand in its button, and the same words for the button's name: the name holds what is
+ *  shown, in one piece (WCAG 2.5.3), so the two are told apart by a space here too. */
+export const numberShown=(b:BigNumber):Child[]=>[b.number,...(b.unit?[' ',el('small',{},b.unit)]:[])];
+export const numberSaid=(b:BigNumber)=>[b.number.textContent,b.unit].filter(Boolean).join(' ');
 /** The number a line replaces for its people, by the server's own answer; '' when it says none. */
 export const replacedBy=(r:RuleLines,l:RuleLine)=>replacedWords(r.entry,l,r.draft.lines,r.replaces(),r.draft.settings);
 export const lockOf=(e:Entry,l:RuleLine):Child=>e.mixed_safety&&setsSafety(e,l)?safetyLock():'';

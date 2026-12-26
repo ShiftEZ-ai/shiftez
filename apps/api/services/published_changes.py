@@ -1266,10 +1266,9 @@ def only_changed(change):
     return {'removed': removed, 'added': added}
 
 
-def duty_entries(shifts, snapshot):
+def duty_entries(shifts, snapshot, now):
     """(person, session, the duty as a notice names it) for everybody in the sessions that take place. Who leads or
-    supervises a duty that is over is no news, so it is not in it."""
-    now = m.now()
+    supervises a duty that is over (`now`: one moment for all that is compared) is no news, so it is not in it."""
     for shift in shifts:
         if shift.get('cancelled') or shift.get('closed'):
             continue
@@ -1285,10 +1284,10 @@ def duty_entries(shifts, snapshot):
 
 
 def personal_shift_changes(before, after, before_snapshot, after_snapshot):
-    result = {}
+    result, now = {}, m.now()
     for change in delta(before, after):
         for side, key, snapshot in (('before', 'removed', before_snapshot), ('after', 'added', after_snapshot)):
-            for pid, _, entry in duty_entries([change[side]] if change[side] else [], snapshot):
+            for pid, _, entry in duty_entries([change[side]] if change[side] else [], snapshot, now):
                 result.setdefault(pid, {'removed': [], 'added': []})[key].append(entry)
     changes = {pid: only_changed(change) for pid, change in result.items()}
     return {pid: change for pid, change in changes.items() if change['removed'] or change['added']}

@@ -162,16 +162,16 @@ const absentWhy=(c:{absence_reason?:string})=>{const why=absenceWords(c.absence_
 export const roleWords=(c:Pick<PublishedChange,'role'|'supervisor_person_id'|'overtime_left'>&{supervisor_open?:boolean}|undefined,name:(id:string)=>string)=>
   (c?.role&&c.role!=='staff'?` · ${PARTICIPATION[c.role]||c.role}`:'')+(c?.supervisor_person_id?` · supervised by ${name(c.supervisor_person_id)}`:'')
   +(c?.supervisor_open?' · supervisor not chosen yet':'')+(c?.overtime_left?' · as ordinary work, it was overtime before':'');
-/** A trainee whom several people there may supervise: one is chosen before Assign appears. The server already checked each
- *  of them; the change checks the chosen one again. */
+/** A trainee whom several people there may supervise: one is chosen before Assign appears, and another can be until then. The
+ *  server already checked each of them; the change checks the chosen one again. */
 export function withSupervisor(c:Row,supervisor:string){const plan=c.supervision as StaffingSupervisionPlan,chosen=plan.choices.find(x=>x.supervisor_person_id===supervisor);
   if(!chosen)return;
-  c.supervision={...plan,proposal:chosen.proposal,choice_required:false};
-  const handed=c.handover as Handover|undefined;if(handed)chooseSupervisorOf(handed,(handed.supervision||[]).length,supervisor);
+  c.supervision={...plan,proposal:chosen.proposal};
+  chooseSupervisorOf(c,((c.handover as Handover|undefined)?.supervision||[]).length,supervisor);
   c.findings=((c.findings||[]) as Row[]).filter(f=>f.code!=='SUPERVISOR_CHOICE_REQUIRED');
   if(c.status==='warn'&&!c.findings.length)c.status='ok';}
 function chooseSupervisor(c:Row,plan:StaffingSupervisionPlan,redraw:()=>void){
-  const pick=select(`Who supervises ${String(c.display_name)}`,plan.choices.map(x=>({value:x.supervisor_person_id,label:x.display_name})),'',false,'Choose…');
+  const pick=select(`Who supervises ${String(c.display_name)}`,plan.choices.map(x=>({value:x.supervisor_person_id,label:x.display_name})),plan.proposal?.supervisor_person_id||'',!!plan.proposal,'Choose…');
   pick.wrap.classList.add('wk-pick');
   pick.wrap.dataset.lookup='';  // nothing is unsaved by choosing: only Assign makes the change
   pick.input.addEventListener('change',()=>{if(pick.input.value){withSupervisor(c,pick.input.value);redraw();}});

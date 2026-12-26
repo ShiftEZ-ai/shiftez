@@ -42,6 +42,10 @@ def test_supervision_changes_are_collected_for_each_person_and_not_told_for_a_du
         assert [d["start"][:10] for d in changes[person]["added"]] == ["2026-10-05", "2026-10-06"]
     said = {person: roles_text(changes[person]["added"][0], changes[person]["removed"]) for person in "ABT"}
     assert said == {"A": " · you no longer supervise a trainee", "B": " · you supervise 1 trainee", "T": " · new supervisor"}
+    # The duty of the 7th ends while the two versions are compared: still only X and Y changed on it.
+    ticks = iter(datetime(2026, 10, 7, hour, tzinfo=timezone.utc) for hour in range(11, 24))
+    monkeypatch.setattr(published_changes.m, "now", lambda: next(ticks))
+    assert set(published_changes.personal_shift_changes(before[3:], after[3:], places, places)) == {"X", "Y"}
 
 
 @pytest.mark.parametrize('way', ['in_the_list', 'between_colleagues'])

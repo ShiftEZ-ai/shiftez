@@ -1606,6 +1606,33 @@ def test_every_reader_sees_at_once_that_an_absence_came_changed_or_went(h):
     assert read() == {2} and read() == {'as before'}
 
 
+@pytest.mark.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+def test_a_night_is_marked_on_the_day_that_counts_it_until_somebody_took_over(h):
+    """The department is two hours ahead of UTC. A night belongs to the day it starts, also when the person is away only
+    after midnight, and a duty that starts just after midnight to its own local day. Once somebody else is published in
+    their place, nobody is away there."""
+    from .test_published_changes import change
+    away = h.seed['people'][0]
+    w = fast_workspace(h, 'Issued nights')
+    for start, end in (('05T22:00', '06T08:00'), ('08T00:30', '08T06:00')):
+        w = fast_shift(h, w, f'2026-10-{start}:00+02:00', f'2026-10-{end}:00+02:00', people=[away])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    counted = lambda: {day: entry['sessions'] for day, entry in published_days(h, 'coordinator').items()}
+    marked = lambda: {day: entry['away'] for day, entry in published_days(h, 'coordinator').items() if 'away' in entry}
+    assert counted() == {5: 1, 8: 1} and marked() == {}
+    absence(h, 'recorded', '2026-10-06T02:00:00+02:00', '2026-10-06T04:00:00+02:00')
+    assert counted() == {5: 1, 8: 1}
+    assert {day: (gone['people'], gone['sessions']) for day, gone in marked().items()} == {5: (1, 1)}
+    night = next(row for row in h.get('coordinator', '/api/publications/' + pub)['snapshot']['shifts'] if row['start'].startswith('2026-10-05'))
+    w = change(h, pub, night)['workspace']
+    assert set(marked()) == {5}  # prepared, not published
+    w = h.command('coordinator', 'publication.changes.submit', {'reason': 'Somebody took over'}, target=pub, revision=w['revision'])['workspace']
+    h.lifecycle(h.lifecycle(w, 'approve', 'approver')['workspace'], 'publish')
+    assert counted() == {5: 1, 8: 1} and marked() == {}
+    absence(h, 'recorded', '2026-10-08T01:00:00+02:00', '2026-10-08T01:30:00+02:00')
+    assert counted() == {5: 1, 8: 1} and set(marked()) == {8}
+
+
 def test_who_is_away_costs_one_read_however_many_they_are(h):
     """An absence already brought reads of its own for the live warnings; the days add one, for the kinds of absence."""
     from apps.api.services import schedule_view

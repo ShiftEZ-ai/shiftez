@@ -4,7 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 from packages.contracts.schemas import BRANDING_DEFAULTS
-from .test_browser import browser, live_server, sign_in, new_context, open_app, expect_loaded, holding, route_fetch
+from .test_browser import browser, live_server, sign_in, new_context, open_app, expect_loaded, holding, route_fetch, wait_until
 
 pytestmark = pytest.mark.browser
 
@@ -95,6 +95,9 @@ def test_a_slow_start_up_waits_quietly_then_offers_retry(browser, live_server, h
         page.reload()
         boot = page.locator("#main.boot")
         expect(boot.locator(".loading")).to_have_count(1)
+        # The read's own minute starts with the read: the app's code comes first (startup.ts asks before it).
+        wait_until(page, lambda: held, "start-up never asked for the account")
+        page.evaluate("importBundle('app.js').then(() => {})")
         page.clock.run_for(3500)
         expect(boot.locator(".loading > .sr-only")).to_have_text(re.compile(r"Connecting to .+…"))  # for screen readers
         expect(boot.locator(".sk-slow, .spinner")).to_have_count(0)  # nothing drawn over the line reviewed

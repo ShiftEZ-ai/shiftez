@@ -1,9 +1,9 @@
-"""Why a sign-in with the organisation did not work, in the sentences of the sign-in page (app.ts SIGNIN_ERRORS)."""
+"""Why a sign-in with the organisation did not work, in the sentences of the sign-in page (sign_in.ts SIGNIN_ERRORS)."""
 from tests.test_client_rota_visit import cut, node
 
 
 def test_each_reason_says_what_to_do(client_modules):
-    source = (client_modules / 'app.js').read_text(encoding='utf-8')
+    source = (client_modules / 'sign_in.js').read_text(encoding='utf-8')
     said = node(client_modules, cut(source, r'\n(const SIGNIN_ERRORS = \{.*?\n\};)') + '\n'
                 + cut(source, r'\n(function takeSigninError\(\) \{.*?\n\})\n') + """
 let address='';const writeAddress=a=>{address=a;},say=code=>{globalThis.location={href:'https://rota.example.test/?signin_error='+code+'#schedule'};return [takeSigninError(),address];};

@@ -5,7 +5,8 @@ import {leaveShown} from './findings.js';
 import {get,background,ApiError,sessionChanged,onSessionReset,keptRead,keptAnswers,type KeptReadOptions} from './api.js';
 import {dockPanel} from './side_panel.js';
 import {skeleton} from './loading.js';
-import {timelineView,timelineAgenda,timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineView,timelineAgenda,type Bar,type BarStyle,type Layer,type TimelineRow,type Zone} from './timeline.js';
+import {timelineWindow,dayNumber,plusDays,plusMonths,spanWords,lengthWords} from './timeline_dates.js';
 import type {TableSpec,TimelineDraw} from './table_view.js';
 import {AWAY_KINDS,awayOf,type AwayKind} from './rota_availability.js';
 import type {TimelineConflict,TimelineItem,TimelineLayer,TimelinePerson,TimelineResponse,TimelineSegment} from './generated.js';
@@ -99,7 +100,7 @@ export function personLine(p:TimelinePerson,o:{full:boolean;hueOf:(key:string,co
     const draft=g.kind==='work'&&g.source!=='published',external=g.kind==='away';
     const what=leave?g.leave_type||g.label:g.label,short=leave?g.leave_short_name||g.short_label:g.short_label;
     const hue=g.kind==='work'?o.hueOf(areas[0]?.short_name||short,areas[0]?.colour):g.kind==='home'?o.hueOf(short):undefined;
-    const status=leave?(g.status?g.status[0].toUpperCase()+g.status.slice(1).replace(/_/g,' '):'Recorded'):g.kind==='work'?[SOURCE[g.source],(g.rotas||[]).length>1?plural(g.rotas!.length,'rota'):g.rota,g.status].filter(Boolean).join(' · '):'';
+    const status=leave?(g.status?g.status[0].toUpperCase()+g.status.slice(1).replace(/_/g,' '):'Recorded'):g.kind==='work'?[SOURCE[g.source],(g.rotas||[]).length>1?plural(g.rotas!.length,'rota'):g.rota].filter(Boolean).join(' · '):'';
     const end=g.ends_on,dates=spanWords(g.starts_on,end);
     const facts:[string,Child][]=[['Dates',dates],['Duration',plural(dayNumber(end)-dayNumber(g.starts_on),'day')],
       ...(leave?[['Type',what] as [string,Child]]:[]),

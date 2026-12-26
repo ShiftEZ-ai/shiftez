@@ -1660,7 +1660,7 @@ def test_static_checks_need_no_web_build_and_lose_no_check():
     written = re.findall(r'ROOT / "((?:apps|packages)/[^"]+\.(?:ts|json))"',
                          (ROOT / "scripts/generate_contracts.py").read_text(encoding="utf-8"))
     compared, = re.findall(r"git diff --exit-code (.+)", static)
-    assert len(written) == 3 and set(compared.split()) == set(written)
+    assert len(written) == 4 and set(compared.split()) == set(written)
 
 
 def test_every_web_shard_uses_the_one_client_that_the_web_build_job_built():

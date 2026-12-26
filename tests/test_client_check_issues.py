@@ -4,7 +4,6 @@ import csv
 import io
 import json
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -137,11 +136,6 @@ console.log(JSON.stringify(out));process.exit(0);""")
     assert out['at'] == 'Issue 60'  # the keyboard is on the first row that was not there, or on its button
     assert out['control'][0] == 'BUTTON' and out['control'][1].startswith('Issue 60')
     assert out['first'] == 21 and out['all'] == [f'Issue {i}' for i in range(70)]
-
-
-def test_issue_hover_card_offers_in_place_expansion():
-    text = (Path(__file__).resolve().parents[1] / 'apps/web/src/issue_marker.ts').read_text(encoding='utf-8')
-    assert 'issueList(xs,{limit:ISSUE_LIST_LIMIT,interactive:false,expand:true})' in text
 
 
 def test_everyone_who_cannot_work_a_session_can_be_shown(client_modules):

@@ -42,13 +42,6 @@ def test_a_cause_card_counts_sessions_and_people_never_breaches(client_modules):
     assert got == ['2 sessions', '2 people', '1 session · 1 person', '2 problems']
 
 
-def test_programme_blocker_uses_one_contract_sentence_in_panel_and_picker(client_modules):
-    finding = {'code': 'NOT_ELIGIBLE', 'message': 'Not in a programme this duty is for',
-               'detail': {'qualification_failures': ['MEMBERSHIP_MISSING', 'PROGRAMME_MISSING']}}
-    got = run(client_modules, "console.log(JSON.stringify([m.findingMessage(i),m.sayFinding({code:'PROGRAMME_MISSING'})]));", finding)
-    assert got == ['Not in a programme this duty is for', 'Not in a programme this duty is for']
-
-
 def test_overlapping_causes_keep_all_references_and_count_unique_findings(client_modules):
     groups = [{**GROUP, 'key': 'first', 'count': 2, 'finding_keys': ['a', 'b'], 'rule_ids': ['r1']},
               {**GROUP, 'key': 'second', 'count': 2, 'finding_keys': ['a', 'c'], 'rule_ids': ['r2']},

@@ -819,8 +819,7 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 QUALIFICATION_TEXT = {'PERSON_INACTIVE': 'Not an active person record.',
                       'MEMBERSHIP_MISSING': 'No department membership on this date.',
                       'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.',
-                      # Keep candidate rows, save refusals and the session panel on the contract's one sentence.
-                      'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING']}
+                      'PROGRAMME_MISSING': 'No active required programme membership on this date.'}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
 BLOCKER_TEXT = {
     'EXTERNAL_ROTATION': 'Away on a rotation during this duty.',
@@ -1361,17 +1360,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 resolution_keys = {key for key, _, _, _ in evidence}
 
     named = sorted(set(candidates) - assigned, key=lambda pid: (source['people'][pid]['display_name'].casefold(), pid))
-    # Qualification findings stay complete. A missing programme makes the rank and clinic checks
-    # downstream of that programme meaningless, while independent capability or approval findings remain.
-    downstream_of_programme = {'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING'}
-
-    def shown_qualification_failures(failures):
-        failures = list(failures or ())
-        if any(f.get('code') == 'PROGRAMME_MISSING' for f in failures):
-            return [f for f in failures if f.get('code') == 'PROGRAMME_MISSING'
-                    or f.get('code') not in downstream_of_programme]
-        return failures
-
     # Assignment-only evidence is keyed by each person's current duty signature;
     # keep it across replacement pairs while the index remains request-local.
     trial_cache = index.setdefault('replacement_trial_cache', {})
@@ -1450,8 +1438,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                 '_plain_findings': True}
 
     prepared_session_findings = None
-    session_full_checked = False
-    session_is_full = False
 
     def with_person_baseline(checked, pid, mine, quota=()):
         """Existing findings on the candidate's other duties are not caused by this placement."""
@@ -1522,11 +1508,8 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
         """Return an early blocker before a candidate reaches the full validator trial."""
         failures = qualification if qualification is not None else qualification_failures(
             index['fast'], pid, shift, definition, start, end)
-        failures = shown_qualification_failures(failures)
-        if len(failures) == 1:
-            return failures[0]
         if failures:
-            return None
+            return failures[0]
         if rotation_blocks(index['fast'], pid, start, end):
             return {'code': 'EXTERNAL_ROTATION'}
         if not available_for_coverage(index['fast'], pid, start, end):
@@ -1654,23 +1637,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
-        def session_full_finding():
-            # A replacement keeps the existing seat, so session capacity cannot be its reason for refusal.
-            # For additions, read the shared baseline once per answer so every candidate gets the same fact.
-            nonlocal session_full_checked, session_is_full
-            if replaced is not None:
-                return None
-            if not session_full_checked:
-                coverage = safety_baseline().get('coverage') or []
-                session_is_full = any(row.get('shift_id') == shift['id'] and not row.get('places_open') for row in coverage)
-                session_full_checked = True
-            if not session_is_full:
-                return None
-            return {'code': 'SESSION_FULL', 'kind': 'RULE', 'severity': 'error', 'rule_id': None,
-                    'rule_version': None, 'remediation_type': 'schedule',
-                    'message': s.FINDING_MESSAGES['SESSION_FULL'],
-                    'start': shift['start'], 'end': shift['end'], 'shift_id': shift['id'],
-                    'person_id': pid}
         lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
         candidate_participants = [{**p, 'supervisor_person_id': pid} if holds and p['id'] in holds['trainee_ids'] else p for p in kept] + [candidate]
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),
@@ -1696,23 +1662,15 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if exclusion.get('detail') is not None:
                 exclusion_finding['detail'] = exclusion['detail']
             if prohibits_override is None or prohibits_override(pid, exclusion_finding):
-                findings = [exclusion_finding]
-                if full := session_full_finding():
-                    findings.append(full)
-                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': findings})
+                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': [exclusion_finding]})
         if failures:
             from packages.domain.validation import remediation_type_for
-            # A required programme is the deciding qualification. Keep the picker on the same short sentence
-            # as the save refusal and the session panel instead of making one cause read like several repairs.
-            failures = shown_qualification_failures(failures)
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,
                         'rule_version': None, 'remediation_type': remediation_type_for(f['code']),
                         'start': shift['start'], 'end': shift['end'],
                         'message': QUALIFICATION_TEXT.get(f['code'])
                         or 'Not eligible for ' + (services.get(f.get('service_id')) or {}).get('name', 'this service') + '.'}
                        for f in failures]
-            if full := session_full_finding():
-                reasons.append(full)
             return explained({**info, 'status': 'blocked', 'fills': False, 'findings': reasons})
         before = [d[0]['id'] for d in mine if d[0]['start'] < shift['start']][-1:]
         after = [d[0]['id'] for d in mine if d[0]['start'] > shift['start']][:1]
@@ -1826,9 +1784,6 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if resolution_keys is not None:
                 # Compare every line/bucket over the session: a deficit moving to another subinterval still remains.
                 info['resolves'] = _resolves_target(covered, resolution_keys)
-        if status == 'blocked' and not any(f.get('code') == 'SESSION_FULL' for f in new):
-            if full := session_full_finding():
-                new.append(full)
         return explained({**info, 'status': status, 'fills': fills,
                           'findings': [reason(f) for f in new]}, trial.get('quota_report'))
 

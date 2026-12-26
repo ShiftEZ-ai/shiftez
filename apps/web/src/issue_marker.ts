@@ -81,7 +81,7 @@ export type MarkerOptions={
 };
 const data=new WeakMap<HTMLElement,{xs:readonly Issue[];o:MarkerOptions}>();
 const card=(xs:readonly Issue[],o:MarkerOptions)=>[el('div',{class:'hc-head'},el('div',{},el('strong',{},o.title),el('small',{},xs.length>1?`${xs.length} issues`:SEVERITY_WORDS[xs[0].severity]))),
-  issueList(xs,{limit:ISSUE_LIST_LIMIT,interactive:false,expand:true})];
+  issueList(xs,{limit:ISSUE_LIST_LIMIT,interactive:false})];
 /** Where an activated issue goes, registered once by the app (setIssueNav): `go` shows its session (moving to its week or
  *  day when needed), focused and highlighted; `fixList` opens the Fix list at exactly the causes holding these issues;
  *  `canFix` says whether this reader has a Fix list for them here. Without it the list reads only. */
@@ -140,7 +140,7 @@ function cardItem(i:Issue):HTMLElement{
  *  as chips (the Fix list's cause and chips model); an item with card fields is one card. An item on one session, and each
  *  chip, is a button that shows its session; the list ends with "Open all in Fix list (N)" when the reader has one.
  *  `limit`: items before "Show all N" ("N more" where Open all has the rest, or `expand` is false); `label`: the list's accessible name;
- *  `done`: runs before an action (a popover closes); `interactive:false`: no session navigation (a hover card may still expand). */
+ *  `done`: runs before an action (a popover closes); `interactive:false`: words only (a hover card). */
 export function issueList(xs:readonly Issue[],o:{limit?:number;expand?:boolean;label?:string;interactive?:boolean;done?:()=>void;
   /** Where the list stands for a whole Fix list (the footer's Rota health, a run's review): "Open all in Fix list (count)"
    *  opens it whole, instead of at these causes. */openAll?:{count:number;go:()=>void}}={}):HTMLElement{

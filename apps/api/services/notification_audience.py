@@ -173,7 +173,7 @@ def _publication_ids(db, event):
     def visit(value):
         if isinstance(value, dict):
             for key, child in value.items():
-                if key == "publication_id" and isinstance(child, str):
+                if key in {"publication_id", "replaces_publication_id", "supersedes_id"} and isinstance(child, str):
                     ids.add(child)
                 visit(child)
         elif isinstance(value, list):
@@ -193,6 +193,23 @@ def _publication_ids(db, event):
             if publication_id:
                 ids.add(publication_id)
     return ids
+
+
+def publication_event_payload(publication, *, person_changes=None, replaces_publication_id=None):
+    """Build the publication identity envelope shared by preview and delivery."""
+    payload = {}
+    if getattr(publication, "id", None):
+        payload["publication_id"] = publication.id
+    for key in ("supersedes_id", "replaces_publication_id"):
+        value = getattr(publication, key, None)
+        if value:
+            payload[key] = value
+    replacement = replaces_publication_id or getattr(publication, "replaces_publication_id", None)
+    if replacement:
+        payload["replaces_publication_id"] = replacement
+    if person_changes is not None:
+        payload["person_changes"] = person_changes
+    return payload
 
 
 def _test_cause(db, event, live_publication_id=None):
@@ -295,7 +312,8 @@ def preview(db, actor, publication, *, person_changes=None):
     """Project a bounded, privacy-filtered in-app publication audience."""
     roles = department_roles(db, publication.department_id)
     event = SimpleNamespace(department_id=publication.department_id,
-                            payload={'actor_id': actor.identity_id, 'supersedes_id': publication.supersedes_id})
+                            payload={'actor_id': actor.identity_id,
+                                     **publication_event_payload(publication, person_changes=person_changes)})
     audience = publication_audience(db, publication, roles, event=event, exclude_identity_id=actor.identity_id,
                                    person_changes=person_changes, audit=False)
     from .people import visible_identity_names

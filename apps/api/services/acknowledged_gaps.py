@@ -121,6 +121,8 @@ def reject_items(db, actor, workspace, value):
     person = db.get(m.Identity, actor.identity_id)
     workspace.return_note = {'by': actor.identity_id, 'by_name': person.display_name,
                             'at': m.now().isoformat(), 'reason': value.recorded_reason}
+    from .common import supersede_outbox
+    supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',))
     planning.outbox(db, actor, f'review_rejected:{workspace.id}:{workspace.content_revision}',
                     'returned', {'workspace_id': workspace.id})
     reply = planning.changed(db, actor, workspace, before, value.recorded_reason, review_rejection=True)

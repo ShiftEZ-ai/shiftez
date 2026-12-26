@@ -7394,6 +7394,8 @@ class WorkspaceSubmitInput(Decision):
 class WorkspaceMergePreviewInput(Decision):
     source_workspace_id: ID
     background: bool = True
+    # What the planner chose in an earlier preview: this one checks exactly that. Bundles it no longer has are ignored.
+    choices: dict[str, Literal['rota', 'yours', 'left_out', 'not_merged']] = Field(default_factory=dict)
 
 
 class WorkspaceMergeApplyInput(Decision):

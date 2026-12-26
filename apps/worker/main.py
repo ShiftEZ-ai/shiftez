@@ -2299,11 +2299,14 @@ def finish_job(db, claim, result, error, *, progress=None, error_detail=None, fe
                 command = Command.model_validate(claim['input']['command'])
                 result = execute(db, claim, result, replay=True)
                 db.flush()
+                override_blockers = db.info.pop('_assignment_override_blockers', [])
                 db.add(audit_envelope(db, command, result, m.AuditEvent(
                     department_id=job.department_id, actor_id=job.requested_by,
                     action=event_action(command.kind, result), target_id=job.workspace_id,
                     reason=command.payload['reason'], detail={**subject_detail(db, command.kind, result), 'job_id': job.id,
-                        'input_changes': list(db.info.get('_input_changes', {}).values())}, correlation_id=job.id)))
+                        'input_changes': list(db.info.get('_input_changes', {}).values()),
+                        **({'assignment_override_blockers': override_blockers} if override_blockers else {})},
+                    correlation_id=job.id)))
         except Problem as rejected:
             if not record_merge_refusal:
                 raise

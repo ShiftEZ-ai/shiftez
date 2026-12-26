@@ -7782,6 +7782,7 @@ button.pc-chip:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .g-quiet .home-count{background:var(--sub);color:var(--muted)}
 .merge-panel section{margin-top:var(--space-4)}
 .merge-panel h3{margin:0 0 var(--space-1-5);font-size:calc((var(--text-sm) + var(--text-base)) / 2);font-weight:600}
+.merge-fits .left-out .home-need-text{color:var(--muted);text-decoration:line-through}
 .merge-foot{position:sticky;bottom:0;background:var(--surface);margin-top:var(--space-4)}
 @media (max-width:720px){
   .fix-row .segmented,.fix-row>.g-reject{order:6;margin-left:calc(var(--space-12) + var(--space-0-5))}

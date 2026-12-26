@@ -594,3 +594,25 @@ def test_action_only_source_revision_is_checked_before_related_writes(h, action)
     with transaction(h.app.state.engine) as db:
         assert not db.scalar(select(m.TagMember.id).where(m.TagMember.tag_id == tag["id"], m.TagMember.member_id == person["id"]))
         assert not db.scalar(select(m.Membership.id).where(m.Membership.category_id == rank["id"], m.Membership.person_id == person["id"]))
+
+
+@pytest.mark.parametrize('type_changes', [{'active': False}, {'visibility': {'mode': 'self_and_admins'}}],
+                         ids=['switched-off', 'hidden'])
+def test_bulk_people_undo_survives_a_hidden_builtin_contact_type(h, type_changes):
+    pager = next(typ for typ in h.get('admin', '/api/contact-types')['contact_types']
+                 if typ['legacy_field'] == 'pager')
+    h.configure('contact_types', {**{key: pager[key] for key in s.ContactTypeInput.model_fields},
+                                  **type_changes}, pager['id'], pager['revision'])
+    payload = people_change(h)
+    before = h.get('coordinator', '/api/catalogues')['people']
+
+    applied = h.command('coordinator', 'bulk.apply', payload)
+    undone = h.command('coordinator', **applied['undo'])
+
+    assert undone['counts']['changed'] == len(payload['items'])
+    after = h.get('coordinator', '/api/catalogues')['people']
+    by_id = {person['id']: person for person in before}
+    assert [(person['id'], person['title'], person['directory_section'])
+            for person in after if person['id'] in by_id] == [
+                (person['id'], person['title'], person['directory_section'])
+                for person in before if person['id'] in by_id]

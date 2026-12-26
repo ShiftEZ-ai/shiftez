@@ -7114,6 +7114,8 @@ class PublicationChangeInput(Decision):
     person_id: ID | None = None
     target_shift_id: ID | None = None
     target_assignment_id: ID | None = None
+    # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
+    supervisor_person_id: ID | None = None
     absence_reason: str = Field(default='', max_length=500)
 
 
@@ -13779,6 +13781,10 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
+# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
+# Someone who cannot come, beside their name: every screen and file.
+ABSENT_WORD = 'absent'
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
 
 
 FINDING_MESSAGES = {

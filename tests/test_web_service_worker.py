@@ -32,11 +32,11 @@ stores.set('rota-shell-v1',cache());stores.set('rota-shell-old',cache());stores.
 const caches={async open(n){if(!stores.has(n))stores.set(n,cache());return stores.get(n);},
   async keys(){return [...stores.keys()];},async delete(n){return stores.delete(n);}};
 let offline=false,skipped=false,claimed=false;
-// The page the server sends names this worker's bundle, until a release changes it.
-const own=`network /assets/${JSON.parse(process.argv[2]).find(p=>p.endsWith('/app.js')).split('/')[2]}/`;let sent=own;
-vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{URL,Response,caches,location:{origin},
-  self:{addEventListener:(n,f)=>handlers[n]=f,skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;}}},
-  fetch:async r=>{network.push(key(r));if(offline)throw new Error('offline');return new Response(key(r)===origin+'/'?sent:'network');}});
+// The worker's one wait, ended by hand; `slow`: the network answers only when told to.
+const told=[],waits=[],late=()=>waits.splice(0).forEach(w=>w.run());let slow=null,page=`network /assets/${process.argv[3]}/`;
+vm.runInNewContext(fs.readFileSync(process.argv[1],'utf8'),{URL,Response,caches,location:{origin},setTimeout:(run,ms)=>{waits.push({run,ms});},
+  self:{addEventListener:(n,f)=>handlers[n]=f,skipWaiting:async()=>{skipped=true;},clients:{claim:async()=>{claimed=true;},matchAll:async()=>[{postMessage:m=>told.push({...m})}]}},
+  fetch:async r=>{network.push(key(r));if(slow)await slow.promise;if(offline)throw new Error('offline');return new Response(page);}});
 async function lifecycle(name){let done;handlers[name]({waitUntil:p=>done=p});await done;}
 // One file fails: the install fails but keeps the rest, so the retry (the next page load) fetches only that file.
 const all=JSON.parse(process.argv[2]);failing.add(all[5]);
@@ -48,32 +48,49 @@ const names=await caches.keys(),shell=names.find(n=>n.startsWith('rota-shell-'))
 assert.deepEqual(names.sort(),['another-app',shell].sort());
 const kept=await caches.open(shell),files=[...kept.entries.keys()].map(u=>new URL(u).pathname).sort();
 assert.deepEqual(files,JSON.parse(process.argv[2]).sort());
-const pending=[];
-function request(path,method='GET'){let answer;handlers.fetch({request:{url:origin+path,method},respondWith:p=>answer=p,waitUntil:p=>pending.push(p)});return answer;}
+const pending=[],cachedPage=()=>kept.match({url:origin+'/'});
+function request(path,method='GET',cache='default'){let answer;handlers.fetch({request:{url:origin+path,method,cache},respondWith:p=>answer=p,waitUntil:p=>pending.push(p)});return answer;}
 for(const p of ['/api/me','/api/branding','/auth/login','/calendar/private.ics','/assets/app.js','/assets/not-this-version/missing.js','/?state=private'])
   assert.equal(request(p),undefined,p);
 assert.equal(request('/', 'POST'),undefined);
 const module=files.find(p=>p.endsWith('/app.js'));offline=true;
 assert.equal(await (await request(module)).text(),module);assert.equal(network.length,0);
 assert.equal(await (await request('/')).text(),'/');
-offline=false;assert.equal(await (await request('/')).text(),own);await Promise.all(pending);
-offline=true;assert.equal(await (await request('/')).text(),own);
-// A newer release's page is shown, but not kept: this cache lacks the files it names.
-offline=false;sent='newer /assets/other/';assert.equal(await (await request('/')).text(),sent);await Promise.all(pending);
-offline=true;assert.equal(await (await request('/')).text(),own);sent=own;
+offline=false;assert.equal(await (await request('/')).text(),page);await Promise.all(pending);
+offline=true;assert.equal(await (await request('/')).text(),page);
+// A newer version's start page is shown, never kept: the files it names are not kept here.
+// The open pages are told which one it is (a kept page that fails against the newer server reloads onto it).
+const own=page,newer='b'.repeat(64);offline=false;page=`<script src="/assets/${newer}/app.js">`;assert.equal(await (await request('/')).text(),page);await Promise.all(pending);
+offline=true;assert.equal(await (await request('/')).text(),own);page=own;assert.deepEqual(told,[{type:'rota-newer',build:newer}]);offline=false;
+// A slow network (#4699): after the wait the kept page opens, and the answer that comes later is kept for the next time.
+const hold=()=>{let go;const promise=new Promise(done=>go=done);return {promise,go};};
+// Work the worker adds while it works (keeping an answer that came late) counts too.
+const settled=async()=>{for(let n=-1;n<pending.length;){n=pending.length;await Promise.all(pending);}};
+const state=p=>Promise.race([p.then(()=>'answered'),new Promise(done=>setTimeout(()=>done('waiting'),20))]);
+slow=hold();waits.length=0;const kept1=await (await cachedPage()).text();let start=request('/');
+assert.equal(await state(start),'waiting');assert.deepEqual(waits.map(w=>w.ms),[4000]);late();assert.equal(await (await start).text(),kept1);
+page=own+' and newer';slow.go();slow=null;await settled();assert.equal(await (await cachedPage()).text(),page);
+// Reload asks for the newest page: it waits for the network, however slow.
+for(const cache of ['no-cache','reload']){slow=hold();start=request('/','GET',cache);late();assert.equal(await state(start),'waiting');slow.go();slow=null;assert.equal(await (await start).text(),page);}
+// Nothing kept yet, or a cache that cannot be read: the network's answer, as long as it takes.
+const match=kept.match;kept.match=async()=>undefined;slow=hold();start=request('/');late();assert.equal(await state(start),'waiting');slow.go();slow=null;assert.equal(await (await start).text(),page);
+kept.match=async()=>{throw new Error('cache');};slow=hold();start=request('/');late();assert.equal(await state(start),'waiting');slow.go();slow=null;assert.equal(await (await start).text(),page);kept.match=match;
+// An answer in time is used, and the kept page is not.
+page=own+' in time';assert.equal(await (await request('/')).text(),page);await Promise.all(pending);offline=true;
 kept.entries.delete(key(module));await assert.rejects(request(module),/offline/);
-offline=false;assert.equal(await (await request(module)).text(),'network');await Promise.all(pending);
-offline=true;assert.equal(await (await request(module)).text(),'network');
+offline=false;assert.equal(await (await request(module)).text(),page);await Promise.all(pending);
+offline=true;assert.equal(await (await request(module)).text(),page);
 const put=kept.put;kept.put=async()=>{throw new Error('quota');};kept.entries.delete(key(module));
-offline=false;assert.equal(await (await request(module)).text(),'network');await Promise.all(pending);kept.put=put;
+offline=false;assert.equal(await (await request(module)).text(),page);await Promise.all(pending);kept.put=put;
 // A cache write that never finishes holds neither the page nor the next navigation: both answer from the network.
+// Each start page adds two pieces of work: its own answer, however late, and keeping it.
 const waiting=pending.length;kept.put=()=>new Promise(()=>{});kept.entries.delete(key(module));
-assert.equal(await (await request('/')).text(),own);assert.equal(await (await request(module)).text(),'network');
-assert.equal(await (await request('/')).text(),own);assert.equal(pending.length,waiting+3);kept.put=put;
+assert.equal(await (await request('/')).text(),page);assert.equal(await (await request(module)).text(),page);
+assert.equal(await (await request('/')).text(),page);assert.equal(pending.length,waiting+5);kept.put=put;
 assert([...kept.entries.keys()].every(k=>!new URL(k).pathname.startsWith('/api')));
 console.log(JSON.stringify({shell,files:files.length}));
 '''
-    out = subprocess.run(['node', '--input-type=module', '-e', script, str(web / 'sw.js'), json.dumps(expected)],
+    out = subprocess.run(['node', '--input-type=module', '-e', script, str(web / 'sw.js'), json.dumps(expected), bundle.name],
                          capture_output=True, text=True, check=True)
     assert json.loads(out.stdout)['shell'] == 'rota-shell-' + bundle.name
 

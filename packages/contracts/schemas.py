@@ -1,4 +1,5 @@
 """Bounded schema contract: reject unknown fields and unsupported semantics."""
+from copy import deepcopy
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from functools import lru_cache
@@ -3617,6 +3618,13 @@ def _prefix_setting_error(error, prefix):
     _setting_errors([(e['loc'], e['type'], e['msg']) for e in error.errors(include_input=False)], prefix)
 
 
+def _number_refusal(error, line, key):
+    """What to change of a number outside its limits, as an error on that line's number."""
+    name = {'min': 'minimum', 'max': 'maximum'}.get(key, key.replace('_', ' '))
+    return ('lines', line - 1, 'numbers', key), error['type'], f"Line {line}: change the {name}. " + (
+        'It must be a whole number' if error['type'] == 'int_from_float' else error['msg'].replace('Input should be', 'It must be', 1))
+
+
 def _credit_pair_errors(conditions, others):
     if (conditions is not None) != bool(others):
         field = 'credit_conditions' if conditions is None else 'credit_minimum_others'
@@ -4440,6 +4448,13 @@ def _catalogue_pair_errors(rule, entry, authoring=False):
     _setting_errors(errors)
 
 
+def _range_refusals(n, line):
+    """A line whose minimum is above its target or maximum."""
+    from .rule_catalogue import number_range_errors
+    return [(('lines', n - 1, 'numbers', key), 'invalid_number_range', message)
+            for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})]
+
+
 class CatalogueRule(Schema):
     """The rule of one catalogue entry: on or off (off keeps its lines), its settings by old kind, and its lines."""
     kind: Literal['catalogue']
@@ -4451,8 +4466,7 @@ class CatalogueRule(Schema):
 
     @model_validator(mode='after')
     def known(self, info: ValidationInfo):
-        from .rule_catalogue import (apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number,
-                                     number_range_errors)
+        from .rule_catalogue import apply_deficit_issue, catalogue_entry, entry_kinds, exact_line_issue, slot_for_number
         entry = catalogue_entry(self.id, self.catalogue_version)
         if entry is None:
             raise ValueError('Not a rule in the catalogue')
@@ -4513,9 +4527,11 @@ class CatalogueRule(Schema):
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} cannot be {number.level}")
                 if self.catalogue_version == 2 and number.level == 'mandatory' and chosen['advisory'] and not mandatory_share_cap:
                     raise ValueError(f"Line {n}: the {key.replace('_', ' ')} here is a preference, not mandatory")
-                if self.catalogue_version == 2 and chosen['field'] and number.value is not None:
-                    value = int(number.value) if float(number.value).is_integer() else number.value
-                    _validate_primitive_value(chosen['kind'], chosen['field'], value)
+                if refused := self._refused_number(entry, n, line, key, chosen):
+                    # Everything wrong with the numbers of this line and those after it, so that one correction is enough.
+                    keys = list(line.numbers)
+                    _setting_errors([*refused, *(e for later in keys[keys.index(key) + 1:] for e in self._refused_number(entry, n, line, later)),
+                                     *self._refused_after(entry, n, info)])
                 if chosen['kind'] == 'block_quota' and chosen['fixed'].get('comparison') == 'target' and number.value is not None:
                     settings = {**entry['default_settings'].get('block_quota', {}), **self.settings.get('block_quota', {}),
                                 **line.settings.get('block_quota', {}), **chosen['fixed']}
@@ -4541,9 +4557,8 @@ class CatalogueRule(Schema):
             if issue := exact_line_issue(entry, self.settings, line):
                 _setting_errors([(('numbers',), 'invalid_exact_workload', f'Line {n}: {issue}')], ('lines', n - 1))
             if not (info.context or {}).get('historical'):
-                _setting_errors([(('numbers', key), 'invalid_number_range', message)
-                    for key, message in number_range_errors({key: number.value for key, number in line.numbers.items()})],
-                    ('lines', n - 1))
+                if refused := _range_refusals(n, line):
+                    _setting_errors([*refused, *self._refused_after(entry, n, info)])
             if line.who is not None and any(slot_for_number(entry, key, {'settings': self.settings},
                                                            {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}}, line.numbers)['kind']
                                             in WORKLOAD_COUNT_KINDS for key in line.numbers):
@@ -4572,6 +4587,55 @@ class CatalogueRule(Schema):
                 settings = {**base, **(line.settings.get('balance_goal', {}) if line else {})}
                 _balance_share_metric(settings.get('metric'), settings.get('share_by'))
         return self
+
+    def _refused_number(self, entry, n, line, key, chosen=None):
+        """The errors of one number of line n (1 is the first): none when it is within its limits. `chosen`: its slot, if known."""
+        from .rule_catalogue import slot_for_number
+        number = line.numbers[key]
+        if self.catalogue_version != 2 or number.value is None or not line.numbers.keys() <= entry['numbers'].keys():
+            return []
+        try:
+            chosen = chosen or slot_for_number(entry, key, {'settings': self.settings},
+                                               {'settings': line.settings, 'source_bindings': {k: v.model_dump() for k, v in line.source_bindings.items()}},
+                                               line.numbers)
+        except ValueError:
+            return []  # refused for another reason, told once these numbers are right
+        if not chosen['field']:
+            return []
+        try:
+            _validate_primitive_value(chosen['kind'], chosen['field'], int(number.value) if float(number.value).is_integer() else number.value)
+        except ValidationError as error:
+            return [_number_refusal(e, n, key) for e in error.errors(include_input=False)]
+        return []
+
+    def _refused_after(self, entry, n, info):
+        """The refused numbers of the lines after line n, each line's limits before the order of its numbers."""
+        return [e for m, line in enumerate(self.lines[n:], n + 1) for e in (
+            [e for key in line.numbers for e in self._refused_number(entry, m, line, key)]
+            or ([] if (info.context or {}).get('historical') else _range_refusals(m, line)))]
+
+    @model_validator(mode='wrap')
+    @classmethod
+    def far_numbers(cls, data, handler):
+        """A number so large that no line may hold it (LineNumber) is told like any other, with its own line and limit. Read
+        again with the largest a line may hold, the rule names its true limit and every other refused number with it."""
+        try:
+            return handler(data)
+        except ValidationError as error:
+            far = {e['loc'][:4]: e for e in error.errors(include_input=False) if e['type'] in ('less_than_equal', 'greater_than_equal')
+                   and len(e['loc']) == 5 and e['loc'][0] == 'lines' and e['loc'][2] == 'numbers' and e['loc'][4] == 'value'}
+            if not far or not isinstance(data, dict) or data.get('catalogue_version') != 2:
+                raise
+            nearer = {**data, 'lines': deepcopy(data['lines'])}
+            for (_, n, _, key), e in far.items():
+                nearer['lines'][n]['numbers'][key]['value'] = e['ctx'].get('le', e['ctx'].get('ge'))
+            try:
+                handler(nearer)
+                told = []
+            except ValidationError as again:
+                told = [(e['loc'], e['type'], e['msg']) for e in again.errors(include_input=False)]
+        told += [_number_refusal(e, loc[1] + 1, loc[3]) for loc, e in far.items() if loc not in {at for at, _, _ in told}]
+        _setting_errors(sorted(told, key=lambda e: e[0][1] if e[0][:1] == ('lines',) and len(e[0]) > 1 else -1))
 
 
 RulePrimitive = Annotated[Union[PRIMITIVE_MODELS + (CatalogueRule,)], Field(discriminator="kind")]
@@ -5315,12 +5379,15 @@ class QuotaProration(Schema):
     weekdays: QuotaProrationWeekdays | None = Field(default=None, exclude_if=lambda value: value is None)
     planned_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     window_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
+    # A line that counts on some days only, of which another line took some over: its own days left, of all it had.
+    kept_days: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
+    counted_days: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     # Explicit policy only. `status`: full (amount unchanged), prorated, zero (a verified zero-day period) or fixed
     # (this bound is not prorated by the policy). Unknown inputs never reach a row: they stay unresolved findings.
     status: QuotaProrationStatus | None = Field(default=None, exclude_if=lambda value: value is None)
     bounds: QuotaProrationBounds | None = Field(default=None, exclude_if=lambda value: value is None)
     workload_mode: QuotaWorkloadMode | None = Field(default=None, exclude_if=lambda value: value is None)
-    # configured_amount × working_days / full_working_days, exactly, before rounding.
+    # configured_amount × working_days / full_working_days (× kept_days / counted_days), exactly, before rounding.
     numerator: int | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
     denominator: int | None = Field(default=None, gt=0, exclude_if=lambda value: value is None)
     unrounded_amount: float | None = Field(default=None, ge=0, exclude_if=lambda value: value is None)
@@ -5857,6 +5924,8 @@ class WorkerSummary(Schema):
     revision: int
     worker_liveness: WorkerLiveness
     worker_heartbeat_max_age_seconds: int = Field(ge=1, le=86400, strict=True)
+    # A check of this rota waits or runs: a page that may not read its jobs asks here whether an answer is still to come.
+    checking: bool = False
 
 
 class RotaSummary(Schema):
@@ -7561,12 +7630,14 @@ class ExplainedConflictReach(Schema):
 
 
 class ExplainedConflict(Schema):
-    """Two authored lines that the server found applying together."""
+    """Authored lines that the server found applying together. `cannot_be_met`: the line that needs people, then every
+    line that allows fewer; its sentence names them all."""
     conflict_id: str = Field(min_length=1, max_length=200)
+    kind: Literal['overlap', 'cannot_be_met'] = 'overlap'
     sentence: str
-    line_ids: list[ID] = Field(min_length=2, max_length=2)
+    line_ids: list[ID] = Field(min_length=2, max_length=2000)
     rule_ids: list[ID] = Field(min_length=2, max_length=2)
-    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2)
+    line_refs: list[Annotated[int, Field(ge=1, strict=True)]] = Field(min_length=2, max_length=2000)
     reach: ExplainedConflictReach
 
 
@@ -7679,6 +7750,43 @@ class RuleRelation(Schema):
     default_severity: dict[str, str | None] | None = None
     effective_numbers: dict[str, float | None] | None = None
     default_settings: dict[str, Any] | None = None
+
+
+class RuleNumberAfter(Schema):
+    line_id: ID
+    number: str
+    level: Level
+
+
+class RuleDays(Schema):
+    starts_on: date | None
+    ends_on: date | None = Field(description='Exclusive; null: from then on.')
+
+
+class RuleLeftOut(Schema):
+    line_id: ID
+    people: int = Field(ge=1)
+
+
+class RuleLeaver(Schema):
+    """People for whom one mandatory number of a line stops, or begins, to hold with the proposed version."""
+    line_id: ID
+    number: str
+    after: Literal['nothing', 'wish', 'partly', 'weaker'] = Field(
+        description='What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.')
+    people: int = Field(ge=0)
+    person_ids: list[ID]
+    now: list[RuleNumberAfter] = Field(description='The numbers that hold instead.')
+    days: list[RuleDays] = Field(description='The days it stops, when the person keeps the number on others; empty: on every day it held.')
+    left_out_of: list[RuleLeftOut] = Field(description='The mandatory lines that would hold these people if they were not left out of them ("is not").')
+
+
+class RuleLeavers(Schema):
+    """Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not
+    be worked out, which never means nobody."""
+    complete: bool
+    leave: list[RuleLeaver]
+    join: list[RuleLeaver]
 
 
 class PromoteAdjustmentInput(Schema):

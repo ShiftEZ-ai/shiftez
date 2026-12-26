@@ -623,6 +623,7 @@ def test_self_approval_is_marked_in_review_strip(browser, live_server, h, scheme
         context.close()
 
 
+@pytest.mark.both_looks
 def test_submitter_needs_a_grant_and_a_named_reason_in_the_planner(browser, live_server, h):
     submitter = identity(h, 'submitter', ['coordinator', 'approver'])
     w = h.shift(h.workspace())['workspace']
@@ -773,6 +774,7 @@ def _seed_same_summary_rota(h):
 
 @pytest.mark.parametrize('scheme,viewport', [('light', {'width': 1440, 'height': 1000}),
                                            ('dark', {'width': 390, 'height': 844})])
+@pytest.mark.both_looks
 def test_approve_dialog_shows_the_same_summary_as_submit(browser, live_server, h, scheme, viewport):
     """SR-32 / A5–A6: the approver decides on the summary the coordinator submitted with (one component): the same tiles
     and the Fix list's gate, without the coordinator's Open fix list."""

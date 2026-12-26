@@ -1,7 +1,7 @@
 /* How the Rules page reads one rule: its numbers (minimum, maximum, target) as a pill, a range bar and cards; who and
  * when in one sentence; its exceptions (lines for a person or a programme); and how it fares in the current draft.
  * The numbers each kind has come from the server (RULE_NUMBERS, generated); who matches is never decided here. */
-import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar} from './dom.js';
+import {probeValidity,formatDay,el,icon,plural,formatDate,badge,field,select,button,iconButton,armed,announce,compact,WEEKDAYS,weekOrder,avatar,departmentToday,statusLabel,statusTone,type Tone} from './dom.js';
 import {dateRange,dateValue,lastDayIncluded,lastIncludedDate} from './date_picker.js';
 import {RULE_CATALOGUE_V2,RULE_NUMBERS,STRENGTH_LABELS} from './generated.js';
 import {quotaUnits} from './quotas.js';
@@ -142,10 +142,24 @@ export function numbersEl(parts:NumberPart[],from:(id:string)=>string=()=>'a bro
   return el('span',{class:'rule-num'},...parts.flatMap((x,i)=>one===null&&x.level!=null&&runEnds(parts,i)?[num(x),' ',levelBadge(x.level,parts.find(p=>p.level===x.level&&p.reason)?.reason)]:[num(x)]),...(one?[' ',levelBadge(one.level,one.reason)]:[]));
 }
 const inheritedEl=(text:string,source:string)=>el('span',{class:'rc-inh','data-tip':`Inherited from ${source}`,'aria-label':`${text.replace('↰','')}, inherited from ${source}`},text);
-/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. */
-export function copyNumbers(rule:Row,severity:string):HTMLElement{
-  const l=ruleLimits(rule),level=severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
-  return numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+/** Where an exception stands today: its word, its tone and why. A rule changed since (`stale`, the server's): a request can
+ *  only be asked for again, an approved one no longer holds. */
+export function exceptionStage(r:Row):[string,Tone,string]{
+  const st=String(r.status),given=['active','approved'].includes(st);
+  if(r.stale===true)return st==='proposed'?[statusLabel('outdated'),'warn','The rule was changed or retired after this was requested, so it cannot be approved. Request it again if a current rule needs it.']
+    :['Rule changed','warn','The rule was changed or retired after this was approved, so the exception no longer applies.'];
+  if(given&&String(r.ends_on)<=departmentToday())return ['Expired','neutral','Its last day has passed.'];
+  return [({proposed:statusLabel('proposed'),active:'Approved',approved:'Approved',retired:'Ended',ended:'Ended',withdrawn:'Withdrawn'} as Record<string,string>)[st]||st,statusTone(st),''];
+}
+export const exceptionBadge=(r:Row)=>{const [words,tone,tip]=exceptionStage(r);return badge(words,tone,'',tip?{tip}:{});};
+/** Said of an approved exception that holds only a part of the period a rule counts: the number still counts. */
+export const partExceptionWords=(days:string)=>`The approved exception (${days}) lifts it only for a period wholly inside those days.`;
+/** A checked copy's numbers (Which rule applies?): "≤ 5" and its strength. One that does not hold for them (`off`) is struck
+ *  out and has no strength. */
+export function copyNumbers(rule:Row,severity:string,off=false):HTMLElement{
+  const l=ruleLimits(rule),level=off?undefined:severity==='mandatory'?'mandatory':'advisory',p=(v:number|null|undefined)=>v==null?null:{text:String(v),level};
+  const numbers=numbersEl(l?rangeParts(p(l.min),p(l.max),p(l.target)):[]);
+  return off?el('s',{},numbers):numbers;
 }
 /** The list's numbers across a rule and its lines, the unit last: "≥ 2", "≤ 6 days", "≥ 11 h", "≤ 1–2" (lines differ),
  *  "No people", "No duties", "2 – 6 → 4 duties" (a range and a target), "≥ 2 → 3" (a minimum and a target), "→ 3". */

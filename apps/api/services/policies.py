@@ -488,6 +488,18 @@ def people_period(db, actor, first, last):
     return people_data(db, actor, first, last=last)
 
 
+def week_for_person(db, actor, person_id, first, days=7):
+    """The lines that hold for a person on each of these days: the answer of rules_for_person for one day after another.
+    `lifted`: an approved exception lifts it that day. What the person holds is read once, two days longer for a duty that
+    runs into the next."""
+    end = first + timedelta(days=days + 2)
+    loaded = people_data(db, actor, first, last=end)[0], end
+    answers = [rules_for_person(db, actor, person_id, first + timedelta(days=n), partial=True, loaded=loaded) for n in range(days)]
+    return {'person_id': person_id, 'days': [{'day': answer['day'], 'incomplete': answer['incomplete'], 'lines': [
+        {'policy_id': row['policy_id'], 'line_id': (row['own_line'] or {}).get('id'), 'state': 'holds' if row['applies'] else 'replaced',
+         **({'lifted': True} if row.get('exception', {}).get('whole') else {})} for row in answer['rules']]} for answer in answers]}
+
+
 def sessions_past_midnight(db, actor, day, zone):
     """Sessions that begin on this day and run into the next: in published rotas and the drafts this reader may see, and
     recurring sessions, which also know the nights of a rota nobody has made yet."""
@@ -514,7 +526,7 @@ def sessions_past_midnight(db, actor, day, zone):
     return [row for row in rows if a <= aware(row['start']) < b < aware(row['end'])]
 
 
-def rules_for_person(db, actor, person_id, day, *, partial=False):
+def rules_for_person(db, actor, person_id, day, *, partial=False, loaded=None):
     """Which active department rule applies to a person on a day, with the number they get and why: their own line
     of a rule template, the rule's conditions, or another rule that replaces it for them. A line that applies only
     because a duty runs into the next day also has `until`, when that duty ends. All lines share one budget of sessions
@@ -522,7 +534,8 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     `whole`: it holds the whole period the rule counts that day in, so the check lifts the rule. If not, the number still counts.
     A line that it cannot settle refuses the answer, unless the reader asks for a `partial` one: then `incomplete`
     names the rules with such a line. A reader who does not know that field never takes a part for the whole. `scope`
-    says whom and where the deciding line is for, as written."""
+    says whom and where the deciding line is for, as written.
+    `loaded`: (people_data, the day it ends before), read once for several days (week_for_person)."""
     from packages.domain.conditions import ScopeContextLimit, active_rules
     from packages.domain.person_day import holds_on_day, night_duties, night_duty
     from packages.domain.quotas import MAX_SUBJECT_CONTEXTS
@@ -534,7 +547,10 @@ def rules_for_person(db, actor, person_id, day, *, partial=False):
     nights = sessions_past_midnight(db, actor, day, zone)
     # What the person holds is read to the end of the longest of those duties.
     last = max([day + timedelta(days=1), *(aware(row['end']).astimezone(zone_info(zone)).date() for row in nights)]) + timedelta(days=1)
-    data, a, _ = people_data(db, actor, day, last=last)
+    if loaded is not None and last <= loaded[1]:
+        data, a = DomainSnapshot(loaded[0]), local_midnight(day, zone)
+    else:
+        data, a, _ = people_data(db, actor, day, last=last)
     b = local_midnight(day + timedelta(days=1), zone)
     data["people"][person.id] = record(person)
     if not person_active_for_interval(data, person.id, a, b):

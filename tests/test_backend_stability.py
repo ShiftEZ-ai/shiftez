@@ -609,7 +609,7 @@ def test_push_only_listener_wakes_main_dispatch_and_refreshes_keep_alive(monkeyp
             self.waits.append((timeout, self.set_state))
             return self.set_state
 
-    event_objects = [EventProbe(), EventProbe(), EventProbe()]
+    event_objects = [EventProbe(), EventProbe(), EventProbe(), EventProbe()]
     events = iter(event_objects)
     monkeypatch.setattr(worker.threading, 'Event', lambda: next(events))
 

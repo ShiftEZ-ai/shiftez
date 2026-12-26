@@ -96,6 +96,26 @@ def test_department_pack_covers_catalogue_and_dimensions():
             assert spec['historical_sessions'] == 353
 
 
+def test_stress_seed_batches_resolved_writes():
+    spec = load_department('stress')
+    commands = spec['commands']
+
+    # The stress fixture has 102 recurring series. They share one resolved catalogue batch,
+    # while each group's access and personal writes stay in role-scoped batches.
+    series = [row for row in commands if row.get('bulk_records')]
+    assert len(series) == 73  # 24 groups x 3 catalogue batches, plus the series batch
+    assert series[-1]['key'] == 'series'
+    assert len(series[-1]['bulk_records']) == 102
+    assert all(item['payload']['catalogue'] == 'recurring_series'
+               for item in series[-1]['payload']['items'])
+
+    assert not any(row['kind'] in {'availability.record', 'wish.create'} for row in commands)
+    access = [row for row in commands if row['key'].endswith(('-admin-access', '-credentialer-access'))]
+    assert len(access) == 48
+    assert all(row['kind'] == 'bulk.apply' and row['payload']['items'] for row in access)
+    assert len(commands) < 350
+
+
 def check_outcomes(h, size, record_property, seed=0):
     department = seed_synthetic(h, size, seed=seed)
     spec, receipt = department.spec, department.receipt

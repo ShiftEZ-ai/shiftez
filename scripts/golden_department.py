@@ -91,6 +91,7 @@ class Builder:
     def __init__(self, spec, days, timezone):
         self.spec, self.days, self.timezone, self.zone = spec, days, timezone, ZoneInfo(timezone)
         self.begins, self.ends, self.rules = day(0), day(days), defaultdict(list)
+        self._series = []
 
     def instant(self, offset, clock):
         return datetime.fromisoformat(f'{day(offset)}T{clock}').replace(tzinfo=self.zone).isoformat()
@@ -99,7 +100,11 @@ class Builder:
         self.spec['commands'].append({'key': key, 'role': role, 'kind': kind, 'payload': payload, **metadata})
 
     def catalogue(self, key, item, **value):
-        self.add(key, 'admin', 'catalogue.create', catalogue_item(item, **value))
+        payload = catalogue_item(item, **value)
+        if item == 'recurring_series':
+            self._series.append((key, payload['value']))
+        else:
+            self.add(key, 'admin', 'catalogue.create', payload)
 
     def bulk_catalogue(self, key, item, records):
         records = list(records)
@@ -107,10 +112,14 @@ class Builder:
             'items': [{'payload': catalogue_item(item, **value)} for _, value in records]},
             bulk_records=[name for name, _ in records])
 
-    def access(self, key, kind, people, **fields):
-        role = 'admin' if kind == 'membership' else 'credentialer'
-        self.add(key, role, kind + '.bulk_create',
-            {'person_ids': [ref(person) for person in people], 'reason': REASON, **fields})
+    def bulk_apply(self, key, role, items):
+        """Apply already-resolved child writes in one public transaction."""
+        self.add(key, role, 'bulk.apply', {'reason': REASON, 'items': list(items)})
+
+    def flush_series(self):
+        if self._series:
+            self.bulk_catalogue('series', 'recurring_series', self._series)
+            self._series.clear()
 
     def line(self, rule, key, numbers, *, who=None, where=None, kind=None, settings=None, **scope):
         entry = {'id': command_key(self.spec, f'line:{rule}:{key}'), 'numbers': numbers,
@@ -128,9 +137,8 @@ class Builder:
         definition = {'timezone': self.timezone, 'anchor': self.begins, 'service_ids': [ref(service)],
                       'excluded_dates': list(excluded),
                       'days': [{'weekday': weekday, 'start_time': start, 'end_time': end} for weekday in weekdays]}
-        self.add(key, 'admin', 'catalogue.create', catalogue_item('recurring_series', name=name or f'Fixture {key}',
-            assignment_type_id=ref(duty), location_id=ref(location), starts_on=self.begins, ends_on=self.ends,
-            definition=definition))
+        self.catalogue(key, 'recurring_series', name=name or f'Fixture {key}', assignment_type_id=ref(duty),
+                       location_id=ref(location), starts_on=self.begins, ends_on=self.ends, definition=definition)
         self.spec['series'][key] = [day(offset) for offset in range(self.days)
                                if (START + timedelta(days=offset)).weekday() in weekdays and day(offset) not in excluded]
 
@@ -144,6 +152,7 @@ class Builder:
 
         memberships = defaultdict(list)
         qualifications = defaultdict(list)
+        access_items = defaultdict(list)
         teaching = []
         for key, profile in staff.items():
             start = day(profile['first_day']) if 'first_day' in profile else BASE['starts_on']
@@ -157,26 +166,38 @@ class Builder:
                 teaching.append((key, programme, start, profile))
 
         for (rank, start), members in memberships.items():
-            self.access(f'{prefix}-rank-{rank}-{start}', 'membership', members, category_id=ref(rank), starts_on=start)
+            access_items['admin'].append({'item_kind': 'membership.bulk_create', 'payload':
+                {'person_ids': [ref(person) for person in members], 'reason': REASON,
+                 'category_id': ref(rank), 'starts_on': start}})
         for (qual, start), members in qualifications.items():
             if qual in {'clinic', 'response'}:
-                self.access(f'{prefix}-access-{qual}-{start}', 'eligibility', members,
-                       service_ids=[ref(prefix if qual == 'clinic' else qual)], starts_on=start)
+                access_items['credentialer'].append({'item_kind': 'eligibility.bulk_create', 'payload':
+                    {'person_ids': [ref(person) for person in members], 'reason': REASON,
+                     'service_ids': [ref(prefix if qual == 'clinic' else qual)], 'starts_on': start}})
             else:
-                self.access(f'{prefix}-skill-{qual}-{start}', 'grant', members, capability_ids=[ref(qual)],
-                       evidence=REASON, starts_on=start)
+                access_items['credentialer'].append({'item_kind': 'grant.bulk_create', 'payload':
+                    {'person_ids': [ref(person) for person in members], 'reason': REASON,
+                     'capability_ids': [ref(qual)], 'evidence': REASON, 'starts_on': start}})
+
+        for role, items in access_items.items():
+            self.bulk_apply(f'{prefix}-{role}-access', role, items)
 
         if teaching:
             self.train(prefix, teaching)
 
+        personal_items = []
         for key, profile in staff.items():
             for index, interval in enumerate(profile.get('availability', [])):
                 first, last, from_time, to_time, kind = interval
-                self.add(f'{key}-availability-{index}', 'coordinator', 'availability.record',
-                    {'person_id': ref(key), 'kind': kind, 'start': self.instant(first, from_time), 'end': self.instant(last, to_time), 'private_reason': REASON})
+                personal_items.append({'item_kind': 'availability.record', 'payload':
+                    {'person_id': ref(key), 'kind': kind, 'start': self.instant(first, from_time),
+                     'end': self.instant(last, to_time), 'private_reason': REASON}})
             if wish := profile.get('wish'):
-                self.add(f'{key}-wish', 'coordinator', 'wish.create', {'person_id': ref(key), 'kind': wish,
-                    'first_day': self.begins, 'last_day': day(6), 'assignment_type_id': '$night', 'points': 1})
+                personal_items.append({'item_kind': 'wish.create', 'payload':
+                    {'person_id': ref(key), 'kind': wish, 'first_day': self.begins,
+                     'last_day': day(6), 'assignment_type_id': '$night', 'points': 1}})
+        if personal_items:
+            self.bulk_apply(f'{prefix}-personal', 'coordinator', personal_items)
 
     def train(self, prefix, teaching):
         self.bulk_catalogue(f'{prefix}-programmes', 'programme_memberships', (
@@ -243,6 +264,7 @@ def load_department(size='department', timezone='UTC', shape='clinic', seed=0):
     else:
         spec['expect'] = {'statuses': pack['expect']['statuses']}
         build_shape(build, shape, groups, rng, varied=bool(seed))
+    build.flush_series()
     spec['expect']['search_seconds'] = seconds
     build.open_rota(f'Golden department {label} (test)')
     return spec

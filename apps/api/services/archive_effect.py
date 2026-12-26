@@ -171,7 +171,7 @@ def readers(db, actor, workspace, *, archived=False):
         W.status.in_((*schedule.LIVE, 'published')), W.ends_on > today,
         # A change to this very rota has its days, not its context.
         or_(W.base_publication_id.is_(None), W.base_publication_id != pub.id),
-        ~W.id.in_(select(m.PublicationChangeList.workspace_id)),
+        schedule.own_rota(),
         W.id.in_(visible_ids(actor.identity_id, actor.permits('coordinator')))).order_by(W.starts_on, W.created_at, W.id)).all()
     near = {w.id for w in others if w.starts_on - SNAPSHOT_WINDOW_PADDING < last and first < w.ends_on + SNAPSHOT_WINDOW_PADDING}
     far = [w for w in others if w.id not in near and w.starts_on >= last]

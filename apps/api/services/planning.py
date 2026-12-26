@@ -2421,6 +2421,10 @@ def create_workspace(db, actor, command, settings, *, trial=False):
     organisation = db.get(m.Organisation, actor.organisation_id)
     fork_source, fork_base_content = None, None
     if value.source_workspace_id:
+        # The statement that reads the source rota also answers whether any archived rota has to be read at all.
+        found = db.execute(select(m.Workspace, schedule.any_archived(actor.department_id)).where(
+            m.Workspace.id == value.source_workspace_id)).first()
+        schedule.know_archived(db, actor.department_id, found is None or found[1])
         fork_source = scoped(db, m.Workspace, value.source_workspace_id, actor)
         expected(fork_source, value.source_revision)
         fork_base_content = workspace_content(db, fork_source)

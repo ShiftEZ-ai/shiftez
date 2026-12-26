@@ -198,7 +198,7 @@ export async function organisationSection(target:HTMLElement,host:SettingsHost,c
     ['invitation_email_domains',textControl(d('invitation_email_domains'),saved.invitation_email_domains,{required:false,placeholder:'Any domain',spellcheck:'false'})],
     ['clear_leaver_absence_notes',switchControl(d('clear_leaver_absence_notes'),saved.clear_leaver_absence_notes)]]:[];
   draw(target,host,{kind:'organisation',what:'organisation settings',title:'Save organisation settings',confirm:'Save settings',done:'Organisation settings saved.',
-    says:saveImpact('Applies to every department.','Name, timezone and week changes are checked again.'),saved,entries:[...own,...rest],
+    says:saveImpact('Applies to every department.','Changes to the name, timezone or week trigger that draft check.'),saved,entries:[...own,...rest],
     below:lists?[lists.root]:[],undone:lists?.undone,
     command:'organisation.settings',base,
     // Only what changed: another setting keeps following its default.

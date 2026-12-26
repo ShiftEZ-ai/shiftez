@@ -3680,7 +3680,7 @@ export function returnFocus(o:Opener|null,fallbackEl?:HTMLElement|null){
   document.addEventListener('focusin',moved);window.setTimeout(stop,15000);
 }
 /** What a redraw gives the focus back to (keepFocus): controls, a handle that sets a width, a grid's own cells. */
-export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,:is([role=separator],[role=columnheader],[role=rowheader],[role=gridcell])[tabindex]';
+export const FOCUS_CONTROLS='button,a[href],input:not([type=hidden]),select,textarea,[role=separator][tabindex],[role=columnheader][tabindex],[role=rowheader][tabindex],[role=gridcell][tabindex]';
 /** The stable ids a repeated row carries (a duty chip, a session in the grid, a table row, a rule, an issue, a cause). */
 const ROW_KEYS=['data-assignment','data-shift','data-row','data-rule','data-issue','data-cause'];
 /** What a button opens (data-details: a session, a day, a person) names it as surely as a key of its own. */

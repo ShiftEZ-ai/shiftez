@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting, reconnect  # noqa: F401
+from .test_browser import bar_step, browser, live_server, sign_in, navigate, open_rota, planner_tool, auto_setup, whole_list_if_waiting, reconnect  # noqa: F401
 from .test_browser_rule_catalogue import shot
 from .test_browser_rules_in_planner import rota
 from .test_browser_requests import published, leave, day
@@ -131,7 +131,7 @@ def test_the_sheet_and_the_key_stay_where_they_are_while_the_view_waits(browser,
     context, page = sign_in(browser, live_server, 'coordinator', phone(390))
     try:
         open_planner(page, w)
-        page.get_by_role('button', name='How to read this schedule', exact=True).click()
+        bar_step(page, 'How to read this schedule')
         assert_sheet(page, page.locator('.wk-panel'))
         seen = """wait => {
             const view = document.querySelector('#schedule-view'), shown = n => n.getClientRects().length > 0;

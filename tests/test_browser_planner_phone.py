@@ -544,7 +544,7 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
         expect(opener).to_have_attribute('aria-expanded', 'false')
         assert process_one(h.app.state.engine)
         expect(page.locator('.app-footer .long-work')).to_have_count(0, timeout=15000)
-        opener.click()
+        bar_step(page, 'Auto-schedule')
         expect(page.get_by_role('button', name='Run auto-schedule', exact=True)).to_be_enabled()
         expect(page.get_by_role('button', name='Check the whole rota', exact=True)).to_be_enabled()
         latest = h.get('coordinator', '/api/jobs/' + queued['id'])['job']
@@ -568,7 +568,7 @@ def test_hidden_completed_jobs_load_on_open_and_live_jobs_still_auto_open(browse
         assert_sheet(page, rules)
         rules.get_by_role('button', name='Close rules panel (Esc)', exact=True).click()
         expect(rules).to_have_count(0)
-        opener.click()
+        bar_step(page, 'Auto-schedule')
         assert_sheet(page, panel)
     finally:
         context.close()

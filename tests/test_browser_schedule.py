@@ -146,7 +146,7 @@ def show(page, route):
         expect(page.locator('.wb-bar').get_by_role('tab').first).to_be_visible(timeout=45000)
         settled(page)
     elif parts[0] == 'schedule' and len(parts) > 1 and parts[1] in VIEWS:
-        expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {parts[1].capitalize()}'), timeout=45000)
+        shows_view(page, parts[1].capitalize(), timeout=45000)
         settled(page)
 
 
@@ -155,6 +155,12 @@ VIEWS = ('year', 'month', 'week', 'day', 'people', 'coverage', 'list')
 
 def view_button(page):
     return page.get_by_role('button', name=re.compile(r'^View settings: '))
+
+
+def shows_view(page, name, **options):
+    """The Schedule shows this view, as its View settings say: a phone keeps them folded with its other tools."""
+    expect(page.locator('#main button.dt-tool[aria-label^="View settings: "]')).to_have_attribute(
+        'aria-label', re.compile(f'^View settings: {name}'), **options)
 
 
 def hash_of(page):
@@ -662,7 +668,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
             # Bare #schedule is published-first across desktop and phone for every authorized role (schedule.ts).
             show(page, 'schedule')
             expect(nav).to_have_attribute('aria-current', 'page')
-            expect(view_button(page)).to_have_accessible_name(re.compile(r'^View settings: Week'))
+            shows_view(page, 'Week')
             expect(page.locator('.topbar h1')).to_have_text('Schedule')
             expect(page.get_by_role('button', name='Add session', exact=True)).to_have_count(0)
             expect(page.locator('#main [role=alert]')).to_have_count(0)
@@ -671,7 +677,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
                 expect(page.get_by_text('Mid-October draft')).to_have_count(0)
             for route, name in (('schedule/week/2026-10-12', 'Week'), ('schedule/year/2026-10-12', 'Year'), ('schedule/people/2026-10-12', 'People')):
                 show(page, route)
-                expect(view_button(page)).to_have_accessible_name(re.compile(f'^View settings: {name}'))
+                shows_view(page, name)
                 expect(page.locator('#main [role=alert]')).to_have_count(0)
             expect(nav).to_have_attribute('aria-current', 'page')
             # Only coordinators change a draft; every other role reads it.

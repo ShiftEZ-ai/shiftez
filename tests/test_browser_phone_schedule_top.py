@@ -4,6 +4,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
+from .test_be18_command_latency import worker_up
 from .test_browser import browser, live_server, navigate, planner_tool, reads_settled, sign_in  # noqa: F401
 from .test_browser_requests import PHONE
 
@@ -48,6 +49,8 @@ def test_a_phone_schedule_starts_with_the_rota_and_keeps_the_rest_one_press_away
 
 
 def test_a_phone_says_in_rota_tools_why_submit_waits(browser, live_server, h):
+    worker_up(h)  # each change queues the check, which nobody runs here
+    h.live_worker = True
     w = _draft(h, checked=False)
     context, page = sign_in(browser, live_server, 'coordinator', viewport=PHONE)
     try:

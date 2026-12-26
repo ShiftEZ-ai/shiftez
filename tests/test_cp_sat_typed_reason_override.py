@@ -7,11 +7,14 @@ import copy
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from ortools.sat.python import cp_model
 
 from packages.contracts.schemas import NEVER_OVERRIDDEN
 from packages.domain import cp_sat, generation
+from packages.domain.cp_sat_quotas import add_quotas
+from packages.domain.time import aware
 from packages.domain.validation import evaluate, finding_observations
-from tests.rota_strategies import DEPARTMENT, RANK, ROOM, participant, policy, snapshot, uid
+from tests.rota_strategies import DEPARTMENT, ROOM, participant, policy, snapshot, uid
 
 REASON = 'Synthetic reviewed reason'
 P0, P1, SUPERVISOR = uid('p0'), uid('p1'), uid('p2')
@@ -201,6 +204,26 @@ def test_a_new_place_always_counts(name):
     for pattern in ('RROO', 'ROO.'):
         both_agree(rota(pattern, slots, [limit(rule, scope={'person_id': P0})], supervised=supervised),
                    possible=False, supervised=supervised)
+
+
+@pytest.mark.parametrize('name', ['duty quota', 'hours quota', 'weekend quota'])
+def test_a_new_place_counts_in_a_quota_even_with_a_reason(name):
+    """Auto-schedule builds its new places without a reason, so this asks the quota model itself: kept work alone is left out."""
+    rule, slots = LIMITS[name]
+    data = rota('ROO.', slots, [limit(rule, scope={'person_id': P0})])
+    model, new, rows = cp_model.CpModel(), [], []
+    for shift in data['shifts']:
+        kept = bool(shift['participants'])
+        choice = model.new_constant(1) if kept else model.new_bool_var(shift['id'])
+        if not kept:
+            new.append(choice)
+        rows.append((shift, place(shift, P0, REASON), aware(shift['start']), aware(shift['end']), choice))
+    assert add_quotas(model, data, {P0: rows}, None) == []
+    model.maximize(sum(new))
+    solver = cp_model.CpSolver()
+    solver.parameters.num_workers = 1
+    assert solver.solve(model) == cp_model.OPTIMAL
+    assert sum(solver.value(choice) for choice in new) == 1, 'The limit is one: the kept place is left out, both new ones count'
 
 
 @pytest.mark.parametrize('name', ['days in a row', 'days in a row, overtime longer', 'weekends in a row'])

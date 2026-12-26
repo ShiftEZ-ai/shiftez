@@ -73,7 +73,7 @@ from .services.schedule import in_force_snapshot
 from .services.planning import health, edit_availability, allowed_actions
 from .services import schedule
 from .services import notifications as notification_service
-from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person
+from .services.policies import policy_impact, check_policy, duplicate_groups, policy_reach, rules_for_person, week_for_person
 from packages.domain.solver_rules import capability_catalogue, generation_manifest
 from .services import approved_rules, reviews, swaps, planner_tools, availability, operations as service_operations
 from .services import table_views, availability_patterns, independence, monitors
@@ -4149,14 +4149,19 @@ def create_app(settings: Settings | None = None, engine=None):
                                                       workspace_id, starts_on, ends_on))
 
     @app.get("/api/policies/applies")
-    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False):
+    def policy_applies_to(request: Request, person_id: str, day: s.date | None = None, partial: bool = False,
+                          days: int = Query(1, ge=1, le=7)):
         """Which rule applies to a person on a day, the number they get, and why. `partial`: rather a part, with the rules
-        that could not be worked out by name, than a refusal."""
+        that could not be worked out by name, than a refusal. `days`: instead, which lines hold on each of so many days from
+        `day` on, in one answer."""
         from .services import independence
         with transaction(engine) as db:
             actor = actor_for(request, db)
             require_catalogue_read(actor, 'policies')
-            return rules_for_person(db, actor, person_id, day or independence.today(db, actor.department_id), partial=partial)
+            day = day or independence.today(db, actor.department_id)
+            if days > 1:
+                return week_for_person(db, actor, person_id, day, days)
+            return rules_for_person(db, actor, person_id, day, partial=partial)
 
     @app.get("/api/policies/reach")
     def policy_reach_count(request: Request, day: s.date | None = None, workspace_id: str | None = None,

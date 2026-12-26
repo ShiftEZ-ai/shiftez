@@ -14453,6 +14453,14 @@ class SwapRequestDuty(ReadProjection):
     publication_sequence: int | None = None
 
 
+class SwapSupervision(ReadProjection):
+    """Who comes to a duty as a trainee by a prepared swap, and who supervises them there."""
+    person_id: str
+    person: str
+    supervisor_person_id: str
+    supervisor: str
+
+
 class SwapRequestItem(RequestListItem):
     source: Literal['swap']
     type: Literal['swap']
@@ -14486,6 +14494,7 @@ class SwapRequestItem(RequestListItem):
     no_eligible_recipients_reason: str | None = None
     delivery_status: str | None = None
     viewer_turnaround: DutyTurnaround | None = None
+    supervision: list[SwapSupervision] = Field(default_factory=list)
 
 
 class SchedulingFactRequestItem(SchedulingFactApproval):

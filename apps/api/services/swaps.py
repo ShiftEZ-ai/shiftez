@@ -442,6 +442,7 @@ def projection(db, row, cache=None, actor=None):
             "prepare_refusal": refusal.detail if refusal else None,
             "publish_refusal": publish_refusal.detail if publish_refusal else None,
             **audience_facts, "delivery_status": delivery_status,
+            "supervision": (cache["supervision"] if cache is not None else supervision(db, [row])).get(row.id, []),
             "proposer_name": person(row.proposer_person_id).display_name,
             "recipient_name": person(row.recipient_person_id).display_name if row.recipient_person_id else None,
             "offered_assignment": summary(publication, row.first_assignment_id, index),
@@ -511,6 +512,7 @@ def list_cache(db, actor, rows, summaries=True):
     cache["publish_refusals"] = {event.swap_id: event for event in db.scalars(select(m.SwapEvent).where(
         m.SwapEvent.swap_id.in_([r.id for r in rows if r.workspace_id is not None and r.status != "published"]),
         m.SwapEvent.action == "publish_refused").order_by(m.SwapEvent.created_at, m.SwapEvent.seq))}
+    cache["supervision"] = supervision(db, rows)
     if summaries:
         cache["audience_states"] = audience_states(db, rows)
         cache["assignments"] = {pub.id: {p["id"]: (shift, p) for shift in pub.snapshot["shifts"] for p in shift["participants"]}
@@ -820,6 +822,29 @@ def audience_states(db, rows):
                                  'no_eligible_recipients_reason': stored_audience_reason(payload.get('no_eligible_recipients_reason')),
                                  "no_eligible_recipients": payload.get("audience_count") == 0 and not payload.get("audience_pending") and not payload.get("audience_failed")}
             for payload in db.scalars(select(m.Outbox.payload).where(m.Outbox.event_key.in_(keys)))} if keys else {}
+
+
+def supervision(db, rows):
+    """{swap: who comes by it as a trainee, and the supervisor named for them} for the swaps that wait for approval: nobody
+    asked the two whom they want, so they read the name before it counts."""
+    waiting = [row for row in rows if row.status == "reviewing"]
+    if not waiting:
+        return {}
+    A, S = m.Assignment, m.Shift
+    duty = (S.assignment_type_id, S.location_id, S.start)
+    given = {ident: tuple(at) for ident, *at in db.execute(select(A.id, *duty).join(S, S.id == A.shift_id).where(
+        A.id.in_([ident for row in waiting for ident in (row.first_assignment_id, row.second_assignment_id) if ident])))}
+    named = {(workspace, person, *at): supervisor for workspace, person, supervisor, *at in db.execute(
+        select(S.workspace_id, A.person_id, A.supervisor_person_id, *duty).join(S, S.id == A.shift_id).where(
+            S.workspace_id.in_([row.workspace_id for row in waiting]), A.supervisor_person_id.is_not(None),
+            A.person_id.in_({pid for row in waiting for pid in (row.proposer_person_id, row.recipient_person_id)})))}
+    if not named:
+        return {}
+    called = dict(db.execute(select(m.Person.id, m.Person.display_name).where(
+        m.Person.id.in_({pid for key, supervisor in named.items() for pid in (key[1], supervisor)}))).all())
+    return {row.id: [{"person_id": person, "person": called[person], "supervisor_person_id": supervisor, "supervisor": called[supervisor]}
+                     for taken, person in ((row.first_assignment_id, row.recipient_person_id), (row.second_assignment_id, row.proposer_person_id))
+                     if taken in given and (supervisor := named.get((row.workspace_id, person, *given[taken])))] for row in waiting}
 
 
 def open_stamp(db, department_id):
@@ -1379,9 +1404,6 @@ def with_another_supervisor(db, actor, row):
             automatic_lifecycle(db, actor, row, "reopen")
             result = automatic_lifecycle(db, actor, row, "submit")
             require(workspace.content_revision != before, 'SWAP_STATE', 'The supervisor did not change', 409)
-            # Kept in the record only: what the two agreed is unchanged, and the approver is told by the submission.
-            event(db, actor, row, "prepare", "Another supervisor was named, because the first one can no longer take this",
-                  notify=False, repeated=True)
             return result
     except Problem:
         return None
@@ -1590,7 +1612,7 @@ def undo(db, actor, row, reason):
 
 def keep_supervised(db, actor, workspace):
     """Before a swap goes to the approver: whoever comes by it as a trainee keeps the supervisor in the change while that one
-    may still take them; else the next is named as at the preparation, and the two are not asked again. True if one changed."""
+    may still take them; else the next is named as at the preparation, and the two are told, not asked again. True if one changed."""
     from .published_changes import slot
     from .supervisor_options import name_supervisors
     row = db.scalar(select(m.SwapRequest).where(m.SwapRequest.workspace_id == workspace.id))
@@ -1607,7 +1629,7 @@ def keep_supervised(db, actor, workspace):
         seat.supervisor_person_id = p['supervisor_person_id']
         seat.revision += 1
     if lost:
-        db.flush()
+        event(db, actor, row, "supervisor", "The supervisor named before can no longer take this", repeated=True)
     return bool(lost)
 
 

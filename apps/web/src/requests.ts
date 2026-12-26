@@ -21,7 +21,7 @@ import {swapActions,swapDeclinedBy,swapNext,swapOptions,offerFields,type SwapHis
 import {addDays} from './planner_logic.js';
 import {personRef,personName,fullName,fullNameOf} from './person_label.js';
 import {REQUEST_STAGES,REQUEST_TYPES,REQUEST_KIND_WORDS,TERMS,UNLINKED_STAFF,unlinkedCollectionBlocked,isAbsenceReport,requestTypeWord,requestKindWord,type RequestStage,type RequestType} from './terms.js';
-import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type BalanceGoalPeriod,type RequestListPage as Page,type RequestListDetail,type RequestWishPoints as WishPoints} from './generated.js';
+import {REQUEST_SORT_FIELDS,MAX_REQUEST_DECISIONS,type RuleLine,type BalanceGoalPeriod,type RequestListPage as Page,type RequestListDetail,type SwapSupervision,type RequestWishPoints as WishPoints} from './generated.js';
 import {ruleReview} from './rule_review.js';
 import {levelWords} from './rule_view.js';
 import {leaveTypeName} from './findings.js';
@@ -750,6 +750,8 @@ export {title as requestTitle,panelSub as requestPanelSub,when as requestWhen,fi
 // sort_by=when reads a fact's starts_on too, undated last); Proposed is its own property.
 const proposedAt=(r:Row)=>String(r.proposed_at||r.created_at||'');
 const sortKey=(r:Row)=>String(r.start||r.first_day||r.starts_on||r.offered_assignment?.start||'');
+/** Whoever comes to a duty as a trainee by a prepared swap, with the supervisor named for them: nobody was asked, so both read it. */
+const supervisedWords=(r:Row)=>((r.supervision||[]) as SwapSupervision[]).map(x=>` · ${x.person} supervised by ${x.supervisor}`).join('');
 function detail(r:Row,zone:string,ctx?:Context){
   if(isOvertime(r))return overtimeWords(r);
   if(r.source==='scheduling_fact'){
@@ -758,7 +760,7 @@ function detail(r:Row,zone:string,ctx?:Context){
   }
   if(r.source==='pattern')return `${weekdayNames(r.weekdays,true)} · ${r.start_time}–${r.end_time}${r.note?' · '+r.note:''}`;
   if(r.source==='wish')return `${plural(r.points,'point')}${r.note?' · '+r.note:''}`;
-  if(r.source==='swap'){const duty=(a:Row|null)=>a?`${a.type} ${formatDate(a.start,zone)}`:'a duty in return';return `${duty(r.offered_assignment)}${r.kind==='give'?' given away':' for '+duty(r.counteroffered_assignment)}${r.reason?' · '+r.reason:''}`;}
+  if(r.source==='swap'){const duty=(a:Row|null)=>a?`${a.type} ${formatDate(a.start,zone)}`:'a duty in return';return `${duty(r.offered_assignment)}${r.kind==='give'?' given away':' for '+duty(r.counteroffered_assignment)}${supervisedWords(r)}${r.reason?' · '+r.reason:''}`;}
   // Recorded leave: its note when the department shows reviewers the details (the server decides); its type only when
   // the title does not already say it ("Annual" / "Details: Annual" said it twice).
   if(r.source==='availability')return [leaveTypeName(r)===title(r)?'':leaveTypeName(r),r.private_reason].filter(Boolean).join(' · ');
@@ -1009,7 +1011,7 @@ export function requestHistoryActorNode(e:{actor?:string|null;actor_person_id?:s
 }
 const EVENTS:Record<string,string>={'request.link_rota':'Rota linked','request.create':'Submitted','request.edit':'Changed','request.undo_edit':'Change undone','request.withdraw':'Withdrawn','wish.create':'Added',
   'availability.record':'Recorded','availability.update':'Changed','availability.restore':'Restored','availability.undo_create':'Removed','availability_pattern.propose':'Proposed','availability_pattern.restore':'Restored','availability.retract':'Retracted','availability_pattern.end':'Ended','wish.update':'Changed','wish.withdraw':'Withdrawn','wish.restore':'Restored',
-  'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared',
+  'swap.offered':'Offered','swap.accept':'Accepted','swap.counteroffer':'Offered a duty in return','swap.confirm':'Confirmed','swap.prepare':'Rota change prepared','swap.supervisor':'Supervisor changed',
   'swap.prepare_refused':'Not prepared automatically · needs a coordinator','swap.publish_refused':'Not published automatically · needs a coordinator','swap.published':'Published',
   'swap.withdraw':'Withdrawn','swap.withdrawn':'Withdrawn','swap.reject':'Declined','swap.rejected':'Declined',
   'request.undo':'Decision undone','request.restore':'Restored','availability_pattern.undo':'Decision undone','swap.undo':'Step undone','swap.reopened':'Open again'};

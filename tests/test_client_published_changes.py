@@ -88,6 +88,29 @@ console.log(JSON.stringify({{empty,live:'drawn'}}));process.exit(0);"""
     assert json.loads(out.stdout) == {'empty': 0, 'live': 'drawn'}
 
 
+def test_who_decides_reads_the_supervisor_of_whoever_comes_or_gets_another(client_modules):
+    from tests.test_client_set_password import SET_PASSWORD_DOM
+
+    script = SET_PASSWORD_DOM + r"""
+const pc = await import(__PC_URI__);
+const seat = (person_id, supervisor_person_id = null) => ({person_id, supervisor_person_id});
+const session = (...participants) => ({start: '2026-10-07T06:00:00Z', end: '2026-10-07T10:00:00Z', participants});
+const said = (before, after) => pc.changedSessions({sessions: [{before, after, changes: []}]},
+  {zone: 'UTC', name: id => id.toUpperCase(), place: () => 'Clinic'}).textContent;
+console.log(JSON.stringify([
+  said(session(seat('p'), seat('s')), session(seat('t', 's'), seat('s'))),
+  said(session(seat('t', 's'), seat('s'), seat('r')), session(seat('t', 'r'), seat('s'), seat('r'))),
+  said(session(seat('t', 's'), seat('s'), seat('p')), session(seat('t', 's'), seat('s'), seat('q'))),
+]));
+""".replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    came, another, same = json.loads(out.stdout)
+    assert 'P → T · T: supervised by S' in came
+    assert 'Supervision changed · T: supervised by R, was S' in another
+    assert 'P → Q' in same and 'supervised' not in same
+
+
 def test_published_change_and_diff_chips_use_aria_describedby_not_aria_description(client_modules):
     """DESIGN.md forbids draft aria-description: leaving and amendment-changed chips reference shared visually hidden
     text via aria-describedby, preserve unrelated descriptions (tooltips), and keep chip textContent untouched."""

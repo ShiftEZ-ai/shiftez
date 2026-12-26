@@ -192,6 +192,8 @@
  "operator access 390": [1, 30, 0],
  "operator configuration 1440": [3, 1, 0],
  "operator configuration 390": [3, 0, 3],
+ "operator console 1440": [1, 22, 1],
+ "operator console 390": [1, 16, 2],
  "operator feedback 1440": [1, 1, 0],
  "operator feedback 390": [1, 1, 0],
  "operator feedback phone": [1, 1, 0],

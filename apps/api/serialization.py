@@ -246,7 +246,7 @@ def _finish_record(table, value, row=None):
     # Rows written while #4098 was live hold trace and timing keys that no reader uses. They stay out of every answer.
     if table == 'jobs' and isinstance(value.get('read_metadata'), dict):
         value['read_metadata'] = {key: part for key, part in value['read_metadata'].items()
-                                  if key not in {'_trace', 'phase_timings', 'recovery_wait'}}
+                                  if key not in {'_trace', 'phase_timings', 'recovery_wait', 'handed_over'}}
     if table == 'outbox' and isinstance(value.get('payload'), dict):
         value['payload'] = {key: part for key, part in value['payload'].items() if key != '_trace'}
     if table == 'jobs' and value.get('search_control') is not None:
@@ -271,6 +271,9 @@ def _finish_record(table, value, row=None):
                 if row.archived_by:
                     from .models import Identity
                     archived_by_name = db.scalar(select(Identity.display_name).where(Identity.id == row.archived_by))
+                if value.get('return_note'):
+                    from .services.former_staff import return_notes
+                    [value['return_note']] = return_notes(db, [value['return_note']])
         value['archived_by_name'] = archived_by_name
         # The durable pre-archive snapshot can contain review/check evidence;
         # expose only lifecycle metadata and keep the full state server-side.

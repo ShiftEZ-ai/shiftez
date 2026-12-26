@@ -301,6 +301,14 @@ class Schema(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
 
+def valid_timezone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError('Unknown IANA timezone')
+    return value
+
+
 class JobErrorDetailEntry(Schema):
     rule_id: str | None = None
     rule_revision: int | None = Field(default=None, ge=1)
@@ -602,6 +610,8 @@ class Me(Schema):
     department: dict[str, Any]
     organisation: dict[str, Any]
     can_edit_organisation_settings: bool
+    clear_leaver_absence_notes: bool | None = Field(default=None,
+        description="The organisation's setting, for whoever may remove a leaver's personal details; null for everyone else.")
     catalogue_version: Literal[1, 2]
     roles: list[RoleName]
     permissions: list[str]
@@ -2600,14 +2610,6 @@ OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24
 OFFLINE_DUTIES_TTL_HOURS_LIMITS = {"minimum": 0, "maximum": 168}
 
 
-def valid_timezone(value: str) -> str:
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError('Unknown IANA timezone')
-    return value
-
-
 class DepartmentSettingsInput(Schema):
     generation_controls: GenerationControls | None = None
     score_check_enabled: bool | None = Field(default=None, strict=True)
@@ -2854,10 +2856,7 @@ class OperatingCalendarDefinition(Schema):
 
     @model_validator(mode="after")
     def unambiguous(self):
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Unknown IANA timezone")
+        valid_timezone(self.timezone)
         if len({d.weekday for d in self.week}) != len(self.week):
             raise ValueError("Only one opening-day definition per weekday")
         if len({d.on for d in self.overrides}) != len(self.overrides):
@@ -3211,7 +3210,8 @@ def validate_field_value(field: CustomField, value: Any) -> None:
     elif field.kind == "date":
         if not isinstance(value, str) or len(value) != 10:
             raise ValueError(f"{field.label}: ISO date required")
-        date.fromisoformat(value)
+        if date.fromisoformat(value).isoformat() != value:  # An ISO week date also has ten characters.
+            raise ValueError(f"{field.label}: date must use YYYY-MM-DD")
     elif field.kind == "choice":
         if value not in field.options:
             raise ValueError(f"{field.label}: select a declared option")
@@ -7111,6 +7111,8 @@ class PublicationChangeInput(Decision):
     person_id: ID | None = None
     target_shift_id: ID | None = None
     target_assignment_id: ID | None = None
+    # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
+    supervisor_person_id: ID | None = None
     absence_reason: str = Field(default='', max_length=500)
 
 
@@ -7948,10 +7950,7 @@ class SeriesDefinition(Schema):
             raise ValueError("Usual assignees must be unique")
         if (self.usual_assignees_fixed or self.close_when_all_usual_unavailable) and not self.default_person_ids:
             raise ValueError('Choose usual assignees before fixing them or closing when all are unavailable')
-        try:
-            ZoneInfo(self.timezone)
-        except (ZoneInfoNotFoundError, ValueError):
-            raise ValueError("Unknown IANA timezone")
+        valid_timezone(self.timezone)
         if len(set(d.weekday for d in self.days)) != len(self.days):
             raise ValueError("Use one timing per weekday in this series; compose series for split days")
         if any(d.start_time == "24:00" or d.start_time == d.end_time for d in self.days):
@@ -8462,6 +8461,8 @@ class OrganisationSettings(Schema):
     password_reset_hours: int = Field(default=24, ge=1, le=72, strict=True)
     # Whole addresses are matched by their exact domain; an empty list allows any.
     invitation_email_domains: list[str] = Field(default_factory=list, max_length=50)
+    # Whether removing a leaver's personal details also clears the notes and document references on their absence reports.
+    clear_leaver_absence_notes: bool = Field(default=True, strict=True)
 
     @field_validator("invitation_email_domains")
     @classmethod
@@ -8541,14 +8542,6 @@ class AccountInvite(Schema):
     reason: Reason
 
 
-def check_timezone(value: str) -> str:
-    try:
-        ZoneInfo(value)
-    except (ZoneInfoNotFoundError, ValueError):
-        raise ValueError('Unknown IANA timezone')
-    return value
-
-
 PLATFORM_ORGANISATION_LIMITS = {'rows': 500, 'events': 100}
 
 
@@ -8563,7 +8556,7 @@ class PlatformOrganisationCreate(Schema):
     request finds the organisation it already made."""
     id: ID
     name: Annotated[Name, StringConstraints(strip_whitespace=True)]
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(check_timezone)]
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=80), AfterValidator(valid_timezone)]
     week_start: int = Field(ge=0, le=6, strict=True)
     department_name: Annotated[Name, StringConstraints(strip_whitespace=True)]
     first_admin: PlatformFirstAdmin
@@ -11781,7 +11774,7 @@ class ReviewDelegationInput(Schema):
     @field_validator("starts_at", "expires_at")
     @classmethod
     def timezone_required(cls, value):
-        if value.tzinfo is None:
+        if value.utcoffset() is None:  # Also a tzinfo that knows no offset.
             raise ValueError("Delegation instants require an explicit UTC offset")
         return _utc_instant(value)
 
@@ -12210,6 +12203,68 @@ class PrintGroups(Schema):
         return self
 
 
+# An export's own layout. Its axes are the Schedule's dimensions and time axes, one list with the planner, and the
+# department's times of day; two time axes together only where they make a calendar.
+PRINT_DIMENSIONS = (*PLANNER_DIMENSIONS, {"key": "time_of_day", "label": "Time of day", "one": "time of day",
+                                          "many": "times of day", "person": False, "empty": "No time"})
+PRINT_CALENDAR_AXES = (("week", "weekday"), ("month", "weekday"))
+# What an export colours by, and what the bars of People with coverage bars show.
+PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "location": "Location", "time_of_day": "Time of day"}
+PRINT_COVERAGE_KEYS = ("type", "service", "location")
+# What people with coverage bars may be grouped by, besides that coverage.
+PRINT_TEAM_KEYS = ("rank", "programme", "tag")
+PRINT_SORT_LABELS = {"time": "Time", **{key: PLANNER_PEOPLE_SORT_LABELS[key] for key in ("name", "name_desc", "hours_desc", "hours_asc")}}
+PrintDimension = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS)]
+PrintAxis = Literal[tuple(item["key"] for item in PRINT_DIMENSIONS) + tuple(key for key, _ in PLANNER_TIME_AXES)]
+
+
+class PrintLayout(Schema):
+    """What an export draws, instead of the view as on screen: a grid of any rows by any columns, people with bars of the
+    coverage they give (`colour_by`), or a list. `rows` "none" is a line per duty (a grid) or per session (a list)."""
+    kind: Literal["grid", "bars", "list"] = "grid"
+    title: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] | None = Field(default=None, exclude_if=lambda value: not value)
+    rows: PrintAxis | Literal["none"] = "none"
+    columns: PrintAxis = "day"
+    group_by: PrintDimension | Literal["none"] = "none"
+    cells: Literal["cards", "counts"] = "cards"
+    sort: Literal[tuple(PRINT_SORT_LABELS)] = "name"
+    colour_by: Literal[tuple(PRINT_COLOUR_LABELS)] = "type"
+    # What each cell, bar or line says, in order; absent is the layout's own default. `label`: absent is the view's.
+    properties: list[ViewProperty] | None = Field(default=None, max_length=len(VIEW_PROPERTIES), exclude_if=lambda value: value is None)
+    label: PersonLabel | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Places filled of needed by group and column, only where the reader's checked coverage says so.
+    coverage: bool = Field(default=True, strict=True)
+    closed: bool = Field(default=True, strict=True)
+    totals: bool = Field(default=True, strict=True)
+    # Cells in as few lines as they need: a session's people side by side, so a month can be one sheet.
+    compact: bool = Field(default=False, strict=True)
+    # Bars: from their start to their end by the clock (up to a week or so), or whole days; and whether a night looks different.
+    bars: Literal["hour", "day"] = "hour"
+    overnight: bool = Field(default=True, strict=True)
+
+    @model_validator(mode="after")
+    def valid_print_layout(self):
+        times = {key for key, _ in PLANNER_TIME_AXES}
+        if self.properties is not None and len({p.key for p in self.properties}) != len(self.properties):
+            raise ValueError("Each property once")
+        if self.kind == "bars":
+            if self.rows != "person" or self.columns != "day" or self.cells != "cards":
+                raise ValueError("Coverage bars draw people by day")
+            if self.colour_by not in PRINT_COVERAGE_KEYS or self.group_by not in (self.colour_by, *PRINT_TEAM_KEYS, "none"):
+                raise ValueError("Group coverage bars by their coverage, by rank, programme or tag, or not at all")
+        elif self.kind == "list":
+            if self.rows not in ("none", "person") or self.columns != "day" or self.cells != "cards":
+                raise ValueError("A list has a line per session or per person")
+        else:
+            if self.rows == self.columns or self.group_by in (self.rows, self.columns) and self.group_by != "none":
+                raise ValueError("Rows, columns and group must be different")
+            if self.rows == "none" and self.columns in ("type", "time"):
+                raise ValueError("A line per duty already says its duty type and time")
+            if {self.rows, self.columns} <= times and not any({self.rows, self.columns} == set(pair) for pair in PRINT_CALENDAR_AXES):
+                raise ValueError("Two time axes make a calendar only as weeks or months by weekday")
+        return self
+
+
 class PrintSettings(Schema):
     schema_version: Literal[1] = 1
     paper: Literal["a4", "a3", "letter", "legal"] = "a4"
@@ -12225,11 +12280,13 @@ class PrintSettings(Schema):
     page_break: Literal["none", "group", "week", "month"] = "none"
     range: Literal["view", "week", "2weeks", "month", "rota"] = "view"
     view_id: ID | None = None
-    format: Literal["print", "png", "csv", "text"] = "print"
+    format: Literal["print", "png", "html", "csv", "text"] = "print"
     # Optional additions keep legacy preset JSON unchanged; renderers apply the generated defaults.
     image_dpi: Literal[tuple(PRINT_IMAGE_DPI)] | None = Field(default=None, exclude_if=lambda value: value is None)
     wrap: bool | None = Field(default=None, strict=True, exclude_if=lambda value: value is None)
     groups: PrintGroups | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Absent: the view as on screen, as every preset saved before it reads.
+    layout: PrintLayout | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def valid_print_settings(self):
@@ -13776,6 +13833,10 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
+# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
+# Someone who cannot come, beside their name: every screen and file.
+ABSENT_WORD = 'absent'
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
 
 
 FINDING_MESSAGES = {
@@ -14052,6 +14113,8 @@ class ScheduleContactLabel(CalendarPerson):
 class SchedulePlace(ReadProjection):
     id: str
     name: str
+    # The short form every view writes: the stored short code, else from the name (whereabouts.short_label).
+    code: str = ''
 
 
 class ScheduleReadSegment(ReadProjection):

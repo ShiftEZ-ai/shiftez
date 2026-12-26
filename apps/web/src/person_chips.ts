@@ -6,7 +6,7 @@ import type {Row,Catalogues} from './types.js';
 export type Named={id:string;name:string};
 export type MainFacts={ranks:Named[];programmes:Named[];rotations:Named[];cohorts:Named[];tags:string[]};
 
-export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name);
+export const named=(rows:unknown):Named[]=>((rows||[]) as Row[]).map(r=>({id:String(r.id),name:String(r.name||'')})).filter(r=>r.name).sort((a,b)=>a.name.localeCompare(b.name));
 /** From the lists in the browser (rank, programme, rotation, cohort, tags as the server projected them for today); null
  *  for a reader without lists, or a person they do not hold. */
 export function listFacts(c:Catalogues,id:string,person?:Row):MainFacts|null{
@@ -41,4 +41,10 @@ export function tagChips(tags:readonly string[],two=false):HTMLElement|null{
   if(!tags.length)return null;
   const n=two?tagsInTwoRows(tags):tags.length;
   return el('div',{class:'who-chips'},...tags.slice(0,n).map(tagChip),n<tags.length?overflowMore(tags.length-n,['tag','tags'],{as:'span'}):null);
+}
+/** The same chips as the head of a duty's card on a person's name (the Week, and every layout of the new look); null when
+ *  the reader's lists say nothing of them. */
+export function whoHead(c:Catalogues,id:string):HTMLElement|null{
+  const f=listFacts(c,id),chips=f?[whoChips(f,false),tagChips(f.tags,true)].filter((n):n is HTMLElement=>!!n):[];
+  return chips.length?el('div',{class:'hc-who'},...chips):null;
 }

@@ -395,9 +395,18 @@ def branding_editor(h):
     return grant_branding_editor(h)
 
 
+@pytest.fixture
+def schedule_look():
+    """Which look of the Schedule a test opens: 'earlier', or 'default' (what a person gets who chose none: the new one on
+    a computer, the earlier one on a phone). Marked both_looks, a test runs once in each (below)."""
+    return 'earlier'
+
+
 def pytest_generate_tests(metafunc):
     if 'score_check_enabled' in metafunc.fixturenames:
         metafunc.parametrize('h', ['sqlite', pytest.param('postgresql', marks=pytest.mark.postgres)], indirect=True)
+    if metafunc.definition.get_closest_marker('both_looks'):
+        metafunc.parametrize('schedule_look', ['default', 'earlier'], ids=['default_look', 'earlier_look'])
 
 
 _INTEGRATION_FIXTURES = {

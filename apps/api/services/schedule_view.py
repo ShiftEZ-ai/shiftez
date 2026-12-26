@@ -23,6 +23,7 @@ from packages.domain import conditions
 from packages.domain.date_sets import resolve_date_sets
 from packages.domain.finding_identity import DUTY_TURN_CODES, public_finding_key
 from packages.domain.time import aware, local_midnight
+from packages.domain.whereabouts import short_label
 from packages.domain.recurrence import inactive
 from packages.domain.reports import shift_session_units
 from packages.domain.supervision_teams import own_and_paired, session_supervision_summary
@@ -249,7 +250,7 @@ def sources(db, actor, start, end, drafts=True, exclude=(), *, include_colleague
     if planner and drafts:
         org = db.get(m.Organisation, actor.organisation_id)
         live = list(db.execute(select(*columns).select_from(W).outerjoin(C, stored_join)
-                               .where(W.department_id == actor.department_id, W.archived_at.is_(None),
+                               .where(W.department_id == actor.department_id, W.archived_at.is_(None), schedule.own_rota(),
                                       W.status.in_(schedule.LIVE), W.starts_on < end, W.ends_on > start)
                                .order_by(W.starts_on, W.name)))
         names = rota_names(db, actor.roles, actor.person_id, {w.id: w.name for w in live})
@@ -817,9 +818,11 @@ def session_overlap_flags(db, actor, shifts, zone, *, team, people=None, service
     return shifts if team else [staff_shift(shift, actor.person_id) for shift in shifts]
 
 
-def publication_session_flags(db, actor, publication, shifts, zone):
-    """Enrich a publication response without changing its issued snapshot or check."""
-    team = actor.permits(*PERMISSIONS['publications.read_team'])
+def publication_session_flags(db, actor, publication, shifts, zone, *, team=None, partial=False, hydrated=None):
+    """Enrich a publication response without changing its issued snapshot or check. `partial`: `shifts` are some of the
+    publication's sessions, so a double booking may be with another of its own. `hydrated`: raw records from this read."""
+    if team is None:
+        team = actor.permits(*PERMISSIONS['publications.read_team'])
     if not can_read_duties(actor, team=team):
         return []
     if not shifts:
@@ -830,12 +833,15 @@ def publication_session_flags(db, actor, publication, shifts, zone):
         definitions = dict(db.execute(select(m.Shift.id, m.Shift.series_snapshot).where(m.Shift.id.in_(ids))).all())
         shifts = [{**row, 'series_snapshot': definitions.get(row['id'])} for row in shifts]
     peers = []
-    if publication.current:
+    if publication.current or partial:
         lo, hi = min(aware(row['start']) for row in shifts), max(aware(row['end']) for row in shifts)
         start, end = overlap_dates(lo, hi, zone)
         publications = [row for row in schedule.current_publications(db, [actor.department_id], start, end, light=True)
-                        if row.workspace_id != publication.workspace_id]
-        peers = viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team)
+                        if row.workspace_id != publication.workspace_id] if publication.current else []
+        if partial:
+            publications.append(publication)
+        peers = [row for row in viewer_published_shifts(db, actor, publications, zone, lo, hi, team=team, hydrated=hydrated)
+                 if row['id'] not in ids]
     projected = session_overlap_flags(db, actor, shifts + peers, zone, team=team)
     return [row for row in projected if row['id'] in ids]
 
@@ -1195,8 +1201,8 @@ def sessions(db, actor, start, end, exclude=(), if_none_match=None, collection_f
             person.pop(field, None)
     # The Schedule grid and its print views use people; only the duty panel resolves these additional names.
     colleague_people = {i: people.pop(i) for i in colleague_ids - person_ids if i in people}
-    locations = {i: {"id": i, "name": n} for i, n in db.execute(select(L.id, L.name).where(L.id.in_(location_ids)))} if location_ids else {}
-    services = {i: {"id": i, "name": n} for i, n in db.execute(select(Sv.id, Sv.name).where(Sv.id.in_(service_ids)))} if service_ids else {}
+    locations = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(L.id, L.name, L.short_code).where(L.id.in_(location_ids)))} if location_ids else {}
+    services = {i: {"id": i, "name": n, "code": short_label(n, c)} for i, n, c in db.execute(select(Sv.id, Sv.name, Sv.short_code).where(Sv.id.in_(service_ids)))} if service_ids else {}
     return tag, {"starts_on": start.isoformat(), "ends_on": end.isoformat(), "timezone": zone, "sources": [s for s, _, _ in rows],
                  "current_input_revision": organisation.input_revision, "current_availability_revision": organisation.availability_revision,
                  "shifts": shifts, "coverage": coverage, "findings": findings, "events": events,

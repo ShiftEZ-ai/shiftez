@@ -8,20 +8,20 @@ import {relationshipForm,shiftForm,type Context} from './forms.js';
 import {supervisorChoice,supervisorReads,unsupervised,type MatchesSeat} from './supervisor_options.js';
 import {selectSearch} from './picker.js';
 import type {Row,WorkspaceData} from './types.js';
-import type {Command,PlannerViewDefinition} from './generated.js';
+import {ABSENT_WORD,type Command,type PlannerViewDefinition} from './generated.js';
 import {personPill} from './person_pill.js';
 import {plannerPanels,weekGrid,dayAgenda,sessionItems,weekLayoutNow,weekView,showPairs,teamLayout,drawnPeople,periodNav,periodTitle,dutyColour,coverOf,openPlaces,type WeekHooks,markWeekend} from './planner_week.js';
 import {dataTable,type Column} from './table_view.js';
 import {workbenchOn} from './wb_switch.js';
 import {teamParts,teamGroups} from './planner_teams.js';
-import {teamView,teamProblem,rankOn} from './team_view.js';
+import {teamView,teamProblem,problemSaid,rankOn} from './team_view.js';
 import {pillList,columnSizing} from './table_menu.js';
 import {coverageCell} from './planner_logic.js';
 import {peopleTimeline} from './planner_people.js';
 import {scoreChange} from './score.js';
 import {compareDetail} from './fairness.js';
 import {tag,dayTitle} from './planner_rules.js';
-import {clashesOf} from './double_booking.js';
+import {clashesOf,sessionNow} from './double_booking.js';
 import {scheduleEmpty,scheduleEmptyWords} from './schedule.js';
 import {issueGlyph,SEVERITY_WORDS} from './issue_marker.js';
 
@@ -323,7 +323,7 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const absentOf=(s:Row)=>absentFrom(s,data.workspace.status,findingsOf.get(s.id)||[]);
     const current=!!v&&week.fresh!==false,coverRows=(s:Row)=>(v?.coverage||[]).filter((r:Row)=>r.shift_id===s.id) as Row[];
     const coverage=(s:Row)=>coverageProjection(coverRows(s),findingsOf.get(s.id)||[],current);
-    const state=(s:Row)=>s.cancelled?'Closed':clashesOf(s).length?'Double-booked':absentOf(s).size?'Absent · needs cover':week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s));
+    const state=(s:Row)=>s.cancelled?'Closed':sessionNow(s,absentOf(s))||(week.checks===false?ownDutyCoverage(coverRows(s),current):!v?'Unknown':(c=>errs.has(s.id)&&!c.headcount&&!c.qualification?LEVEL_WORDS.must:coverageText(c))(coverage(s)));
     const toneOf=(state:string):Tone|''=>state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.
     const byId=(list:Row[]|undefined)=>new Map((list||[]).map(r=>[r.id,r]));
@@ -338,22 +338,25 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     const hue=<T extends Element>(n:T,s:Row)=>mark(n,'c:t:'+s.assignment_type_id,'duty-'+dutyColour(s),s.type_snapshot.name,0);
     const leadMark=legendMark('lead');
     const led=<T extends Element>(n:T,p:Row)=>{const sw=p.team_lead&&leadMark.on?markTag('lead'):null;return sw?mark(n,'tag:lead',sw,leadMark.label,markOrder(leadMark)):n;};
-    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?' (absent)':'');
+    const tl=(p:Row,s?:Row)=>(p.team_lead&&leadMark.on?' '+leadMark.short:'')+(s&&absentOf(s).has(p.person_id)?` (${ABSENT_WORD})`:'');
     // A person display (Search › Show) leaves others out: they are counted, never dropped silently.
-    const who=(s:Row)=>{const d=drawnPeople(s);return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
+    const errorsOn=(s:Row)=>(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    // Its text is also the file's: a trainee without a supervisor says so there, as the marker says it here.
+    const alone=(s:Row,shown:Row[])=>teamGroups(shown,s.participants as Row[]).map(t=>{const p=teamProblem(t,s.participants as Row[],errorsOn(s));return p&&p.kind!=='elsewhere'?` (${problemSaid(p)})`:'';});
+    const who=(s:Row)=>{const d=drawnPeople(s),said=showPairs()?alone(s,d.shown):[];return [...(showPairs()?teamParts(d.shown,nameOf,p=>tl(p,s),s.participants as Row[]).map((x,i)=>x+said[i]):d.shown.map(p=>nameOf(p.person_id)+tl(p,s))),...(d.hidden.length?[`+${d.hidden.length} others`]:[]),usualAbsenceWords(s)];};
     // The People cell: one short pill per person, a supervision team as one one-line team box (team_view.ts), the first
     // few then "+N" (the numbered list); the relationship in words stays in the box's name and the searchable text.
     // Not one pill of team prose, which made the column thousands of pixels wide.
     const fullOf=(id:string)=>fullNameOf(peopleById.get(id));
     // People per pill: a team box holds its team (pillList's "+N" counts people).
     const pillCounts=(s:Row)=>{const d=drawnPeople(s);return showPairs()?teamGroups(d.shown,s.participants as Row[]).map(t=>t.length):d.shown.map(()=>1);};
-    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=(pid:string)=>(findingsOf.get(s.id)||[]).filter(f=>f.person_id===pid&&f.severity==='error');
+    const pills=(s:Row)=>{const d=drawnPeople(s),day=toLocal(s.start,zone).slice(0,10),errs=errorsOn(s);
       // The one person pill (person_pill.ts, D78), in the session's tint.
       const pill=(p:Row)=>led(hue(personPill({label:nameOf(p.person_id)+tl(p,s),full:fullOf(p.person_id),hue:dutyColour(s)}),s),p);
       // A lone person keeps their ordinary pill; only a team (or a pairing problem) is a one-line group.
       return teamGroups(d.shown,s.participants as Row[]).flatMap(t=>{const problem=showPairs()?teamProblem(t,s.participants as Row[],errs):null;
         return !showPairs()||t.length===1&&!problem?t.map(e=>pill(e.p)):[hue(teamView(t,{density:'row',key:keyed,nameOf:id=>nameOf(id)||'Named supervisor',fullName:id=>fullOf(id)||'Named supervisor',
-        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,layout:teamLayout(),hue:dutyColour(s),
+        rankOf:id=>rankOn(ctx.catalogues,id,day),problem,words:weekView.forPrint,layout:teamLayout(),hue:dutyColour(s),
         member:e=>led(personPill({label:nameOf(e.p.person_id)+tl(e.p,s),full:fullOf(e.p.person_id)}),e.p)}),s)];});};
     // The planner's toolbar owns search, filters and saved views for every layout; this table offers Group and Sort.
     const listFiltered=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||(filters.person_id&&!week?.mine)||weekView.onlyOpen||weekView.onlyIssues);
@@ -386,7 +389,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   const zone=ctx.me.organisation.timezone;
   // One count of places for the Week grid and this view (planner_week coverOf: the check's places_*, R-2).
   const cover=coverOf(data),gapIds=new Set([...cover].filter(([,c])=>c.gap).map(([id])=>id));
-  const checked=!!data.workspace.validation;
+  const checked=!!data.workspace.validation&&!(weekView.forPrint&&hooks.fresh===false);  // paper never prints an old check's places
   const findingsOf=new Map<string,Row[]>();
   for(const f of (data.workspace.validation?.findings||[]) as Row[]){
     const ids=[...(f.shift_id?[String(f.shift_id)]:[]),...(Array.isArray(f.detail?.affected_shift_ids)?f.detail.affected_shift_ids.map(String):[])];

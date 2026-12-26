@@ -3743,6 +3743,7 @@ export type Me = {
   "department": Record<string, unknown>;
   "organisation": Record<string, unknown>;
   "can_edit_organisation_settings": boolean;
+  "clear_leaver_absence_notes"?: boolean | null;
   "catalogue_version": 1 | 2;
   "roles": Array<"staff" | "coordinator" | "approver" | "credentialer" | "admin" | "auditor" | "programme_lead" | "operator" | "installation_admin">;
   "permissions": Array<string>;
@@ -4058,6 +4059,7 @@ export type OrganisationSettings = {
   "invitation_days"?: number;
   "password_reset_hours"?: number;
   "invitation_email_domains"?: Array<string>;
+  "clear_leaver_absence_notes"?: boolean;
 };
 
 export type OrganisationSettingsHolder = {
@@ -4932,6 +4934,25 @@ export type PrintGroups = {
   "everyone_else"?: boolean;
 };
 
+export type PrintLayout = {
+  "kind"?: "grid" | "bars" | "list";
+  "title"?: string | null;
+  "rows"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "time_of_day" | "day" | "week" | "weekday" | "month" | "none";
+  "columns"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "time_of_day" | "day" | "week" | "weekday" | "month";
+  "group_by"?: "type" | "service" | "location" | "time" | "person" | "rank" | "programme" | "tag" | "time_of_day" | "none";
+  "cells"?: "cards" | "counts";
+  "sort"?: "time" | "name" | "name_desc" | "hours_desc" | "hours_asc";
+  "colour_by"?: "type" | "service" | "location" | "time_of_day";
+  "properties"?: Array<ViewProperty> | null;
+  "label"?: PersonLabel | null;
+  "coverage"?: boolean;
+  "closed"?: boolean;
+  "totals"?: boolean;
+  "compact"?: boolean;
+  "bars"?: "hour" | "day";
+  "overnight"?: boolean;
+};
+
 export type PrintSettings = {
   "schema_version"?: 1;
   "paper"?: "a4" | "a3" | "letter" | "legal";
@@ -4946,10 +4967,11 @@ export type PrintSettings = {
   "page_break"?: "none" | "group" | "week" | "month";
   "range"?: "view" | "week" | "2weeks" | "month" | "rota";
   "view_id"?: string | null;
-  "format"?: "print" | "png" | "csv" | "text";
+  "format"?: "print" | "png" | "html" | "csv" | "text";
   "image_dpi"?: 96 | 150 | 200 | 300 | null;
   "wrap"?: boolean | null;
   "groups"?: PrintGroups | null;
+  "layout"?: PrintLayout | null;
 };
 
 export type ProgrammeCalendarInput = {
@@ -5036,6 +5058,7 @@ export type PublicationChangeInput = {
   "person_id"?: string | null;
   "target_shift_id"?: string | null;
   "target_assignment_id"?: string | null;
+  "supervisor_person_id"?: string | null;
   "absence_reason"?: string;
 };
 
@@ -6635,6 +6658,7 @@ export type ScheduleParticipant = {
 export type SchedulePlace = {
   "id": string;
   "name": string;
+  "code"?: string;
 };
 
 export type ScheduleReadLeave = {
@@ -8848,6 +8872,8 @@ export const GENERATION_WEIGHT_PRESETS = {"department_defaults": {"label": "Depa
 export const USUAL_ASSIGNEES_FIXED_DEFAULT = true as const;
 export const WEEKDAY_SHORT_LABELS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 export const STRENGTH_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "critical": "Critical"} as const;
+export const SESSION_STATE_LABELS = {"double_booked": "Double-booked", "absent": "Absent \u00b7 needs cover"} as const;
+export const ABSENT_WORD = "absent" as const;
 export const SCORE_WEIGHT_LABELS = {"coverage": "Coverage", "rules": "Rules & targets", "fairness": "Fairness", "preferences": "Preferences", "stability": "Stability"} as const;
 export const SCORE_WEIGHT_HELP = {"coverage": "Desired places filled. Required places always come first.", "rules": "Advisory rules and quota targets kept.", "fairness": "Work shared evenly.", "preferences": "Allocation preferences and wishes met.", "stability": "Few changes from the rota before a run."} as const;
 export const RULE_KINDS = [["handover_overlap", "Handover overlap", "Require two qualified people to meet at handover.", "15 minutes between outgoing and incoming staff"], ["team_lead_requirement", "Team leads", "Require qualified named leaders for a duty.", "One qualified leader for the whole duty"], ["min_rest", "Minimum rest", "Require a break between the end of one duty and the start of the next.", "11 hours after a night shift"], ["rest_after_duty_run", "Hours off after a duty run", "Require rest after a run of the selected duty types.", "48 hours off after three nights in a row"], ["max_hours", "Maximum hours", "Cap reserved duty hours per day, week or rolling period.", "48 hours in any 7 days"], ["max_duties", "Maximum number of duties", "Cap the number of duties in a day, week or rolling period.", "No more than 5 duties a week"], ["max_consecutive_days", "Days in a row", "Limit how many days in a row someone can work.", "At most 6 days in a row"], ["max_consecutive_duty_days", "Duty types in a row", "Limit consecutive days with the selected duty types.", "At most 4 nights in a row"], ["max_consecutive_weekends", "Consecutive weekends", "Limit how many weekends in a row someone can work.", "No more than 2 weekends running"], ["forbidden_transition", "Next-day combination", "Stop one duty being followed by another on the next day.", "No clinic the morning after a night"], ["travel_buffer", "Travel time", "Leave time to move between two locations.", "30 minutes from Clinic A to UCC"], ["minimum_cover", "Minimum cover", "Require at least a number of eligible people matching a scope.", "At least 1 consultant in UCC"], ["maximum_participants", "Maximum people", "Cap how many matching people are scheduled at once.", "At most 3 residents per clinic"], ["staffing_combinations", "Staffing combinations", "Prefer an ordered list of staffing mixes for a session.", "Prefer 1 senior and 2 trainees, then 2 seniors and 1 trainee"], ["supervision_limit", "Supervision", "Limit which trainees a supervisor takes, or how many.", "Up to 2 residents per consultant"], ["spread_evenly", "Spread evenly", "Distribute selected members evenly across supported session holders.", "Level residents across the consultants in a session"], ["supervision_continuity", "Supervision continuity", "Require or target recurring pairings with the same eligible supervisor across a continuing rotation.", "At least 1 pairing every 28 days with the same supervisor"], ["absence_closure", "Absence closure policy", "Control closure, auto-closure, and workload-target counting when all usual assignees are unavailable.", "Auto-close clinic sessions when usual staff are away"], ["block_quota", "Quota or commitment", "A minimum, maximum and target amount over a period, each week or month.", "Between 6 and 8 session units a week, aim for 7"], ["balance_goal", "Balance goal", "Count something for a group over a period and aim for a fair share, a target or a minimum per pair.", "Fair weekends; each resident sees each consultant twice a block"], ["allocation_preference", "Allocation preference", "Guide auto-schedule towards preferred people or sessions.", "Prefer residents for continuity clinic"], ["allocation_overtime", "Overtime suggestions", "Let auto-schedule suggest overtime after regular staff.", "Offer overtime for UCC nights"], ["restriction", "Time restriction", "Keep matching people off duty at recurring times.", "No duties on Friday mornings for R1"], ["run_length", "Run length", "Prefer working days together, not too few or too many in a row.", "At least 2 and at most 5 days in a row"], ["days_off_run", "Days off together", "Prefer days off in blocks rather than single days.", "At least 2 days off together"], ["weekend_shape", "Weekend shape", "Prefer whole weekends on or off, or the same duty all weekend.", "Work both weekend days or neither"], ["shift_succession", "Shift order", "Prefer forward rotation, avoid quick changes, rest after a run of evenings.", "No morning within 2 days of an evening"], ["together_apart", "Together or apart", "Prefer named people on the same days, or on different days.", "Keep two new residents apart"], ["duty_alternation", "Duty alternation", "Prefer people to take turns at matching duties, by whole day or by session.", "Two consultants alternate clinic days"]] as const;
@@ -8963,7 +8989,7 @@ export const BULK_COLLECTIONS = {"contact_types": {"label": "Contact types", "sc
 export type BulkCollection = keyof typeof BULK_COLLECTIONS;
 export const EVENT_HORIZON_MAX_DAYS = 3660 as const;
 export const DEPARTMENT_SETTING_DEFAULTS = {"score_check_enabled": false, "agent_access_enabled": false, "swap_auto_prepare": true, "swap_auto_publish": true, "policy_retire_approvals_required": 1, "week_start": 6, "share_people_between_departments": false, "weekend_days": [4, 5], "leave_reason_display": "type", "swap_offer_window_days": 7, "swap_open_offer_cap": 25, "swap_kinds_allowed": ["exchange", "give"], "swap_open_offers": true, "announcement_send_time": "07:00", "announcement_reminder_interval_hours": 24, "event_horizon_days": 365, "event_receipt_window_days": 14, "cover_alert_lead_hours": [24, 2]} as const;
-export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": []} as const;
+export const ORGANISATION_SETTING_DEFAULTS = {"invitation_days": 3, "password_reset_hours": 24, "invitation_email_domains": [], "clear_leaver_absence_notes": true} as const;
 export const ORGANISATION_SETTING_LIMITS = {"invitation_days": {"min": 1, "max": 30}, "password_reset_hours": {"min": 1, "max": 72}} as const;
 export const COVER_ALERT_LEAD_TIMES = {"default": [24, 2], "min_hours": 1, "max_hours": 168, "max_count": 8} as const;
 export const DUTY_REMINDER_EVENT_ID = "duty_reminder" as const;
@@ -9012,6 +9038,12 @@ export const PRINT_IMAGE_DPI = {"96": "Screen", "150": "Medium", "200": "High", 
 export const PRINT_IMAGE_DPI_DEFAULT = 200 as const;
 export const PRINT_WRAP_DEFAULT = true as const;
 export const PRINT_SETS_LIMIT = 24 as const;
+export const PRINT_DIMENSIONS = [{"key": "type", "label": "Duty type", "one": "duty type", "many": "duty types", "person": false, "empty": "No duty type"}, {"key": "service", "label": "Service", "one": "service", "many": "services", "person": false, "empty": "No service"}, {"key": "location", "label": "Location", "one": "location", "many": "locations", "person": false, "empty": "No location"}, {"key": "time", "label": "Duty time", "one": "duty time", "many": "duty times", "person": false, "empty": "No time"}, {"key": "person", "label": "Person", "one": "person", "many": "people", "person": true, "empty": "No one"}, {"key": "rank", "label": "Rank", "one": "rank", "many": "ranks", "person": true, "empty": "No rank"}, {"key": "programme", "label": "Programme", "one": "programme", "many": "programmes", "person": true, "empty": "No programme"}, {"key": "tag", "label": "Tag", "one": "tag", "many": "tags", "person": true, "empty": "No tag"}, {"key": "time_of_day", "label": "Time of day", "one": "time of day", "many": "times of day", "person": false, "empty": "No time"}] as const;
+export const PRINT_CALENDAR_AXES = [["week", "weekday"], ["month", "weekday"]] as const;
+export const PRINT_COLOUR_LABELS = {"type": "Duty type", "service": "Service", "location": "Location", "time_of_day": "Time of day"} as const;
+export const PRINT_COVERAGE_KEYS = ["type", "service", "location"] as const;
+export const PRINT_TEAM_KEYS = ["rank", "programme", "tag"] as const;
+export const PRINT_SORT_LABELS = {"time": "Time", "name": "Name A\u2013Z", "name_desc": "Name Z\u2013A", "hours_desc": "Most hours first", "hours_asc": "Fewest hours first"} as const;
 export const PRINT_MIN_SCALE_DEFAULT = 0.8 as const;
 export const PRINT_MIN_SCALE_LIMITS = {"minimum": 0.6, "maximum": 1.0} as const;
 export const OFFLINE_DUTIES_TTL_HOURS_DEFAULT = 24 as const;

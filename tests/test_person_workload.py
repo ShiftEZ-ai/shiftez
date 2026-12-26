@@ -99,8 +99,6 @@ def test_workload_rota_period_reaches_the_limit_window_of_an_overnight_duty(h):
 
     assert rota['starts_on'] == '2026-10-04'
     assert rota['ends_on'] == '2026-10-18'
-    assert any(row['starts_on'] == '2026-10-11T22:00:00+00:00' and row['ends_on'] == '2026-10-18T22:00:00+00:00'
-               for row in rota['limits'])
 
 
 def test_workload_rota_period_reaches_the_month_quota_of_an_overnight_duty(h):

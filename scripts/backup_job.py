@@ -59,13 +59,17 @@ VALID_ARCHIVE = 'valid'
 INVALID_ARCHIVE = 'invalid'
 UNKNOWN_ARCHIVE = 'unknown'
 
+def stable_stat(path: Path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
 def archive_state(path: Path):
     """Classify an archive without deleting files whose state may be transient."""
     manifest = path.with_name(path.name + '.manifest.json')
     marker = checksum_path(path)
     try:
-        before = tuple(item.lstat() for item in (path, manifest, marker))
-        if not all(stat.S_ISREG(info.st_mode) for info in before):
+        before = tuple(stable_stat(item) for item in (path, manifest, marker))
+        if any(not stat.S_ISREG(item.lstat().st_mode) for item in (path, manifest, marker)):
             return UNKNOWN_ARCHIVE
         size = before[0].st_size
         if not size:
@@ -75,7 +79,7 @@ def archive_state(path: Path):
             return UNKNOWN_ARCHIVE
         actual = sha256(path)
         metadata = json.loads(manifest.read_text())
-        after = tuple(item.lstat() for item in (path, manifest, marker))
+        after = tuple(stable_stat(item) for item in (path, manifest, marker))
         if before != after:
             return UNKNOWN_ARCHIVE
     except (OSError, TypeError, ValueError, json.JSONDecodeError):

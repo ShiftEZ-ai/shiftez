@@ -108,7 +108,8 @@ export function teamView<T extends Paired>(team:readonly TeamEntry<T>[],o:{densi
   act?:()=>void;/** The duty hue for drawn pills (duty-* class) where no surrounding cell gives it. */hue?:string;
   /** The view's key: the team and its marker are drawn as their entries (dom.ts legend; every mark has one). */key?:Legend}):HTMLElement{
   // The session's own dated rank (the server's, for every reader of the duty) first; else the caller's lookup.
-  const given=new Map(team.filter(e=>typeof e.p.rank==='string').map(e=>[e.p.person_id!,String(e.p.rank)]));
+  const given=new Map<string,string>();
+  for(const e of team)if(typeof e.p.rank==='string')given.set(e.p.person_id!,String(e.p.rank));
   const rank=(id:string)=>given.get(id)??(o.rankOf?.(id)||''),problem=o.problem||null,full=o.fullName||o.nameOf;
   const [head,...rest]=team,sup=team.length>1&&!problem||problem?.kind==='over';
   // A pill is the clean name reviewed: a rank shows only where the view's or the department's Person label adds

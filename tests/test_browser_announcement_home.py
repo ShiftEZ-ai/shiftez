@@ -65,11 +65,11 @@ def test_home_records_only_rendered_announcements_after_mount(browser, live_serv
         expect(page.locator("#save-state")).to_have_attribute("aria-label", "Not saved: Synthetic edit failed")
         expect(page.locator(".home-notice-list li")).to_have_count(4)
         expect(page.locator(".home-notice-list")).to_contain_text(resource["name"])
-        expected_ids = [row["id"] for row in rows[:3]]
+        expected_ids = [row["id"] for row in rows[1:4]]
         assert seen_calls == [expected_ids]
         for index, row in enumerate(rows):
             own = receipts(h, row["id"])["receipts"][0]
-            assert bool(own["read_at"]) == (index < 3)
+            assert bool(own["read_at"]) == (1 <= index < 4)
             assert own["acknowledged_at"] is None
         assert counts(h, resource["id"])["read"] == 0
         navigate(page, "inbox")
@@ -79,24 +79,18 @@ def test_home_records_only_rendered_announcements_after_mount(browser, live_serv
 
 
 def test_home_never_hides_pending_acknowledgements_behind_the_limit(browser, live_server, h):
-    required = [notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name=f"Required {index}") for index in range(5)]
+    for index in range(5):
+        notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name=f"Required {index}")
     for name in ("X normal notice", "Y normal notice"):
         notice(h, {"roles": ["staff"]}, name=name)
     context, page = sign_in(browser, live_server, "staff")
     try:
         items = page.locator(".home-notice-list li")
-        expect(items).to_have_count(5)
-        fifth = items.filter(has_text="Required 4")
-        fifth.get_by_role("button", name="I acknowledge: Required 4", exact=True).click()
-        expect(fifth.get_by_text("Acknowledged", exact=True)).to_be_visible()
-        assert receipts(h, required[4]["id"])["receipts"][0]["acknowledged_at"]
-
-        page.get_by_role("button", name="Show all 7 notices").click()
-        expect(items).to_have_count(7)
-        expect(page.locator(".home-notice-list")).to_be_focused()
-        expect(page.get_by_role("button", name="Show all 7 notices")).to_have_count(0)
-        expect(items.filter(has_text="Required 4").get_by_text("Acknowledged", exact=True)).to_be_visible()
-        expect(items.filter(has_text="Y normal notice")).to_be_visible()
+        expect(items).to_have_count(2)
+        expect(items).not_to_contain_text("Required")
+        expect(page.get_by_role("link", name="5 notices waiting", exact=True)).to_be_visible()
+        page.get_by_role("link", name="5 notices waiting", exact=True).click()
+        expect(page.locator("#main")).to_have_attribute("data-loaded-view", "inbox")
     finally:
         context.close()
 
@@ -106,7 +100,9 @@ def test_home_only_announcement_can_be_acknowledged_among_required_links(browser
     row = notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name="Z required announcement")
     context, page = sign_in(browser, live_server, "staff")
     try:
-        card = page.locator(".home-notice-list li").filter(has_text=row["name"])
+        expect(page.locator(".home-notice-list li").filter(has_text=row["name"])).to_have_count(0)
+        page.get_by_role("link", name="1 notice waiting", exact=True).click()
+        card = page.locator(".inbox-panel .note-item").filter(has_text=row["name"])
         expect(card).to_be_visible()
         card.get_by_role("button", name="I acknowledge: " + row["name"], exact=True).click()
         expect(card.get_by_text("Acknowledged", exact=True)).to_be_visible()
@@ -116,6 +112,7 @@ def test_home_only_announcement_can_be_acknowledged_among_required_links(browser
 
         page.reload()
         expect(card).to_have_count(0)
+        navigate(page, "home")
         expect(page.locator(".home-notice-list li")).to_have_count(4)
         for link in links:
             expect(page.locator(".home-notice-list")).to_contain_text(link["name"])
@@ -196,8 +193,8 @@ def shot(page, name):
 @pytest.mark.parametrize("size", [(1440, 900), (390, 844)], ids=["desktop", "phone"])
 def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(browser, live_server, h, size):
     """#4567: a title that is one 65-letter word, and a long message with a list and a link. The page keeps its width, the
-    first lines, "More" and "I acknowledge" are in sight, and the opened text is as it was written."""
-    notice(h, {"roles": ["staff"]}, importance="must_acknowledge", name="Winter arrangements for all clinics", description=LONG_TEXT)
+    first lines and "More" in sight, and the opened text is as it was written."""
+    notice(h, {"roles": ["staff"]}, importance="important", name="Winter arrangements for all clinics", description=LONG_TEXT)
     notice(h, {"roles": ["staff"]}, importance="important", name=LONG_WORD, description="Short.")
     context, page = sign_in(browser, live_server, "staff", viewport={"width": size[0], "height": size[1]}, phone_notice=size[0] == 390)
     wide = "() => [document.documentElement, document.querySelector('.workspace-shell'), document.querySelector('#main')].map(n => n.scrollWidth - n.clientWidth)"
@@ -215,9 +212,6 @@ def test_a_long_announcement_wraps_and_keeps_its_lines_its_list_and_its_link(bro
         assert text.bounding_box()["height"] < 100
         first.scroll_into_view_if_needed()
         shot(page, f"after-{size[0]}-folded")
-        ack = first.get_by_role("button", name=re.compile("^I acknowledge"))
-        assert ack.bounding_box()["y"] - text.bounding_box()["y"] < 200  # beside the text, not a page below it
-
         read.click()
         less = first.get_by_role("button", name="Show less: Winter arrangements for all clinics", exact=True)
         expect(less).to_be_focused()

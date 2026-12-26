@@ -601,17 +601,19 @@ def test_an_exchange_names_only_a_supervisor_who_may_be_named_that_day(h, case):
 
 
 @BOTH
-def test_an_exchange_leaves_a_trainee_without_a_supervisor_where_nobody_may_be_named(h):
-    """The only supervisor of the source day is local from the next day on: chosen or not, they are never named there."""
+def test_an_exchange_is_refused_where_nobody_may_be_named(h):
+    """The only supervisor of the source day is local from the next day on: chosen or not, they are never named there. A draft
+    takes no exchange that leaves a trainee unpaired, as it takes no such replacement or move."""
     f = moving(h)
     local_membership(h, f.first, starts_on=date(2026, 10, 5))
     theirs, before = target_seat(h, f, f.other), state(h, f.w)
-    refused = post(h, exchange(f, theirs, supervisors={f.trainee: f.second, f.other: f.first}), status=422)
-    assert refused['error']['code'] == 'SUPERVISOR_SELECTION_INVALID' and state(h, f.w) == before
-    post(h, exchange(f, theirs, supervisors={f.trainee: f.second}))
-    seats = {row[0]: row[1:4] for row in state(h, f.w)[0]}
-    assert seats[f.seat['id']] == (f.source['id'], f.other, None) and seats[theirs] == (f.target['id'], f.trainee, f.second)
-    assert 'SUPERVISION_PAIRING' in {row['code'] for row in h.detail(f.w)['workspace']['validation']['findings']}, 'and the check says so'
+    chosen = post(h, exchange(f, theirs, supervisors={f.trainee: f.second, f.other: f.first}), status=422)
+    assert chosen['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+    refused = post(h, exchange(f, theirs, supervisors={f.trainee: f.second}), status=422)
+    assert refused['error']['code'] == 'SWAP_INVALID'
+    assert [(row['code'], row['person_id']) for row in refused['error']['details']['findings']] == [('SUPERVISION_PAIRING', f.other)]
+    assert f.first not in json.dumps(refused), 'The refusal names no supervisor'
+    assert state(h, f.w) == before, 'Neither side was saved'
 
 
 @BOTH

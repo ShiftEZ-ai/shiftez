@@ -2,8 +2,6 @@
 Nothing more is stored for it: a publication has always held the tags of the people on it, by name."""
 import json
 
-import pytest
-
 from apps.api import models as m
 from apps.api.db import transaction
 from .governance_support import second_department

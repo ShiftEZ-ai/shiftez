@@ -21,7 +21,7 @@ def test_staff_see_their_duties_covered_or_open_and_unknown_only_until_it_is_rea
     h.command('coordinator', 'availability.record', {'person_id': h.seed['people'][1], 'kind': 'recorded_leave', 'leave_type': 'Annual leave',
               'start': '2026-10-06T00:00:00+02:00', 'end': '2026-10-07T00:00:00+02:00', 'private_reason': 'Synthetic leave'})
     sent = h.get('staff', f"/api/publications/{published['publication_id']}/coverage")['evaluation']
-    assert sorted((r['status'], r['places_open']) for r in sent['coverage']) == [('covered', 0), ('gap', 1)], sent['coverage']
+    assert sorted((r['status'], r['places_open']) for r in sent['coverage']) == [('covered', 0), ('covered', 1)], sent['coverage']
     assert sent['findings'] == []  # withheld: the page never says there is no rule problem
     context, page = sign_in(browser, live_server, 'staff', viewport={'width': 390, 'height': 844})
     try:

@@ -274,7 +274,7 @@ def scoped(table: str) -> Owner:
 
 JOB_PAYLOADS = dict.fromkeys((
     "catalogue_proof", "feasibility", "fill_options", "generation", "generation_sequence",
-    "merge_apply", "merge_preview", "planner_preview", "swap_audience", "cover_search", "cover_prepare", "validation",
+    "merge_apply", "merge_preview", "planner_preview", "swap_audience", "validation",
 ), scoped("jobs"))
 
 

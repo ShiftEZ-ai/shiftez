@@ -49,6 +49,15 @@ def test_programme_missing_checks_dated_membership_and_leaves_unconfigured_depar
     failures = qualification_failures(snapshot, 'a', session, definition, a, b)
     assert [f['code'] for f in failures] == ['PROGRAMME_MISSING']
     assert failures[0]['programme_ids'] == ['prog-1']
+    assert s.FINDING_MESSAGES['PROGRAMME_MISSING'] == 'Not in a programme this duty is for'
+    from apps.api.services.planning import refusal_details
+    refusal = refusal_details([
+        {'code': 'MEMBERSHIP_MISSING', 'message': 'rank wording', 'severity': 'error', 'person_id': 'a', 'shift_id': 'prog-duty'},
+        {'code': 'ELIGIBILITY_MISSING', 'message': 'clinic wording', 'severity': 'error', 'person_id': 'a', 'shift_id': 'prog-duty'},
+        {'code': 'PROGRAMME_MISSING', 'message': 'old technical wording', 'severity': 'error', 'person_id': 'a', 'shift_id': 'prog-duty'},
+    ])
+    assert [row['code'] for row in refusal['findings']] == ['PROGRAMME_MISSING']
+    assert refusal['findings'][0]['message'] == s.FINDING_MESSAGES['PROGRAMME_MISSING']
 
     # Expired programme membership still fails.
     snapshot['programme_memberships'] = [{

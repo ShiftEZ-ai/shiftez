@@ -12,7 +12,7 @@ import {elapsed,working} from './loading.js';
 import {dockPanel,closeDock} from './side_panel.js';
 import {outcome,tile,change} from './autoschedule_result.js';
 import {issueList} from './issue_marker.js';
-import {CAPABILITIES} from './generated.js';
+import {CAPABILITIES,type WorkerSummary} from './generated.js';
 import type {Row} from './types.js';
 import type {PlanningSettingsRead} from './scheduling_groups.js';
 
@@ -139,7 +139,8 @@ export interface MergeHooks{rota:Row;time:(iso:string)=>string;day:(iso:string)=
 /** Merge into rota… (maintenance): the docked panel, the same as the auto-schedule result (a merge applies a proposal). */
 export async function mergePanel(w:Row,h:MergeHooks,kept=new Map<string,Choice>()){
   // A new preview reads the rota as it is now: a failed merge may mean the rota moved on since this page read it.
-  const again=async(choices:Map<string,Choice>)=>{const now=await get<{revision:number}>(`/api/workspaces/${h.rota.id}/summary`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
+  // Only its revision is asked for, so the summary's small view is enough.
+  const again=async(choices:Map<string,Choice>)=>{const now=await get<WorkerSummary>(`/api/workspaces/${h.rota.id}/summary?view=worker`);await mergePanel(w,{...h,rota:{...h.rota,revision:now.revision}},choices);};
   dockPanel({key:'merge',className:'merge-panel',title:'Merge into rota',sub:`${w.name} → ${h.rota.name}`,width:480,build:({body,close})=>{
     body.append(working('Checking your changes against the rota…'));
     mergeJob<{merge:MergePreview}>('workspace.merge.preview',{source_workspace_id:w.id,reason:'Preview merge into the rota'},h.rota,h.rota.revision,line=>body.replaceChildren(line),()=>!body.isConnected)

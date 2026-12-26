@@ -337,7 +337,10 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
 type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController;stale?:boolean};
 type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
 const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
-const earlyTaken=new Set<EarlyReply>();
+type TakenEarly={reply:EarlyReply;path:string};
+const earlyTaken=new Set<TakenEarly>();
+const forgetEarly=(reply:EarlyReply)=>{for(const taken of earlyTaken)if(taken.reply===reply){earlyTaken.delete(taken);break;}};
+const staleEarly=()=>{for(const {reply,path} of earlyTaken)if(path!=='/auth/config')reply.stale=true;};
 /** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
  *  nobody takes also ends, as an unread answer would hold its connection. */
 export function endEarlyReads(){
@@ -355,7 +358,7 @@ function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
     ||[...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT)){endEarlyReads();return null;}
   const asked=early.replies.get(path);if(!asked)return null;
   early.replies.delete(path);
-  earlyTaken.add(asked);
+  if(path!=='/auth/config')earlyTaken.add({reply:asked,path});
   // The asker's own limit or leaving ends it, as it ends a request of its own.
   const stop=()=>asked.stop.abort(signal!.reason);
   if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
@@ -399,7 +402,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
-    if(early)earlyTaken.delete(early);
+    if(early)forgetEarly(early);
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
     const endpoint=path.split('?')[0];
@@ -419,13 +422,14 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
-  if(early)earlyTaken.delete(early);
+  if(early)forgetEarly(early);
   if(early?.stale){
     try{requireSession(generation);left();}
     catch(e){unread(response);throw e;}
-    unread(response);
-    if(staleAttempt>=2)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
-    return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession,staleAttempt+1);
+    if(staleAttempt<2){
+      unread(response);
+      return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession,staleAttempt+1);
+    }
   }
   // Only a save's outcome is kept past its session, never its reply.
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
@@ -1829,16 +1833,17 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
   const p:Promise<T>=!ahead?begin():g.queued.get(key)||(()=>{
     const q=ahead.then(next,e=>{if(e instanceof ApiError&&e.code==='SESSION_CHANGED'){g.queued.delete(key);throw e;}return next();});g.queued.set(key,q);return q;})();
   const entry:KeptEntry<T>={stop,page:mine,done:false,p:p.then(async d=>{
-    entry.done=true;
     if(entry.stale){
       // A live change removed this read while it was on the wire. The old response is never handed to its caller.
       // Join a replacement already in the group, or create one. Explicit drops and page/session aborts do not retry.
-      if(gen!==sessionGeneration||entry.dropped||g.dropped.has(key)||entry.stop.signal.aborted||entry.page.aborted)return d;
-      if(retries>=MAX_STALE_RETRIES)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
+      if(gen!==sessionGeneration||entry.dropped||g.dropped.has(key)||entry.stop.signal.aborted||entry.page.aborted||retries>=MAX_STALE_RETRIES){
+        entry.data=d;entry.done=true;return d;
+      }
       const current=g.entries.get(key);
-      return (current&&current!==entry?current:keptRead(key,fetch,o,retries+1)).p;
+      const fresh=await (current&&current!==entry?current:keptRead(key,fetch,o,retries+1)).p;
+      entry.data=fresh;entry.done=true;return fresh;
     }
-    entry.data=d;return d;
+    entry.data=d;entry.done=true;return d;
   },
     e=>{for(const [k,v] of g.entries)if(v===entry)g.entries.delete(k);throw e;})};  // never kept, under any alias
   g.entries.set(key,entry);while(g.entries.size>o.cap)g.entries.delete(g.entries.keys().next().value!);
@@ -1861,7 +1866,7 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
   // Any change forgets every reply kept for openings: a reply carries more than its reader shows (/api/catalogues holds
   // people and settings), so no page's scopes can say it is unaffected. Its ETag stays: the next use is conditional.
   keptEpoch++;
-  if(!answered)for(const entry of earlyTaken)entry.stale=true;
+  if(!answered)staleEarly();
   if(typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('reads-forgotten',{detail:{scopes,changes,answered,steady}}));
   const drafts=saved.length>0&&saved.every(k=>draftOnly(k)||k==='workspace.validate'||k==='job.create');
   for(const g of keptGroups.values()){const {keepScopes,scopes:drops,byId=[]}=g.o;if(drafts&&g.o.pastDraftEdits)continue;
@@ -1874,7 +1879,7 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
       if(!ids?.length||ids.includes(null)){clear();break;}
       for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|'))){if(!v.done)v.stale=true;g.entries.delete(key);}}
 }}
-const clearKeptEntries=(kind='')=>{const draft=draftOnly(kind);for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits){for(const [key,v] of g.entries){if(!v.done)v.stale=true;g.entries.delete(key);}}for(const entry of earlyTaken)entry.stale=true;};
+const clearKeptEntries=(kind='')=>{const draft=draftOnly(kind);for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits){for(const [key,v] of g.entries){if(!v.done)v.stale=true;g.entries.delete(key);}}staleEarly();};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail||{};
   if(!automatic(String(d.kind||''),d.payload))clearKeptEntries(String(d.kind||''));});
 const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();g.dropped.clear();}};

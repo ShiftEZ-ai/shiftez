@@ -181,11 +181,11 @@ def _labels(db, actor, shifts, person_id):
     return people, locations, services
 
 
-def _attachment(name, kind, first, last, extension):
+def _attachment(name, kind, first, last, extension, filtered=False):
     label = ''.join(c if c.isalnum() or category(c).startswith("M") or c in "-_" else " " for c in name)
     label = "-".join(label.split())[:80].strip("-_")
     base = f"rota-{kind}"
-    filename = "-".join(part for part in (base, label, str(first), str(last)) if part)
+    filename = "-".join(part for part in (base, label, str(first), str(last), "filtered" * filtered) if part)
     return f'attachment; filename="{base}.{extension}"; filename*=UTF-8\'\'{quote(filename + "." + extension, safe="")}'
 
 
@@ -250,16 +250,16 @@ def download(db, actor, value: s.ScheduleExportInput, correlation_id):
                 if (not f.get("shift_id") or f.get("shift_id") in visible_shift_ids)
                 and (person_id is None or f.get("person_id") == person_id)
             ]
+    filtered = " ".join(value.filtered.split())
     if value.grouping is None:
-        body = (files.schedule_xlsx(rows, findings=export_findings, timezone=zone)
-                if export_findings is not None else files.schedule_xlsx(rows))
+        body = files.schedule_xlsx(rows, findings=export_findings, timezone=zone, filtered=filtered)
         media_type = files.XLSX_MEDIA
     else:
         body = (files.schedule_csv(rows, value.grouping, findings=export_findings)
                 if export_findings is not None else files.schedule_csv(rows, value.grouping))
         media_type = files.CSV_MEDIA
     response = Response(body, media_type=media_type, headers={
-        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format),
+        "Content-Disposition": _attachment(neutral_rota_name(workspace.name), source.kind, first, last, value.format, bool(filtered)),
         "Cache-Control": "private, no-store",
     })
     detail = {

@@ -14,14 +14,14 @@ import {orderRows,segment} from './view_settings.js';
 import {render} from './feedback_capture.js';
 import {zipStore} from './zip.js';
 import {savedViewItems,builtinViewItems,fetchViewList,type SavedView} from './table_view.js';
-import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
+import {PLANNER_TIME_AXES,PRINT_COLOUR_LABELS,PRINT_COVERAGE_KEYS,PRINT_TEAM_KEYS,PRINT_DIMENSIONS,PRINT_IMAGE_DPI,PRINT_MIN_SCALE_DEFAULT,PRINT_MIN_SCALE_LIMITS,PRINT_SETS_LIMIT,PRINT_SORT_LABELS,SCHEDULE_EXPORT_FILTERED_MAX,SCHEDULE_EXPORT_MAX_ROWS,SCHEDULE_EXPORT_MAX_SHIFTS,SCHEDULE_EXPORT_PATH,type PrintSettings,type PublishedScheduleSource,type ScheduleExportDraft,type ScheduleExportInput,type ScheduleExportPublished,type ScheduleExportRange,type TableViewDefinition,type TableViewDefaults} from './generated.js';
 import {BUILT_INS,INCLUDES,normalise,samePrint,samePreset,applyPreset,startingPreset,session,openingPrint,dpiOf,PRINT_KEY,type Print,type Include} from './print_presets.js';
 import {TERMS} from './terms.js';
 import {renderSchedulePrint,type PrintData} from './schedule_print.js';
 import {elapsed,observeSize} from './loading.js';
 import {HOUR_BAR_DAYS,LAYOUTS,axesFit,axisName,buildLayout,changeLayout,chosenFields,csvForm,fieldName,fieldsOf,flagsOf,isPersonDim,isTimeAxis,layoutRows,layoutTitle,leftOut,sameLayout,sheetFacts,usefulFields,type FieldKey,type Layout,type LayoutModel} from './export_layout.js';
 import {DRAFT,drain,drawLayout,evenColumns,headingWidth,htmlFile,lettersFit,longCodes,markWords,masthead,onlyShown,runningHead,settleBars,standing,usedCss,webPage} from './export_render.js';
-import {filteredWords,type LeftOut} from './export_filtered.js';
+import {filteredSessions,filteredWords,type LeftOut} from './export_filtered.js';
 
 export interface ExportSource{
   /** The view's name ("Week", or a saved view's name), the period on screen and the department. */
@@ -134,6 +134,9 @@ export interface ServerExportContext{
   filteredPersonName?:string;
   shownShifts:readonly ServerExportShiftRef[];
   myShownShifts:readonly ServerExportShiftRef[];
+  /** The filters of the view by name, as every file has them (LeftOut), and all sessions of its days before them. */
+  filters?:readonly string[];
+  allShifts?:readonly ServerExportShiftRef[];
   screenDays:[string,string];
   download?:(path:string,options?:BinaryDownloadOptions)=>Promise<BinaryDownloadResult>;
 }
@@ -151,6 +154,8 @@ export interface ServerExportRequestOptions{
   shownShifts?:readonly (string|ServerExportShiftRef)[];
   myShownShifts?:readonly (string|ServerExportShiftRef)[];
   includeFindings?:boolean;
+  filters?:readonly string[];
+  allShifts?:readonly ServerExportShiftRef[];
 }
 export const CSV_ROWS:[CsvRows,string][]=[['list','As in the list'],['day','By day'],['person','By person'],['service','By service']];
 export const WORKBOOK_SHEETS:[string,string][]=[
@@ -193,19 +198,17 @@ export function buildScheduleExportRequest(opts:ServerExportRequestOptions):Sche
     body.person_id=opts.filteredPersonId;
   }
   if(opts.what==='shown'){
-    const raw=opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]);
-    const ids:string[]=[],seen=new Set<string>();
-    for(const item of raw){
-      const ref:ServerExportShiftRef=typeof item==='string'?{id:item}:item;
-      if(!ref.id||seen.has(ref.id))continue;
-      if(range&&ref.day){
-        const endDay=ref.endDay||ref.day;
-        if(endDay<range.start||ref.day>=range.end)continue;
+    const inRange=(raw:readonly (string|ServerExportShiftRef)[]):string[]=>{
+      const seen=new Set<string>();
+      for(const item of raw){
+        const ref:ServerExportShiftRef=typeof item==='string'?{id:item}:item;
+        if(ref.id&&!(range&&ref.day&&((ref.endDay||ref.day)<range.start||ref.day>=range.end)))seen.add(ref.id);
       }
-      seen.add(ref.id);ids.push(ref.id);
-    }
-    body.shift_ids=ids;
-  }
+      return [...seen];};
+    const ids=body.shift_ids=inRange(opts.teamRead?(opts.shownShifts||[]):(opts.myShownShifts||[]));
+    const filtered=filteredSessions(opts.filters||[],ids.length,new Set([...ids,...inRange(opts.allShifts||[])]).size,opts.teamRead&&!!opts.filteredPersonId);
+    if(filtered)body.filtered=filtered.slice(0,SCHEDULE_EXPORT_FILTERED_MAX);
+  }else if(opts.teamRead&&body.person_id)body.filtered='Only my duties';
   return body;
 }
 function retryAfterSeconds(details:unknown,nowMs:number):number|null{
@@ -1732,7 +1735,7 @@ export function exportDialog(host:ExportHost){
         grouping:exportFormat==='csv'&&csvRows!=='list'?csvRows:undefined,
         what:serverWhat,rangeMode:serverRange,screenDays:serverCtx.screenDays,customDates:serverDates,
         teamRead:serverCtx.teamRead,myPersonId:serverCtx.myPersonId,filteredPersonId:serverCtx.filteredPersonId,
-        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,
+        shownShifts:serverCtx.shownShifts,myShownShifts:serverCtx.myShownShifts,filters:serverCtx.filters,allShifts:serverCtx.allShifts,
         includeFindings:serverIncludeFindings,
       });
     };
@@ -1767,9 +1770,7 @@ export function exportDialog(host:ExportHost){
       const rota=serverCtx.rota,payload=serverPayloadNow(),isXlsx=exportFormat==='xlsx';
       const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
       const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
-      const xlsxSheets=serverIncludeFindings
-        ?[...WORKBOOK_SHEETS,['Findings','Validation findings for the exported scope'] as const]
-        :WORKBOOK_SHEETS;
+      const xlsxSheets:[string,string][]=[...WORKBOOK_SHEETS,...(payload?.filtered?[['Filtered','What this file leaves out'] as [string,string]]:[]),...(serverIncludeFindings?[['Findings','Validation findings for the exported scope'] as [string,string]]:[])];
       const details=isXlsx
         ?el('div',{class:'export-tabular-sheets'},
             el('ul',{class:'export-tabular-list'},...xlsxSheets.map(([label,desc])=>el('li',{},el('strong',{},label),el('span',{},` — ${desc}`)))))
@@ -1778,6 +1779,7 @@ export function exportDialog(host:ExportHost){
         el('div',{},el('dt',{},'Rota'),el('dd',{},`${rota.name} (${statusText})`)),
         el('div',{},el('dt',{},'What'),el('dd',{},serverScopeWords(payload))),
         el('div',{},el('dt',{},'Dates'),el('dd',{},serverRangeWords(rota,payload))),
+        ...(payload?.filtered?[el('div',{},el('dt',{},'Filtered'),el('dd',{},payload.filtered))]:[]),
         ...(!serverCtx.teamRead?[el('div',{},el('dt',{},'Access'),el('dd',{},'Includes only your own published duties.'))]:[]));
       stage.replaceChildren(el('div',{class:'export-tabular-card'},
         el('div',{class:'export-tabular-head'},el('h4',{class:'export-tabular-title'},heading),

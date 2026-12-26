@@ -2,6 +2,8 @@
 from any tab, and the open tab keeps its view, its unsaved changes, its lock and its days."""
 from datetime import timedelta
 import re
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
 
 import pytest
 from playwright.sync_api import expect
@@ -560,8 +562,22 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
         assert 'Filtered' not in rows[0], rows
         expect(said).to_have_text(re.compile(f' · Filtered: {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
 
+    def workbook(dialog, line):
+        """The server's file of what is shown says it in the window, in its name and on a sheet of its own; its table begins with the header."""
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='What', exact=True).get_by_role('radio', name='Shown here', exact=True).click()
+        told = dialog.locator('.export-tabular-facts > div', has_text='Filtered').locator('dd')
+        expect(told).to_have_text([line] if line else [])
+        with page.expect_download() as saved:
+            dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
+        assert saved.value.suggested_filename.endswith('-filtered.xlsx') == bool(line), saved.value.suggested_filename
+        with ZipFile(saved.value.path()) as book:
+            first = re.search(r'<row r="1">(.*?)</row>', book.read('xl/worksheets/sheet1.xml').decode())[1]
+            assert '>Date<' in first and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
+        expect(dialog).to_have_count(0)
+
     try:
-        for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
+        for route, line, counted in (('none', '1 of 3 people', '1 of 2 sessions'), (draft['id'], f'“{third}” · 1 of 2 people', f'“{third}” · 1 of 2 sessions')):
             show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
             for search in ('', third):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
@@ -571,8 +587,7 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
                 # The next one opens with the format last chosen.
                 dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
                 expect(preview.locator('.export-page').first).to_be_visible()
-                page.keyboard.press('Escape')
-                expect(dialog).to_have_count(0)
+                workbook(dialog, search and counted)
         assert not errors, errors
     finally:
         context.close()

@@ -710,3 +710,53 @@ def test_findings_in_the_workbook_have_the_departments_clock_too():
     dated = {**finding, "start": "2026-10-04", "end": ""}
     rows = workbook_rows(files.schedule_xlsx([], findings=[finding, dated], timezone="Europe/Oslo"))["Findings"]
     assert [(r["Start"], r["End"]) for r in rows] == [("2026-10-25 02:30", "2026-10-25 08:00"), ("2026-10-04", "")]
+
+
+def test_what_a_filter_leaves_out_never_moves_a_table_a_program_reads():
+    """Excel says it on a sheet of its own: the schedule's sheet is the same, byte for byte, and the app's own score check reads it
+    as before."""
+    from apps.api.services import score_check_parser
+    at = datetime(2026, 10, 4, 8, tzinfo=timezone.utc)
+    shift = {"id": "s", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat(), "type_snapshot": {"name": "Early", "definition": {}}, "location_id": "l", "service_ids": [],
+             "participants": [{"id": "a", "person_id": "p", "start": at.isoformat(), "end": (at + timedelta(hours=4)).isoformat()}]}
+    rows = list(files.presence_rows([shift], {"p": "Alex"}, {"l": "Room"}, {}, "UTC"))
+    whole = files.schedule_xlsx(rows, findings=[])
+    for line in ("Clinic A · 2 of 5 sessions", "=1+1 · 2 of 5 sessions", "＝1+1", "<b> & \"x\""):
+        content = files.schedule_xlsx(rows, findings=[], filtered=line)
+        with ZipFile(BytesIO(content)) as book, ZipFile(BytesIO(whole)) as plain:
+            assert book.read("xl/worksheets/sheet1.xml") == plain.read("xl/worksheets/sheet1.xml")
+            said = ET.fromstring(book.read("xl/worksheets/sheet2.xml"))
+            names = [sheet.attrib["name"] for sheet in ET.fromstring(book.read("xl/workbook.xml")).findall(".//{*}sheet")]
+        assert names == ["Schedule", "Filtered", "Findings"] and not said.findall(".//{*}f")
+        assert ["".join(cell.itertext()) for cell in said.findall(".//{*}c")] == ["Filtered", line]
+        read, before = (score_check_parser.prepare_score_check_file(data, "rota.xlsx") for data in (content, whole))
+        assert read.sheets["Schedule"] == before.sheets["Schedule"]
+    assert files.schedule_xlsx(rows, filtered="") == files.schedule_xlsx(rows)
+
+
+def test_a_download_of_a_filtered_view_says_so_in_its_name_and_its_data_keeps_its_columns(h, publication):
+    source, _, _, other = publication
+    line = "Synthetic clinic\r\n · 1 of 2 sessions"
+    named = lambda response: re.search(r"filename\*=UTF-8''(\S+)", response.headers["content-disposition"])[1]
+    filtered, whole = download(h, "coordinator", source, shift_ids=[other], filtered=line), download(h, "coordinator", source, shift_ids=[other])
+    assert filtered.content == whole.content
+    assert named(filtered) == named(whole).replace(".csv", "-filtered.csv") and "clinic" not in named(filtered)
+    book = download(h, "coordinator", source, format="xlsx", grouping=None, shift_ids=[other], filtered=line)
+    assert named(book).endswith("-filtered.xlsx") and workbook_rows(book.content)["Filtered"] == [{"Filtered": "Synthetic clinic · 1 of 2 sessions"}]
+    assert "Filtered" not in workbook_rows(download(h, "coordinator", source, format="xlsx", grouping=None).content)
+    download(h, "coordinator", source, filtered="x" * (s.SCHEDULE_EXPORT_FILTERED_MAX + 1), status=422)
+    assert events(h) and not any("Synthetic clinic" in str(event.detail) for event in events(h))  # a name in a filter stays out of the audit
+
+
+def test_a_filtered_file_of_an_old_check_says_both(h):
+    """What is left out never hides that nothing is known of the cover: the one is on its own sheet, the other in every row."""
+    draft = h.shift(h.workspace("Synthetic checked draft"), people=[h.seed["people"][0]])["workspace"]
+    draft = h.shift(draft, "2026-10-05T08:00:00+02:00", "2026-10-05T12:00:00+02:00", people=[h.seed["people"][0]])["workspace"]
+    checked = h.lifecycle(draft, "validate")["workspace"]
+    kept = h.detail(checked)["shifts"][0]["id"]
+    book = lambda: workbook_rows(download(h, "coordinator", draft_source(checked), format="xlsx", grouping=None, shift_ids=[kept], filtered="Clinic A · 1 of 2 sessions").content)
+    now = book()
+    h.policy({"kind": "min_rest", "hours": 11})  # the check no longer holds
+    old = book()
+    assert [{row["Coverage"] for row in file["Schedule"]} for file in (now, old)] == [{"Covered"}, {"Unknown"}]
+    assert now["Filtered"] == old["Filtered"] == [{"Filtered": "Clinic A · 1 of 2 sessions"}]

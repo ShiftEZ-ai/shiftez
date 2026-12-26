@@ -41,11 +41,16 @@ function unseen(srcs:readonly Sheet[],data:boolean):string[]{
   const at=[...new Set([...off.values()].map(d=>(new Date(d+'T12:00:00Z').getUTCDay()+6)%7))].sort().map(n=>WEEKDAYS[n].slice(0,3));
   return [...(late.size?[`${plural(late.size,'session')} outside ${hours}`]:[]),...(off.size?[`${plural(off.size,'session')} on ${at.join(', ')}`]:[])];
 }
+/** At most two filters by name, then how many more. */
+const brief=(names:readonly string[]):string[]=>[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])];
+/** The same for a file the server writes: it holds the sessions chosen with everybody on them, so only sessions are counted;
+ *  or, with `one`, only that person's lines. */
+export const filteredSessions=(names:readonly string[],kept:number,all:number,one=false):string=>kept<all||one?[...brief(names),kept<all?`${kept} of ${plural(all,'session')}`:'1 person'].join(' · '):'';
 /** The line without its word: the filters written out where *Active filters* is on, else at most two by name, and how much
  *  of the schedule is left; '' where nothing is left out and nothing is to be written out. */
 export function filteredWords(srcs:readonly Sheet[],details=false,data=false):string{
   // A group hidden in one week may have nobody in the next: the part that names most stands for all.
   const most=(of:(z:Sheet)=>string[])=>srcs.map(of).reduce((a,b)=>b.length>a.length||b.length===a.length&&b.join('').length>a.join('').length?b:a,[]);
   const count=counted(srcs),rest=unseen(srcs,data),names=most(z=>z.left?.names||[]);
-  return [...(details?most(z=>z.filters):count?[...names.slice(0,NAMED).map(cut),...(names.length>NAMED?[`+${names.length-NAMED}`]:[])]:[]),count,...rest].filter(Boolean).join(' · ');
+  return [...(details?most(z=>z.filters):count?brief(names):[]),count,...rest].filter(Boolean).join(' · ');
 }

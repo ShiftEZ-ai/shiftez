@@ -470,8 +470,12 @@ def _finding_rows(findings, timezone):
     yield from (tuple(shown(cell) if i in timed else cell for i, cell in enumerate(row)) for row in finding_summary_rows(findings))
 
 
-def schedule_xlsx(rows, *, findings=None, timezone="UTC"):
+def schedule_xlsx(rows, *, findings=None, timezone="UTC", filtered=""):
+    """`filtered`: what the view left out, on a sheet of its own. The table is read by programs, the score check among them, so
+    nothing ever stands above its header."""
     sheets = [(SHEET, _sheet_rows(rows))]
+    if filtered:
+        sheets.append(("Filtered", [["Filtered"], [filtered]]))
     if findings is not None:
         sheets.append(("Findings", _finding_rows(findings, timezone)))
     return _xlsx_workbook(sheets, tables=True)

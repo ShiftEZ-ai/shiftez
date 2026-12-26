@@ -13901,8 +13901,9 @@ async function operationsPage(target:HTMLElement){
   target.append(monitorPanel);
   void loadMonitors();
   if(may('integrations.monitor')){
-    const connection=el('div');target.append(connection);
-    void monitorCode.load().then(m=>connection.replaceWith(m.monitorConnection(alive)),error=>connection.append(unavailableNote('the monitor connection',error)));
+    const coming=skeleton('line','Loading the monitor connection…'),
+      connection=el('section',{class:'panel monitor-connection'},sectionHead('Monitor connection'),coming);target.append(connection);
+    void monitorCode.load().then(m=>connection.replaceWith(m.monitorConnection(alive)),error=>coming.replaceWith(unavailableNote('the monitor connection',error)));
   }
 
   // Host status & alerts (GET /api/system/status-files)

@@ -406,6 +406,28 @@ def test_a_publication_refused_for_another_reason_leaves_the_approval_alone(rota
     assert [key.split()[0] for key in sent() - outbox] == ['publish_refused'] * attempts, 'one notice each time, and none about a new approval'
 
 
+def test_a_new_attachment_to_somebody_else_there_sends_the_swap_back_once(rota):  # noqa: F811
+    """The one named may still supervise, only not this trainee any more: no finding about supervision says so, and still the
+    approver is asked again, with the pair that works."""
+    department = Department(rota, further=LATER).publish()
+    swap = department.between_colleagues()
+    candidate = rota.lifecycle(swap['workspace'], 'submit')['workspace']
+    candidate = rota.lifecycle(candidate, 'approve', 'approver')['workspace']
+    rota.configure('mentorships', {'person_id': department.ids['T'], 'mentor_id': department.ids['R'], 'starts_on': '2026-10-01',
+                                   'ends_on': '2026-11-01', 'strength': 'required'}, role='coordinator')
+    refused = rota.lifecycle(candidate, 'publish', status=422)['error']
+    stopped = {f['code'] for f in refused['details']['findings'] if f['severity'] == 'error'}
+    assert 'ATTACHMENT_PAIRING' in stopped and not any(code.startswith('SUPERVIS') for code in stopped)
+    with transaction(rota.app.state.engine, write=True) as db:
+        assert swaps.automatically_publish(db, db.get(m.SwapRequest, swap['swap']['id']))
+    candidate = rota.detail(candidate)['workspace']
+    assert candidate['status'] == 'submitted' and department.stored(candidate)[1]['T'] == ('trainee', 'R', False)
+    events = [e['action'] for e in rota.get('coordinator', '/api/swaps/' + swap['swap']['id'])['events']]
+    assert events.count('supervisor') == 1 and 'publish_refused' not in events
+    candidate = rota.lifecycle(rota.lifecycle(candidate, 'approve', 'approver')['workspace'], 'publish')['workspace']
+    assert candidate['status'] == 'published'
+
+
 def test_a_swap_ends_with_the_reason_when_nobody_may_supervise_any_more(rota):  # noqa: F811
     department = Department(rota).publish()
     candidate = rota.lifecycle(department.between_colleagues()['workspace'], 'submit')['workspace']

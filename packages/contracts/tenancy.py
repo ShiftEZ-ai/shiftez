@@ -336,7 +336,7 @@ CACHES = {
     "session:identity_test_flags": platform("Sign-in classifications"),
     "session:person_test_flags": scoped("people"),
     **_names("projection", """
-        fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
+        direct_checks fairness_eligible fairness_goals feasibility_fingerprint fingerprint generation_defaults home
         publication_coverage requests review_currency rule_catalogue rule_map score_review stored_check
         summary_check_v2 warm workspace_score
     """, scoped("workspace_read_projections")),
@@ -396,7 +396,7 @@ CACHES = {
     **_names("contracts/schemas", "_primitive_adapter table_condition_definitions table_condition_registry "
              "condition_field_definition", platform("Validation schema")),
     "domain/conditions:_is_date_field": platform("Field metadata"),
-    **_names("domain/conditions", "_bucket_descriptor _bucket_tree", scoped("departments")),
+    **_names("domain/conditions", "_bucket_descriptor _bucket_tree _choice_scope _own_bucket", scoped("departments")),
     "domain/date_sets:_resolved_entry": scoped("date_sets"),
     "domain/fairness:_date_range": platform("Calendar arithmetic"),
     "domain/participation:_cached_presence_intervals": scoped("assignments"),

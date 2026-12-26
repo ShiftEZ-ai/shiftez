@@ -10,7 +10,7 @@ import {type Child,select,plural,bidi,phoneQuery,typeColour,rankColour,legend,LE
 import {get,request,command,knownRevision,nameSaved,onSessionReset,ownErrors,rotaWhole,ApiError,serverChecking,sessionRefusal} from './api.js';
 import {canonicalJson,changedFields,isStaleDraftError,keep,readDuties,sendOnceMore} from './duty_now.js';
 import type {Context} from './forms.js';
-import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords} from './planner_logic.js';
+import {isWeekend,addDays,isClosed,closureText,closureProvenance,usualAbsenceWords,coverageProjection,GAP_WORDS,coverageText,findingAppliesTo,rangeWords,absentFrom,unavailableOnDuty,staffingTally,staffingWords,ROLE_GAP_WORDS} from './planner_logic.js';
 import type {PlannerSession,Row,WorkspaceData} from './types.js';
 import {setSessionOpener,tag,ruleSummary,pin,assignmentRules,sessionRules,endStalePreview,dayTitle,addsToSelection,selectSession,sessionSelected,type Target as RuleTarget} from './planner_rules.js';
 import {supervisedBy,teamOrder,teamGroups,teamText,shownPeople,leadContext,leadFailureText,leadState,leadNeed,type TeamEntry,type LeadState} from './planner_teams.js';
@@ -26,7 +26,7 @@ import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './pl
 import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
 import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
-import {listFacts,tagChips,whoChips} from './person_chips.js';
+import {whoHead} from './person_chips.js';
 import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
 import {issueKey,findingNumbers,publishedAbsenceLabel,sayFinding as say,reasonLines,reasonsCut,warningLines,moreReasons} from './findings.js';
@@ -564,7 +564,6 @@ export function roleGap(data:WorkspaceData,shiftId:string,c:Cover|undefined):''|
   let m=gapCodes.get(v);if(!m){m=new Map();for(const f of (v.findings||[]) as unknown as Row[])if(f.shift_id){const k=m.get(f.shift_id)||new Set<string>();k.add(f.code);m.set(f.shift_id,k);}gapCodes.set(v,m);}
   return [...(m.get(shiftId)||[])].some(k=>leadCodes.has(k))?'lead':'role';
 }
-export const ROLE_GAP_WORDS={lead:'Needs a team lead',role:'Needs a skill or supervisor'} as const;
 /** One key entry per meaning, whichever view draws it (dom.ts legend; live check 6cea25859 found People × Days'
  *  weekend and the phone agenda's open places drawn without theirs): an open place, a missing role, a weekend, today. */
 export const markOpen=<E extends Element>(key:Legend,n:E,swatch:HTMLElement)=>key.mark(n,'open',swatch,'Open place: needs someone',LEGEND_ORDER.state);
@@ -1486,7 +1485,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
   function nameCard(s:Row,p:Row):Node[]{
     const person=people.get(p.person_id),errs=checks?errorsFor(s.id,p.person_id):[],warns=checks?warningsFor(s.id,p.person_id):[];
     // The session's card is the one card of a name in a cell; who the person is comes first in it, as on every name.
-    const who=listFacts(ctx.catalogues,p.person_id),chips=who&&[whoChips(who,false),tagChips(who.tags,true)].filter((n):n is HTMLElement=>!!n);
+    const who=whoHead(ctx.catalogues,p.person_id);
     const rules=!checks?null:errs.length?line('err',errs.length>1?`${errs.length} broken rules`:'1 broken rule',errs.slice(0,2).map(f=>f.message).join(' · '))
       :!checked?line('na',hooks.checking?'Rules: checking…':'Rules: not checked yet')
       :hooks.kept?line('na',warns.length?`${warns.length} warning${warns.length>1?'s':''} · from the last check`:'Rules: from the last check')
@@ -1496,7 +1495,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     const lines=[...booked,...(hooks.open?[]:personFacts(s,p.person_id)),...(rules?[rules]:[])];
     const drag=hooks.editable&&!hooks.open&&!s.locked;
     return [hcHead(hooks.code(person),fullNameOf(person),`${s.type_snapshot.name} · ${dayLabel(dayOf(s))} · ${time(s)}`,`duty-${hue(s)}`),
-      ...(chips?.length?[el('div',{class:'hc-who'},...chips)]:[]),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
+      ...(who?[who]:[]),...(lines.length?[el('ul',{class:'hc-lines'},...lines)]:[]),...(hooks.open?[]:[whyHere(cur.workspace,s,p.person_id)]),
       el('div',{class:'hc-foot'},`Click to open · code ${hooks.code(person)}${drag?' · drag to move or exchange':''}`)];
   }
   /** Open places on a session as drawn (with a proposal shown, as it would leave them). */

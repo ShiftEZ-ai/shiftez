@@ -250,7 +250,9 @@ const dismissed = [];
 const hours = {...over, id: 'c4', sessions: [over.sessions[0], {id: 't', ...at, before_person_ids: ['p-2'], after_person_ids: ['p-2']}]};
 const box = pc.endedChanges([over, gone, hours], hooks, c => { dismissed.push(c.id); });
 const rows = box.querySelectorAll('li').map ? box.querySelectorAll('li') : [...box.querySelectorAll('li')];
-console.log(JSON.stringify({rows: rows.map(r => r.textContent), none: pc.endedChanges([], hooks, () => {})}));
+const drawn = n => [...n.querySelectorAll('bdi')].map(x => x.textContent);
+console.log(JSON.stringify({rows: rows.map(r => r.textContent), names: rows.map(drawn),
+  labels: rows.map(r => r.querySelector('button').getAttribute('aria-label')), none: pc.endedChanges([], hooks, () => {})}));
 process.exit(0);
 """.replace('__PC_URI__', json.dumps((client_modules / 'published_changes.js').as_uri()))
     out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=20)
@@ -261,6 +263,9 @@ process.exit(0);
     assert 'YoursStaff 1 → Staff 3' in first and 'NowStaff 2' in first
     assert 'This session is no longer on the rota' in second and 'NowRemoved' in second
     assert 'YoursStaff 1 → Staff 3 · Hours or other details' in third
+    # Each name stands on its own, whatever letters it is written in; a label says the order in a word (#5122).
+    assert got['names'] == [['Staff 1', 'Staff 3', 'Staff 2'], ['Staff 1', 'Staff 3'], ['Staff 1', 'Staff 3', 'Staff 2']]
+    assert got['labels'][0] == 'Take this ended change off the list: Staff 1 to Staff 3'
     assert got['none'] == ''
 
 

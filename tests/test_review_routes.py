@@ -362,7 +362,8 @@ def test_review_notice_uses_the_pending_route_step_and_excludes_contributors(h):
         deliver_notifications(db, second)
         notes = list(db.scalars(select(m.Notification).where(m.Notification.outbox_id == second.id)))
     assert {note.identity_id for note in notes} == {
-        h.seed["identities"]["approver"], h.seed["identities"]["next_approver"]}
+        h.seed["identities"]["admin"], h.seed["identities"]["approver"],
+        h.seed["identities"]["next_approver"]}
     assert h.seed["identities"]["coordinator"] not in {note.identity_id for note in notes}
 
 

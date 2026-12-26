@@ -1073,7 +1073,10 @@ def test_fill_options_keeps_independent_qualification_failures(h, monkeypatch):
         {'code': 'CAPABILITY_GAP', 'person_id': candidate},
     ])
     [row], _ = staffing.check_people(source, shift, None, {candidate})
-    assert [finding['code'] for finding in row['findings']] == ['PROGRAMME_MISSING', 'CAPABILITY_GAP']
+    assert [finding['code'] for finding in row['findings']] == [
+        'MEMBERSHIP_MISSING', 'RANK_NOT_ALLOWED', 'ELIGIBILITY_MISSING',
+        'PROGRAMME_MISSING', 'CAPABILITY_GAP',
+    ]
 
 
 def test_full_session_reason_is_only_for_additions(h):

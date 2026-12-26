@@ -576,3 +576,38 @@ def test_other_invite_resenders_matrix_fails_closed(installation, case, expected
         db.flush()
 
         assert access.other_invite_resenders(db, dept_id, target_id) is expected
+
+
+@pytest.mark.parametrize(
+    "linked",
+    [
+        pytest.param(False, id="unlinked-target"),
+        pytest.param(True, id="same-organisation-person-target"),
+    ],
+)
+def test_other_invite_resenders_requires_target_binding(installation, linked):
+    with transaction(installation.engine, write=True) as db:
+        dept_id = installation.department_id
+        org_id = db.get(m.Department, dept_id).organisation_id
+        target_id = add_identity(
+            db,
+            dept_id,
+            subject=f"target-without-binding-{linked}",
+            roles=(),
+            managed=True,
+            accepted=False,
+        )
+        if linked:
+            person = m.Person(organisation_id=org_id, display_name="Linked Person (test)", active=True)
+            db.add(person)
+            db.flush()
+            db.get(m.Identity, target_id).person_id = person.id
+        add_identity(
+            db,
+            dept_id,
+            subject=f"candidate-without-binding-{linked}",
+            roles=("admin",),
+            managed=True,
+            accepted=True,
+        )
+        assert access.other_invite_resenders(db, dept_id, target_id) is False

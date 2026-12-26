@@ -9,6 +9,7 @@ import subprocess
 
 import pytest
 
+from packages.domain import schedule_export as files
 from .test_print_paper_layout_defects import PRINT_DOM
 
 SRC = Path(__file__).resolve().parents[1] / 'apps' / 'web' / 'src'
@@ -37,6 +38,7 @@ SETUP = """
   const drawnDays=input.around?['2026-10-03','2026-10-04',...days]:days;
   if(input.around){Object.assign(data,{context:true,published:[['2026-10-04',days[0]]]});shifts.push({...shift('issued','2026-10-04',8,'b'),context:true,...(input.around==='away'?{absence_reports:[{person_id:'b',status:'approved'}]}:{})});}
   if(input.locked)shifts[0].locked=true;
+  if(input.closed)shifts[0].cancelled=true;
   if(input.absent)shifts[0].absence_reports=[{person_id:'a',status:'approved'}];
   // Leave recorded after the last check: the session itself says it, no finding does.
   if(input.away){shifts[0].double_booking_conflicts=[{shift_id:'broke',person_id:'a',person_name:'Staff A Example',code:input.away==='rotation'?'EXTERNAL_ROTATION':'UNAVAILABLE',date:days[0],session_name:'Duty broke',label:'Unavailable',start:shifts[0].start,end:shifts[0].end}];if(data.workspace.validation)data.workspace.validation.findings=[];
@@ -52,7 +54,8 @@ SETUP = """
   if(input.cover){const [need,on]={open:[3,1],filled:[3,3],over:[2,3]}[input.cover],v=data.workspace.validation;v.findings=[];
     for(const s of shifts.slice(0,2)){s.participants=staff.slice(0,on).map(p=>({id:s.id+p.id,person_id:p.id,start:s.start,end:s.end,participation:'staff'}));
       Object.assign(v.coverage.find(r=>r.shift_id===s.id),{status:on<need?'gap':'covered',required:need,places_needed:need,places_filled:Math.min(need,on),places_open:Math.max(0,need-on),scheduled:on,available_eligible:on});}
-    if(input.counted)v.counted_shift_ids=['broke','fine'];}
+    if(input.counted)v.counted_shift_ids=['broke','fine'];
+    if(input.gap)v.findings=[{code:'COVERAGE_GAP',severity:'error',message:'Too few people',shift_id:'broke',start:shifts[0].start,end:shifts[0].end}];}
   pr.setCheckEnded?.(id=>id==='w'&&!!input.ended);
   const hooks={name:pl.displayName,code:p=>p?.short_code||'',details(){},view(){},menu:()=>[],refresh(){},selected:new Set(),editable:true,dnd:n=>n,checkEnded:()=>!!input.ended};
   const period={unit:'week',days:drawnDays,page:0,has_previous:false,has_next:false},host=()=>dom.el('div',{});
@@ -82,9 +85,10 @@ LAYOUTS = ['grid', 'matrix', 'matrixCounts', 'people', 'peopleCodes', 'peopleCou
            'agenda', 'day', 'panel', 'weekPaper', 'monthPrint', 'compare', 'todayMonth']
 READ = """
   const out={};
+  if(input.data)out.data={shift:shifts[0],validation:data.workspace.validation};
   for(const name of input.layouts){const root=dom.el('div',{});try{root.append(DRAW[name]());}catch(e){out[name]={error:String(e.stack||e).slice(0,600)};continue;}
     const all=[...root.querySelectorAll('*')],said=[root.textContent,...all.flatMap(n=>[n.getAttribute?.('aria-label'),n.getAttribute?.('data-tip'),n.dataset?.tip])].filter(Boolean).join(' | ');
-    out[name]={groups:Object.fromEntries(root.querySelectorAll('.wl-cover-group').map(n=>[n.querySelector('b').textContent,n.getAttribute('aria-expanded')])),...(input.around?{names:all.map(n=>n.getAttribute?.('aria-label')).filter(Boolean)}:{}),grey:root.querySelectorAll('.wl-ctx,.sd-ctx').length,clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,locks:root.querySelectorAll('.wl-lock,.wk-lock').length,
+    out[name]={badges:root.querySelectorAll('.badge').map(n=>n.textContent),groups:Object.fromEntries(root.querySelectorAll('.wl-cover-group').map(n=>[n.querySelector('b').textContent,n.getAttribute('aria-expanded')])),...(input.around?{names:all.map(n=>n.getAttribute?.('aria-label')).filter(Boolean)}:{}),grey:root.querySelectorAll('.wl-ctx,.sd-ctx').length,clocks:root.querySelectorAll('.wk-pending').length,said,bars:root.querySelectorAll('.wk-bar').length,marks:root.querySelectorAll('.iss-mark').length,fine:root.querySelectorAll('.wl-okay').length,locks:root.querySelectorAll('.wl-lock,.wk-lock').length,
       cells:root.querySelectorAll('.wl-cell').map(n=>n.getAttribute('aria-label')),heads:root.querySelectorAll('.wl-dh').map(n=>[!!n.querySelector('.wl-dh-top .wl-fix'),!!n.querySelector('.wl-dh-row .wl-fix')]),
       kept:['broke','fine','same'].filter(id=>said.includes('Duty '+id)||said.includes('Clinic '+id)||all.some(n=>(n.dataset?.session||'').split(' ').includes(id))),ok:root.querySelectorAll('.wl-yc').filter(n=>n.classList.contains('ok')).length};}
   return out;
@@ -496,6 +500,34 @@ def test_the_list_counts_places_open_beyond_the_one_somebody_away_leaves(client_
     said = {cover: drawn(client_modules, ['list'], absent=True, cover=cover)['list']['said'] for cover in ('open', 'filled')}
     assert 'Absent · needs cover · 1 more' in said['open'], said['open'][:600]
     assert 'Absent · needs cover' in said['filled'] and ' more' not in said['filled'], said['filled'][:600]
+
+
+# What is wrong with the first session -> the List's Status, and the Coverage of the same session in the CSV and the workbook.
+# "1 more" is the second thing; an absence and the place it leaves open are one.
+SAID = {
+    'double-booked': ({'booked': True}, 'Double-booked', 'Double-booked'),
+    'absent': ({'absent': True, 'cover': 'filled'}, 'Absent · needs cover', 'Absent · needs cover'),
+    'closed': ({'closed': True}, 'Closed', ''),
+    'open places': ({'cover': 'open', 'gap': True}, 'Mandatory headcount gap', 'Mandatory headcount gap'),
+    'waiting': ({'changed': True}, 'Checking', 'Unknown'),
+    'double-booked and absent': ({'booked': True, 'absent': True}, 'Double-booked · 1 more', 'Double-booked'),
+    'absent and open places': ({'absent': True, 'cover': 'open', 'gap': True}, 'Absent · needs cover · 1 more', 'Absent · needs cover'),
+    'absent and waiting': ({'absent': True, 'cover': 'filled', 'changed': True}, 'Absent · needs cover · Checking', 'Absent · needs cover'),
+    'double-booked and open places': ({'booked': True, 'cover': 'open', 'gap': True}, 'Double-booked · 1 more', 'Double-booked'),
+}
+
+
+@pytest.mark.parametrize('case', SAID)
+def test_the_list_and_the_file_lead_with_the_same_word(client_modules, case):
+    state, status, coverage = SAID[case]
+    got = drawn(client_modules, ['list'], data=True, **state)
+    shift, validation = got['data']['shift'], got['data']['validation']
+    assert got['list']['badges'][0] == status, got['list']['badges']
+    # A draft changed since its check has no proof of cover for a file (_current_draft_validation).
+    rows = [{**r, 'start': shift['start'], 'end': shift['end']} for r in validation['coverage'] if r['shift_id'] == 'broke']
+    checked = None if state.get('changed') else files.CoverageIndex(
+        {'broke': tuple(rows)}, {'broke': tuple(f for f in validation['findings'] if f['shift_id'] == 'broke')})
+    assert files._coverage_value(shift, checked) == coverage
 
 
 def test_a_session_with_two_things_wrong_says_both_or_counts_the_rest(client_modules):

@@ -331,8 +331,9 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
     // Changed since the check: said beside whatever is known without it, so the row never looks fine.
     const waits=(s:Row)=>old.has(String(s.id))&&!s.cancelled&&week.checks!==false?checkWords(data.workspace):'',status=(s:Row)=>[found(s),waits(s)].filter(Boolean).join(WAITS);
     // One state is named, the worst; what else is wrong with the session is counted after it. A gap counts once: the open
-    // place an absence leaves, or a missing skill leaves, is the state itself; places open beyond who is away are not.
-    const tells=(said:string,t:Trouble,away:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?(said.startsWith('Absent')?t.count<=away:said.includes('gap')):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
+    // place an absence leaves is that absence, named or counted, and one a missing skill leaves is that gap; places open
+    // beyond who is away are one more.
+    const tells=(said:string,t:Trouble,away:number)=>t.kind==='away'?said.startsWith('Absent'):t.kind==='clash'?said==='Double-booked':t.kind==='open'?t.count<=away||said.includes('gap'):t.kind==='rule'?t.gap===true&&said.includes('gap'):said.includes('qualification gap')&&!(t.kind==='supervisor'&&t.pairing);
     const state=(s:Row)=>{const said=found(s),n=week.checks===false?0:facts.of(s).troubles.filter(t=>!tells(said,t,facts.of(s).away.size)).length-Number(said===LEVEL_WORDS.must);return [said,n>0?`${n} more`:'',waits(s)].filter(Boolean).join(WAITS);};
     const toneOf=(said:string):Tone|''=>{const [state]=said.split(WAITS);return state==='Closed'||state==='Unknown'?'':state==='Double-booked'||state.startsWith('Mandatory qualification')||state===LEVEL_WORDS.must?'err':state==='Covered'?'ok':state.startsWith('Mandatory headcount')||state.startsWith('Advisory')||state.startsWith('Absent')||/^\d+ places? open$/.test(state)?'warn':'';};
     // People, places and clinics by id, once per draw: every row's columns (text, facet, sort, cell) name them.

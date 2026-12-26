@@ -1463,13 +1463,15 @@ class Shift(Record, Base):
     __table_args__ = (CheckConstraint('"end" > start'),
                      Index("uq_series_occurrence", "workspace_id", "series_id", "occurrence_on", unique=True),
                      Index("ix_shifts_series_occurrence", "series_id", "occurrence_on"),
-                     Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"))
+                     Index("ix_shifts_occurrence_series", "occurrence_on", "series_id"),
+                     Index("ix_shifts_workspace_start_end", "workspace_id", "start", "end"))
 
 
 class ShiftService(Base):
     __tablename__ = "shift_services"
     shift_id: Mapped[str] = mapped_column(ForeignKey("shifts.id", ondelete="CASCADE"), primary_key=True)
     service_id: Mapped[str] = mapped_column(ForeignKey("services.id"), primary_key=True)
+    __table_args__ = (Index("ix_shift_services_service_id", "service_id"),)
 
 
 class Assignment(Record, Base):

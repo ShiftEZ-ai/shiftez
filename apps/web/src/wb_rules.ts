@@ -1,7 +1,7 @@
 /** The new Rules page: a side list of the rules, the open rule beside it and Which rule applies? on the right; or all of
  *  them as a table or on a week. Rules, drafts, checks, permissions and approvals are today's (rule_catalogue.ts and
  *  rules_tree.ts draw into this page through their `bench`); the open view is a saved view (wb_store.ts). */
-import {whenPageMounts,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child} from './dom.js';
+import {whenPageMounts,untilLeft,el,button,note,plural,badge,emptyLine,keepFocus,rovingList,errorWords,type Child} from './dom.js';
 import {onSessionReset,sessionChanged,sessionKey} from './api.js';
 import {ruleCataloguePage,readRuleCatalogue,rulePage,moreActions,ruleHistory,namer,linesOf,draftOf,keepDraft,discardDraft,changedRules,editsRules,WAITING,type Entry,type Issue,type Options,type RuleBench,type RuleHead} from './rule_catalogue.js';
 import {type RuleBenchList,type RuleGroup,type RuleList,type ShownRule,type State} from './rules_tree.js';
@@ -47,6 +47,7 @@ const placed=(v:RulesView,id:string):State=>{const {top:_,...left}=kept.places[i
 /** What decides which rows are listed, and in what order: another answer starts at its first row. */
 const asks=(v:RulesView)=>canonical([v.search,v.searchOptions,v.filter,v.quick,v.sort,v.group]);
 const savePlaces=()=>{if(kept.store)keepPageState(PLACES,kept.places);};
+addEventListener('pagehide',savePlaces);
 
 export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   const query=new URLSearchParams(location.hash.split('?')[1]||'');
@@ -58,7 +59,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   // Links from Home, notices and old bookmarks name a ready view.
   const asked=query.get('status');if(asked==='waiting')store.open('waiting');else if(asked==='attention')store.open('attention');
   off();
-  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{};
+  let list:RuleList,state=placed(store.view,store.meta.id),shown:ShownRule[]=[],entry:Entry|null=null,lines:OpenLines|null=null,stamp='',strip:{refresh:()=>void}|null=null,sideBtn:HTMLButtonElement|null=null,groupsNow:RuleGroup[]=[],listener=()=>{},leftPage=()=>{};
   /** The rule named by the address or chosen here; empty: the first of the list (or, in a table or the findings, none). */
   if(o.parts[0])kept.rule=o.parts[0];else if(store.view.layout!=='ladder'||store.view.mode!=='rules')kept.rule='';
   const nav=el('nav',{class:'wr-nav','aria-label':'Rules'}),main=el('section',{class:'wr-main','aria-label':'Rule'}),side=el('aside',{class:'wr-side','aria-label':'Beside the rule'}),cols=el('div',{class:'wr-cols'}),root=el('div',{class:'wr'});
@@ -85,7 +86,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
     place:l=>{list=l;if(o.parts[0])kept.rule=o.parts[0];  // an old address has been turned into its rule by now
       if(!sideBtn&&check)sideBtn=wbButton('user-check','Which rule applies?',()=>store.change(v=>{v.side.on=!v.side.on;}),{pressed:false});
       const hidden=filteredStrip(store,host);strip=hidden as HTMLElement&{refresh:()=>void};
-      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),el('span',{class:'wr-source'},list.source()),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();return root;},
+      root.replaceChildren(el('div',{class:'wr-bar'},viewTabs(store,{planner:list.canEdit}),viewTools(store,host),el('span',{class:'wr-source'},list.source()),sideBtn),hidden,cols);cols.replaceChildren(nav,splitter('nav'),main,splitter('side'),side,settingsPanel(store,host));root.append(list.bar);check?.start();untilLeft(root,leftPage);return root;},
     go:view=>{const [page,rule,line]=view.split('?')[0].split('/');if(page!=='rules')return false;if(!rule){leave();return true;}pick(decodeURIComponent(rule),line&&decodeURIComponent(line));return true;},
     open:(mode,filters)=>{if(filters.state?.includes(WAITING)){store.open('waiting');return;}if(filters.rule?.length){const e=list.all.find(x=>x.name===filters.rule[0]);if(e){pick(e.id);return;}}store.open(mode==='rules'?'rules':mode);},
     drawn:draw,listed:()=>!!list&&listed(),arrange,
@@ -284,8 +285,7 @@ export async function rulesPage(ctx:Context,target:HTMLElement,o:Options){
   off=listener;
   main.addEventListener('scroll',()=>{if(!main.isConnected||printing)return;if(entry)kept.top['rule:'+entry.id]=main.scrollTop;else if(listed())kept.places[ticked]={...kept.places[ticked],top:main.scrollTop};},{passive:true});
   nav.addEventListener('scroll',()=>{if(nav.isConnected)kept.top.nav=nav.scrollTop;},{passive:true});
-  watch?.abort();watch=new AbortController();const {signal}=watch;
-  addEventListener('pagehide',savePlaces,{signal});
+  watch?.abort();const mine=watch=new AbortController(),{signal}=mine;leftPage=()=>{listener();mine.abort();if(off===listener)off=()=>{};};
   narrow.addEventListener('change',()=>{if(root.isConnected)drawSide();},{signal});
   // Ctrl+P prints every rule as today's list, opened (rules_tree.ts printOpen, which hears this next), then the page returns.
   addEventListener('beforeprint',()=>{if(!root.isConnected||listed())return;printing=true;drawMain();},{signal});

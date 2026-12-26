@@ -5,6 +5,7 @@ import re
 
 import pytest
 from playwright.sync_api import expect
+from sqlalchemy import select
 
 from apps.api import models as m
 from apps.api.db import transaction
@@ -176,6 +177,204 @@ def test_a_clash_is_settled_by_choosing_the_number_that_wins(browser, live_serve
         # The other line now leaves these people out, as a change that is still to be proposed.
         expect(card.filter(has_text='Which wins?')).to_have_count(0)
         expect(page.locator('.topbar').get_by_role('button', name='Propose 1 change')).to_be_visible()
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_wish_never_takes_people_out_of_a_must(browser, live_server, h):
+    """Two lines of one tier for the same person: the must can win over the wish, the wish never over the must, and what
+    is stored after choosing leaves the must as it was."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    rank = at('category_ids', h.seed['category'])
+    wish = line({'max': {'value': 5, 'level': 'high'}}, **WEEK, who=at('tags', tagged))
+    v2_rule(h, 'workload_limit', [cap(4, who=rank), wish])
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        card = page.locator('.wr-settle').filter(has_text='Which wins?')
+        expect(card).to_contain_text('The mandatory number always counts.')
+        expect(card).to_contain_text('Keep both, stricter counts')
+        expect(card.get_by_role('button', name=re.compile('^This number wins'))).to_have_count(1)
+        card.get_by_role('button', name='This number wins: line 1', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            must, wished = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines']
+        assert must['who'] == rank and must['numbers']['max'] == {'value': 4, 'level': 'mandatory'}
+        assert {'field': 'tags', 'op': 'any', 'values': [tagged]}.items() <= wished['who']['conditions'][0].items()
+        assert wished['who']['conditions'][1]['op'] == 'none' and wished['who']['conditions'][1]['field'] == 'category_ids'
+        assert errors == []
+    finally:
+        context.close()
+
+
+def checks(page):
+    """Holds back the server's check of a rule: `held` turned off lets what waits go on, and what follows through."""
+    waiting, state = [], {'held': False}
+
+    def answer(route):
+        waiting.append(route) if state['held'] else route.continue_()
+
+    def hold(on):
+        state['held'] = on
+        while not on and waiting:
+            waiting.pop(0).continue_()
+    page.route('**/check', answer)
+    return hold
+
+
+def edit_open_line(page, change):
+    panel = page.locator('.rc-line-panel')
+    expect(panel.get_by_label('Note', exact=True)).to_be_visible()
+    change(panel)
+    panel.get_by_role('button', name='Keep change', exact=True).click()
+    page.get_by_role('button', name='Close panel', exact=True).click()
+
+
+def test_a_number_that_wins_at_several_clinics_leaves_out_the_line_that_has_moved(browser, live_server, h):
+    """The same finding at two clinics is settled with one press. The second clinic's line now holds at all clinics: until
+    the check has answered there is nothing to press, and then the finding is about the first clinic alone."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    rank, clinics = at('category_ids', h.seed['category']), [at('service_ids', c) for c in h.seed['services'][:2]]
+    lines = [cap(n, who=who, where=where) for where in clinics for n, who in ((4, rank), (5, at('tags', tagged)))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', f'rules/workload_limit/{lines[2]["id"]}')
+    try:
+        card, hold = page.locator('.wr-settle').filter(has_text='Which wins?'), checks(page)
+        wins = card.get_by_role('button', name=re.compile('^This number wins'))
+        expect(card).to_contain_text('2 clinics')
+        expect(wins).to_have_count(2)
+
+        def anywhere(panel):
+            panel.get_by_role('button', name='Filter actions', exact=True).nth(1).click()  # Who has one row, then Where
+            page.get_by_role('menuitem', name='Remove', exact=True).click()
+        hold(True)
+        edit_open_line(page, anywhere)
+        expect(card).to_contain_text('Being checked')
+        expect(wins).to_have_count(0)
+        hold(False)
+        expect(wins).to_have_count(2)
+        expect(card).not_to_contain_text('2 clinics')
+        card.get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 2 changes').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            stored = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines']
+        assert [c['op'] for c in stored[0]['who']['conditions']] == ['any', 'none']
+        assert stored[2]['who'] == rank and not stored[2]['where']
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_finding_is_settled_only_as_the_check_found_it(browser, live_server, h):
+    """Whatever changes in one of its lines, no number can win until the check of the lines as they now stand has answered."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    lines = [cap(4, who=at('category_ids', h.seed['category'])), cap(5, who=at('tags', tagged))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+
+    def number(panel):
+        panel.get_by_label('Maximum', exact=True).fill('3')
+
+    def note(panel):
+        panel.get_by_label('Note', exact=True).fill('Synthetic note')
+
+    def wish(panel):
+        panel.locator('button.rc-strength:not(.is-idle)').locator('visible=true').first.click()
+        page.get_by_role('menuitemradio').filter(has_text='Advisory').first.click()
+
+    def last_day(panel):
+        until = panel.get_by_role('group', name='Valid', exact=True).get_by_label('Last day (included)', exact=True)
+        until.fill('2027-06-30')
+        until.press('Tab')
+
+    def friday(panel):
+        panel.get_by_role('group', name='Days', exact=True).locator('visible=true').first.get_by_role('button', name='Friday', exact=True).click()
+    try:
+        card, hold = page.locator('.wr-settle').filter(has_text='Which wins?'), checks(page)
+        wins = card.get_by_role('button', name=re.compile('^This number wins'))
+        expect(wins).to_have_count(2)
+        for of, change, then in ((0, number, 2), (1, note, 2), (0, wish, 1), (1, last_day, 0), (1, friday, None)):
+            page.locator(f'''#main .wr-lines [data-row="{lines[of]["id"]}"] .wr-num''').click()  # an address would first ask about the changes made so far
+            expect(page.locator('.rc-line-panel').get_by_label('Note', exact=True)).to_be_visible()
+            hold(True)
+            edit_open_line(page, change)
+            expect(card).to_contain_text('Being checked')
+            expect(wins).to_have_count(0)
+            hold(False)
+            expect(page.locator('.wr-settle').filter(has_text='Being checked')).to_have_count(0)
+            expect(card).to_have_count(0 if then is None else 1)  # on other days the two lines no longer meet
+            expect(wins).to_have_count(then or 0)
+        assert errors == []
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('answer', ['late', 'failing'])
+def test_a_line_just_made_for_everyone_never_becomes_a_group(browser, live_server, h, answer):
+    """Left out of a line for everyone, a tag's people would make it a line for a group, which takes the mandatory number
+    of the third line away from everybody else."""
+    flag(h, legacy=False)
+    tagged = tag_people(h, 'evening_course', h.seed['people'][:1])
+    lines = [line({'session_priority': {'value': value, 'level': level}}, **({'who': who} if who else {})) for value, level, who in (
+        (1, 'high', at('category_ids', h.seed['category'])), (4, 'mandatory', at('tags', tagged)), (2, 'mandatory', None))]
+    v2_rule(h, 'allocation_order', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', f'rules/allocation_order/{lines[0]["id"]}')
+    try:
+        card, hold = page.locator('.wr-settle').filter(has_text='Which wins?'), checks(page)
+        wins = card.get_by_role('button', name=re.compile('^This number wins'))
+        expect(wins).to_have_count(1)
+        if answer == 'late':
+            hold(True)
+        else:
+            page.route('**/check', lambda route: route.fulfill(status=503, body='{}'))
+
+        def everyone(panel):
+            panel.get_by_role('button', name='Filter actions', exact=True).first.click()
+            page.get_by_role('menuitem', name='Remove', exact=True).click()
+        edit_open_line(page, everyone)
+        expect(card).to_contain_text('Being checked' if answer == 'late' else 'Not checked', timeout=30000)
+        expect(wins).to_have_count(0)
+        if answer == 'late':
+            hold(False)
+        else:
+            page.unroute_all()
+            page.locator('.rc-checkbar').get_by_role('button', name=re.compile('Retry|Try again|Check again')).click()
+        expect(card).to_have_count(0)  # a line for everyone and one for a group never tie
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_people_a_line_already_leaves_out_stay_left_out(browser, live_server, h):
+    """However the line names them: here as one stored value, not as a list."""
+    flag(h, legacy=False)
+    evening = tag_people(h, 'evening_course', h.seed['people'][:2])
+    out = {'field': 'category_ids', 'op': 'none', 'values': [], 'value': {'kind': 'absolute', 'value': [h.seed['trainee_category']]}}
+    lines = [cap(4, who={'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out]}), cap(5, who=at('category_ids', h.seed['category']))]
+    v2_rule(h, 'workload_limit', lines)
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        page.locator('.wr-settle').get_by_role('button', name='This number wins: line 2', exact=True).click()
+        page.locator('.topbar').get_by_role('button', name='Propose 1 change').click()
+        dialog = page.get_by_role('dialog')
+        dialog.get_by_label('Reason', exact=True).fill('Synthetic reason')
+        dialog.get_by_role('button', name='Propose', exact=True).click()
+        expect(page.locator('dialog[open]')).to_have_count(0)
+        with transaction(h.app.state.engine) as db:
+            who = db.query(m.Policy).filter_by(kind='catalogue', status='proposed').one().definition['rule']['lines'][0]['who']
+        assert who == {'match': 'all', 'conditions': [*at('tags', evening)['conditions'], out,
+                                                          {'field': 'category_ids', 'op': 'none', 'values': [h.seed['category']]}]}
         assert errors == []
     finally:
         context.close()
@@ -567,6 +766,58 @@ def test_undo_of_ones_own_saved_view_leaves_it_ones_own(browser, live_server, h)
         page.keyboard.press('Escape')
         expect(tab).not_to_have_accessible_name(re.compile('changed by someone else'))
         size('Large')
+        assert errors == []
+    finally:
+        context.close()
+
+
+def test_a_line_that_an_exception_lifts_is_said_beside_the_rule_and_left_out_of_those_days_of_the_week(browser, live_server, h):
+    flag(h, legacy=False)
+    who, clinic = h.seed['people'][0], h.seed['services'][0]
+    rule = v2_rule(h, 'workload_limit', [line({'max': {'value': 3, 'level': 'mandatory'}}, measure='duties', period={'kind': 'day'}, who=person(who))])
+    v2_rule(h, 'days_in_a_row', [line({'max': {'value': 6, 'level': 'mandatory'}})])
+    both = {'match': 'all', 'conditions': [*at('service_ids', clinic)['conditions'], *at('assignment_type_ids', h.seed['type'])['conditions']]}
+    v2_rule(h, 'people_per_session', [line({'min': {'value': 1, 'level': 'mandatory'}}), line({'min': {'value': 2, 'level': 'mandatory'}}, where=both)])
+    h.configure('recurring_series', {'name': 'Synthetic usual session', 'starts_on': '2026-01-01', 'location_id': h.seed['locations'][0],
+                'assignment_type_id': h.seed['type'], 'definition': {'timezone': 'Etc/GMT-2', 'anchor': '2026-10-04', 'service_ids': [clinic],
+                'days': [{'weekday': 6, 'start_time': '08:00', 'end_time': '12:00'}]}})
+    day = dt.date.fromisoformat(TEST_NOW[:10])
+    with transaction(h.app.state.engine, write=True) as db:
+        for policy in db.scalars(select(m.Policy).where(m.Policy.department_id == h.seed['department_id'])):
+            policy.starts_on = dt.date(2020, 1, 1)  # in force for the whole week, not from today on
+        stored = db.get(m.Policy, rule['id'])
+        stored.definition = {**stored.definition, 'exception_allowed': True}
+    asked = h.command('coordinator', 'exception.create', {'policy_id': rule['id'], 'person_id': who, 'starts_on': str(day - dt.timedelta(days=1)),
+                      'ends_on': str(day + dt.timedelta(days=2)), 'reason': 'Synthetic exception'})['record']
+    h.command('approver', 'exception.approve', {'reason': 'Synthetic exception'}, asked['id'], asked['revision'])
+    choose = "(s, id) => { s.value = id; s.dispatchEvent(new Event('change', {bubbles: true})); }"
+    context, page, errors = opened(browser, live_server, 'coordinator', 'rules/workload_limit')
+    try:
+        side = page.get_by_role('complementary', name='Beside the rule')
+        side.locator('select').first.evaluate(choose, who)
+        row = side.locator('.wr-applies li').filter(has_text='Approved exception')
+        expect(row.locator('s .rule-num')).to_contain_text('3')
+        expect(page.locator('.wr-card').first).not_to_have_class(re.compile('is-wins'))
+        view(page, 'Week map')
+        reads = []
+        page.on('request', lambda r: '/api/policies/applies' in r.url and reads.append(r.url))
+        page.locator('.wr-week').get_by_role('radio', name='A person', exact=True).click()
+        page.locator('.wr-week select').evaluate(choose, who)
+        beside = page.locator('.wr-week-side')
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).to_be_visible()
+        expect(beside.get_by_role('button', name=re.compile('^Days in a row'))).not_to_contain_text('Sat')  # every day: no days said
+        # Today is Saturday: the exception lifts yesterday and today, the last two days of this week.
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).to_contain_text('Sun, Mon, Tue, Wed, Thu')
+        expect(beside.get_by_role('button', name=re.compile('^Workload limit'))).not_to_contain_text('Sat')
+        expect(beside).to_contain_text('Week of ')
+        assert len(reads) <= 2 and all('days=7' in url for url in reads)  # one for each person shown
+        # The clinic's usual session meets both staffing lines: neither is drawn as the one that holds.
+        page.locator('.wr-week').get_by_role('radio', name='A clinic', exact=True).click()
+        page.locator(f'[data-key="clinic:{clinic}"]').click()
+        block = page.locator('.wr-block').filter(has_text='All clinics')
+        expect(block).to_have_accessible_name(re.compile('more than one number'))
+        expect(block.locator('b')).to_have_count(0)
+        expect(page.locator('.wr-week-grid')).to_contain_text('the rota check decides which one holds')
         assert errors == []
     finally:
         context.close()

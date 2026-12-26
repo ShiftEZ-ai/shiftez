@@ -1,7 +1,7 @@
-import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';  // first: its listeners are heard before any other
+import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
 import {rankedTurnDetails} from './ranked_review.js';
-import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,SIGN_IN_UNCHECKED} from './api.js';
+import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
 import {checkingWords,waitingWord,summaryWaits,checkHolds,gateWarns,checkIsOver,footerCheck,checkUnfinished,checkEndedStopped,rotaCheckCurrent,checkCancellable,checkRefused,checkTakeover,checkMissedStart,checkStoppedWords,CHECK_STOPPED_WHY,CHECK_TAKEN_OVER,takeOverJob,CHECK_NOT_STARTED,CHECK_AGAIN,CHECK_WAIT,CHECK_INCOMPLETE,CHECK_RESULTS_LOADING,CHECK_RESULTS_FAILED,CHECK_RESULTS_WAIT,CHECK_NEWER,CHECK_NEWER_WAIT,CHECK_CANCELLED,CHECK_RESULTS_FOCUS,gateBusy,checkSettledWords,checkBoundMs,summaryGateCheck,createSaveCheckClock} from './rule_check_api.js';
@@ -158,7 +158,7 @@ import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNa
 import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
 import {placedOn} from './dated_facts.js';
-import {CONTACT_KINDS,contactAudience,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
+import {CONTACT_KINDS,contactAudience,contactLinks,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
 import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {BULK_COLLECTIONS,RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as AUDIT_GROUP_LABELS,RULE_CATALOGUE_V2,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
@@ -167,6 +167,7 @@ import {reloadFor,justUpdated,serverBuild,noticeServerBuild,staleHooks,updateAft
 import {readAgainAfter} from './read_again.js';
 import {readPageAhead,endEarlyReads,beginFirstReads,endFirstReads} from './api.js';
 import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
+import {closeKeeping,giveBack} from './kept_answers.js';  // what Submit, Approve and Publish hold while they open something else
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
 import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
 import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
@@ -1138,12 +1139,15 @@ const SIGNED_OUT:Record<string,string>={
   CSRF_FAILED:'Your sign-in needs renewing. Sign in again to save; what you entered stays on the page.',
   [SIGN_IN_UNCHECKED]:'Your sign-in could not be checked. If it still holds, the page comes back by itself.',
 };
-/** Why institutional sign-in came back without signing in (/auth/callback's ?signin_error=…): said once, then taken off
+/** Why institutional sign-in did not start or came back without signing in (?signin_error=…): said once, then taken off
  *  the address so a reload does not repeat it. */
 const SIGNIN_ERRORS:Record<string,string>={
   provider_denied:'Your organisation’s sign-in was cancelled.',
   expired:'Sign-in took too long. Try again.',
   config:'Institutional sign-in isn’t set up correctly. Contact an administrator.',
+  no_access:'You don’t have access yet. Ask your admin to add your sign-in and give you a role.',
+  unavailable:'Your organisation’s sign-in isn’t answering. Try again in a few minutes.',
+  busy:'Too many attempts. Wait a few minutes, then try again.',
   failed:'Couldn’t sign you in. Try again.',
 };
 /** Come from an account link whose password was just saved: said once, and taken off the address. */
@@ -1154,7 +1158,7 @@ function takePasswordSet(){
 function takeSigninError(){
   const url=new URL(location.href),code=url.searchParams.get('signin_error');if(code===null)return '';
   url.searchParams.delete('signin_error');writeAddress(url.pathname+url.search+url.hash);
-  return SIGNIN_ERRORS[code]||SIGNIN_ERRORS.failed;
+  return SIGNIN_ERRORS[Object.hasOwn(SIGNIN_ERRORS,code)?code:'failed'];
 }
 /** Institutional sign-in that needs a department comes back with ?signin_choice=<continuation>: taken off the address
  *  as the app loads and held only here (never stored or logged) until it is redeemed, cancelled or refused. */
@@ -1292,8 +1296,8 @@ function runProviderRecoveryTab(){
 /** Somebody is signing in: a name or a department is given, the password is asked for, or an answer is awaited. */
 const signingIn=(shade:HTMLElement)=>!!shade.querySelector('[aria-busy=true]')
   ||[...shade.querySelectorAll<HTMLInputElement>('input[type=text],input[type=password],select')].some(i=>!i.closest('[hidden]')&&(i.type!=='text'||!!i.value));
-/** Why the sign-in stands, once the session is known to have ended. */
-const sayExpired=(shade:HTMLElement)=>shade.querySelector('#signin-reason')?.replaceChildren(SIGNED_OUT.SESSION_EXPIRED);
+/** Why the sign-in stands: the session is known to have ended, unless `code` says otherwise. */
+const sayExpired=(shade:HTMLElement,code='SESSION_EXPIRED')=>shade.querySelector('#signin-reason')?.replaceChildren(SIGNED_OUT[code]);
 /** The cover never lifts by itself under somebody who types in it: the next key would reach the page. They lift it, and the
  *  server is asked again then. The offer stands only as long as its session (`id`, else the page's own) holds. */
 function offerReturn(shade:HTMLElement,who:string,id?:string){
@@ -1308,15 +1312,19 @@ function offerReturn(shade:HTMLElement,who:string,id?:string){
     if(!document.hidden&&await sessionHolds(id)===false&&offer.isConnected)ended();},5_000);
   shade.querySelector('.login-form form')?.before(offer);
 }
+let lifting:HTMLElement|null=null;  // the cover that is asked about
 /** The session could not be checked: it is asked about while the cover stands on a page in view, which does not count as
  *  use of it. One that still holds lifts the cover; any other answer ends the asking. */
 function liftWhenChecked(who:string){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');let asked=false;
-  const asking=window.setInterval(async()=>{if(!shade?.isConnected){window.clearInterval(asking);return;}
+  if(!shade||lifting===shade)return;
+  lifting=shade;
+  const stop=()=>{window.clearInterval(asking);if(lifting===shade)lifting=null;};
+  const asking=window.setInterval(async()=>{if(!shade.isConnected){stop();return;}
     if(asked||recoveryRead||document.hidden||signingIn(shade)&&shade.querySelector('#signin-return'))return;  // an offer asks for itself
     asked=true;const holds=await sessionHolds();asked=false;
     if(holds===null||!shade.isConnected)return;
-    if(!holds){window.clearInterval(asking);sayExpired(shade);return;}
+    if(!holds){stop();sayExpired(shade);return;}
     if(signingIn(shade))offerReturn(shade,who);
     else if(me&&recoveryAccountKey(me)!==who)startAsAnother();  // another account starts afresh
     else if(!recoveryRead)void resumeAs(who,true,true).catch(()=>{/* not reachable yet */});},5_000);
@@ -1501,6 +1509,7 @@ function startAsAnother(){
   writeAddress('/',{state:{step:0,signinEntriesCleared:true}});
   location.reload();
 }
+let refusedSession=-1;  // the session (sessionKey) a read was refused for, also while the cover stands
 async function resumeAs(who:string,passive=false,own=false){
   const shade=document.querySelector<HTMLDialogElement>('dialog.login-resume');
   if(!shade||passive&&recoveryRead&&!recoveryRead.passive)return;
@@ -1525,7 +1534,13 @@ async function resumeAs(who:string,passive=false,own=false){
     if(!shade.isConnected)return;  // the start itself ended at the sign-in
     // The session may have changed while it was drawn: the cover stays until that is settled.
     if(me&&recoveryAccountKey(me)!==who){if(!waits())startAsAnother();return;}
-    if(await sessionHolds()===false){if(waits())sayExpired(shade);else void showLogin(SIGNED_OUT.SESSION_EXPIRED,who,true);return;}
+    const holds=await sessionHolds();
+    // Once a read was refused only a clear yes lifts the cover; it is asked for again until there is an answer.
+    if(holds===false||holds===null&&(refusedSession===sessionKey()||sessionInDoubt())){
+      const code=holds===null?SIGN_IN_UNCHECKED:'SESSION_EXPIRED';
+      if(waits())sayExpired(shade,code);else void showLogin(SIGNED_OUT[code],who,true);
+      if(holds===null)liftWhenChecked(who);
+      return;}
     if(waits()){offerReturn(shade,who);return;}
     close();if(!stream)listen();void onPulse();  // no live update was heard under the cover
     return;}
@@ -7221,7 +7236,7 @@ async function overlapDialog(data:WorkspaceData){
   const shown=formDialog(o.conflict?'These days already have a published rota':'Other drafts cover these days',`${w.name} · ${range(w.starts_on,w.ends_on).join(' ')}`,form=>{
     const choice=o.conflict&&editable?overlapChoice(o,zone(),()=>{relabel(submit,choice!.verb('Use these dates'));}):null;
     if(choice)form.append(choice.root);else if(o.conflict)form.append(note('A coordinator chooses how this draft fits before it is published.','info'));
-    for(const d of o.drafts){const b=button('Compare',()=>{(form.closest('dialog') as HTMLDialogElement|null)?.remove();compareId=d.id;layerMode='side';void redraw();},'secondary small');
+    for(const d of o.drafts){const b=button('Compare',()=>{const at=form.closest('dialog');if(at)closeDialog(at);compareId=d.id;layerMode='side';void redraw();},'secondary small');
       const row=el('div',{class:'rc-issue span-2'},icon('layers'),el('span',{class:'issue-text'},el('strong',{},d.name),el('small',{},`${d.status==='draft'?'Draft':d.status==='submitted'?statusLabel('submitted'):'Approved'} · `,dateUnits(range(d.overlap.starts_on,d.overlap.ends_on)))),b);
       // A duplicate draft goes from here, as from Rota tools (its message carries Undo).
       if(editable&&d.status==='draft')row.append(button('Discard draft',async()=>{const r=(await rotaMeta(d.id)).workspace;
@@ -7285,7 +7300,12 @@ function closedSessionReview(data:WorkspaceData,start:string,end:string):HTMLEle
  *  safety rules, each with a reason (D3); the approver reads those reasons and decides them, with a reason of their own.
  *  Returns what the command adds and whether it may go ahead; `changed` runs when that changes. */
 function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Awaited<ReturnType<typeof readRotaReview>>,mode:'submit'|'publish'|'approve',opt:{gaps?:boolean;changed?:()=>void}={}){
-  const w=data.workspace,close=()=>(form.closest('dialog') as HTMLDialogElement|null)?.remove(),s=fix.summary;
+  const w=data.workspace,s=fix.summary;
+  // What is entered here waits while something else is opened from it (kept_answers.ts); decisions are about this very
+  // revision, check, gaps and published rotas.
+  const answers=`${mode}:${w.id}`,given=JSON.stringify([w.revision,data.current_fingerprint,fix.fingerprint,fix.causes.filter(c=>c.level==='must').map(c=>[c.id,c.evidence_hash]),
+    o.starts_on,o.ends_on,o.publications.map(p=>p.id)]),close=()=>closeKeeping(form,answers,given);
+  queueMicrotask(()=>giveBack(form,answers,given));
   const must=fix.causes.filter(c=>c.level==='must'),hooks={...fixHooks(w.id,data),act:undefined};
   const sessions=data.shifts.filter(x=>!x.cancelled&&!x.context).length,prerequisite=mode==='submit'?s.submission_issue:null;
   const item=(k:string,v:string,tone='')=>el('div',{class:'summary-item '+tone},el('span',{},k),el('strong',{},v));
@@ -7312,7 +7332,7 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   }
   if(prerequisite)form.append(el('div',{class:'span-2 issues-cta'},note(prerequisite.message,'warning'),formButton('Add session',()=>{close();shiftForm(ctx(),data);},'secondary small')));
   if(replaced)form.append(note(`Replaces ${replaced.name} from ${formatDate(w.starts_on,zone())}. ${replaced.name} stays in force until then.`,'info'));
-  const state={ack:false,blocked:()=>!!prerequisite||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
+  const state={ack:false,close,blocked:()=>!!prerequisite||mode!=='publish'&&mode!=='approve'&&must.length>0&&!state.ack,
     payload:():Record<string,unknown>=>({}),gaps:0,label:()=>''};
   // Approving: every rota adjustment and every gap the coordinator acknowledged, each with its justification; the
   // approver approves them with the rota, or rejects single items, which returns the rota to its coordinator (maintenance).
@@ -7360,12 +7380,13 @@ function rotaReviewSummary(form:HTMLElement,data:WorkspaceData,{o,fix,now}:Await
   const reasons=new Map<string,HTMLTextAreaElement>(),gateKey=legend('Key'),keyed={...hooks,key:gateKey};  // the rows' level marks
   const rows=must.map(c=>{
     if(!ackable)return fixRow(c,keyed,{extra:some&&!c.acknowledgeable&&!c.safety?el('p',{class:'gap-safety'},icon('shield'),'Can’t be acknowledged'):''});
-    const id=`gap-${c.id}`,input=el('textarea',{id,rows:2,maxlength:500,placeholder:'Required'}) as HTMLTextAreaElement;reasons.set(c.id,input);
+    const id=`gap-${c.id}`,input=el('textarea',{id,rows:2,maxlength:500,placeholder:'Required','data-answer':id}) as HTMLTextAreaElement;reasons.set(c.id,input);
     const field=el('div',{class:'gap-reason'},el('label',{for:id},'Why submit with this gap'),input);field.hidden=true;
     return fixRow(c,keyed,{extra:field});});
   const box=ackable?check('Submit with these gaps acknowledged',!!opt.gaps):null;
   const sync=()=>{state.ack=!!box?.input.checked;for(const li of rows)li.querySelector<HTMLElement>('.gap-reason')?.toggleAttribute('hidden',!state.ack);
     for(const t of reasons.values())t.required=state.ack;opt.changed?.();};
+  if(box)box.input.dataset.answer='gaps';
   box?.input.addEventListener('change',sync);
   state.gaps=must.length;
   state.payload=()=>{if(!state.ack)return {};const list=[...reasons].map(([cause_id,t])=>({cause_id,reason:t.value.trim()}));
@@ -7478,12 +7499,12 @@ async function publishDialog(data:WorkspaceData,opt:{gaps?:boolean}={},resumed?:
     const choice=o.conflict?overlapChoice(o,zone(),()=>relabel(submit(),choice!.verb(approved?'Publish':'Submit'))):null;
     const competing=o.drafts.map(d=>({d,discard:approved&&permits(CAPABILITY.COORDINATOR)&&d.status==='draft'?check(`Discard ${d.name} after publishing`,false):null}));
     if(choice||competing.length){const box=el('fieldset',{class:'form-section span-2'},el('legend',{},'Changed since you started'));
-      if(choice)box.append(choice.root);
-      for(const {d,discard} of competing){const b=button('Compare',()=>{(form.closest('dialog') as HTMLDialogElement|null)?.remove();compareId=d.id;layerMode='side';void redraw();},'secondary small');
+      if(choice){box.append(choice.root);for(const n of choice.root.querySelectorAll<HTMLInputElement>('input'))n.dataset.answer='fit:'+(n.type==='radio'?n.value:'date');}
+      for(const {d,discard} of competing){if(discard)discard.input.dataset.answer='discard:'+JSON.stringify([d.id,d.name,d.starts_on,d.ends_on]);const b=button('Compare',()=>{review.close();compareId=d.id;layerMode='side';void redraw();},'secondary small');
         box.append(el('div',{class:'rc-issue'},icon('layers'),el('span',{class:'issue-text'},el('strong',{},`${o.drafts.length===1?'Another draft covers':`${o.drafts.length} drafts cover`} these days`),el('small',{},`${d.name} · ${d.status==='draft'?'Draft':d.status==='submitted'?statusLabel('submitted'):'Approved'}`)),b),...(discard?[discard.wrap]:[]));}
       form.append(box);}
     // ME-25: a note, not a decision; a submit note is shown to the approver.
-    const reason=area(approved?'Note (optional)':'Note for the approver (optional)','',2);reason.input.maxLength=500;reason.wrap.classList.add('span-2');
+    const reason=area(approved?'Note (optional)':'Note for the approver (optional)','',2);reason.input.maxLength=500;reason.wrap.classList.add('span-2');reason.input.dataset.answer='note';
     form.append(reason.wrap);
     const submit=()=>form.closest('dialog')?.querySelector<HTMLButtonElement>('button[type=submit]')||el('button');
     // SW-12: the long save says what it does and, past 3 s, for how long (loading.ts busy).
@@ -9507,9 +9528,9 @@ function ruleStemFor(p:Row,people:Map<string,string>){
   const parts=n.replace(/\d{4}-\d{2}(-\d{2})?/g,'').split(/\s+[·\-–]\s+|^\s*[·\-–]\s*|\s*[·\-–]\s*$/).map(x=>x.trim()).filter(Boolean);
   const out=parts.join(' · ');return out?out[0].toUpperCase()+out.slice(1):String(p.name);}
 const ruleFamilyFor=(p:Row,people:Map<string,string>)=>`${p.definition.rule.kind}|${ruleStemFor(p,people).toLocaleLowerCase()}`;
-/** A work phone as a dial link; several office extensions stay separate links (never one long number). */
-const dial=(value:unknown)=>{const v=String(value||'').trim();return v?el('a',{href:'tel:'+v.replace(/[^+\d]/g,'')},v):el('span',{class:'muted'},'—');};
-const extensions=(value:unknown)=>{const parts=String(value||'').split(/\s*[-,;/]\s*/).filter(Boolean);return parts.length?el('span',{},...parts.map((n,i)=>el('span',{},i?' / ':'',dial(n)))):dial('');};
+/** A phone or extension with its dial links; several office extensions stay separate links (never one long number). */
+const dial=(p:Row,field:'work_phone'|'work_extension')=>{const parts=contactLinks(p.contacts as VisibleContact[]|undefined,field,p[field]);
+  return parts.length?el('span',{},...parts.map(({value,target},i)=>el('span',{},i?' / ':'',target?el('a',{href:target},value):value))):el('span',{class:'muted'},'—');};
 /** People = the department directory and, for those who manage them, ranks, eligibility and skills: one list whose
  * columns and actions follow the role. Staff read contacts from /api/directory (they have no catalogues). */
 async function peoplePage(target:HTMLElement){
@@ -9654,8 +9675,8 @@ async function peoplePage(target:HTMLElement){
     // The recorded title only: the rank is its own column (P-02).
     {key:'title',label:'Title',text:p=>String(p.title??''),facet:p=>String(p.title??''),cell:p=>p.title||none()},
     {key:'section',label:'Section',field:'directory_section',text:sectionLabel,facet:sectionLabel,cell:p=>sectionLabel(p)||none()},
-    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p.work_phone)},
-    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>extensions(p.work_extension)},
+    {key:'phone',label:phoneLabel,field:'work_phone',text:p=>String(p.work_phone||''),cell:p=>dial(p,'work_phone')},
+    {key:'ext',label:extLabel,field:'work_extension',text:p=>String(p.work_extension||''),cell:p=>dial(p,'work_extension')},
     ...extraContacts,
   ];
   // Columns follow the role: contacts for everyone; ranks, eligibility and skills for planners; what a credentialer authorises.
@@ -14548,6 +14569,7 @@ function selfApprovedPanel(){
 // nor what the roles are (onPulse).
 let polling=false,drops=0,reconnectQueued=false,connectionInterrupted=false;
 window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).detail?.code;
+  refusedSession=sessionKey();
   // Revoked access starts over; an ended session keeps the page for the same account (maintenance).
   if(!me||signingOutNow())return;
   const over=code==='ACCESS_REVOKED'||code==='FORBIDDEN',who=recoveryAccountKey(me),covers=!resuming();

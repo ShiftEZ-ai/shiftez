@@ -1,11 +1,14 @@
 """While the sign-in stands over a kept page, only the sign-in hears the keyboard (the compiled signin_cover.ts in Node)."""
 import json
 import subprocess
+from pathlib import Path
 
 import pytest
 
 from tests.test_client_app_fragments import cut
 from tests.test_client_set_password import SET_PASSWORD_DOM
+
+ROOT = Path(__file__).resolve().parents[1]
 
 SCRIPT = r"""
 const heard=[],ran=[],listeners=[];let queued=[];
@@ -30,6 +33,14 @@ function send(type,target=document.body,more={}){
 const said=()=>heard.splice(0),cover=dialog('sign-in'),password=element('password');password.host=cover;
 const signIn=()=>coverPage(cover,()=>{document.title='Sign in';});
 """
+
+HELD = ('keydown', 'keypress', 'keyup', 'copy', 'cut', 'paste', 'dragstart', 'dragover', 'drop', 'contextmenu', 'popstate', 'hashchange')
+# Which of these the window hears, in the order they are added. The page is a stand-in, so the start fails later: that does not matter here.
+PACKED = """const added=[],held=new Set(HELD),any=new Proxy(function(){},{apply:()=>any,construct:()=>any,set:()=>true,
+  get:(_,k)=>k===Symbol.toPrimitive?()=>'':k===Symbol.iterator?function*(){}:k==='then'?undefined:any});
+Object.assign(globalThis,{window:globalThis,removeEventListener(){},addEventListener(kind,_,how){if(held.has(kind))added.push([kind,how===true]);}});
+for(const k of ['document','location','history','localStorage','sessionStorage','matchMedia','MutationObserver','HTMLElement','Element','Node'])globalThis[k]??=any;
+await import(APP).catch(()=>{});console.log(JSON.stringify(added));process.exit(0);""".replace('HELD', json.dumps(HELD))
 
 
 def run(client_modules, body):
@@ -115,3 +126,14 @@ console.log(JSON.stringify({at_once,once,failed,again,form,left:!!shade()}));pro
     assert out.returncode == 0, out.stderr
     assert json.loads(out.stdout) == {'at_once': [True, True, False], 'once': [1, 1], 'failed': [True, True, True, False],
                                       'again': [True, True, 2], 'form': [True, False, True, 1], 'left': False}
+
+
+def test_the_packed_client_adds_these_listeners_first(client_modules, tmp_path):
+    """As the image packs it: files shared by several parts of the app start before app.js."""
+    (tmp_path / 'assets').mkdir()
+    subprocess.run(['node', 'scripts/bundle_web.mjs', str(client_modules), str(tmp_path)], cwd=ROOT, check=True, timeout=120)
+    out = subprocess.run(['node', '--input-type=module', '-e', PACKED.replace('APP', json.dumps((tmp_path / 'assets/app.js').as_uri()))],
+                         capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0, out.stderr
+    added = json.loads(out.stdout)
+    assert len(added) > len(HELD) and added[:len(HELD)] == [[kind, True] for kind in HELD]

@@ -819,7 +819,7 @@ def test_the_reach_of_a_web_file_comes_from_the_pages_and_imports_of_this_checko
 def test_every_static_import_of_the_client_is_counted():
     _, importers = ci_select_tests.web_structure(ROOT)
     found = {(path.name, name) for path in (ROOT / "apps/web/src").rglob("*.ts")
-             for name in re.findall(r"""\bfrom\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
+             for name in re.findall(r"""\b(?:from|import)\s*['"]\./([\w-]+)\.js['"]""", path.read_text(encoding="utf-8"))}
     assert found and found == {(Path(path).name, Path(target).stem) for target, paths in importers.items() for path in paths}
 
 

@@ -50,7 +50,7 @@ export function handoverFields(c:Row,redraw:()=>void):HTMLElement|null{
   const h=of(c);if(!h)return null;
   const line=(label:string,all:number,choices:Choice[],chosen:string|null,none:string,choose:(id:string)=>void)=>{
     if(all<2)return el('p',{class:'muted'},`${label}: ${choices[0]?.display_name||none}`);
-    const pick=select(label,choices.map(x=>({value:x.person_id,label:x.display_name})),chosen||'',false,chosen?undefined:'Choose…');
+    const pick=select(label,choices.map(x=>({value:x.person_id,label:x.display_name})),chosen||'',!!chosen,'Choose…');  // once chosen, only another person: no empty choice
     pick.wrap.classList.add('wk-pick');
     pick.input.addEventListener('change',()=>{if(pick.input.value){choose(pick.input.value);redraw();}});
     return pick.wrap;};

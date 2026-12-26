@@ -142,6 +142,56 @@ def test_a_board_card_says_where_its_session_is(browser, live_server, h):
         context.close()
 
 
+# Makes the row that holds a name just wide enough for it: one pixel less and the name drops to the next line.
+JUST_FITS = """n => {let row=n.parentElement;while(getComputedStyle(row).display==='contents')row=row.parentElement;
+  const top=()=>n.getBoundingClientRect().top;let width=900;row.style.maxWidth='none';row.style.width=width+'px';
+  for(const first=top();width>20&&top()===first;)row.style.width=--width+'px';row.style.width=width+1+'px';return width+1;}"""
+# Where everything in that row stands, now and while the pointer rests there: every different picture of it once.
+PLACES = """async (n,ms) => {let row=n.parentElement;while(getComputedStyle(row).display==='contents')row=row.parentElement;
+  const seen=new Set(),look=()=>seen.add([...row.querySelectorAll('button,.pchip-name')].map(x=>{const r=x.getBoundingClientRect();
+    return [r.x,r.y,r.width,r.height].map(Math.round).join(' ');}).join(' | '));
+  for(const end=performance.now()+ms;look(),performance.now()<end;)await new Promise(requestAnimationFrame);return [...seen];}"""
+
+
+def test_a_name_stays_under_the_pointer_where_it_only_just_fits(browser, live_server, h):
+    """The ⋯ that comes with the pointer takes no room: a name that got wider dropped to the next line, away from the
+    pointer, and its card never opened (#4984)."""
+    from .test_browser_schedule import at, checked
+    from .test_browser_workbench_schedule import CHANGE
+    people = h.seed['people']
+    d = checked(h, h.shift(h.workspace('Three on a duty', '2026-10-11', '2026-10-18'), *at(14), people=people)['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    card, faults = page.locator('.hovercard'), []
+
+    def stays(place, within):
+        names = page.locator(f'#schedule-view {within} button.pchip[data-assignment]')
+        expect(names).to_have_count(3)
+        name = names.last
+        name.scroll_into_view_if_needed()
+        width = name.evaluate(JUST_FITS)
+        rest = name.evaluate(PLACES, 0)
+        name.hover()
+        seen = name.evaluate(PLACES, 700)
+        if seen != rest or card.count() != 1 or not name.locator('.pchip-more').is_visible():
+            faults.append(f'{place}, {width}px: at rest {rest}, then {seen}, cards {card.count()}')
+        page.mouse.move(720, 1)
+        expect(card).to_have_count(0)
+    try:
+        week = f"schedule/week/2026-10-14?edit={d['id']}&look=new"
+        show_new(page, week)
+        page.evaluate(CHANGE, {'rows': 'service', 'columns': 'weekday', 'group': 'none', 'then': 'none'})
+        stays('a grid cell', '.mx-item')
+        show_new(page, f"schedule/day/2026-10-14?edit={d['id']}&look=new")
+        stays('a Day bar', '.wl-session')
+        show_new(page, week)
+        page.get_by_role('button', name='New view').click()
+        page.get_by_role('dialog', name='New view').get_by_role('button', name='Board').click()
+        stays('a Board card', '.wl-card')
+        assert not faults, '\n'.join(faults)
+    finally:
+        context.close()
+
+
 def test_a_month_and_a_coverage_offer_what_the_week_does(browser, live_server, h):
     """Menus, the hover card, the issue marker's own window, the week's number and the words of a gap."""
     from .test_browser_schedule import october, watch

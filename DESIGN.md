@@ -1323,7 +1323,8 @@ and a desktop window narrowed below it gets the same rule at once.
     whole words, on as many lines as it needs, with no …, and a pill is never narrower than its longest word. A
     supervisor is weight 600, everyone else 400, with no SUP/TR badge. On screen, one line per person: the name ends in …, and the
     full name is in its tip and accessible name. A Week chip is the pill dressed on the chip's own button (menu, drag,
-    hover card).
+    hover card). Its ⋯ comes with the pointer or the focus and lies over the end of the item, in every layout: what comes
+    on hover takes no room, so nothing moves away from the pointer.
   - **One team** (`teamView` in `team_view.ts`, one renderer). Pairs use one helper (`pairsOf`/`pairWords` in
     `dom.ts`) and one team order (`teamOrder`/`teamText` in `planner_teams.ts`). The supervisor's pill comes first, then the trainees'
     pills one indent in, then a quiet "+N more" pill after the view's "Trainees per team" (`team_rows`). View ›

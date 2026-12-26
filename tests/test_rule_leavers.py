@@ -91,6 +91,10 @@ LEAVE = [
     ('the broader mandatory line holds now, and asks less', [EVERYONE, SENIORS], [EVERYONE], [('seniors', 'weaker', SOME, [])]),
     ('the broader mandatory line asks as much', [line('all', most(4)), SENIORS], [line('all', most(4))], []),
     ('the same line with a higher number keeps everyone', [SENIORS], [{**SENIORS, 'numbers': most(6)}], []),
+    ('the same line without a limit', [SENIORS], [{**SENIORS, 'numbers': most(None)}], [('seniors', 'nothing', SOME, [])]),
+    ('the same line with a higher number, as a wish', [SENIORS], [{**SENIORS, 'numbers': most(6, 'high')}], [('seniors', 'wish', SOME, [])]),
+    ('the same line with a higher number on fewer days', [SENIORS], [{**SENIORS, 'numbers': most(6), 'weekdays': [0, 1]}], [('seniors', 'partly', SOME, [])]),
+    ('the same line with a higher number at one clinic', [SENIORS], [{**SENIORS, 'numbers': most(6), 'where': clinics('a')}], [('seniors', 'partly', SOME, [])]),
     ('it ends earlier', [SENIORS], [{**SENIORS, 'ends_on': '2027-03-01'}], [('seniors', 'nothing', SOME, [('2027-03-01', None)])]),
     ('it begins later', [SENIORS], [{**SENIORS, 'starts_on': '2027-02-01'}], [('seniors', 'nothing', SOME, [(TODAY, '2027-02-01')])]),
     # Ana was taken out of the seniors' line in favour of her own, and later that one changes: nobody touches the seniors' line.

@@ -157,7 +157,10 @@ def _meet(xs, ys):
 
 def _gone(mine, theirs, measures, people, belongs):
     """{(line, number, what holds instead, those numbers, days): {people}}: whom a mandatory number of `mine` holds and `theirs` does not.
-    The days are named when the person keeps the number on others."""
+    The days are named when the person keeps the number on others.
+    A changed number of the line itself, 5 to 6, is shown as the change ("was", "now") and nobody leaves by it. The line speaks here as soon as
+    it no longer holds someone with a mandatory number of the same kind on every one of those days and duties: no limit, a wish, fewer people,
+    days, hours or places, another way of counting."""
     out, olds = {}, [number for number in mine.all if number['must'] and number['measure'] in measures]
     for old in olds:
         news = [new for new in theirs.all if new['key'] == old['key'] and (new['measure'] == old['measure'] or new['line'] == old['line'])]

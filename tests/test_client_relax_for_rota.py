@@ -33,7 +33,7 @@ assert.deepEqual(node.querySelectorAll('select').slice(0,2).map(n=>n.value),['sc
 def test_a_reader_sees_counting_dates_only_where_the_line_has_some(client_modules):
     """An empty date shows its example, and in a line that cannot be edited that reads like the date itself."""
     run(client_modules, r"""
-const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated.js');
+const {countFields}=await mod('rule_catalogue.js'),{RULE_CATALOGUE_V2}=await mod('generated_tables.js');
 const entry=RULE_CATALOGUE_V2.find(e=>e.id==='workload_limit');
 const shown=(editable,dates)=>{const box=document.createElement('div');
   box.append(countFields(entry,{id:'l1',numbers:{max:{value:40}},measure:'scheduled_hours',period:{kind:'calendar_week',...dates}},editable,[]));

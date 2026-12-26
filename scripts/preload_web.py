@@ -103,10 +103,11 @@ def version_assets(dist: Path) -> None:
     index = dist / 'index.html'
     index.write_text(index.read_text(encoding='utf-8').replace('/assets/', f'/assets/{version}/'), encoding='utf-8')
     if worker_source is not None:
-        # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app.
+        # The files tests import modules by (bundle_web.mjs --module-files) are no part of the app, and the licence
+        # texts are there to be read, not kept on every phone.
         code = {page_script(dist), 'startup.js', *module_names(dist, later=True)}
         shell = ['/'] + ['/' + path.relative_to(dist).as_posix() for path in files
-                         if path.suffix != '.js' or path.name in code]
+                         if path.suffix != '.txt' and (path.suffix != '.js' or path.name in code)]
         (dist / 'sw.js').write_text(worker_source.replace('__BUNDLE_VERSION__', version)
             .replace('__SHELL_FILES__', json.dumps(shell)), encoding='utf-8')
 

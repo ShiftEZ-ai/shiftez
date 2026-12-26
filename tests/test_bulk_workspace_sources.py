@@ -58,6 +58,24 @@ def test_registry_session_field_changes_keep_own_rows_and_share_workspace_revisi
     assert rows(h, workspace) == before
 
 
+def test_bulk_schedule_save_declines_scoped_delta_and_keeps_authoritative_check(h):
+    workspace, selected = sessions(h)
+    body = {"item_kind": "shift.update", "changes": [{"field": "location_id", "how": "set", "value": h.seed["locations"][1]}],
+            "items": [{"target_id": row["id"], "expected_revision": row["revision"]} for row in selected],
+            "reason": REASON}
+    checked = preview(h, "coordinator", body)
+    assert checked["counts"]["ready"] == 2, checked
+    applied = apply(h, body, checked["fingerprint"])
+    assert applied["workspace_reread_required"] is True
+    assert applied["delta"] is None
+
+    authoritative = h.detail(workspace)
+    assert applied["workspace"]["revision"] == authoritative["workspace"]["revision"]
+    assert applied["validation"]["valid"] == authoritative["workspace"]["validation"]["valid"]
+    assert applied["health"]["errors"] == authoritative["health"]["errors"]
+    assert applied["health"]["warnings"] == authoritative["health"]["warnings"]
+
+
 @pytest.mark.parametrize("mode", ["selection", "items"])
 def test_registry_issue_actions_lower_keys_and_undo_multiple_selected_rows_in_one_workspace(h, mode):
     workspace, _ = sessions(h, issues=True)

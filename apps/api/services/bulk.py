@@ -1286,6 +1286,24 @@ def _merge_edit_deltas(rows):
     return merged
 
 
+def _bulk_workspace_patch(rows):
+    """Return the merged schedule patch and its authoritative child reply.
+
+    A bulk save may contain several child checks for one draft. A merged
+    scoped delta is safe only when every child contributes a compatible patch.
+    When that proof is absent, the caller must retain the saved workspace
+    identity and ask the client to read the stored check afresh.
+    """
+    candidates = [reply for row in rows for reply in row.get('results', []) if reply.get('workspace')]
+    workspace_reply = candidates[-1] if candidates else None
+    # Child edit deltas are scoped to each edit's touched rows. Even when the
+    # revisions chain, their union is not an authoritative replacement for the
+    # complete stored check after a bulk schedule save. Force the existing
+    # client reread path whenever a schedule workspace is present.
+    return ((None, workspace_reply, True) if workspace_reply is not None
+            else (_merge_edit_deltas(rows), None, False))
+
+
 def _public_row(reply):
     return reply.get("record") or reply.get("fact") or reply.get("pattern") or reply.get("wish") or reply.get("view") or reply.get("workspace") or reply.get("job") or {}
 
@@ -3120,11 +3138,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
                     'reason': _undo_reason(value['reason'])}
     if undo:
         undo_payload.update(_series_undo_acknowledgement(db, actor, undo_payload))
-    delta = _merge_edit_deltas(rows)
-    workspace_reply = None
-    if delta is not None:
-        candidates = [reply for row in rows for reply in row.get('results', []) if reply.get('workspace')]
-        workspace_reply = candidates[-1] if candidates else None
+    delta, workspace_reply, reread_required = _bulk_workspace_patch(rows)
     return project_result(db, actor, value, {"batch_id": batch_id, "count": applied_count, "item_kinds": sorted(item_kinds),
             "items": rows, "rows": [] if creation_only else rows, "counts": counts, "groups": groups, **undo_summary,
             "warnings": warnings, "impacts": impacts,
@@ -3134,6 +3148,7 @@ def _apply_prepared(db, actor, value, items, settings, *, only, undo_source, sta
             "authorization_commands": executed,
             **({"delta": delta, "workspace": workspace_reply['workspace'],
                 "validation": workspace_reply.get('validation'), "health": workspace_reply.get('health'),
-                "fix_list_delta": workspace_reply.get('fix_list_delta')}
+                "fix_list_delta": workspace_reply.get('fix_list_delta'),
+                **({"workspace_reread_required": True} if reread_required else {})}
                 if workspace_reply is not None else {"delta": None}),
             "message": f"{applied_count} records processed."})

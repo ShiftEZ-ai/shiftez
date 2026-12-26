@@ -83,6 +83,35 @@ def test_bulk_edit_deltas_chain_revisions_and_reject_gaps():
     assert _merge_edit_deltas([{'results': [child(7, 8, first_shift), child(9, 10, second_shift)]}]) is None
 
 
+def test_bulk_schedule_save_declines_scoped_patch_for_authoritative_check_reread():
+    from apps.api.services.bulk import _bulk_workspace_patch
+
+    workspace_id = str(uuid4())
+    first_shift, second_shift = str(uuid4()), str(uuid4())
+
+    def child(base, revision, shift_id, findings):
+        return {'workspace': {'id': workspace_id, 'revision': revision},
+                'validation': {'findings': findings, 'valid': not findings},
+                'delta': {'base_revision': base, 'revision': revision, 'stale': False,
+                          'shifts': [{'id': shift_id, 'participants': []}],
+                          'removed_shift_ids': [], 'assignments': [], 'removed_assignment_ids': [],
+                          'findings': {'shift_ids': [shift_id], 'person_ids': [], 'items': findings},
+                          'coverage': {'shift_ids': [shift_id], 'person_ids': [], 'items': []},
+                          'summary_counts': {'sessions': 1}, 'current_fingerprint': 'f' * 64}}
+
+    first_finding = {'code': 'SUPERVISOR_REQUIRED', 'shift_id': first_shift}
+    second_finding = {'code': 'CONSECUTIVE_DAYS', 'shift_id': second_shift}
+    first = child(7, 8, first_shift, [first_finding])
+    second = child(8, 9, second_shift, [second_finding])
+    second['validation']['findings'] = [first_finding, second_finding]
+    delta, authoritative, reread_required = _bulk_workspace_patch([{'results': [first, second]}])
+
+    assert delta is None
+    assert reread_required is True
+    assert authoritative['workspace']['id'] == workspace_id
+    assert authoritative['validation']['findings'] == [first_finding, second_finding]
+
+
 def test_published_policy_versions_keep_as_of_order_lineage_and_bounded_hydration(backend, monkeypatch):
     h = backend
     first = datetime(2026, 1, 1, tzinfo=timezone.utc)

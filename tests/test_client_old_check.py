@@ -341,7 +341,8 @@ def test_people_marks_a_duty_of_somebody_away_without_waiting_for_a_check(client
 def test_a_published_day_beside_a_draft_names_the_absence_its_head_counts(client_modules):
     away, there = (drawn(client_modules, ['coverage'], around=state)['coverage'] for state in ('away', True))
     assert any('0 people, 1 away, published, read-only' in cell for cell in away['cells']), away['cells']
-    assert '1 away · published, read-only' in away['said'] and '1 to fix' in away['said'], away['said'][:400]
+    # The cell writes who is away; that it is published stands in its name, its day and the key, not under every number.
+    assert '1 away' in away['said'] and '· published, read-only' not in away['said'] and '1 to fix' in away['said'], away['said'][:400]
     assert any('1 person, published, read-only' in cell for cell in there['cells']) and ' away' not in there['said'], there['cells']
 
 

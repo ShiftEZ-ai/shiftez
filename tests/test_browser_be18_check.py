@@ -611,7 +611,8 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
         expect(checking).to_have_count(0)
         worker_up(h)
         w = edit(h, w, shift, [])['workspace']
-        expect(checking.first).to_be_visible()
+        # A change made in the test's own process reaches the server's stream at its next look, every 20 s (PING_SECONDS).
+        expect(checking.first).to_be_visible(timeout=30000)
         expect(left).to_have_count(0)
         expect(marks).to_have_count(0)
         expect(grid).not_to_contain_text('0/0')
@@ -626,7 +627,7 @@ def test_an_approver_reads_checking_while_a_coordinators_edit_is_checked_and_the
         expect(checking).to_have_count(0)
         shot(page, 'reader-check-failed', full_page=False)
         w = h.lifecycle(w, 'validate')['workspace']
-        expect(left).to_have_count(0, timeout=20000)
+        expect(left).to_have_count(0, timeout=30000)
         expect(checking).to_have_count(0)
     finally:
         context.close()

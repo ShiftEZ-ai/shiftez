@@ -207,7 +207,8 @@ def test_an_all_open_service_has_no_empty_heading_over_rows_nobody_can_fill(brow
 def test_week_busy_cell_keeps_its_first_chips_as_people_move(browser, cp_server, h):
     """Week shows a busy cell's first 8 chips and "+N": a hidden person moving to another session shows there, and
     the cell they left shows the right chips and count."""
-    crowd = h.seed['people'][:3] + [h.configure('people', {'display_name': f'Live crowd {i}'})['record']['id'] for i in range(7)]
+    # Nobody of the crowd may work at this clinic, so whoever the cell hides (its order differs from run to run) has a mark.
+    crowd = [h.configure('people', {'display_name': f'Live crowd {i}'})['record']['id'] for i in range(10)]
     context, page, stream, w, (s1, s2) = start_run(browser, cp_server, h, [(4, 8, crowd), (4, 13, [])], view='Week')
     try:
         grid = page.locator('#schedule-view .wk-grid')

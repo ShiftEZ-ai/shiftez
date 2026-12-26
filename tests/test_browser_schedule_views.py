@@ -587,8 +587,9 @@ def test_a_never_checked_draft_says_not_checked_and_an_absence_is_not_a_double_b
         expect(status.locator('.spinner')).to_have_count(0)
         show(page, f"schedule/coverage/2026-10-18?edit={d['id']}")
         cov = view(page, 'Coverage')
-        expect(cov.locator('button.cov-cell').first).to_be_visible()
-        expect(cov.locator('button.cov-cell.issue')).to_have_count(0)
+        cell = cov.locator('button.cov-cell')  # who is away is known without a check, and named as that
+        expect(cell).to_have_accessible_name(re.compile('1 away'))
+        expect(cell).not_to_have_accessible_name(re.compile('double.booked', re.IGNORECASE))
     finally:
         context.close()
 

@@ -17,6 +17,8 @@ export interface CoverageOptions{columns:readonly CoverColumn[];/** On paper: no
 export type CoverTone='bad'|'short'|'over'|'ok'|'unchecked'|'closed'|'published';
 export interface CoverSum{tone:CoverTone;have:number;need:number;open:number;/** Sessions changed since their check. */old:number;/** Published sessions beside the draft's, which its numbers leave out. */beside?:number;/** What the numbers alone would not say, the worst first (troublesOf's order) and nothing left out. */words:readonly string[]}
 const openWord=(n:number)=>`${n} open`;
+/** Said once, by the day and the key; a cell's name has it, the cell itself does not write it. */
+const READ_ONLY='published, read-only';
 /** Somebody away or in two places: known without a check, so said of published sessions too. */
 const peopleWords=(all:readonly SessionFacts[])=>{const kinds=all.flatMap(f=>f.troubles.map(x=>x.kind)),away=kinds.filter(k=>k==='away').length;
   return [away?`${away} away`:'',kinds.includes('clash')?'Double-booked':''].filter(Boolean);};
@@ -26,7 +28,7 @@ export function coverSum(b:Pick<LayoutBoard,'data'|'zone'>,given:readonly Row[])
   // Around a draft: who is on the published sessions, which the draft's check does not judge and its sums never take in.
   const sessions=ofDraft(given);
   if(!sessions.length&&given.length){const f=factsOf(b),on=given.map(s=>f.of(s)).filter(x=>x.state!=='closed');
-    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',words:on.length?[...peopleWords(on),'published, read-only']:['Closed']};}
+    return {have:on.reduce((n,x)=>n+x.have,0),need:0,open:0,old:0,tone:on.length?'published':'closed',words:on.length?[...peopleWords(on),READ_ONLY]:['Closed']};}
   const facts=factsOf(b),live=sessions.filter(s=>facts.of(s).state!=='closed'),all=live.map(s=>facts.of(s)),t=facts.tally(live);
   const open=all.reduce((n,f)=>n+f.open,0),must=all.filter(f=>f.state==='fix'),known=all.some(f=>f.known);
   const said:string[]=live.flatMap((s,i)=>coverageProjection(coverageRowsOf(b.data.workspace,s.id),[...all[i].must,...all[i].could] as unknown as Row[]).labels);
@@ -74,9 +76,10 @@ export function coverageLayout(host:HTMLElement,b:LayoutBoard,o:CoverageOptions)
     const td=el('td',{class:weak(c)?'weekend':''});if(weak(c))markWeekend(key,td);if(c.day)markAround(b,td,c.day);
     if(!sessions?.length){td.append(el('span',{class:'sr-only'},'No session'));return td;}
     const sum=coverSum(b,sessions),title=`${row}, ${c.label}`,away=[...new Set(sessions.map(usualAbsenceWords).filter(Boolean))];
+    const written=['closed','unchecked'].includes(sum.tone)?[]:sum.words.filter(w=>w!==READ_ONLY);
     const btn=el('button',{type:'button',class:'wl-cell '+sum.tone,'data-session':sessions.map(s=>s.id).join(' '),'data-person':sessions.flatMap(s=>(s.participants as Row[]).map(p=>p.person_id)).join(' '),'aria-label':[`${title}: ${words(sum)}`,lockWords(b,sessions),...away].filter(Boolean).join(', ')},
       sum.tone==='bad'?wbIcon('triangle-alert',12):sum.tone==='short'?wbIcon('circle-alert',12):null,sum.tone==='closed'?el('span',{},'Closed'):el('b',{class:'wl-n'},number(sum)),
-      sum.words.length&&!['closed','unchecked'].includes(sum.tone)?el('small',{class:'wl-cell-word'},sum.words.join(' · ')):null,lockOf(b,sessions),waitOf(b,sum.old));
+      written.length?el('small',{class:'wl-cell-word'},written.join(' · ')):null,lockOf(b,sessions),waitOf(b,sum.old));
     counted(btn,sum,sessions);
     btn.addEventListener('click',()=>{if(sessions.length===1&&!(b.fill&&facts.of(sessions[0]).open))b.open('session',String(sessions[0].id));else list(btn,sessions,title);});
     hoverCard(btn,()=>[el('strong',{},title),el('p',{},words(sum)),...away.map(w=>el('p',{},w)),...sessions.flatMap(s=>{const f=facts.of(s);return f.trouble?[el('p',{class:f.state==='fix'?'err':''},troublesOn(b,f))]:[];})]);

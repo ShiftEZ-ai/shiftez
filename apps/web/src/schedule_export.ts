@@ -112,7 +112,6 @@ export type ScheduleExportGrouping=NonNullable<ScheduleExportInput['grouping']>;
 export type CsvRows='list'|ScheduleExportGrouping;
 export type ServerExportWhat='rota'|'shown'|'mine';
 export type ServerExportRangeMode='rota'|'view'|'dates';
-type ScheduleExportPublishedWithArchive=ScheduleExportPublished & {archived?:boolean};
 export interface ServerExportShiftRef{
   id:string;
   /** Local date (YYYY-MM-DD) when the session starts, for intersecting Shown here with a chosen sub-range. */
@@ -121,13 +120,15 @@ export interface ServerExportShiftRef{
   endDay?:string;
 }
 export interface ServerExportRota{
-  source:ScheduleExportDraft|ScheduleExportPublishedWithArchive;
+  source:ScheduleExportDraft|ScheduleExportPublished;
   name:string;
   /** Inclusive first day of the rota (YYYY-MM-DD). */
   starts_on:string;
   /** Exclusive end day of the rota (YYYY-MM-DD): ends_on for drafts, in_force_until for publications. */
   ends_on:string;
   draft:boolean;
+  /** Page state used only for the export dialog status line, never sent in the API source object. */
+  archived?:boolean;
 }
 export interface ServerExportContext{
   rota:ServerExportRota|null;
@@ -1752,7 +1753,7 @@ export function exportDialog(host:ExportHost){
         return;
       }
       const rota=serverCtx.rota,payload=serverPayloadNow(),isXlsx=exportFormat==='xlsx';
-      const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.source.kind==='published'&&rota.source.archived?' · archived':rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
+      const statusText=rota.draft?'Draft, not published':`Published · version ${rota.source.kind==='published'?rota.source.sequence:1}${rota.archived?' · archived':rota.source.kind==='published'&&!rota.source.current?' · superseded':''}`;
       const heading=isXlsx?'Excel workbook (.xlsx)':`CSV · ${GROUPING_LABELS[csvRows as ScheduleExportGrouping]}`;
       const xlsxSheets=serverIncludeFindings
         ?[...WORKBOOK_SHEETS,['Findings','Validation findings for the exported scope'] as const]

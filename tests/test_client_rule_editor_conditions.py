@@ -9,6 +9,8 @@ import pytest
 
 from packages.contracts.schemas import PolicyDefinition, SCOPE_FIELDS, SESSION_SCOPE_FIELDS
 from packages.domain.conditions import TAG_FIELDS, with_tags
+from packages.domain.rule_lines import tier
+from packages.domain.solver_resume import pack
 from packages.domain.solver_rules import compatibility_issues, definition_issues
 from packages.domain.validation import evaluate
 from .engine_runs import COMPLETE, LEFT_OPEN, cp_sat_generate, finished_run, greedy_generate
@@ -148,3 +150,22 @@ def test_a_persons_own_line_goes_before_the_line_of_a_tag_under_person(h, genera
     own = (2, 'who', {'field': 'person_ids', 'op': 'any', 'values': [person]})
     finished_run(generate, weekly_limits(data, group)[0], 1 if generate is greedy_generate else 0, LEFT_OPEN)
     finished_run(generate, weekly_limits(data, group, own)[0], 2)
+
+
+def test_only_the_server_marks_a_line_as_a_group_s(h):
+    """A line that names people by a tag is ranked as a group's by the server's own mark. No stored line can say so of itself."""
+    data, person, _ = two_sessions(h)
+    who = {'field': 'person_ids', 'op': 'any', 'values': [TAG]}
+    case, _ = weekly_limits(data, (1, 'who', who))
+    [marked] = case['policies'][0]['definition']['rule']['lines']
+    assert tier(marked) == 2 and marked['_who_group'] is True and 'who_group' not in marked
+    assert compatibility_issues(case) == []
+    assert pack(marked)['mapping']['_who_group'] is True  # a search that goes on later reads the same rank
+    for values in ([TAG], [person]):
+        for foreign in (True, 'imported-foreign', None):
+            case, _ = weekly_limits(data, (1, 'who', {**who, 'values': values}))
+            [stored] = case['policies'][0]['definition']['rule']['lines']
+            stored['who_group'] = foreign
+            assert [(i['code'], i['field'].rsplit('.', 1)[-1]) for i in compatibility_issues(case)] == [('INVALID_RULE_DEFINITION', 'who_group')]
+            if values == [person]:
+                assert tier(stored) == 3  # and it is not read as a group's

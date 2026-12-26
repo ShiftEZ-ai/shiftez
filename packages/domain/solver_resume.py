@@ -36,6 +36,7 @@ SEMANTIC_PREPARATION_KEYS = frozenset({
     '_v2_source', '_v2_department_lines', '_v2_policy_delta', '_v2_source_lines', '_v2_source_default', '_v2_row_indices',
     '_v2_row_templates', '_v2_changed_scope', '_v2_changed_dates', '_v2_setting_edits',
     '_v2_validation_definition', '_v2_base_variants', '_v2_base_exclusions', '_v2_rule_numbers',
+    '_who_group',
 })
 # Cover compiler and validator compatibility composes with the general format version.
 _PREPARATION_SEMANTICS = {'scoped_cover_format': 2}

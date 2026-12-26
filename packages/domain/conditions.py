@@ -518,7 +518,7 @@ def with_tags(data, *, explain=False):
 
 def _tagged_line(data, line, *, explain=False):
     """A catalogue line with the tags its who and where name read as their members. A who naming people by a tag is a
-    group (`who_group`), not a person: a person's own line is more specific than it."""
+    group (`_who_group`), not a person: a person's own line is more specific than it."""
     tags = data.get('tags') or {}
     out = dict(line)
     for side in ('who', 'where'):
@@ -534,7 +534,7 @@ def _tagged_line(data, line, *, explain=False):
     if line.get('source_default'):
         out['source_default'] = _tagged_line(data, line['source_default'], explain=explain)
     if any(v in tags for values in necessary_person_values(line.get('who')) for v in values):
-        out['who_group'] = True
+        out['_who_group'] = True
     return out
 
 

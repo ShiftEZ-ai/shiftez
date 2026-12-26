@@ -94,7 +94,10 @@ export async function personFacts(ctx:Context,p:Row,target:HTMLElement,redraw:()
   // An approved Available for overtime request makes one record per overtime line (a date range with weekdays, or its
   // exact offer_dates when irregular): shown as one row, changed through the request.
   const byRequest=new Map<string,Row[]>();
-  for(const f of facts.active)if(f.kind==='overtime_offer'&&f.request_id)byRequest.set(String(f.request_id),[...byRequest.get(String(f.request_id))||[],f]);
+  for(const f of facts.active)if(f.kind==='overtime_offer'&&f.request_id){
+    const rows=byRequest.get(String(f.request_id));
+    if(rows)rows.push(f);else byRequest.set(String(f.request_id),[f]);
+  }
   const offered=(f:Row):string[]=>{if(f.data.offer_dates)return f.data.offer_dates;
     const out:string[]=[],weekdays=f.data.line.weekdays as number[]|undefined;  // Monday = 0, as the server stores them
     for(const d=new Date(`${f.starts_on}T00:00:00Z`);d.toISOString().slice(0,10)<f.ends_on;d.setUTCDate(d.getUTCDate()+1))

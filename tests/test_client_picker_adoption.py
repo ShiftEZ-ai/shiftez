@@ -923,3 +923,37 @@ console.log(JSON.stringify(out));
 """)
     assert result == {'pointer': [False, False, True], 'told': True, 'touch': [False, False, True],
                       'key': [False, True, False], 'chosen': [True, False, False], 'picked': ['b']}
+
+
+def test_dirty_popover_navigation_and_double_activation_keep_their_guards(client_modules):
+    """A page-level popover close asks before dropping edits, and a browser double-click cannot satisfy armed Publish."""
+    result = run_node(client_modules, r"""
+const host = dom.el('div', {}), trigger = dom.el('button', {type: 'button'}, 'Edit');
+host.append(trigger);document.body.append(host);
+dom.popover(trigger, panel => {
+  const form = dom.el('form', {}), input = dom.el('input', {type: 'text'});
+  form.append(input);panel.append(form);
+});
+const pop = document.querySelector('.popover'), input = pop.querySelector('input');
+input.value = 'changed';input.dispatchEvent(new FakeEvent('input', {bubbles: true}));
+const closeResult = dom.closePopover();
+const asked = !!pop.querySelector('.unsaved-bar');
+pop.querySelectorAll('button').find(b => b.textContent === 'Discard changes').click();
+const discarded = !document.querySelector('.popover');
+
+const runs = [], publish = dom.armed(dom.button('Publish', () => runs.push('published')), 'Confirm publish?');
+host.append(publish);
+document.getElementById = id => document.querySelector('#' + id);
+const press = (type, detail) => { const e = new FakeEvent(type, {bubbles: true});e.detail = detail;publish.dispatchEvent(e); };
+press('click', 1);press('click', 2);press('dblclick', 2);
+const afterDouble = {runs: runs.length, armed: publish.classList.contains('armed'), label: publish.textContent};
+press('click', 0);
+console.log(JSON.stringify({closeResult, asked, discarded, afterDouble, runs}));
+""")
+    assert result == {
+        'closeResult': False,
+        'asked': True,
+        'discarded': True,
+        'afterDouble': {'runs': 0, 'armed': True, 'label': 'Confirm publish?'},
+        'runs': ['published'],
+    }, result

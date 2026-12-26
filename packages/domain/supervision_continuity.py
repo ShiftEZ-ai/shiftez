@@ -475,7 +475,7 @@ def add_supervision_continuity_constraints(
                                 if sup_part is None:
                                     continue
                                 if not all(
-                                    qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                    qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                     and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                     for lo, hi in intervals
                                 ):
@@ -487,7 +487,7 @@ def add_supervision_continuity_constraints(
                             sup_id = participant.get('supervisor_person_id')
                             sup_part = participants.get((sid, sup_id)) if sup_id else None
                             if sup_id and sup_id != pid and sup_part is not None and all(
-                                qualified_supervisor(data, shift, sup_part, lo, hi, definition=definition)
+                                qualified_supervisor(facts, shift, sup_part, lo, hi, definition=definition)
                                 and _supervisor_matches(data, rule, sup_id, shift, lo, hi)
                                 for lo, hi in intervals
                             ):

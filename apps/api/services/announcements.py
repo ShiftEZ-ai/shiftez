@@ -1,6 +1,7 @@
 """Announcement audiences, durable receipts and inbox delivery share one source record."""
 from datetime import datetime, time, timedelta, timezone
 import logging
+from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
 from sqlalchemy import String, Text, and_, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
@@ -18,11 +19,61 @@ from .independence import today
 from .organisation_pause import not_paused
 
 log = logging.getLogger(__name__)
+# A damaged announcement must not make every worker pass repeat the same expensive read. The
+# state is process-local and keyed by the engine, so one department is isolated without adding
+# failure metadata to tenant rows or exposing an operator-facing quarantine record.
+_reconcile_failures = WeakKeyDictionary()
+_RECONCILE_QUARANTINE_AFTER = 5
 # Who a notice reaches and how it is delivered: only for people who may manage department content.
 MANAGER_FIELDS = ("audience", "sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on",
                   "also_email", "email_sender", "email_sender_identity_id")
 # Delivery writes these without a new revision, because an open editor stays valid.
 WITHOUT_REVISION = ("sent_outbox_id", "receipts_checked_on", "last_reminded_at", "reminder_empty_checked_on")
+
+
+def _reconcile_retry_settings(db):
+    from apps.api.settings import Settings
+    settings = db.get_bind().get_execution_options().get("rota_write_settings") or Settings()
+    return settings.worker_projection_retry_seconds, settings.worker_projection_retry_max_seconds
+
+
+def _reconcile_engine(db):
+    bind = db.get_bind()
+    return getattr(bind, "engine", bind)
+
+
+def _reconcile_failure(db, department_id):
+    return _reconcile_failures.setdefault(_reconcile_engine(db), {}).get(department_id)
+
+
+def _reconcile_is_backed_off(db, department_id):
+    failure = _reconcile_failure(db, department_id)
+    return failure is not None and (failure["quarantined"] or m.now().timestamp() < failure["retry_at"])
+
+
+def _record_reconcile_failure(db, department_id, exc):
+    previous = _reconcile_failure(db, department_id)
+    attempts = (previous["attempts"] if previous else 0) + 1
+    initial, maximum = _reconcile_retry_settings(db)
+    retry_seconds = min(maximum, initial * (2 ** (attempts - 1)))
+    retry_at = m.now().timestamp() + retry_seconds
+    quarantined = attempts >= _RECONCILE_QUARANTINE_AFTER
+    _reconcile_failures.setdefault(_reconcile_engine(db), {})[department_id] = {
+        "attempts": attempts,
+        "retry_at": retry_at,
+        "retry_seconds": retry_seconds,
+        "quarantined": quarantined,
+    }
+    log.warning("announcement_reconcile_quarantined" if quarantined else "announcement_reconcile_failed",
+                extra={"department_id": department_id, "error_code": type(exc).__name__,
+                       "attempts": attempts, "retry_seconds": retry_seconds,
+                       "quarantined": quarantined})
+
+
+def _clear_reconcile_failure(db, department_id):
+    failures = _reconcile_failures.get(_reconcile_engine(db))
+    if failures is not None:
+        failures.pop(department_id, None)
 
 
 def active(row, day):
@@ -288,18 +339,22 @@ def reconcile(db, *, pending_only=False):
     changed = set()
     for department in departments:
         if pending_only:
+            if _reconcile_is_backed_off(db, department.id):
+                continue
             if _reconcile_department(db, department, pending_only=True):
                 return True
             continue
         department_id = department.id
+        if _reconcile_is_backed_off(db, department_id):
+            continue
         try:
             with db.begin_nested():
                 processed = _reconcile_department(db, department)
+            _clear_reconcile_failure(db, department_id)
             if processed:
                 changed.add(department_id)
         except Exception as exc:
-            log.warning("announcement_reconcile_failed", extra={"department_id": department_id,
-                                                               "error_code": type(exc).__name__})
+            _record_reconcile_failure(db, department_id, exc)
     return changed
 
 

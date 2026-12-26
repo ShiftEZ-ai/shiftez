@@ -819,7 +819,8 @@ def suggestions(db, actor, value: s.StaffingSuggestionsInput) -> dict:
 QUALIFICATION_TEXT = {'PERSON_INACTIVE': 'Not an active person record.',
                       'MEMBERSHIP_MISSING': 'No department membership on this date.',
                       'RANK_NOT_ALLOWED': 'Their rank is not allowed on this duty.',
-                      'PROGRAMME_MISSING': 'No active required programme membership on this date.'}
+                      # Keep candidate rows, save refusals and the session panel on the contract's one sentence.
+                      'PROGRAMME_MISSING': s.FINDING_MESSAGES['PROGRAMME_MISSING']}
 # One short, private-safe sentence per person blocker: candidate rows and the reason refusal both say it.
 BLOCKER_TEXT = {
     'EXTERNAL_ROTATION': 'Away on a rotation during this duty.',
@@ -1637,6 +1638,17 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
                      'supervisor_person_id': replaced.get('supervisor_person_id') if retain_assignment and replaced else None,
                      'team_lead': bool(holds and holds['team_lead'] or retain_assignment and replaced and replaced.get('team_lead')),
                      'id': 'candidate-' + pid + ('-in-place' if holds else ''), 'shift_id': shift['id']}
+        def session_full_finding():
+            # A factual full-session reason is useful alongside an exclusion that already blocks the
+            # person. Read it once from the shared baseline so picker, Why and refusal details agree.
+            coverage = safety_baseline().get('coverage') or []
+            if not any(row.get('shift_id') == shift['id'] and not row.get('places_open') for row in coverage):
+                return None
+            return {'code': 'SESSION_FULL', 'kind': 'RULE', 'severity': 'error', 'rule_id': None,
+                    'rule_version': None, 'remediation_type': 'schedule',
+                    'message': s.FINDING_MESSAGES['SESSION_FULL'],
+                    'start': shift['start'], 'end': shift['end'], 'shift_id': shift['id'],
+                    'person_id': pid}
         lead_failures = leadership.nomination_failures(lead_data, lead_duty, candidate, boundaries=lead_boundaries)
         candidate_participants = [{**p, 'supervisor_person_id': pid} if holds and p['id'] in holds['trainee_ids'] else p for p in kept] + [candidate]
         info = {'person_id': pid, 'display_name': person['display_name'], 'rota_hours': round(hours, 1), 'week_hours': round(week, 1),
@@ -1662,7 +1674,10 @@ def check_people(source, shift, replaced, candidates, best=False, index=None, *,
             if exclusion.get('detail') is not None:
                 exclusion_finding['detail'] = exclusion['detail']
             if prohibits_override is None or prohibits_override(pid, exclusion_finding):
-                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': [exclusion_finding]})
+                findings = [exclusion_finding]
+                if full := session_full_finding():
+                    findings.append(full)
+                return explained({**info, 'status': 'blocked', 'fills': False, 'findings': findings})
         if failures:
             from packages.domain.validation import remediation_type_for
             reasons = [{'code': f['code'], 'kind': 'NOT ELIGIBLE', 'severity': 'error', 'rule_id': None,

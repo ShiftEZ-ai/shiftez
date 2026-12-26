@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.orm import load_only
-from sqlalchemy import and_, cast, Date, func, literal, or_, select, union_all
+from sqlalchemy import and_, case, cast, Date, func, literal, or_, select, union_all
 
 from apps.api import models as m
 from apps.api.errors import require
@@ -96,12 +96,18 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=()):
     if not ids or not selected:
         return {}
     A, S, C, T = m.Assignment, m.Shift, m.ShiftService, m.TagMember
-    local = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
-             func.date(S.start, f'{int(local_midnight(start, zone).utcoffset().total_seconds()):+d} seconds'))
+    boundary = local_midnight(start, zone)
+    local_start = (cast(func.timezone(zone, S.start), Date) if db.bind.dialect.name == 'postgresql' else
+                   func.date(S.start, f'{int(boundary.utcoffset().total_seconds()):+d} seconds'))
+    # A duty that began before the requested window but is still running belongs to its first visible
+    # department-local day. This keeps an overnight duty visible on the morning after a clock change,
+    # while the boundary remap prevents the same assignment being counted twice in a wider window.
+    local = case((S.start < boundary, literal(start)), else_=local_start)
     base = select(A.id.label('assignment'), A.person_id.label('person'), local.label('day'),
+                  S.start.label('shift_start'), S.end.label('shift_end'),
                   S.workspace_id.label('workspace'), C.service_id.label('clinic')).join(S, S.id == A.shift_id).join(
                   C, C.shift_id == S.id).where(A.person_id.in_(ids), S.workspace_id.in_(set(selected.values())),
-                  S.cancelled.is_(False), ~S.id.in_(closed), S.start >= local_midnight(start, zone), S.start < local_midnight(end, zone)).cte('work')
+                  S.cancelled.is_(False), ~S.id.in_(closed), S.end > boundary, S.start < local_midnight(end, zone)).cte('work')
     clinic = select(base.c.person, base.c.day, base.c.workspace, literal('clinic').label('kind'),
                     base.c.clinic.label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
                     base.c.person, base.c.day, base.c.workspace, base.c.clinic)
@@ -113,7 +119,9 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=()):
     duties = select(base.c.person, base.c.day, base.c.workspace, literal('duty').label('kind'),
                     literal('').label('identifier'), func.count(func.distinct(base.c.assignment)).label('count')).group_by(
                     base.c.person, base.c.day, base.c.workspace)
-    work = defaultdict(lambda: defaultdict(lambda: {'areas': Counter(), 'clinics': Counter(), 'duties': 0}))
+    work = defaultdict(lambda: defaultdict(lambda: {'areas': Counter(), 'clinics': Counter(), 'duties': 0,
+                                                    'active_until': set()}))
+    active = defaultdict(set)
     for row in db.execute(union_all(clinic, area, duties)):
         day = row.day if isinstance(row.day, date) else date.fromisoformat(row.day)
         if selected.get(day) == row.workspace:
@@ -121,6 +129,17 @@ def assignments(db, ids, start, end, zone, selected, tag_ids, closed=()):
                 work[row.person][day]['duties'] += row.count
             else:
                 work[row.person][day]['clinics' if row.kind == 'clinic' else 'areas'][row.identifier] += row.count
+    # Read the overlapping boundary assignments once from the CTE. The union above intentionally carries
+    # only aggregates, so a small second statement is avoided by using the same CTE's rows through a set
+    # of assignment/end pairs from the clinic branch's source query.
+    for assignment, person, day, shift_start, shift_end, workspace, _ in db.execute(
+            select(base.c.assignment, base.c.person, base.c.day, base.c.shift_start, base.c.shift_end,
+                   base.c.workspace, base.c.clinic).where(base.c.shift_start < boundary)):
+        day = day if isinstance(day, date) else date.fromisoformat(day)
+        if selected.get(day) == workspace:
+            active[person, day].add((assignment, shift_end))
+    for (person, day), rows in active.items():
+        work[person][day]['active_until'].update(end for _, end in rows)
     return work
 
 
@@ -299,6 +318,24 @@ def projection(db, actor, ids, data, start, end, bucket, sources, hidden, hidden
     work, areas, clinics, roster = preloaded or read_work(db, actor, ids, start, end, data['organisation']['timezone'], sources, workspace_id)
     facts = spans(db, actor, ids, data, start, end, hidden, hidden_leave)
     rules = s.WhereaboutsSettings.model_validate((db.get(m.Department, actor.department_id).display_settings or {}).get('whereabouts') or {})
-    return {pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster, show_work='work' not in hidden,
+    projected = {pid: project(start, end, bucket, work.get(pid, {}), facts[pid], areas, clinics, roster, show_work='work' not in hidden,
                          area_share=rules.area_share, max_areas=rules.max_areas)
-            for pid in ids}
+                 for pid in ids}
+    # The day projection is date-based, but the first visible day can contain a duty that started the
+    # previous local day. Carry its end into the existing work status so the timeline says who is still
+    # on duty and when they finish. The assignment remains one counted duty in the requested window.
+    for pid, result in projected.items():
+        active = work.get(pid, {}).get(start, {}).get('active_until') or set()
+        if not active:
+            continue
+        ends = sorted(active)
+        end_at = ends[-1]
+        if hasattr(end_at, 'astimezone'):
+            end_at = end_at.astimezone(ZoneInfo(data['organisation']['timezone'])).strftime('%H:%M')
+        else:
+            end_at = str(end_at)[11:16]
+        for segment in result.get('segments', []):
+            if segment.get('kind') == 'work' and segment.get('starts_on') == start:
+                segment['status'] = f'On duty until {end_at}'
+                break
+    return projected

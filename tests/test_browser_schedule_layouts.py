@@ -202,7 +202,7 @@ def test_month_open_in_week_keeps_the_editable_draft(browser, live_server, h):
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)
         page.locator('.sd-yday[aria-label^="5 Oct 2026"]').click()
         page.locator('.sd-panel').get_by_role('button', name='Open in Week').click()
-        expect(page.locator('.rota-switcher h1')).to_have_text('Edited draft')
+        expect(page.locator('.rota-switcher .rota-name')).to_have_text('Edited draft')
         assert f"edit={first['id']}" in page.evaluate('location.hash')
         navigate(page, 'schedule/year/2026-10-11')
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule', timeout=45000)

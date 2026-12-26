@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -54,15 +55,19 @@ class Checkout:
         return {path.name: path.stat().st_mtime_ns for path in (self.cache / "modules").iterdir()}
 
     def modules(self):
-        """The published module names, without the bundle's own folder."""
-        return {path.name for path in self.dist.rglob("*.js")}
+        """The compiled module names."""
+        return {path.name for path in (self.cache / "modules").iterdir()}
+
+    def published(self):
+        """The bundle's scripts, without its own folder, and the names of its shared files without their hash."""
+        return {re.sub(r"-[0-9A-Z]{8}\.js$", "-*.js", path.name) for path in self.dist.rglob("*.js")}
 
 
 @pytest.fixture
 def checkout(tmp_path):
     root = tmp_path / "checkout"
     for name in (".gitignore", "package.json", "package-lock.json", "apps/web/tsconfig.json", "scripts/build_web.py",
-                 "scripts/preload_web.py", "packages/web_assets.py"):
+                 "scripts/bundle_web.mjs", "scripts/preload_web.py", "packages/web_assets.py"):
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / name, root / name)
     # The real check pins the real client's import cycles.
@@ -83,6 +88,8 @@ def test_rebuilds_equal_a_build_from_nothing_and_compile_only_what_changed(check
     first, compiled = checkout.built(), checkout.written()
     assert first == checkout.built_from_nothing()
     assert checkout.modules() == {"app.js", "label.js", "shape.js", "spare.js"}
+    # The app, what it shares with the files tests import modules by, and those files. shape.ts exports only a type.
+    assert checkout.published() == {"app.js", "chunk-*.js", "all-modules.js", "label.js", "spare.js"}
 
     assert checkout.built() == first
     assert checkout.written() == compiled, "an unchanged rebuild compiles nothing"
@@ -115,6 +122,20 @@ def test_a_deleted_source_leaves_no_module_and_comes_back_with_it(checkout):
     assert "spare.js" not in checkout.modules() and without == checkout.built_from_nothing()
     checkout.write("spare.ts", SOURCES["spare.ts"])
     assert checkout.built() == first
+
+
+def test_the_image_bundle_has_the_same_app_and_no_file_per_module(checkout):
+    """infra/Dockerfile runs the bundler without --module-files: nothing in the image exists only for tests."""
+    checkout.write("app.ts", "import { label } from './label.js';\nconsole.log(label);\nvoid import('./spare.js');\n")
+    checkout.built()
+    image = checkout.root / "image"
+    shutil.copytree(checkout.web / "public", image)
+    subprocess.run(["node", "scripts/bundle_web.mjs", str(checkout.cache / "modules"), str(image)], cwd=checkout.root,
+                   check=True, timeout=120)
+    names = {re.sub(r"-[0-9A-Z]{8}", "-*", name) for name in files(image / "assets") if ".js" in name}
+    assert {name for name in names if not name.endswith(".br")} == {"app.js", "spare-*.js"}
+    app = (image / "assets/app.js").read_text(encoding="utf-8")
+    assert "Early" in app and re.search(r'import\("\./spare-[0-9A-Z]{8}\.js"\)', app)
 
 
 def older_compiler(cache):
@@ -160,7 +181,7 @@ def test_build_info_is_ignored_by_git_and_used_by_the_build_alone(checkout):
 
     kept = files(checkout.cache)
     run(*shlex.split(json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["scripts"]["typecheck"]))
-    # The image compiles with tsconfig.json alone, into an empty dist.
+    # A compile with tsconfig.json alone, as in the image, uses none of it.
     shutil.rmtree(checkout.dist)
     run("node", "node_modules/typescript/bin/tsc", "-p", "apps/web/tsconfig.json")
     assert set(files(checkout.dist / "assets")) == {"app.js", "label.js", "shape.js", "spare.js"}

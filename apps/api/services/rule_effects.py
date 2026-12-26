@@ -964,14 +964,18 @@ def relax_seed(db, actor, policy_id, value):
     a, b = when(policy.definition['rule'], line)
     require((not a or str(a) <= str(value.starts_on)) and (not b or str(value.ends_on) <= str(b)),
             'RELAX_PERIOD', 'Choose dates within the binding line', 422)
-    seed = {**deepcopy(line), 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
+    # What the line counts, as the rule's own page reads it: from the line itself, never from the week below.
+    from packages.contracts.rule_catalogue import workload_fields
+    rule = policy.definition['rule']
+    lines = [{**deepcopy(row), **workload_fields(rule, row)} for row in rule['lines']]
+    seed = {**lines[no], 'id': str(uuid4()), 'who': {'match': 'all', 'conditions': [
         {'field': 'person_ids', 'op': 'any', 'values': [value.person_id]}]},
         'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'source_bindings': {}, 'source_default': None}
     return {'catalogue_id': policy.definition['rule']['id'],
             'catalogue_version': policy.definition['rule'].get('catalogue_version', 1),
             'expected_policy_id': policy.id, 'expected_revision': policy.revision,
             'binding_line_id': line['id'], 'binding_line_no': no + 1, 'line': seed,
-            'lines': [*policy.definition['rule']['lines'], seed], 'scope': 'rota', 'needs_approval': False,
+            'lines': [*lines, seed], 'scope': 'rota', 'needs_approval': False,
             'adjustment': {'policy_id': policy.id, 'line_id': line['id'], 'person_id': value.person_id,
                 'starts_on': str(value.starts_on), 'ends_on': str(value.ends_on), 'mode': 'set',
                 'number': number, 'amount': line['numbers'][number].get('value')},

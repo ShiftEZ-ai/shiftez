@@ -110,23 +110,29 @@ def _trigger_all_four_redraws(page, submit, commands, *, expect_tip=None, expect
     _wait_step_redrawn(submit)
     _assert_step_held_and_blocked(page, submit, commands, expect_tip=expect_tip, expect_way_out=expect_way_out)
 
-    # 4. Filter change (toggle "Only sessions with open places" on and off).
+    # 4. Filter change (toggle "only sessions with open places" on and off): a box in the Filter's popover, a chip in the
+    #    settings panel of the new look, which stays open meanwhile.
     flt = page.locator('.planner-toolbar').get_by_role('button', name=re.compile(r'^Filter\b'))
     flt.click()
-    opt = page.locator('.popover').get_by_label('Only sessions with open places', exact=True)
+    chip = page.locator('.wb-panel').get_by_role('button', name='Open places', exact=True)
+    box = page.locator('.popover').get_by_label('Only sessions with open places', exact=True)
+    expect(chip.or_(box)).to_be_visible(timeout=15000)
+    in_panel = chip.is_visible()
     _mark_step_for_redraw(submit)
-    opt.check()
+    chip.click() if in_panel else box.check()
     _wait_step_redrawn(submit)
     _assert_step_held_and_blocked(page, submit, commands, expect_tip=expect_tip, expect_way_out=expect_way_out)
 
-    flt.click()
+    if not in_panel:
+        flt.click()
     _mark_step_for_redraw(submit)
-    page.locator('.popover').get_by_label('Only sessions with open places', exact=True).uncheck()
+    chip.click() if in_panel else box.uncheck()
     _wait_step_redrawn(submit)
     page.keyboard.press('Escape')
     _assert_step_held_and_blocked(page, submit, commands, expect_tip=expect_tip, expect_way_out=expect_way_out)
 
 
+@pytest.mark.both_looks
 def test_redraws_during_in_flight_save_keep_submit_held_and_block_mouse_and_keyboard(browser, live_server, h):
     """Hold shift.update reply, trigger Search, view switch, period switch, and filter change.
     Submit stays held across every redraw, blocks mouse & keyboard, and submits with the new supervisor once confirmed."""
@@ -145,7 +151,7 @@ def test_redraws_during_in_flight_save_keep_submit_held_and_block_mouse_and_keyb
             route.continue_()
 
     try:
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).to_be_visible()
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
@@ -192,6 +198,7 @@ def test_redraws_during_in_flight_save_keep_submit_held_and_block_mouse_and_keyb
         context.close()
 
 
+@pytest.mark.both_looks
 def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_after_reconcile(browser, live_server, h):
     """P0-2 + P0-4 in real Chromium:
     - Server commits shift.update (queuing its check) while reply drops -> SAVE_UNCONFIRMED.
@@ -216,7 +223,7 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
     try:
         page.clock.install()
         no_receipt_can_be_read(page)
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
 
@@ -307,6 +314,7 @@ def test_unconfirmed_save_shows_way_out_survives_home_and_keeps_checking_hold_af
         context.close()
 
 
+@pytest.mark.both_looks
 def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_ends(browser, live_server, h):
     """The doubt ends by itself while the session's panel is still open, which holds back the redraw of the bar. The
     rota check that the save queued has not run: Submit goes on waiting for it (#3996)."""
@@ -316,7 +324,7 @@ def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_
     context, page = sign_in(browser, live_server, 'coordinator', viewport={'width': 1440, 'height': 1000},
                             route=f"schedule/month/{FIRST}?edit={w['id']}")
     try:
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
         box = open_editor(page, first)
@@ -342,6 +350,7 @@ def test_a_save_found_by_its_receipt_keeps_submit_closed_until_its_queued_check_
         context.close()
 
 
+@pytest.mark.both_looks
 def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_server, h):
     """P0-1 + P0-3 + Part E in real Chromium:
     1. bulk.apply Undo of 'Add sessions' ('shift.undo_batch', no workspace_id in payload) holds Submit with
@@ -355,7 +364,7 @@ def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_
     page.on('request', lambda r: commands.append(r.post_data_json['kind']) if r.url.endswith('/api/commands') else None)
 
     try:
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
 
@@ -414,6 +423,7 @@ def test_bulk_undo_non_defer_and_new_session_mid_save_in_chromium(browser, live_
         context.close()
 
 
+@pytest.mark.both_looks
 def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change_wording(browser, live_server, h):
     """Mid-read save stops Submit before dialog opens; save/unconfirmed while dialog is open refuses confirm
     with honest wording naming the last change (never claiming Submit itself was unconfirmed)."""
@@ -424,7 +434,7 @@ def test_save_starting_mid_submit_read_and_while_dialog_open_refuses_with_change
     page.on('request', lambda r: commands.append(r.post_data_json['kind']) if r.url.endswith('/api/commands') else None)
 
     try:
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')
 
@@ -583,7 +593,7 @@ def test_read_answered_before_a_lost_save_keeps_submit_held(browser, live_server
             route.continue_()
 
     try:
-        page.locator('#schedule-view .team-box').first.wait_for()
+        page.locator('#schedule-view :is(.team-box,.wl-line)').first.wait_for()
         submit = page.locator('.rota-decisions [data-rota-step]')
         way_out = page.locator('.planner-bar .why-unavailable button.check-rota-btn')
         expect(submit).not_to_have_attribute('aria-disabled', 'true')

@@ -230,6 +230,7 @@ def unchecked(page, renew, late=False):
     shade = page.locator(SHADE)
     expect(shade).to_be_visible(timeout=15_000)
     expect(shade).to_contain_text('could not be checked')
+    expect(shade.locator('form')).to_be_visible()
 
     def again():
         page.unroute(reads)

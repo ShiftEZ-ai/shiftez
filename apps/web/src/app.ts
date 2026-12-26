@@ -118,6 +118,7 @@ import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider} from './g
 import {canCreateRequest,requestsPage,requestsWaiting,refreshRequests} from './requests.js';
 import {leaveAllowanceSettings} from './leave_balances.js';
 import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
+import {personDayView,type DayView} from './person_day.js';
 import {bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
 import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
 import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
@@ -9651,40 +9652,29 @@ const exceptionDays=(r:Row)=>shortRange(r.exception.starts_on,lastIncludedDate(r
 /** Which rules apply to one person on a day (Rules › Which rule applies?, and the person's side panel). */
 function whichRuleLookup(personId='',pickPerson=true):HTMLElement{
   const who=select('Person',peopleChoices(ctx()),personId),day=field('Day','date',departmentToday(),{required:true});
-  const out=el('div',{'aria-live':'polite'});
-  let request=0;
+  const out=el('div',{'aria-live':'polite'});let request=0;
+  const open=(rule:string,line:string|null)=>{
+    const policy=find('policies',rule);
+    if(policy?.definition?.rule?.kind==='catalogue'&&line){navigate(`rules/${encodeURIComponent(rule)}/${encodeURIComponent(line)}`);return;}
+    void openRuleSource(rule).catch(e=>reportError(e));
+  };
   const run=async()=>{
-    const current=++request;
-    const on=dateValue(day.input);
-    if(!who.input.value||!on){out.replaceChildren();return;}
+    const current=++request,on=dateValue(day.input),person=who.input.value;
+    if(!person||!on){out.replaceChildren();return;}
     out.replaceChildren(working('Finding applicable rules…'));
     try{
-      const result=await get<{rules:Row[];incomplete?:Row[]}>(`/api/policies/applies?person_id=${encodeURIComponent(who.input.value)}&day=${on}&partial=true`);
+      const view=await get<DayView>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${on}&view=true&partial=true`);
       if(current!==request||!out.isConnected)return;
-      // Rules that ask the same thing for the same reason read as one row with a count (a department can have hundreds).
-      const same=new Map<string,{names:string[];r:Row}>();
-      for(const r of result.rules){const k=String(JSON.stringify([r.applies,ruleSentence(r.rule,r),r.why,r.exception?.id]));const g=same.get(k);if(g)g.names.push(String(r.name));else same.set(k,{names:[String(r.name)],r});}
-      const applying=result.rules.filter(r=>r.applies).length,excepted=result.rules.filter(r=>r.exception?.whole).length,open=openRulesWords((result.incomplete||[]).map(r=>String(r.name)));
-      // Never a line silently missing: rules with too many kinds of session to try are named above what was found.
-      const partial=open?el('p',{class:'notice warning',role:'note'},open):'';
-      // One row per rule (P-06): its name and sentence, the numbers, a badge only when a more specific line replaces it.
-      out.replaceChildren(partial,...(result.rules.length?[el('p',{class:'muted'},`${plural(applying,'rule applies','rules apply')}${result.rules.length>applying?` · ${result.rules.length-applying} replaced`:''}${excepted?` · ${excepted} with an approved exception`:''}.`),
-        el('ul',{class:'ph-rows which-rule-rows'},...[...same.values()].map(({names,r})=>profileRow(el('span',{},el('strong',{},names[0]+(names.length>1?' '+moreWords(names.length-1):'')),' · ',ruleSentence(r.rule,r)),
-          // An exception of the whole period the rule counts lifts it: no number stands beside it as theirs. A shorter one does not.
-          String(r.why||'')+(r.exception&&!r.exception.whole?`. ${partExceptionWords(exceptionDays(r))}`:''),
-          r.exception?.whole?exceptionDays(r):copyNumbers(r.rule,String(r.severity)),
-          r.exception?badge(r.exception.whole?'Approved exception':'Exception for part','info'):r.applies?'':badge('Replaced','neutral'))))]:partial?[]:[empty('No rules apply','No active department rule matches this person on this day.',null,'rules')]),
-        // The session decides the rest (its clinic, duty type, hours): the Schedule shows that day's sessions, and each one's Why.
-        el('p',{},button('See on the Schedule',()=>{const id=who.input.value,on=dateValue(day.input);(out.closest('dialog') as HTMLDialogElement|null)?.close();
-          navigate(`schedule/week/${on}?person=${encodeURIComponent(id)}`);},'',{class:'link-button'})));
+      out.replaceChildren(personDayView(view,{person,name,open,noSessions:true}),el('p',{},button('See on the Schedule',()=>{
+        (out.closest('dialog') as HTMLDialogElement|null)?.close();navigate(`schedule/week/${on}?person=${encodeURIComponent(person)}`);
+      },'',{class:'link-button'})));
     }catch(error){if(current===request&&out.isConnected&&!sessionChanged(error)){out.replaceChildren(readFailed('the rules',error,run));}}
   };
   who.input.addEventListener('change',()=>void run());day.input.addEventListener('change',()=>void run());
-  // A lookup: choosing a person or a day is not an unsaved change (the dialog closes without asking).
-  who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';
-  void run();
+  who.wrap.dataset.lookup='';day.wrap.dataset.lookup='';void run();
   return el('div',{class:'which-rule'},el('div',{class:'form-grid'},pickPerson?who.wrap:null,day.wrap),out);
 }
+
 /** A person's side panel (People row, a person link anywhere): one hub with the tabs this role may read — Overview
  *  (contact, rank, clinics, skills, programmes; admins also roles), Schedule, Workload & fairness, Leave & requests, Rules,
  *  History and Access (person_profile.ts decides which). Forms

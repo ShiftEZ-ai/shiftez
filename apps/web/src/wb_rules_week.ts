@@ -1,10 +1,10 @@
 /** The rules on a week: at one clinic, the people each duty asks for on each day at its usual hours; for one person, the
  *  same week with what is theirs marked. Beside it, every rule that reaches that clinic or person. */
-import {el,formatDate,segmented,WEEKDAYS,weekOrder,weekdayNames,typeColour,labelOf,plural,emptyLine,select,readFailed,type Child} from './dom.js';
+import {el,segmented,WEEKDAYS,weekOrder,weekdayNames,formatDate,typeColour,labelOf,plural,emptyLine,select,readFailed,type Child} from './dom.js';
 import {get,sessionChanged} from './api.js';
 import {personName} from './person_label.js';
-import {openRulesWords} from './rule_view.js';
 import {shiftDay} from './date_picker.js';
+import {openRulesWords} from './rule_view.js';
 import {peopleChoices} from './forms.js';
 import {treeMatches} from './conditions.js';
 import {canOpenDetails,openDetails} from './details.js';
@@ -45,13 +45,10 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
   let holding:ReadonlyMap<string,ReadonlySet<number>>|null=null,asked='',unsettled='';
   const today=desk.list().data.day,weekday=(day:string)=>(new Date(day+'T00:00:00Z').getUTCDay()+6)%7,first=shiftDay(today,-((weekday(today)-weekOrder()[0]+7)%7));
   function ask(){const person=week.person;if(asked===person)return;asked=person;holding=null;unsettled='';
-    void get<{days:{day:string;lines:{line_id:string|null;state:string;lifted?:boolean}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
-      // A line that an approved exception lifts does not hold for them on that day.
-      const held=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.line_id&&l.state!=='replaced'&&!l.lifted)(held.get(l.line_id)||held.set(l.line_id,new Set()).get(l.line_id)!).add(weekday(d.day));
+    void get<{days:{day:string;lines:{line_id:string|null;state:string}[];incomplete:{name:string}[]}[]}>(`/api/policies/applies?person_id=${encodeURIComponent(person)}&day=${first}&days=7`).then(r=>{if(week.person!==person)return;
+      const held=new Map<string,Set<number>>();for(const d of r.days)for(const l of d.lines)if(l.line_id&&l.state!=='replaced')(held.get(l.line_id)||held.set(l.line_id,new Set()).get(l.line_id)!).add(weekday(d.day));
       holding=held;unsettled=openRulesWords([...new Set(r.days.flatMap(d=>d.incomplete.map(x=>x.name)))]);draw();}).catch(err=>{if(!sessionChanged(err)&&week.person===person)root.querySelector('.wr-week-side')?.replaceChildren(readFailed('the rules',err,()=>{asked='';ask();}));});}
-  /** The lines that reach the clinic, or that hold for the person on a day of the week: one that begins or ends in it too. */
-  const reaching=():{e:Entry;lines:RuleLine[]}[]=>week.lens==='clinic'?rows().map(x=>({e:x.e,lines:x.lines.filter(l=>holdsAt(l.where,{service_ids:week.clinic}))}))
-    :shown.filter(x=>desk.list().on(x.e)).map(x=>({e:x.e,lines:linesOf(x.e).filter(l=>holding?.has(l.id)&&(!x.hit||x.lines.some(y=>y.line.id===l.id)))}));
+  const reaches=(l:RuleLine)=>week.lens==='clinic'?holdsAt(l.where,{service_ids:week.clinic}):!!holding?.has(l.id);
   /** The days on which any of these lines holds for the person, when it is not every day. */
   const onDays=(lines:RuleLine[])=>{const days=new Set(lines.flatMap(l=>[...(holding?.get(l.id)||[])]));return week.lens==='person'&&days.size<7?weekdayNames([...days],true):'';};
 
@@ -81,7 +78,7 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
     const order=weekOrder(),byDay=new Map(order.map(d=>[d,blocksOn(d)])),timed=[...byDay.values()].flat().filter(b=>b.timed);
     if(![...byDay.values()].some(b=>b.length))return el('div',{class:'wr-empty'},el('p',{},week.lens==='clinic'?'No rule sets people for this clinic’s duties, and it has no usual sessions.':'This person has no usual sessions. The rules that reach them are on the right.'));
     const from=Math.max(0,Math.floor(Math.min(480,...timed.map(b=>b.from))/60)-1),to=Math.min(24,Math.ceil(Math.max(960,...timed.map(b=>b.to))/60)+1),hours=to-from,any=[...byDay.values()].some(b=>b.some(x=>!x.timed));
-    const forAll=(b:Block)=>b.asks.filter(a=>a.e.id==='people_per_session'&&tier(a.l)===1);
+    const forAll=(b:Block)=>b.asks.filter(a=>a.e.id==='people_per_session'&&tier(a.l)===1),several=(b:Block)=>forAll(b).length>1;
     const block=(b:Block,lane=0,of=1)=>{const everyone=forAll(b).sort((x,y)=>(y.l.where?.conditions?.length||0)-(x.l.where?.conditions?.length||0)),people=everyone.length===1?everyone:[],
         // Of several lines for the same duty each is said with its place, none larger: which of them binds is the check's to say.
         rest=[...everyone,...b.asks.filter(a=>!everyone.includes(a))].filter(a=>a!==people[0]).map(a=>everyone.includes(a)?{...a,text:`${a.text}, ${placeName(a.l,desk.list().names)}`}:a),fit=of>1?1:3,name=labelOf((ctx.catalogues.assignment_types||[]).find(t=>t.id===b.duty)),span=b.timed?`${clock(b.from)}–${clock(b.to)}`:'';
@@ -96,10 +93,10 @@ export function weekMap(ctx:Context,desk:RulesDesk,shown:readonly ShownRule[]):H
       any?el('div',{class:'wr-week-any'},el('span',{},'Any time'),...order.map(d=>el('div',{},...byDay.get(d)!.filter(b=>!b.timed).map(b=>block(b))))):'',
       el('div',{class:'wr-week-body'},el('div',{class:'wr-week-hours','aria-hidden':'true'},...Array.from({length:Math.floor(hours/2)},(_,i)=>{const h=el('span',{},clock((from+1+i*2)*60));h.style.setProperty('--from',String((1+i*2)/hours));return h;})),
         ...order.map(d=>el('div',{class:'wr-week-day','aria-label':WEEKDAYS[d],role:'group'},...lanes(byDay.get(d)!.filter(b=>b.timed)).map(x=>block(x.b,x.lane,x.of))))));
-    box.style.setProperty('--hours',String(hours));if([...byDay.values()].some(b=>b.some(x=>forAll(x).length>1)))box.append(el('p',{class:'wr-hint'},'Where a duty shows more than one number, the rota check decides which one holds.'));return box;
+    box.style.setProperty('--hours',String(hours));if([...byDay.values()].some(b=>b.some(several)))box.append(el('p',{class:'wr-hint'},'Where a duty shows more than one number, the rota check decides which one holds.'));return box;
   }
   function beside():HTMLElement{
-    const list=desk.list(),live=new Map(reaching().map(x=>[x.e.id,x.lines])),name=week.lens==='clinic'?labelOf(clinics.find(c=>c.id===week.clinic)):personName(week.person);
+    const list=desk.list(),live=new Map(rows().map(x=>[x.e.id,x.lines.filter(reaches)])),name=week.lens==='clinic'?labelOf(clinics.find(c=>c.id===week.clinic)):personName(week.person);
     const groups=list.groups(shown.filter(x=>live.get(x.e.id)?.length));
     return el('section',{class:'wr-week-side','aria-label':`Rules that reach ${name}`},el('h2',{},`Rules that reach ${name}`),list.totalChanges()?el('p',{class:'wr-hint'},'As in force, without changes not proposed yet.'):'',week.lens==='person'?el('p',{class:'wr-hint'},`Week of ${formatDate(first)}`):'',week.lens==='person'&&unsettled?el('p',{class:'notice warning',role:'note'},unsettled):'',...(groups.length?groups.map(g=>el('section',{},g.name?el('h3',{},g.name):'',...g.rows.map(x=>{const n=live.get(x.e.id)!.length,on=onDays(live.get(x.e.id)!),b=el('button',{type:'button',class:'wr-item','aria-label':[x.e.name,on,plural(n,'line')].filter(Boolean).join(', ')},ruleIcon(x.e.id),el('span',{class:'wr-item-name'},x.e.name,on?el('small',{class:'wr-week-on'},on):''),el('span',{class:'wr-item-count'},String(n)));b.addEventListener('click',()=>{const rule={kind:'rule' as const,id:x.e.id};if(canOpenDetails(rule))openDetails(rule,{siblings:groups.flatMap(g=>g.rows.map(r=>r.e.id))});else desk.open(x.e.id);});return b;}))):[emptyLine(week.lens==='person'&&!holding?'Finding the rules…':'No rule shown reaches here')]));
   }

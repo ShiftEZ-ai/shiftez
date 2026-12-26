@@ -475,11 +475,14 @@ export function supervisorChoice(form:HTMLFormElement,ctx:Context,field:Field<HT
         form.dispatchEvent(new Event('supervisors-ready'));
         return;
       }
+      // Decisions repeatedly resolve catalogue people. Index once per answer, preserving find's first-match behavior.
+      const peopleById=new Map<string,Row>();
+      for(const row of ctx.catalogues.people)if(!peopleById.has(row.id))peopleById.set(row.id,row);
       const choices:Choice[]=[],lines=el('div',{});
       const person=(id:string)=>ctx.catalogues.people.find(p=>p.id===id);
       const next=new Set<string>();
       for(const decision of answer.decisions){
-        const id=decision.supervisor_person_id,row=person(id);
+        const id=decision.supervisor_person_id,row=peopleById.get(id);
         const label=participantName(id);
         if(!id||!row||!label||id===body.trainee_person_id||replaced()&&id===held)continue;
         if(decision.eligible){

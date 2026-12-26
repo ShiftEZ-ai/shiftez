@@ -198,6 +198,13 @@ def cached_department(db, actor, kind, stamp, build, *, audience_values=(), anch
     anchor = department_anchor(db, actor.department_id) if anchor is None else anchor
     if anchor is None:
         return build()
+    # Search results contain names and request details. Keep them request-local rather than
+    # accumulating one durable projection for every filter and page a reader opens.
+    if kind == 'requests':
+        db.execute(delete(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.workspace_id == anchor,
+            m.WorkspaceReadProjection.kind == kind))
+        return build()
     audience = department_audience(db, actor, audience_values) if audience is None else audience
     return cached(db, [anchor], kind, {anchor: stamp}, lambda _anchor: build(), audience=audience)[anchor]
 

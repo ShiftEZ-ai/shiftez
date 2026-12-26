@@ -116,6 +116,15 @@ def test_warm_home_and_requests_query_and_criteria_budgets(request, backend, mon
     assert tag_queries == [4, 4]
 
 
+def test_requests_pages_are_not_persisted_as_department_projections(h):
+    populated_reads(h)
+    h.workspace()
+    assert h.client('coordinator').get('/api/requests/all?q=Synthetic').status_code == 200
+    with transaction(h.app.state.engine) as db:
+        assert db.scalar(select(m.WorkspaceReadProjection).where(
+            m.WorkspaceReadProjection.kind == 'requests')) is None
+
+
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
 def test_home_and_requests_keep_role_response_bytes(request, backend, monkeypatch):
     h = request.getfixturevalue(backend)  # before the clock stops: a first use builds the shared template

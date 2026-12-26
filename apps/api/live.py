@@ -365,11 +365,16 @@ def activity(db, department_id):
     from sqlalchemy import Integer, and_, cast, func, or_, select
     from . import models as m
     tables = (m.Workspace, m.SwapRequest, m.RequestRecord, m.Availability, m.AvailabilityPattern, m.StaffWish)
-    parts = [select((func.coalesce(func.sum(table.revision), 0) + func.count()).label("value")).where(
+    # A pulse only needs a change watermark. Counting and summing every historical row
+    # made this cheap validator grow with the department's lifetime history. The insert
+    # ordinal catches new rows whose first revision is still one.
+    parts = [select((func.coalesce(func.max(table.seq), 0) * 1000000
+                     + func.coalesce(func.max(table.revision), 0)).label("value")).where(
         table.department_id == department_id) for table in tables]
     # Audience and successful validation jobs can change a page without revising the request or rota.
     # Include them in the periodic pulse so a missed notification still refreshes the page.
-    parts.append(select((func.coalesce(func.sum(m.Job.revision), 0) + func.count()).label("value")).where(
+    parts.append(select((func.coalesce(func.max(m.Job.seq), 0) * 1000000
+                         + func.coalesce(func.max(m.Job.revision), 0)).label("value")).where(
         m.Job.department_id == department_id, or_(m.Job.kind == "swap_audience",
             and_(m.Job.kind == "validation", m.Job.status == "succeeded"))))
     # A check a command ran itself leaves neither a revision nor a job, only its count (workspace_reads).

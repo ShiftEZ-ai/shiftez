@@ -67,7 +67,7 @@ export function lifecycleDialog(w:Row,kind:Exclude<Lifecycle,'workspace.restore'
   if(w.status!=='published')return confirmLifecycle(w,kind,done);
   void get<ArchiveEffect>(`/api/workspaces/${encodeURIComponent(w.id)}/archive-effect`).then(x=>confirmLifecycle(w,kind,done,x),reportError);
 }
-type ArchiveEffect={worked:number;coming:number;people:number;/** People on duty in it now. */on_duty:number;rotas:Row[];unread:number};
+type ArchiveEffect={worked:number;coming:number;people:number;/** People with a duty to come whom no message reaches. */no_sign_in:number;/** People on duty in it now. */on_duty:number;rotas:Row[];unread:number};
 function confirmLifecycle(w:Row,kind:Exclude<Lifecycle,'workspace.restore'>,done:()=>unknown,effect?:ArchiveEffect){
   const presented=lifecyclePresentation(w,kind),label=effect?.coming?`Withdraw ${duties(effect.coming)}`:presented.label;
   const said=effect?archiveEffect(w,effect):null;
@@ -98,7 +98,7 @@ function archiveEffect(w:Row,x:ArchiveEffect){
   for(const c of [yes,no])c.input.addEventListener('change',draw);
   draw();
   const root=el('div',{class:'span-2'},
-    x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${plural(x.people,'person is','people are')} told.`)):null,
+    x.coming?el('div',{class:'notice warning',role:'note'},el('strong',{},`${duties(x.coming)} still to come ${x.coming===1?'leaves':'leave'} the schedule. ${x.people?plural(x.people,'person is','people are'):'Nobody else is'} told.${x.no_sign_in?` ${plural(x.no_sign_in,'person has','people have')} no sign-in: tell them yourself.`:''}`)):null,
     x.on_duty?el('div',{class:'notice warning',role:'note'},el('strong',{},`${plural(x.on_duty,'person is','people are')} on duty now. They disappear from the schedule and from who is on; tell them yourself.`)):null,
     x.worked?el('fieldset',{class:'form-section'},el('legend',{},'Until now'),yes.row,no.row):null,
     lost);

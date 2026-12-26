@@ -3,11 +3,20 @@ goes on counting and what is withdrawn, names the rotas concerned, and says that
 it and everyone else reads whom to ask."""
 import pytest
 
-from .test_client_rota_lifecycle import _run_node
+from .test_client_rota_lifecycle import _run_node as _run
 
 HELD = {'id': 'p1', 'workspace_id': 'w1', 'revision': 7, 'name': 'October rota', 'starts_on': '2026-10-04',
         'ends_on': '2026-10-11', 'overlap': {'starts_on': '2026-10-08', 'ends_on': '2026-10-11'},
         'can_restore': True, 'ask': 'coordinator'}
+
+# A command is hashed on another thread before it is sent, so a busy machine needs more than a few turns of the loop.
+UNTIL = """const until = async ready => { for (let i = 0; i < 2000 && !ready(); i++) await new Promise(r => setTimeout(r, 5)); await settle(); };
+"""
+
+
+def _run_node(client_modules, body, payload=None):
+    return _run(client_modules, UNTIL + body, payload)
+
 
 DIALOG = r"""
 const {w, reply, choose} = JSON.parse(process.argv[1]), asked = [], sent = [];
@@ -24,7 +33,7 @@ if (choose && no) { yes.checked = false; no.checked = true; no.dispatchEvent(new
 const text = dialog?.textContent || '', rotas = dialog?.querySelectorAll('li').map(n => n.textContent) || [];
 if (dialog && w.status === 'published') {
   dialog.querySelector('textarea').value = 'Tidy up'; const go = dialog.querySelector('button[type="submit"]');
-  go.click(); await settle(); go.click(); await settle(); await settle(); }
+  go.click(); await settle(); go.click(); await until(() => sent.length); }
 console.log(JSON.stringify({open: Boolean(dialog), text, asked, rotas, asks: Boolean(no), sent: sent.map(c => [c.kind, c.payload]), failures}));
 process.exit(0);
 """
@@ -38,7 +47,7 @@ let shown = null;
 const box = mod.archivedHolds([row], w => { shown = w.id; });
 document.body.append(box);
 const press = box.querySelectorAll('button').find(b => b.textContent === 'Restore');
-if (press) { press.click(); await settle(); await settle(); }
+if (press) { press.click(); await until(() => shown); }
 console.log(JSON.stringify({text: box.textContent, name: press?.getAttribute('aria-label') || null, shown,
   sent: sent.map(c => [c.kind, c.target_id, c.expected_revision]), failures}));
 process.exit(0);
@@ -63,7 +72,7 @@ def rota(**changes):
 
 
 READERS = {'rotas': [{'workspace_id': 'n', 'name': 'November rota', 'status': 'published'},
-                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2, 'worked': 3, 'coming': 0, 'people': 0, 'on_duty': 0}
+                     {'workspace_id': 'd', 'name': 'December plan', 'status': 'draft'}], 'unread': 2, 'worked': 3, 'coming': 0, 'people': 0, 'no_sign_in': 0, 'on_duty': 0}
 TO_COME = {**READERS, 'worked': 0, 'coming': 12, 'people': 5}
 
 
@@ -88,6 +97,10 @@ def test_duties_to_come_are_withdrawn_by_name_and_number(client_modules):
     got = dialog(client_modules, rota(), TO_COME)
     assert 'Withdraw 12 duties' in got['text'] and '12 duties still to come leave the schedule. 5 people are told.' in got['text']
     assert 'November rota · Published' in got['rotas'] and not got['asks']  # nothing was worked yet, so nothing to ask
+    alone = dialog(client_modules, rota(), {**TO_COME, 'people': 0})['text']  # the person archiving is the only one affected
+    assert '12 duties still to come leave the schedule. Nobody else is told.' in alone and 'sign-in' not in alone + got['text']
+    for number, said in (1, '1 person has'), (2, '2 people have'):
+        assert f'5 people are told. {said} no sign-in: tell them yourself.' in dialog(client_modules, rota(), {**TO_COME, 'no_sign_in': number})['text']
     assert got['sent'] == [['workspace.archive', {'reason': 'Tidy up', 'worked': True}]]
 
 
@@ -145,7 +158,7 @@ await settle();
 const dialog = [...document.querySelectorAll('dialog')].at(-1);
 const submit = dialog?.querySelector('button[type="submit"]'), first = dialog?.querySelectorAll('button').find(b => b.textContent === 'Change this rota first');
 const text = dialog?.textContent || '', off = Boolean(submit?.disabled), reasons = dialog?.querySelectorAll('textarea').length || 0;
-if (first) { first.click(); await settle(); await settle(); }
+if (first) { first.click(); await until(() => sent.length); }
 console.log(JSON.stringify({open: Boolean(dialog), text, off, reasons, first: Boolean(first), sent: sent.map(c => [c.kind, c.payload]), failures}));
 process.exit(0);
 """
@@ -207,9 +220,9 @@ globalThis.fetch = async (url, init) => { sent.push(JSON.parse(String(init.body)
 mod.askWorked(rows, () => { done++; });
 const dialog = [...document.querySelectorAll('dialog')].at(-1), press = name => dialog.querySelectorAll('button').find(b => b.getAttribute('aria-label') === name);
 const text = dialog.textContent;
-press('Not worked: Test rota').click(); await settle(); await settle();
+press('Not worked: Test rota').click(); await until(() => done === 1);
 const left = dialog.querySelectorAll('li').length;
-press('Worked: September rota').click(); await settle(); await settle();
+press('Worked: September rota').click(); await until(() => done === 2);
 console.log(JSON.stringify({text, left, done, sent: sent.map(c => [c.kind, c.target_id, c.expected_revision, c.payload.worked]), failures}));
 process.exit(0);
 """, [{'workspace_id': 'w1', 'revision': 3, 'name': 'Test rota', 'starts_on': '2026-09-01', 'ends_on': '2026-09-08'},
@@ -227,7 +240,7 @@ globalThis.location = {hash: ''};
 globalThis.fetch = async (url, init) => { sent.push(JSON.parse(String(init.body))); return json({workspace: {id: 'd1', revision: 1}}); };
 const box = mod.archivedHolds([row], () => {}); document.body.append(box);
 const text = box.textContent, press = box.querySelectorAll('button').find(b => b.textContent === 'Change this rota first');
-press.click(); await settle(); await settle();
+press.click(); await until(() => location.hash);
 console.log(JSON.stringify({text, sent: sent.map(c => [c.kind, c.payload]), hash: location.hash, failures}));
 process.exit(0);
 """, {**HELD, 'overlap': {'starts_on': '2026-09-28', 'ends_on': '2026-10-04'}, 'free_from': '2026-10-04',

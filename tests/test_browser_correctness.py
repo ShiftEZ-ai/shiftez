@@ -2,7 +2,7 @@
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, live_server, navigate, sign_in  # noqa: F401
+from .test_browser import browser, live_server, navigate, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -44,6 +44,9 @@ def test_the_fix_list_page_rereads_when_the_complete_check_lands(browser, live_s
         navigate(page, route)
         expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'schedule')
         navigate(page, 'home')
+        # Home's first reads are done, so the next one is the live change's.
+        expect(page.locator('#main')).to_have_attribute('data-loaded-view', 'home')
+        reads_settled(page)
         # The complete check lands (the worker): the stored check is newer, the revision is not. Its live change reaches
         # this tab: Home, which shows rotas, reads again.
         # The SQLite worker cannot push to the forked API. The stream's periodic pulse picks up the committed check.

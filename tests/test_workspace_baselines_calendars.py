@@ -28,6 +28,7 @@ def test_refreshed_working_days_change_the_draft_prorated_minimum(request, backe
     h = request.getfixturevalue(backend)
     draft, policy, replacement = fixture(h, setting, severity)
     today = 3 if setting == "weekend_days" else 6
+    assert rows_for(h.lifecycle(draft, "validate")["validation"], policy)["minimum"]["amount"] == 2
     settings(h, **{setting: replacement})
     checked = h.lifecycle(draft, "validate")["validation"]
     assert rows_for(checked, policy)["minimum"]["amount"] == (today if severity == "mandatory" else 2)

@@ -9,9 +9,8 @@ import pytest
 from pydantic import ValidationError
 
 import packages.domain.rule_explainer as rule_explainer
-from packages.domain.rule_explainer import (_condition_text, _number_text, _person_noun, _rank_group,
-                                             _period_words, _short_number, _summary_short, _text, _when_text,
-                                             explain_rules)
+from packages.domain.rule_explainer import (_condition_text, _number_text, _period_words, _short_number, _summary_short,
+                                             _text, _when_text, explain_rules)
 from packages.contracts.rule_catalogue import (QUESTION_GROUPS, QUESTION_GROUP_ORDER, RULE_CATALOGUE_V2,
                                                 line_comparison, question_group_entry, question_group_for_effective_kind)
 from .test_rule_catalogue_api import approve, line, person, propose
@@ -317,12 +316,6 @@ def test_explainer_direct_restriction_keeps_rank_and_clinic(h):
     assert sentence['who'] == data['categories'][rank]['name']
 
 
-def test_explainer_plain_rank_group_and_cover_nouns():
-    assert _rank_group(['Resident R1', 'Resident R2', 'Resident R3']) == 'Residents (R1–R3)'
-    assert _person_noun('Resident R2', singular=True) == 'resident R2'
-    assert _person_noun('Residents (R1–R3)', singular=False) == 'residents from R1–R3'
-
-
 @pytest.mark.parametrize('rule, expected', [
     ({'kind': 'days_off_run', 'minimum': 2}, 'at least 2 days off together'),
     ({'kind': 'run_length', 'minimum': 2, 'maximum': 5}, 'between 2 and 5 working days in a row'),
@@ -342,25 +335,26 @@ def test_a_run_minimum_never_claims_the_mandatory_maximum_beside_it():
         'at least 2 working days in a row'
 
 
-def _cover_sentence(who, minimum):
+def _cover_sentence(ranks, minimum):
     rule = {'kind': 'minimum_cover', 'minimum': minimum}
-    return _text({'definition': {'rule': rule}}, who, 'All clinics and duties', 'every day', _number_text(rule))
+    return _text({'definition': {'rule': rule}}, ranks or 'Everyone', 'All clinics and duties', 'every day', _number_text(rule),
+                 audience=ranks and f'with rank {ranks}')
 
 
-@pytest.mark.parametrize('who, minimum, expected', [
-    ('Everyone', 1, 'at least 1 person per session'),
-    ('Everyone', 2, 'at least 2 people per session'),
-    ('Everyone', 10, 'at least 10 people per session'),
-    ('Residents (R1–R3)', 1, 'at least 1 resident from R1–R3 per session'),
-    ('Residents (R1–R3)', 10, 'at least 10 residents from R1–R3 per session'),
-    ('Residents (R1–R3)', 19, 'at least 19 residents from R1–R3 per session'),
-    ('Resident R2', 12, 'at least 12 residents R2 per session'),
+@pytest.mark.parametrize('ranks, minimum, expected', [
+    ('', 1, 'at least 1 person per session'),
+    ('', 2, 'at least 2 people per session'),
+    ('', 10, 'at least 10 people per session'),
+    ('Resident R1 to R3', 1, 'at least 1 person with rank Resident R1 to R3 per session'),
+    ('Resident R1 to R3', 10, 'at least 10 people with rank Resident R1 to R3 per session'),
+    ('Resident R1 to R3', 19, 'at least 19 people with rank Resident R1 to R3 per session'),
+    ('Resident R2', 12, 'at least 12 people with rank Resident R2 per session'),
 ])
-def test_explainer_cover_counts_people_in_the_right_number(who, minimum, expected):
-    assert f': {expected} (' in _cover_sentence(who, minimum)
+def test_explainer_cover_counts_people_in_the_right_number(ranks, minimum, expected):
+    assert f': {expected} (' in _cover_sentence(ranks, minimum)
 
 
-@pytest.mark.parametrize('condition', ['', 'ranks are not Residents (R1–R3)', '(conditions apply — see lines)'])
+@pytest.mark.parametrize('condition', ['', 'rank is not Resident R1 (old)', '(conditions apply — see lines)'])
 @pytest.mark.parametrize('level', ['mandatory', 'advisory'])
 def test_explainer_short_summary_drops_dates_when_the_condition_has_brackets(condition, level):
     when, number = '1 November 2026–30 November 2026, every day', 'at most 5 duties'
@@ -404,7 +398,7 @@ def test_explainer_names_tag_references_in_scope_lines():
         {'field': 'tags', 'values': ['teaching']},
     ]}}
 
-    assert rule_explainer._who_text(labels, scope, set()) == 'Teaching and Night'
+    assert rule_explainer._who_text(labels, scope, set()) == ('Teaching and Night', 'from Teaching and Night')
     assert rule_explainer._where_text(labels, scope) == 'Night'
     assert _condition_text(labels, scope['conditions'], complete=True) == (
         '(people include any of Night and clinics include any of Night and tags include any of Teaching)'

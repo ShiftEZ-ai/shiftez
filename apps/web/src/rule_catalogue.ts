@@ -20,7 +20,7 @@ import {dockPanel,closeDock,closeDockKey,rowMark,type Dock,type PanelPosition} f
 import {RULE_FIELDS,SESSION_FIELDS,fieldNoun,conditionBuilder,orderedTrees,conditionsText,supervisorConditions,valueTone,hasEach,eachMark,entriesWords,isDateCondition,placeWord,literalValues,negativeOp,hasRelative,operandText,type ConditionField} from './conditions.js';
 import {lineReach,savedReach,thisWeek,readsReach,lineDates,type LineReach} from './rule_line_reach.js';
 import {highlightRule} from './planner_rules.js';
-import {tagRef,membersOf} from './tags.js';
+import {tagRef,tagLabel,membersOf} from './tags.js';
 import {ruleConditionFields,safetyRule,catalogueEntryOf,MODE_LABELS,type Context} from './forms.js';
 import {type RuleBenchList,rulesDatabase,ruleTreeViews} from './rules_tree.js';
 import {RULE_SCOPES,departmentRules,forgetDepartmentRules,type CapturedRulesSource} from './rules_explained.js';
@@ -74,7 +74,7 @@ export type LinesView={root:HTMLElement;refresh:(filterChanged?:boolean)=>void;i
 export interface RuleLines{ctx:Context;entry:Entry;draft:Draft;/** The draft's lines, then those a waiting proposal adds. */rows:LineRow[];day:string;editable:boolean;names:Namer;marks:RuleViewKey;
   proposed:(id:string)=>boolean;changedLine:(l:RuleLine)=>boolean;reach:(l:RuleLine)=>number|null;inherited:(id:string)=>Inherited|undefined;applied:(id:string)=>AppliedLine|undefined;
   /** What the server says each line replaces, of the draft once it is checked. */replaces:()=>Entry['line_replaces']|undefined;
-  /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;/** A line's finding as a button that says why and opens the other line; '' without one. */check:(l:RuleLine)=>Child;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
+  /** Whether the server's check of the draft as it stands is in. */checked:()=>boolean;/** Why the findings may not be about the draft as it stands (it was changed, and its check is under way or failed); '' when they are. */unsettled:()=>string;issues:(id:string)=>{kind:string;title:string;message:string;other:string}[];pointed:()=>string|null;/** A line's finding as a button that says why and opens the other line; '' without one. */check:(l:RuleLine)=>Child;open:(id:string)=>void;decide:()=>void;openTag:(tag:Row)=>void;
   /** Applies a change to the draft: it is kept, checked and drawn again. */edit:(change:(d:Draft)=>void)=>void;add:(at:HTMLElement)=>void;/** A new line in the editor, already saying this. */start:(part:Partial<RuleLine>)=>void;/** Whether only lines with a finding are asked for (Show these lines). */affected:()=>boolean}
 /** The parts of an open rule's heading, each '' when this person or rule has none. */
 export interface RuleHead{entry:Entry;family:string;about:string;facts:HTMLElement;state:Child[];settings:Child;history:HTMLElement;impact:Child;review:Child;retire:Child;discard:Child;/** Proposes this rule alone, with its settings and any lead conversion. */propose:()=>Promise<void>;/** Why the check holds its changes back; '' when it does not. */held:()=>string}
@@ -845,7 +845,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
       void readOutcome(()=>checkLines(e,{...clone(draft),day:data.day},controller.signal),isCheckEmpty).then(outcome=>{
         if(version!==checkVersion||controller.signal.aborted)return;
         checkOutcome=outcome;
-        if(outcome.status==='unavailable'){found=null;summary();panel.sync();return;}
+        if(outcome.status==='unavailable'){found=null;table.refresh();summary();panel.sync();return;}
         found=outcome.data;learn(draft.lines,found.line_specificity);table.refresh();paint();summary();panel.sync();o.bench?.changed();
       }).catch(err=>{if(version!==checkVersion||controller.signal.aborted||sessionChanged(err))return;throw err;});},300);};
   const words=checkWords(e,()=>draft.lines,names);
@@ -1023,7 +1023,7 @@ export function rulePage(ctx:Context,target:HTMLElement,data:Catalogue,e:Entry,o
     bulk:editable?ids=>bulkActions(e,ids,draft,changed,refresh):undefined});
   const table:LinesView=o.bench?o.bench.lines({ctx,entry:e,draft,rows,day:data.day,editable,names,marks,proposed:id=>proposedIds.has(id),
     changedLine:l=>!proposedIds.has(l.id)&&savedJSON.get(l.id)!==JSON.stringify(l),reach:reachOf,inherited:inhOf,applied:appliedOf,
-    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found,issues:issuesOf,pointed:()=>pointed,check:checkCell,
+    replaces:()=>found?.line_replaces??(!changes()?e.line_replaces:undefined),checked:()=>!!found,unsettled:()=>found||!changes()?'':checkOutcome?.status==='unavailable'?'Not checked':'Being checked',issues:issuesOf,pointed:()=>pointed,check:checkCell,
     open:id=>proposedIds.has(id)?decideProposal():panel.open(id),decide:decideProposal,openTag:o.openTag,edit:change=>{change(draft);changed();},
     add:at=>newLinePicker(ctx,e,at as HTMLButtonElement,draft,changed,id=>panel.open(id)),
     start:part=>{const line:RuleLine={...newLine(e),numbers:{},...part};pendingLines.set(e.id,line);panel.open(line.id);},affected:()=>onlyAffected},lineTable):lineTable();
@@ -3718,7 +3718,7 @@ export function unlistedNote(ctx:Context,rules:Row[],o:Options):HTMLElement|''{
   if(inForce.length)box.append(`${plural(inForce.length,'more rule')} in force: `,...names(inForce,readsRules(ctx)&&o.parts[0]!==inForce[0].definition.rule.id),'.');
   if(waiting.length)box.append(inForce.length?' ':'',waiting.length>1?'Open these rules here: ':'Open this rule here: ',...names(waiting,false),` (${WAITING.toLowerCase()}).`);
   return box;}
-const recordName=(ctx:Context)=>(kind:string,id:string)=>labelOf((ctx.catalogues[kind]||[]).find(r=>r.id===id));
+const recordName=(ctx:Context)=>(kind:string,id:string)=>{const r=(ctx.catalogues[kind]||[]).find(r=>r.id===id);return r?labelOf(r):tagLabel(ctx,id)||labelOf(r);};
 /** What an older rule does, in words (its Effect in Other pending rules). */
 export const olderEffect=(ctx:Context,p:Row)=>ruleSentence(p.definition.rule,p.definition,recordName(ctx));
 /** May check an older-kind proposal against current rotas (its Review). */

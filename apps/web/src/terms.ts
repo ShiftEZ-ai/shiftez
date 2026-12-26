@@ -136,3 +136,7 @@ export function requestKindWord(r: RequestRowLike): string {
 export const RULE_ENDING_DAYS = 30, LINE_ENDING_DAYS = 60;
 /** Why a safety rule can never be retired by one person: said wherever retirement is set or done. */
 export const SAFETY_RETIREMENT_NOTICE='Retiring a safety rule needs approval from at least two different people because it can reduce protection.';
+
+/** What Remove personal details says before it runs. `clearsAbsenceNotes`: the organisation's setting clear_leaver_absence_notes. */
+export const removeDetailsText=(clearsAbsenceNotes:boolean)=>{const texts='notes and document references on their absence reports';
+  return `For people who have left. Their name, contact and staff details, private leave reasons and notes, ${clearsAbsenceNotes?`the ${texts}, `:''}calendar links, sign-in and rows in applied imports are removed for good; they appear as “Former staff member”. ${clearsAbsenceNotes?'':`The ${texts} are kept, as your organisation’s settings say. `}The dates and kinds of their leave and absences stay. Rotas, publications and the audit log keep what they recorded. Announcements, events and messages stay as written. In records about the person, such as the reason for a duty, the name is replaced. E-mails and push messages already delivered cannot be called back.`;};

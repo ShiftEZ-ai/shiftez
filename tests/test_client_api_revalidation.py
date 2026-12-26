@@ -52,7 +52,7 @@ def test_a_repeat_read_revalidates_with_its_etag_and_sign_out_forgets_it(client_
                            {'tag': None, 'cache': 'no-store'}]
 
 
-@pytest.mark.parametrize("case", ["same", "same-rollout", "different", "unchanged", "abandoned", "still-expired"])
+@pytest.mark.parametrize("case", ["same", "same-rollout", "different", "unchanged", "abandoned", "still-expired", "unreachable"])
 def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_modules, case):
     script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
       const scenario=process.argv[1], same=scenario.startsWith('same'), sent=[], expired=[];
@@ -66,6 +66,7 @@ def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_
         const headers=new Headers(options.headers);
         sent.push([path,options.method||'GET',headers.get('X-Session-Id'),headers.get('X-CSRF-Token')]);
         if(path==='/api/me')return new Response('{}',{headers:initial});
+        if(path==='/auth/session'&&scenario==='unreachable')throw new TypeError('no answer');
         if(path==='/auth/session')return scenario==='different'?fail():new Response(null,{status:204,headers:initial});
         if(path==='/api/write'){
           if(firstWrite)throw Error('write replayed');
@@ -103,9 +104,10 @@ def test_pending_read_only_retries_after_confirmed_same_session_rotation(client_
         assert got == {'sent': [opened, read, proof, read], 'expired': ['SESSION_EXPIRED'],
                        'read': 'SESSION_EXPIRED', 'write': None, 'stream': None}
     else:
-        assert got['sent'] == [opened, read] + ([proof] if case == "different" else [])
+        assert got['sent'] == [opened, read] + ([proof] if case in {"different", "unreachable"} else [])
         assert got['read'] == ('PAGE_LEFT' if case == "abandoned" else 'SESSION_EXPIRED')
-        assert got['expired'] == ([] if case == "abandoned" else ['SESSION_EXPIRED'])
+        # The key has changed, and the server could not be asked about it: the session may still be good.
+        assert got['expired'] == ([] if case in {"abandoned", "unreachable"} else ['SESSION_EXPIRED'])
 
 
 @pytest.mark.parametrize("result", ["success", "refused"])
@@ -259,3 +261,73 @@ def test_a_finished_request_leaves_no_listener_on_the_pages_signal(client_module
     assert {name: got[name][:2] for name in ('answered', 'refused', 'broken')} == dict.fromkeys(('answered', 'refused', 'broken'), [1, 0]), got
     assert got['answered'][2] == 'answered' and got['refused'][2] == 'NO', got
     assert got['left'] == [True, 0], got
+
+
+@pytest.mark.parametrize(('answers', 'how', 'covers', 'soon', 'late'), [
+    (['fails', 'good'], '', [], 0, 0),
+    (['fails', 'ended'], '', ['SESSION_EXPIRED'], 0, 6),
+    (['fails', 'fails'], '', ['SIGN_IN_UNCHECKED'], 1, 6),
+    (['hangs'], '', ['SIGN_IN_UNCHECKED'], 8, 14),
+    (['hangs'], 'sleeps', ['SIGN_IN_UNCHECKED'], 1, 5),   # the computer slept for a minute: no timer ran, the clock on the wall did
+    (['busy'], '', ['SIGN_IN_UNCHECKED'], 1, 6),
+    (['busy', 'good'], '', [], 0, 0),                     # an overloaded server has not said that the session ended
+    (['left', 'fails', 'good'], '', [], 0, 0),            # the page gave its read up; the next question met one brief fault
+    (['fails', 'fails'], 'page left', [], 0, 0),          # its question does not follow to the next page
+    (['fails', 'fails'], 'page left, the app asked too', ['SIGN_IN_UNCHECKED'], 1, 6),
+], ids=['one brief fault', 'ended after a fault', 'fails twice', 'never answers', 'sleeps', 'always busy', 'busy once',
+        'given up, then one fault', 'page left', 'page left, the app asked too'])
+def test_a_page_whose_session_cannot_be_checked_is_covered_soon(client_modules, answers, how, covers, soon, late):
+    """The key has changed, and the server cannot be asked about it. Reads sent in the same second are one fault, and later reads
+    do not start the wait again. One second here is 50 ms, for the timers and for the clocks."""
+    script = f"const answers={json.dumps(answers)},how={json.dumps(how)},api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
+      const real=globalThis.setTimeout,scale=20,clock=performance.now.bind(performance);globalThis.setTimeout=(run,ms,...rest)=>real(run,(ms||0)/scale,...rest);
+      const every=globalThis.setInterval;globalThis.setInterval=(run,ms,...rest)=>every(run,(ms||0)/scale,...rest);
+      let slept=0;Date.now=()=>1e12+clock()*scale+slept;performance.now=()=>clock()*scale;const began=performance.now(),seconds=()=>(performance.now()-began)/1000,seen=[],bus=new EventTarget();
+      globalThis.window=Object.assign(bus,{setTimeout:globalThis.setTimeout,clearTimeout});
+      globalThis.document={cookie:'rota_csrf=first'};
+      window.addEventListener('session-expired',e=>seen.push([e.detail.code,seconds()]));
+      const headers={'X-Session-Id':'original-session'};let ended=false,proved=false,proofs=0,from=0;
+      globalThis.fetch=async(path,options)=>{
+        if(path==='/auth/session'){
+          const answer=answers[Math.min(proofs++,answers.length-1)];
+          // Every read of the first moment meets the same fault.
+          if(proofs<=8&&seconds()-from<1&&answers[0]==='fails')throw new TypeError('no answer');
+          if(answer==='hangs')return new Promise((_,no)=>options.signal.addEventListener('abort',()=>no(new DOMException('late','AbortError'))));
+          if(answer==='busy')return new Response(null,{status:502});
+          if(answer==='left')return new Promise((_,no)=>options.signal.addEventListener('abort',()=>no(new DOMException('left','AbortError'))));
+          const now=answers[0]==='left'?answer:answers[1];if(now==='fails')throw new TypeError('no answer');
+          proved=now==='good';return new Response(null,{status:proved?204:401,headers});}
+        if(!ended||proved)return new Response('{}',{headers});
+        return new Response(JSON.stringify({error:{code:'SESSION_EXPIRED',message:'ended'}}),{status:401});};
+      await api.request('/api/me');
+      ended=true;document.cookie='rota_csrf=second';from=seconds();
+      const read=n=>api.request('/api/read?'+n,how.startsWith('page left')&&(n||how==='page left')?{signal:api.pageReadSignal()}:{}).catch(()=>{});
+      if(how==='sleeps')real(()=>{slept=60_000;},1500/scale);
+      if(how.startsWith('page left'))real(()=>api.leavePage(),1500/scale);
+      if(answers[0]==='left'){const page=new AbortController();void api.request('/api/read',{signal:page.signal}).catch(()=>{});real(()=>page.abort(),500/scale);}
+      else for(let n=0;n<8;n++)if(how==='page left')void read(n);else real(()=>void read(n),n*100/scale);  // all at once: a busy computer spreads timers over more than the second
+      if(answers[0]==='hangs')for(let n=8;n<14;n++)real(()=>void read(n),(n-7)*1000/scale);
+      await new Promise(done=>real(done,16_000/scale));
+      console.log(JSON.stringify({codes:seen.map(([code])=>code),after:seen.map(([,at])=>at-from)}));process.exit(0);
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    got = json.loads(out.stdout)
+    assert got['codes'][:1] == covers, got
+    assert all(soon <= at for at in got['after'][:1]) and all(at <= late for at in got['after'][:1]), got
+
+
+def test_the_question_whether_the_session_holds_is_no_use_of_it(client_modules):
+    """Asked of the one address the server does not count as use, about this page's own session only."""
+    script = f"const api=await import({json.dumps((client_modules/'api.js').as_uri())});" + """
+      const headers={'X-Session-Id':'original-session'},asked=[];let answer=()=>new Response('{}',{headers});
+      globalThis.window=new EventTarget();globalThis.document={cookie:'rota_csrf=first'};
+      globalThis.fetch=async(path,o)=>{asked.push([path,o.method||'GET',new Headers(o.headers).get('X-Session-Id')]);return answer();};
+      const seen=[await api.sessionHolds()];await api.request('/api/me');asked.length=0;
+      for(answer of [()=>new Response(null,{status:204,headers}),()=>new Response(null,{status:204,headers:{'X-Session-Id':'other'}}),
+        ()=>new Response(null,{status:401}),()=>new Response(null,{status:503}),()=>{throw new TypeError('no answer');}])seen.push(await api.sessionHolds());
+      console.log(JSON.stringify({seen,asked:[...new Set(asked.map(String))]}));
+    """
+    out = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, timeout=15)
+    assert out.returncode == 0, out.stderr
+    assert json.loads(out.stdout) == {'seen': [False, True, False, False, None, None], 'asked': ['/auth/session,HEAD,original-session']}

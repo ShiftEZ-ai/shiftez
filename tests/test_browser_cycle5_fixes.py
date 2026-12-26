@@ -184,7 +184,9 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         page.route(re.compile(r'.*/api/fairness/goals\?.*'), alike)
         navigate(page, 'insights/fairness')
         october(page)
-        titles = section(page, 'goals').locator('.fx-goal-name h3').all_text_contents()
+        goals = section(page, 'goals')
+        # The leading goal is an article named by its title; the others have a heading.
+        titles = [goals.locator('.fx-goal.lead').get_attribute('aria-label'), *goals.locator('.fx-goal-name h3').all_text_contents()]
         assert len(titles) == 4 and len(set(titles)) == 4, titles
         assert 'Consultant · Duties · Shared equally' in titles, titles
         assert 'Resident · Duties' in titles, titles
@@ -194,7 +196,8 @@ def test_compare_with_names_each_goal_by_what_tells_it_apart(browser, live_serve
         assert not any(re.search(r'\(\d+\)$', t) for t in titles), titles
         choices = section(page, 'distribution').get_by_label('Compare with', exact=True).locator('option').all_text_contents()
         assert len(choices) == len(set(choices)) == 5, choices  # the reference and the four goals
-        assert [c for c in choices if c != 'Reference (not a goal)'] == titles, (choices, titles)
+        # The page leads with the goal most people are outside of; the list keeps the goals' own order.
+        assert sorted(c for c in choices if c != 'General guide (not a goal)') == sorted(titles), (choices, titles)
     finally:
         context.close()
 

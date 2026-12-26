@@ -161,12 +161,16 @@ def test_hover_pin_highlight_and_exception_markers(browser, live_server, h):
 HIGHLIGHTED = [('month', '.wl-line', 'name'), ('month', '.wl-day-head', 'day'), ('day', '.wl-session', 'name'), ('day', '.pchip', 'name'),
                ('coverage', '.wl-cell', 'name'), ('year', '.wl-yc', 'name')]
 ON_A_PHONE = [('month', '.ag-item', 'name'), ('month', '.ag-head', 'day')]
-DRAWN = """places => {const token = name => {const n = document.body.appendChild(document.createElement('i')); n.style.color = `var(${name})`;
+DRAWN = """async places => {
+  // At rest: the ring and the colours fade in.
+  for (let moving; (moving = document.getAnimations().filter(a => a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity)).length;)
+    await Promise.allSettled(moving.map(a => a.finished));
+  const token = name => {const n = document.body.appendChild(document.createElement('i')); n.style.color = `var(${name})`;
     const c = getComputedStyle(n).color; n.remove(); return c;};
   const look = n => {const c = getComputedStyle(n); return {ring: c.boxShadow, fill: c.backgroundColor, words: c.color};};
   const all = [...document.querySelectorAll(`.planner-main.rk-dim :is(${places})[data-rk]`)];
   return {lit: all.filter(n => n.matches('.rk-hit')).map(look), dimmed: all.filter(n => !n.matches('.rk-hit')).map(look),
-    accent: token('--accent'), muted: token('--muted'), neutral: [token('--sub'), token('--surface'), 'rgba(0, 0, 0, 0)']};}"""
+    accent: token('--accent'), muted: token('--muted'), neutral: [token('--sub'), token('--subtle'), token('--surface'), 'rgba(0, 0, 0, 0)']};}"""
 
 
 @pytest.mark.parametrize('scheme', ['light', 'dark'])

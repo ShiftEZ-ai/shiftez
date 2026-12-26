@@ -74,7 +74,7 @@ def test_per_account_caches_are_forgotten_on_session_reset():
 
 
 def test_schedule_leave_uses_the_shared_cache_cleared_on_session_reset():
-    schedule = (SRC / "schedule.ts").read_text(encoding="utf-8")
+    schedule = (SRC / "schedule_data.ts").read_text(encoding="utf-8")
     start = schedule.index("export function scheduleLeave(")
     assert "return keptRead(" in schedule[start:schedule.index("\n}", start)]
 

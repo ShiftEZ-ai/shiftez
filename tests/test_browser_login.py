@@ -95,6 +95,12 @@ def test_a_slow_start_up_waits_quietly_then_offers_retry(browser, live_server, h
         page.reload()
         boot = page.locator("#main.boot")
         expect(boot.locator(".loading")).to_have_count(1)
+        # The read's own minute starts with the read: the app's code comes first.
+        for _ in range(150):
+            if held:
+                break
+            page.wait_for_timeout(100)
+        assert held, "start-up never asked for the account"
         page.clock.run_for(3500)
         expect(boot.locator(".loading > .sr-only")).to_have_text(re.compile(r"Connecting to .+…"))  # for screen readers
         expect(boot.locator(".sk-slow, .spinner")).to_have_count(0)  # nothing drawn over the line reviewed

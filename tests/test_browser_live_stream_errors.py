@@ -25,7 +25,6 @@ def stream_says(page, event, data):
             route.continue_()
     page.route(lambda url: urlsplit(url).path == '/api/events', answer)
     page.reload()
-    expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=PAGE_LOAD_MS)
     return opened
 
 
@@ -33,6 +32,7 @@ def test_a_stream_error_reconnects_without_signing_out(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
         opened = stream_says(page, 'error', '{"retry": true}')
+        expect(page.get_by_role('button', name=re.compile(r'^Account menu, '))).to_be_visible(timeout=PAGE_LOAD_MS)
         for _ in range(1000):  # bounded: two frames a round; the first retry waits 0.5 to 1 s
             if len(opened) >= 2:
                 break
@@ -47,7 +47,7 @@ def test_a_stream_error_reconnects_without_signing_out(browser, live_server):
 def test_an_expired_stream_shows_the_session_ended_sign_in(browser, live_server):
     context, page = sign_in(browser, live_server, 'coordinator')
     try:
-        stream_says(page, 'expired', '{}')
-        expect(page.get_by_text(ENDED)).to_be_visible()
+        stream_says(page, 'expired', '{}')  # the sign-in may cover the page as soon as it is drawn
+        expect(page.get_by_text(ENDED)).to_be_visible(timeout=PAGE_LOAD_MS)
     finally:
         context.close()

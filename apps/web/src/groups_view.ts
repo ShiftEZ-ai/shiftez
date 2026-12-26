@@ -5,7 +5,8 @@
  *  - Fix list › Group: Scheduling group: Mine to fix · Linked to <group> · Other groups (quiet, no actions) · No group.
  *  - A group row: initials · group · owner · state ("3 must fix" / "Ready"), the same in the Fix list, Submit and Approve. */
 import {el,badge,plural,icon,type Child,needText,legend,avatar} from './dom.js';
-import {causeRows,fixRow,mustWords,checkedAgo,type FixCause,type FixHooks} from './fix_list.js';
+import {causeRows,fixRow,type FixCause,type FixHooks} from './fix_list.js';
+import {mustWords,checkedAgo} from './fix_facts.js';
 
 export type Classification='mine'|'coupling'|'other_pending'|'unassigned';
 export type Attribution={classification:Classification;group_ids?:string[];responsible_group_ids?:string[];required_group_ids?:string[];complete?:boolean};

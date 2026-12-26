@@ -1,6 +1,10 @@
 import {covered,coverPage,uncover,onceUncovered} from './signin_cover.js';
+import {segment} from './segment.js';
+import {feedbackAhead,feedbackForm,feedbackPage,installFeedback,openFeedback,SHORTCUT as FEEDBACK_KEY} from './feedback_open.js';
+import {publishedPaper,notChecked,proofSaid,scheduleLook,rulesLook,workloadAnswer,answerLine,layoutOfView,samePrint,highlightFocus,placeLimit,scheduleEmpty,findsPerson,organisationSection,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,plannerPanels,resolveQueue,startResolve,plannerSessions,scheduleNav,layered,calendarDays,dayTimeline,scheduleGrid,refreshPeople,bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView,mountRules,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,publishedSession,changesChip,markChanges,loadChanges,sessionChangesSignature,replaceNext,stagedCoverage,changedSessions,markDiff,openAmendment,viewSettings,fixListPage,fixPanelNodes,fixPills,fixGate,fixRow,fixLevel,reviewItemsOf,reviewedWithRota,outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,readyWords,scoreTile,tile as statTile,scoreChange as statChange,runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,candidateReview,scoreReview,rankedTurnDetails,openReconciliationPanel,closureProposalPanel,checkIssues,checkSection,checkAge,draftConfigPanel,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel,lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota,exportDialog,buildPrintData,scoreCheckPage,issuesPage,reviewPanel,approvalDialog,staffingDialog,draftImpact,scorePill,scoreWhy,shownScore,scoreDelta,timesOfDay,ruleCataloguePage,readRuleCatalogue,relaxForPerson,promoteAdjustment,simplifyPanel,conversions,conversion,dutyStaffingReviews,allLimits,levelBadge,limitPill,numbersEl,numbersBlock,perWords,whoShort,whereShort,whoWhen,plainLines,exceptionList,exceptionsEditor,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines,catalogueDiffNodes,retireConfirmation,restoreConfirmation,perPersonEditor,spreadFields,departmentSection,displaySection,sessionsSection,historyButton,brandingSection,autoscheduleSection,schedulingGroupsPage,aiProviderPage,integrationsPage,signInConfigPage,notificationPolicyPage,systemDeliveryPage,connectedAgentsPage,probeAdminAgentGrants,recentAgentCallsSection,tagsPage,rotationBoard,recurringSessions,timesOfDayPage,leaveAllowanceSettings,dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming,labelBody,routingPage,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText,staffImportSection,bulkEditorPage,protectedTimeRule,personProfilePanels,personSections,personTabs,profileSection,profileRow,peopleTimeline,configurationImpact,coverConfirmation,notifyPublishedImpact,openRulesWords,copyNumbers,availabilityFields,setRuleNumber,fairnessPage,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,exportDownloadRow,personalCalendarExportRow,wishesPanel,planningOf,requestsPage,timelineAvailable,healthStrip,changePasswordDialog,notificationsPanel,sheetStagedCount,forgetLastBatch,endStalePreview,resetFairness,restoreFairnessViews,restoreRulesViews,restoreRulesScroll,requestsWaiting,refreshRequests,readRulesAhead,accountPages,configCode,consentPages,insightsCode,peopleCode,plannerCode,requestsCode,rulesCode} from './page_code.js';
+import {calendarProtectionPanel,catalogueForm,workspaceForm,draftContextForm,shiftForm,relationshipForm,programmeEligibilityForm,policyForm,exceptionForm,availabilityForm,runBulk,openChange,openStaged,ruleReview,forms,bulkChanges,provideSheet} from './openers.js';
+import {preload,warm} from './lazy.js';
 import {RANKED_OFF,RANKED_TURNS} from './balance_goal.js';
-import {rankedTurnDetails} from './ranked_review.js';
 import {watchJob,watchedJobs,ownChange,serverNow,sessionHolds,sessionInDoubt,SIGN_IN_UNCHECKED} from './api.js';
 import {SIGNED_OUT_AT,LEGACY_SIGNED_OUT_AT,SIGNED_OUT_KEYS,SESSION_CHANNELS,stored,store} from './storage_names.js';
 import {sameControl,type ControlKey} from './focus_key.js';
@@ -13,11 +17,8 @@ import type {DutyCalendar} from './agenda.js';
 import {openAbsenceReplacement,slot as sessionSlot} from './published_changes_api.js';
 import {endRotaVisit} from './rota_visit.js';
 import {quotaPanel,quotaUnits,type QuotaRow} from './quotas.js';
-import {staffingDialog} from './staffing.js';
-import {draftImpact} from './draft_impact.js';
 import {sendOnceMore} from './duty_now.js';
-import {configurationImpact,coverConfirmation,coverLines,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
-import {dutyStaffingReviews} from './duty_staffing.js';
+import {coverLines,type Impacts} from './configuration_impact.js';
 import {onSaveDrawn,expectRoom,restackToasts,helpHeading,aOrAn,shownName,holdOnRefusal,FOCUS_CONTROLS,returnFocus,openerOf,SECTION_CONTENT_ID,configSectionLayout,focusSkipTarget,controlKey,keepFocus,probeValidity,bidi,isolate,awaitAdoption,awaitAdoptionOnShow,awaitAdoptionPrefix,footerAct,duration,desktopNotice,helpButton,attachHelp,closeDialogs,brandEmblem,brandShort,deploymentBadge,signedOutCard,focusQuietly,markTag,inlineCheck,grants,type Permission,ruleFacts,phoneQuery,spanLabel,formatDutySpan,formatDutyDays,legend,statusLabel,pairWords,announce,compact,relabel,fitRow,trackStatusFooter,closeOrphanPopover,closePopover,adoptPopover,footerStatus,liftFooterStatus,alive,buildingPage,whenPageMounts,reportError,dropHoverCard,keepHover,enhanceTooltips,roleLabel,multiPick,plural,agree,setTypeColours,setRankColours,rankColour,setWeekStart,setWeekend,weekdayOptions,typeColour,icon,el,field,area,select,check,multi,button,note,badge,viewOnlyBadge,empty,emptyLine,unlinkedEmpty,sectionHead,notify,labelOf,table,showDialog,formDialog,confirmAction,leaveGuard,askDirtyDialog,dateUnits,formatDate,formatTime,formatDay,toLocal,iconButton,popover,menuItem,hoverCard,tagChip,colourOf,autoCode,uniqueCodes,codeRules,withIcon,routineReason,armed,saveBar,tabs,revealSelectedTab,rovingList,type IconName,type Child,type Field,type Choice,WEEKDAYS,weekOrder,weekdayNames,statusBadge,statusTone,historyDialog,type Tone,approvalPending as pendingApproval,readFailed,unavailableNote,errorWords,releaseToasts,holdsLists,refused,notifyWaiting,notifyUndone,departmentToday,toastClause,type Legend,hasAccess,CAPABILITY,roleForCapability,avatar,factLine,disabledWhy,PAGE_WHY,failedNote,checkTarget,reportButton,collator,keepPresses,holdPress,focusRedrawnMain,passArmed,pressLostWords,popoverWouldClose,pressing,pressEnds,whenPressEnds,redrawAfterPress,behind,setBehind,endPresses,orHeld,keptListFailed,pageListFailed} from './dom.js';
 import {pillList,trackWidths} from './table_menu.js';
 import {teamOrder,teamGroups} from './planner_teams.js';
@@ -30,14 +31,12 @@ import {recoveryAccountKey,providerRecoveryLink,providerRecoveryStart,providerRe
 import {applyTheme,setTheme,theme,isDark,motionStill,setMotionStill,navPinned,setNavPinned,clearPrefs,nameMode,setNameMode,type Theme,type NameMode,setDepartmentNames,ownNameMode} from './theme.js';
 import {openPalette,compactSearch,type PaletteItem} from './palette.js';
 import type {FilterName,LeftOut} from './export_filtered.js';
-import {exportDialog,awayMap,publishedExportSource,type ExportSource,type ExportGroups,type ServerExportContext,type ServerExportRota,type ServerExportShiftRef} from './schedule_export.js';
-import {checkWorth,PUBLICATION_CHECK} from './export_render.js';
-import {buildPrintData,publishedPaper,type PrintSession} from './schedule_print.js';
-import {layoutOfView} from './export_layout.js';
-import {samePrint} from './print_presets.js';
-import {scheduleGrid} from './schedule_grid.js';
+import {type ExportSource,type ExportGroups,type ServerExportContext,type ServerExportRota,type ServerExportShiftRef} from './schedule_export.js';
+import {type PrintSession} from './schedule_print.js';
+import {awayMap,checkWorth,publishedExportSource,PUBLICATION_CHECK} from './export_data.js';
 import {DIMENSIONS,TIME_AXES,isDim,personDim,dimOf,type Dim,type Column as GridColumn} from './schedule_dimensions.js';
-import {scheduleEmpty,SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,scheduleNav,layered,calendarDays,dayTimeline,overlapChoice,scheduleLeave,type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {type SchedView,type SchedRange,type LayerMode,type Period,type ScheduleLayer,type Overlaps,type OverlapValue} from './schedule.js';
+import {SCHED_VIEWS,VIEW_RANGE,RANGE_NAMES,LIVE,scheduleDefaultLanding,phoneScheduleScope,footerIsPublished,sessionUnitsBadge,periodFor,weekOf,clipDays,chunkStarts,sessionPieces,joinWindows,linkMoved,stepAnchor,periodLabel,overlapChoice,scheduleLeave} from './schedule_data.js';
 import {orderPublishedVersions,orderInsightsPublications,defaultInsightsPublication,publishedVersionPeriod,type PublishedVersionRow} from './published_versions.js';
 import {hasCheck,paperCounts,neverChecked,calendarPeriod,addDays,copyDays,touchesDay,filterShifts,isClosed,closureText,absentFrom,setCheckEnded,findingsNow,coverageNow,outOfDate,checkWords,grantOverlap,membershipCovers,LAYER_DEFAULTS,savedLayers,type PlanRange} from './planner_logic.js';
 import {normalSearch,recordMatcher,fieldMatcher,searchParam,serverCapability,type SearchOptions} from './search.js';
@@ -66,22 +65,19 @@ let scheduleLetter:((key:string)=>unknown)|null=null;
 let scheduleLinked:''|'link'|'kept'='';
 import {clashNote,cancelButtons,setClashRecheck,type Clash} from './double_booking.js';
 import {personPill} from './person_pill.js';
-import {notChecked,highlightFocus,dutyColour,teamLayout,openSession,coverOf,sessionSummary,assignCandidate,inlineFill,removeAssignment,toggleHelp,helpOpen,closeWeekPanel,leaveWeekPanel,stopAsking,queueFill,type FillIssue,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout,plannerPanels,resolveQueue,startResolve,plannerSessions,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
+import {type FillIssue,type WeekHooks,type MenuTarget,type MenuEntry} from './planner_week.js';
+import {dutyColour,weekView,collapsed,shownGroups,SESSION_GROUPS,isSessionGroup,weekLayoutNow,setWeekLayout} from './week_state.js';
 import {propertiesOf,setDepartmentProperties,itemParts,itemHead,sessionCode,shiftPlace,ITEM_DRAWS,type ItemSurface} from './schedule_item.js';
 import {setupGuidePage,setupSteps,dataHealth,attachEmptySetup,missingSetup,notifyAdded,pickerEmpty,stepDone,setupCounts,type RankCodeClash} from './setup_guide.js';
 /** SW3-D-11: the last read outcome of ranks sharing a short code (Data health and its nav count). */
 let rankCodeClashes:ReadOutcome<RankCodeClash[]>|null=null;
 let plannerViewsLast:SavedView<any>[]=[];
-import {staffImportSection} from './staff_import.js';
 import {lostQuestion,textFile} from './text_file.js';
-import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME} from './api.js';
+import {notReadable,notAnswered,knowRevision,UnavailableChange,keptReads,forgetReads,probeWorkers,workersKnown,reprobeWorkers,serverChecking,transientRead,serverRefused,oidcDepartments,oidcChoose,oidcCancel,get,rotaMeta,rotaWhole,forgetRotaRead,forgetInflight,request,newest,background,freshBackground,leavePage,pageReadSignal,readsAsked,onUndone,undoInPlace,applyUndone,type Undone,command,READ_ONLY_COMMANDS,takeUndo,login,logout,instant,download,clearSessionState,readAfresh,ApiError,sessionChanged,ownErrors,sessionKey,savingNow,signingOutNow,readsDone,WITHDRAWN,knownRevision,onSessionReset,awaitingApproval,withdrawApprovals,identify,rotateIfDue,ROTATED,sessionRecovery,probeSession,guardDraftEdits,awaitJob,ROTA_DECISIONS,redoDraft,undoLatestDraft,serverHealth,automatic,ownSavingNow,ownUnconfirmedNow,unconfirmedRotaIds,unconfirmedMark,unconfirmedReceipts,settleUnconfirmed,clearUnconfirmedSave,stepSaveBlock,isStepBlockingSave,confirmingNow,savingWords,updatingNow,UPDATING_WORDS,openingPage,applyWrote,APPLY_CONFIRMED,clientHeaders,readOutcome,outcomeData,type ReadOutcome,committedCommand,SAVE_OUTCOME,hasSessionCookie} from './api.js';
 import {brand,brandLogo,bundledLogos,applyBranding,parseBranding,documentTitle} from './brand.js';
-import {brandingSection} from './branding_settings.js';
 import {bulkSelection,setBulkContext,registry,editRoles,collectionAction,commandConfirmation,type BulkAction,type SelectionValue} from './bulk.js';
 import {relatedPage,refreshRelated} from './bulk_children.js';
-import {setRuleNumber} from './bulk_rule.js';
-import {bulkEditorPage,setSheetContext,sheetStagedCount} from './sheet.js';
-import {runBulk,openChange,openStaged,type BulkChange} from './bulk_change.js';
+import {type BulkChange} from './bulk_change.js';
 import {SHOW_AFTER,SLOW_AFTER,READ_TIMEOUT,busyLabel,joinRun,dropRun,WAIT_WORDS,flight,skeleton,stillLoading,working,settle,reveal,track,busy,fadeOut,topProgress,swap,delayed,elapsed,clock,observeSize,say,type Shape} from './loading.js';
 import {checkRuntimeMs,stoppedWords,causeOf,causeWords} from './job_state_api.js';
 import {jobStop,jobStopWords,checkStopWords,offersReport,stopCode} from './job_stops.js';
@@ -92,9 +88,10 @@ import type {DetailsHost} from './details_records.js';
 import {peopleGroupWords,setPeopleGroup} from './people_group.js';
 import {type DockOptions,sidePanel,panelResizeButton,forgetPanelWidths,dockPanel,closeDock,closeDockKey,dockKey,dockDirty,dockLeave,dockOutlived,dockRevision,keepDock,markOpen,rowMark,type Dock,type PanelPosition} from './side_panel.js';
 import {dataTable,inTurn,newestView,viewsNow,keepShown,takeView,renderPager,renderMorePager,conditionFilter,joinFilter,holds,mentions as conditionsMention,holdsForSomeone,tableFilters,tableAsOf,tableStateId,readTableViewsAhead,tableSearch,tableSearchOptions,tableServerConditions,openFiltered,clearTableViews,restoreTableViews,holdTableState,tableColumns,sameColumns,setTableColumns,type TableColumns,captureTableScroll,restoreTableScroll,setTableAccount,fetchViews,readViews,savedViewItems,viewActions,collectionToolbar,optionMenu,openingView,type BuiltinView,type SortValue,type ToolbarSpec,type SavedView,type EditSpec,type RowAction,type Column,type SortKey} from './table_view.js';
-import {peopleView,refreshPeople,findsPerson,PEOPLE_GROUPS,PEOPLE_SORTS} from './planner_people.js';
-import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,LINE_KINDS,lineField,lineLabel,lineWho,isOrder,perPersonEditor,settingLabel,settingOptions,spreadFields,MODE_LABELS,lineSetting,lineHasNumber,protectTimeForm,protectedTimeRule,calendarProtectionPanel,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,catalogueForm,workspaceForm,draftContextForm,shiftForm,sessionsHeld,unrestrictedEdits,relationshipForm,programmeEligibilityForm,availabilityForm,availabilityFields,leaveTypePicker,LEAVE_RECORD_KINDS,policyForm,quotaLimits,quotaNumberLabel,exceptionForm,safetyRule,allowsException,staffNeeded,type Context} from './forms.js';
-import {recurringSessions,seriesGroups} from './recurring_sessions.js';
+import {type Context} from './forms.js';
+import {peopleView,PEOPLE_GROUPS,PEOPLE_SORTS} from './people_state.js';
+import {RULE_KINDS,RULE_NUMBER_FIELD,RULE_TOPICS,ruleTopic,lineField,lineLabel,lineWho,isOrder,settingLabel,settingOptions,MODE_LABELS,lineSetting,lineHasNumber,catalogueEntryOf,ruleConditionFields,activeOn,displayOrder,storedOrder,peopleChoices,colourSwatches,sessionsHeld,unrestrictedEdits,LEAVE_RECORD_KINDS,quotaLimits,quotaNumberLabel,safetyRule,allowsException,staffNeeded} from './form_facts.js';
+import {seriesGroups} from './series_groups.js';
 import type {Me,Row,PersonRow,Catalogues,WorkspaceData,Evaluation,Finding,PublicData,PlannerSession,DutyRevisions} from './types.js';
 import {fillOptions} from './candidates.js';
 import {applyEditDelta,applyCommittedShiftRows,exactEditDelta,applyDecision,applyCheckDelta,checkOfShown,compareCheckedAt,keepNewerDraft,withoutOwnCheck,remoteEdit,hasListChange,missingCatalogueRefs} from './edit_delta.js';
@@ -102,64 +99,56 @@ import {baselineDriftKey,noteDriftInputs,applyDriftInputs} from './baseline_drif
 import {laterDrafts,continuationInput,continuationKey,touchesDrafts,continuationOutcome,type Chosen,type ContinuationOutcome} from './continuation.js';
 import {drawnBase} from './settings_base.js';
 import {DEPARTMENT_SECTIONS,NAME_MODES,SETTINGS} from './settings_defs.js';
-import {auditReference,auditValueLines,copyAuditReference,historyButton,openAuditDetail} from './settings_history.js';
-import {departmentSection,displaySection,organisationSection,sessionsSection,type SettingsHost} from './settings_pages.js';
+import {auditReference,auditValueLines,copyAuditReference,openAuditDetail} from './settings_history.js';
+import {type SettingsHost} from './settings_pages.js';
 import {areaList,forgetAreas,markSection,menuRow,revealSetting,settingsFinder,waitingSide,resumeFinding,syncAreas} from './settings_nav.js';
 import {fieldsIn,searchSettings,settingsIndex,type Found} from './settings_search.js';
 import {sayChanges,settingDiff} from './settings_changes.js';
 import {watchChangedWhileEditing,notifyChangedWhileEditing} from './changed_while_editing.js';
-import {timesOfDayPage,timesOfDay} from './times_of_day.js';
 import {loadStyle,workbenchOn} from './wb_switch.js';
 import type {ScheduleView} from './wb_view.js';
 import type {OtherLayout} from './schedule_layouts.js';
 import type {YearDays} from './schedule_year.js';
 import {totalsOf,totalName,totalChoices,quotaMeasure} from './planner_totals.js';
 import {mayDecide} from './independence.js';
-import {routingPage,reviewPanel,approvalDialog,decidesStep,notDecider} from './governance.js';
-import {canCreateRequest,requestsPage,requestsWaiting,refreshRequests} from './requests.js';
-import {leaveAllowanceSettings} from './leave_balances.js';
-import {personProfilePanels,personSections,personTabs,profileSection,profileRow,type ProfileParts} from './person_profile.js';
-import {bulkImpactDialog,canDropMoveTarget,dropWords,comparePanel,moveAssignmentDialog,scheduleView} from './planner_tools.js';
-import {closureProposalPanel,CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
-import {mountRules,endStalePreview,selectTicked,openRotaRules,openRotaRulesFor,hasPendingRulePanel,unpin,pin as pinRules,highlightRule,dayTitle,ROTA_TARGETS,loadRuleMap,type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
+import {type ProfileParts} from './person_profile.js';
+import {CLOSE_AWAY_LABEL,CLOSE_AWAY_PUBLISHED} from './closure_proposal.js';
+import {type Target as RuleTarget,type RuleMap,type MapRule} from './planner_rules.js';
 import {nextTryDue,noteRunAnswer,runHandedOver,runSilent,runSilentWords,runWaits,runWaitsWords} from './run_watch.js';
+import {decidesStep,notDecider} from './review_facts.js';
+import {canCreateRequest} from './request_words.js';
+import {wishKindLabel} from './wishes.js';
+import {dayTitle,ROTA_TARGETS} from './rota_rule_words.js';
 import {recordUse} from './record_use.js';
 import {SHORT_LISTS,factChips,factsOf,gapsOf,missingOf,needsMark,numberCell,peopleMark,saidOnce,usualHours} from './record_list.js';
-import {autoscheduleSection} from './autoschedule_settings.js';
 import {CONFLICT_COST,fairnessPlateauField,timeField,stopFields,stopsDefault,stopWords,generationProgress,generationLiveness,generationAnnouncement,runStage,runTimes,runStops,PRESETS,DEFAULT_PRESET,GENERATION_CHOICES,knownPreset,presetOptions,weightSummary,animationFields,animationSettings,whileFresh,ownedListener,liveFinisher,LIVE_STEPS} from './generation_options.js';
-import {ruleReview} from './rule_review.js';
-import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords} from './findings.js';
-import {issuesPage,issueKey,forgetLastBatch,type IssuesHooks} from './issues.js';
+import {publishedAbsenceLabel,plainCode,openPlaceIssue,placeReason,type PlaceFix,leaveLabel,leaveDates,setLeaveDisplay,setLeaveTypesUnread,setLeaveTypes,issueKind,findingNumbers,alsoShort,setFindingNamer,causeIssue,causeText,causeWhat,draftComparison,sinceOfMany,mergeCauseGroups,runIssueKey,runError,jobErrorWords,issueKey} from './findings.js';
+import {type IssuesHooks} from './issues.js';
 import {setIssueNav,issueList,sessionChips,dayLabels,findingIssue as findingItem,type Issue,type SessionChip} from './issue_marker.js';
 import {ATTENTION_LINK,damagedRule,damagedSafety,ruleProblemMark,ruleProblemPill,ruleProblemDetails,runsOut,type RuleNotice} from './rule_notices.js';
-import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,fixListPage,fixPanelNodes,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,fixPills,fixGate,fixRow,fixLevel,mustWords,couldWords,reviewItemsOf,reviewedWithRota,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession,placeLimit,type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
-import {scoreReview} from './score_review.js';
-import {runFindings,runDid,relaxedApart,draftFindingsThen,borrowedNote} from './run_findings.js';
-import {outcome,breaksNote,runFacts,resultHead,strictlyCurrent,candidateOptimality,proofSaid,readyWords,scoreTile,tile as statTile,scoreChange as statChange,clashCard,isClash,inputsChanged,rechecked,drifted,driftNote,driftChangesAction,nothingApplied,applyNeedsReview,APPLY_NOT_CONFIRMED,nothingAppliedWords,allocationQualityHeld,allocationQualityMessage,allocationQualityError,allocationReview,adjustForRotaDialog,type ClashHooks,solverReceipt,solverRationale,outsideGroupLine,placeShortages,otherDiagnostics,keptExisting,nothingWhy,fairShareStopWords,type RuleSourceTarget} from './autoschedule_result.js';
-import {openReconciliationPanel} from './reconciliation_panel.js';
-import {scoreCheckPage,scoreCheckTitle,type Step as ScoreStep} from './score_check.js';
+import {type FixCause,type FixHooks,type FixList,type FixSummary,type FixStep,type FixRuleLine} from './fix_list.js';
+import {type ClashHooks,type RuleSourceTarget} from './autoschedule_result.js';
+import {type Step as ScoreStep} from './score_check.js';
+import {ASSIGN_KINDS,actionLabel,checkTiming,deltaWords,lastFixList,forgetFixList,applyFixDelta,fixDeltaOf,mustWords,couldWords,fixSummaryOf,readFixList,heldFixList,agrees,replaceableSession} from './fix_facts.js';
 import {startWorker,updateWorker,installWay,install,setBadge,tabAlertsOn,signedOut,reconcile,forgetPushStatus,alertNotification} from './pwa.js';
 import type {NotificationPolicyInput} from './generated.js';
 import {clearOfflineDuties,isOfflineReachFailure,offlineDutiesScreen,readOfflineDuties,reconcileOfflineDuties} from './offline_duties.js';
-import {notificationsPanel,notificationPolicyPage,systemDeliveryPage,unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './notifications.js';
-import {CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS} from './generated.js';
+import {CSV_IMPORT_LIMITS,SHIFT_COPY_LIMIT,SELF_APPROVED_RECENT_DAYS,COVER_ALERT_EVENT_ID,DUTY_REMINDER_EVENT_ID,NOTICE_KINDS_HEADER,PWA_NOTIFICATION_EVENTS,LINE_KINDS} from './generated.js';
+import {unreadCount,DETAILS,freshInboxAlerts,setInboxBaseline,beginInboxRise,takeInboxArrivals,failInboxRise,freshReceiptSends,sendReceipts} from './inbox_alerts.js';
 import type {AuthConfig,DraftEditDelta,RuleGroupProblem,UndoEdit} from './generated.js';
 import {segmented} from './dom.js';  // the one segmented choice (UX › controls S6)
-import {autoSameSessions} from './scoreCheckApi.js';
-import {openRulesWords,allLimits,levelBadge,limitPill,numbersEl,copyNumbers,partExceptionWords,exceptionStage,exceptionBadge,numbersBlock,perWords,whoShort,whereShort,whoWhen,healthStrip,plainLines,exceptionList,exceptionsEditor,ruleSentence as sentenceOf,ruleDetails,quotaAmount,quotaPeriod,lineSessions,orderedLines} from './rule_view.js';
-import {scorePill,scoreWhy,shownScore,scoreDelta} from './score.js';
-import {fairnessPage,resetFairness,restoreFairnessViews,insightsStack,nothingPublished,insightsPeriod,setInsightsMonth,workloadEmptyLine,workloadAnswer,answerLine,EXPORTS_UNLINKED_LINE,exportDownloadRow,personalCalendarExportRow} from './fairness.js';
-import {wishesPanel,wishTypeSettingsFields,wishKindLabel} from './wishes.js';
+import {autoSameSessions,scoreCheckTitle} from './scoreCheckApi.js';
+import {partExceptionWords,exceptionStage,exceptionBadge,ruleSentence as sentenceOf} from './rule_view.js';
+import {wishTypeSettingsFields} from './wishes.js';
 import {conditionBuilder,conditionsText,conditionsSummary,lineMatches,treeMatches,scopeAsConditions,supervisorConditions,isTyped,typedFields,literalValues,negativeOp,forgetResolved,RULE_FIELDS} from './conditions.js';
-import {dateSetColumns,dateSetDates,entrySummary,importDateSet,copyDateSet,loadUpcoming} from './date_sets.js';
-import {candidateReview,diagnosticContext} from './candidate_review.js';
+import {diagnosticContext} from './candidate_review.js';
 import type {AccountTestClassification,AuthLoginSummary,CalendarFeedChangeInput,CalendarFeedSettingsInput,MonitorEventList,SelectionPreview,SystemStatusFiles,WeeklyRoundReport,ContinuationPreview,ViewProperty,PlannerTotal,LiveChange,LiveScope,WorkspacePartPage,SolverExclusionCount,FindingObservationSummary,JobRunContext,PublishedOperationalSummary,PublishedOperationalWarning,PublishedScheduleSource,JobRecovery,FindingCauseGroup,FindingFixHint,RotaSummary,WorkerSummary as GeneratedWorkerSummary,SessionSummary,GenerationOptions,PlannerViewDefinition,PlannerViewSettings,PersonLabel,Condition,Conditions,PersonAmount,RotaCauseSummary,NotificationList,VisibleContact,PrintSettings,ScheduleWindow,DirectoryResponse,DirectoryPerson,RequestListPage,CalendarResponse,TimelineResponse,WorkerSlotUsage} from './generated.js';
 import {describePerson,personLabel,personLink,personRef,labelPart,useLabel,useNames,onPersonOpen,personName,nameText,shortCode,labelFacts,displayName,forgetNames,fullNameOf,groupExportLabel} from './person_label.js';
 import {personCard,swapInPanel} from './person_card.js';
 import {showPersonHover} from './person_summary.js';
 import {placedOn} from './dated_facts.js';
 import {CONTACT_KINDS,contactAudience,contactLinks,contactTypeLabel,legacyContactLabel,type ContactTypeLabelSource} from './contacts.js';
-import {viewSettings,segment,labelBody,type ViewSettingsSpec} from './view_settings.js';
+import {type ViewSettingsSpec} from './view_settings.js';
 import {WEB_COMMIT} from './build.js';
 import {RUN_SUPERSEDED,AUDIT_ACTION_CATALOGUE,AUDIT_GROUPS as AUDIT_GROUP_LABELS,SCORE_WEIGHT_LABELS,HONORIFIC_DEFAULTS,NAME_PARTICLE_DEFAULTS,NAME_LABEL_DEFAULTS,PLANNER_COLOUR_LABELS,PLANNER_COLOUR_TAG_LIMIT,PLANNER_PERSON_DISPLAYS,PLANNER_PERSON_DISPLAY_DEFAULT,PLANNER_TEAM_ROWS_DEFAULT,PLANNER_WIDTH_KEYS,AUTO_SCHEDULE_LIMITS,GENERATION_SEARCH_FINISHED_STAGES,APP_VERSION,ROLE_NAMES,INSTALLATION_ADMIN_ROLE,LINE_SETTINGS,ANY_LINE_SETTINGS,ENDED_REASON,RULE_NUMBERS,SCHEDULE_SESSIONS_MAX_DAYS,PRINT_MIN_SCALE_DEFAULT,RECOVERY_CAUSES} from './generated.js';
 import {BULK_COLLECTIONS,RULE_CATALOGUE_V2} from './generated_tables.js';
@@ -170,37 +159,29 @@ import {readPageAhead,endEarlyReads,beginFirstReads,endFirstReads} from './api.j
 import {openSaveNow,unsentSaves,dropEarlierReads,SAVE_UNDER_WAY} from './api.js';  // own saves a reload or a new start would drop
 import {closeKeeping,giveBack} from './kept_answers.js';  // what Submit, Approve and Publish hold while they open something else
 import {guardedDirty} from './dom.js';  // unsaved changes in a dialog, popover or side panel
-import {schedulingGroupsPage,NO_ROTA_COORDINATORS} from './scheduling_groups.js';
-import {planningOf,groupRow,type PlanningContext,type GroupState} from './groups_view.js';
-import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor,newPrivateDraft,shareDraft,designateDraft,rotaCoordinators,mergePanel} from './drafts.js';
-import {lifecycleItem,lifecycleItems,lifecycleOf,archivedLine,archivedRotas,restoreRota} from './rota_lifecycle.js';
+import {type PlanningContext,type GroupState} from './groups_view.js';
+import {DRAFT_GROUPS,draftGroup,draftGlyph,draftHint,editableDraft,sandboxPill,rotaFor} from './draft_kinds.js';
 import {CONFIG_KINDS,CONFIG_GROUPS,kindLabel,singularOf,purposeOf,effectOf,emptyLineOf,helpOf,createLabel,addressOf,kindAt,isSettings,configSectionShape} from './config_kinds.js';
-import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked} from './terms.js';
+import {TERMS,PARTICIPATION,onlyRotaCoordinator,removeDetailsText,unlinkedCollectionBlocked,APPLY_NOT_CONFIRMED,DRAFT_CONFIG_TITLE,EXPORTS_UNLINKED_LINE,NO_ROTA_COORDINATORS,SAFETY_RETIREMENT_NOTICE} from './terms.js';
 import {LEVEL_WORDS} from './issue_marker.js';
-import {checkIssues,checkSection,checkAge,type CheckHooks,type CheckSource} from './check_issues.js';
-import {tagsPage,tagEditor,tagLabel,tagRefs,tagsFor} from './tags.js';
+import {type CheckHooks,type CheckSource} from './check_issues.js';
+import {tagLabel,tagRefs,tagsFor,tagEditor} from './tags.js';
 import {PAGE_TABS,parseRoute,routeHash,routeRefusal,routeSeen,rememberAddress,ruleNotice,withoutPrototype,writeAddress} from './routes.js';
 import {grantRefusal} from './role_grants.js';
 import type {RoleName} from './dom.js';
 import type {BaselineRefreshPreview,WorkspaceBaselineDependenciesPage} from './generated.js';
 import {readinessRegion,requirementEvidence,currency,notCompared,SHORTFALL_WORDS,SUPERSEDED,type Currency} from './planning_context.js';
-import {openAmendment} from './published_amendment.js';
-import {publishedSession,changesChip,markChanges,loadChanges,forgetChanges,holdsChanges,sessionChangesSignature,changeable,replaceNext,stagedCoverage,changedSessions,markDiff,type ChangeDiff,type PublishedHooks} from './published_changes.js';
-import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,ruleCataloguePage,readRuleCatalogue,readRulesAhead,relaxForPerson,promoteAdjustment,namer,countWords,numbersText,daysText,lineWords,changeList,catalogueDiffNodes,ruleSettingsOf,safetyRetirement,SAFETY_RETIREMENT_NOTICE,retireConfirmation,restoreConfirmation,restoredWords,returnedWords,applies} from './rule_catalogue.js';
-import {simplifyPanel,conversions,conversion} from './rule_simplify.js';
-import {restoreRulesViews,restoreRulesScroll} from './rules_tree.js';
+import {type ChangeDiff,type PublishedHooks} from './published_changes.js';
+import {forgetChanges,holdsChanges,changeable} from './change_sets.js';
+import {readsRules,maySeeImpact,WHO_EDITS_RULES,ruleInForce,inForcePath,namer,countWords,numbersText,daysText,lineWords,changeList,ruleSettingsOf,safetyRetirement,restoredWords,returnedWords,applies} from './rule_words.js';
 import {adoptPicker,awaitPickerAdoption,enhanceSelects,forgetRecent,openPicker,type PickerConfig} from './picker.js';
-import {accountLinkPage,changePasswordDialog,linkDialog,inviteDialog,onboardingPanel,accessPeopleEmptyState,orderSignInIdentities,signInStatusRank,signInCell,signInDetailsText,signInPersonText} from './accounts.js';
-import {AUTHORIZE_PATH,agentConsentPage,capturePreauthFromLocation,clearAuthorizeRequest,connectedAgentsPage,knownAdminAgentGrants,parseConsentHash,probeAdminAgentGrants,renderConsentError,takeAuthorizeRequest,recentAgentCallsSection} from './agent_access.js';
-import {installFeedback,openFeedback,feedbackPage,SHORTCUT as FEEDBACK_KEY} from './feedback.js';
-import {rotationBoard} from './rotation_board.js';
-import {peopleTimeline,timelineAvailable} from './person_timeline.js';
+import {AUTHORIZE_PATH,capturePreauthFromLocation,clearAuthorizeRequest,knownAdminAgentGrants,parseConsentHash,takeAuthorizeRequest} from './agent_link.js';
 import {awayOf} from './rota_availability.js';
 import {menu,menuSource,opens,formButton,opensForm,type MenuEntry as DomMenuEntry} from './dom.js';  // the shared menu (UX › controls S2b)
 import {popup,underHand} from './dom.js';  // what a button opens (UX › controls S4)
 import {byLabel} from './dom.js';  // the one name order of every list of people
 import {overflowMore,type MoreNoun} from './dom.js';  // the one "+N" (DESIGN D8)
-import {draftConfigPanel,DRAFT_CONFIG_TITLE,type InputPreview} from './draft_config_panel.js';
+import {type InputPreview} from './draft_config_panel.js';
 import {SAFETY_DECIDED,UNDECIDED,EVIDENCE_SOURCES,EVIDENCE_MODES,evidenceSourceLabel,evidenceModeLabel,evidenceRow,evidenceSummary,evidenceReader,type EvidenceFilter,type EvidenceNames,type EvidenceView,baselineSourceLabel,changeLabel,refreshPlan,reviewGroups,type ComparedValues,departmentChangeLines} from './draft_baseline.js';
 import {groupToggle} from './dom.js';  // a group's header is its toggle (UX › controls S5)
 import {tabs as sharedTabs} from './dom.js';  // the one tab set (UX › controls S8)
@@ -950,7 +931,7 @@ class TickedSet extends Set<string>{
   override delete(v:string){const had=super.delete(v);if(had)this.#note();return had;}
   override clear(){if(this.size){super.clear();this.#note();}}
 }
-let selected:Set<string>=new TickedSet(()=>selectTicked([...selected])),renderSerial=0,renderedSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
+let selected:Set<string>=new TickedSet(()=>{if(plannerCode.now())selectTicked([...selected]);}),renderSerial=0,renderedSerial=0,refreshing:Promise<void>|null=null,refreshAgain=false,connected=true;
 // On a phone (phone scope, maintenance): Home, the published Schedule (your duties; no planning), Requests (ask, decide), the
 // Inbox and approvals open for every account that may open them; `phone` below is the one place that decides. Every
 // other page (planning, Configuration, Rules…) is for a desktop.
@@ -1101,6 +1082,7 @@ const DETAILS_HOST:DetailsHost={ctx:()=>ctx(),rules:()=>canLookupRules()&&ruleCa
     if(kind==='tag')return {label:permits(CAPABILITY.ADMIN,CAPABILITY.COORDINATOR)?'Edit':'Open tag',run:()=>openTag(row)};
     return catalogueEditable(list)?{label:'Edit',run:()=>catalogueForm(ctx(),list,row)}:null;},
   day:day=>navigate(routeHash('schedule',['day',day],workspaceId?{edit:workspaceId}:{}).slice(1))};
+provideSheet(()=>ctx());
 provideDetails('person',{open:({id,tab},o)=>personDetails((holdsLists(catalogues)?rows('people'):directoryRows||[]).find(p=>p.id===id)||detailsSource()?.ctx.catalogues.people.find(p=>p.id===id)||{id,revision:0,display_name:personName(id)} as Row,detailsPosition('person',id,'person',o),tab)});
 provideDetails('session',{open:({id})=>{const s=view==='schedule'?detailsSource()?.shifts.find(x=>String(x.id)===id):undefined;
   if(s){if(!openSession(s))readOnlySession(s);}else navigate(routeHash('schedule',[],{shift:id,panel:'session'}).slice(1));}});
@@ -1139,7 +1121,6 @@ setBulkContext({
   open:(collection,id)=>{const r=collection==='people'?rows('people').find(p=>p.id===id):undefined;if(r)personDetails(r);},
 });
 // The Bulk editor reads the same context (its record types, choices and roles).
-queueMicrotask(()=>setSheetContext(ctx()));
 const status=(state:string)=>statusBadge(state);
 
 /** Why the sign-in form is shown again, by the server's refusal code: said on the form itself, which survives the reset below. */
@@ -2938,9 +2919,9 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       if(consent.kind==='resume'){
         const query=takeAuthorizeRequest();
         if(query){location.replace(`${AUTHORIZE_PATH}?${query}`);return;}
-        renderConsentError(root,'invalid',{deployment:me.deployment,onBack:leaveConsentToApp});return;
+        (await consentPages.load()).renderConsentError(root,'invalid',{deployment:me.deployment,onBack:leaveConsentToApp});return;
       }
-      await agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
+      await (await consentPages.load()).agentConsentPage(root,consent,{deployment:me.deployment,onBack:leaveConsentToApp});return;
     }
     const address=location.hash;beginFirstReads();
     const leave=leaveTypesRead(account);rememberAccount(me.identity_id,me.display_name,me.account?.username);applyDisplay();readRoute('home');catalogues={people:[]};
@@ -2957,11 +2938,12 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
     // the page and the sidebar counts then start their reads together.
     // The lists first: every page waits for them, and the server may answer in turn.
     const lists=loadCatalogues(needsDeferredCatalogues(),leave);lists.catch(()=>{/* awaited below */});
-    readAhead(true);rulesAhead=rulesListFirst()?readRulesAhead(ctx()):null;
+    readAhead(true);rulesAhead=rulesListFirst()?readRulesAhead(ctx()):null;rulesAhead?.catch(()=>undefined);
     // Lists this device remembers a saved view for start their views read now: one that waits for them waits less (issue 2414).
     readTableViewsAhead();
-    // The new Schedule's own part loads beside the lists, not after them (a part that fails is asked for again by the page).
-    if(view==='schedule'&&workbenchOn('schedule',routeQuery))void Promise.all([import('./wb_schedule.js').then(m=>m.scheduleStyles()),import('./wb_dims.js')]).catch(()=>{});
+    if(onDesk())preload('rota-schedule');  // what a coordinator opens next: its code comes while this page waits for its reads
+    // The new Schedule's or Rules' own part loads beside the lists, not after them (a part that fails is asked for again by the page).
+    lookOf(view,routeQuery)?.ahead().catch(()=>{});
     const baseline=background<Row>('/api/pulse').then(p=>{if(stale())return;seenActivity=p.activity;noticeNewVersion(p.build);lastPoll=Date.now();if(typeof p.unread==='number'){setUnreadBaseline(p.unread);showUnread(p.unread);}},()=>{});
     // After the baseline, so nothing it misses can be missing from them: startup.ts has usually had it answered by now.
     void baseline.then(()=>{if(!stale())pageReadsAhead();});
@@ -2982,7 +2964,7 @@ async function boot(card?:HTMLElement|null,shown?:HTMLElement|null){
       notify('You signed in to a different account or department, so the unsaved entries were cleared.','info');
     }
     if(justUpdated())notify('Updated to the latest version.','success');  // the silent reload of maintenance landed
-    void reconcile();}
+    void reconcile();warmPages();}
   catch(e){if(stale())return;booting=false;if(sessionChanged(e))return;if(e instanceof ApiError&&[401,403].includes(e.status)){clearOfflineDuties();root.replaceChildren(bootScreen());await showLogin(SIGNED_OUT[e.code]||'');}else startFailed(e,framed);}
   finally{if(!stale()){letEarlierGo();endEarlyReads();}}  // a newer start has its own
 }
@@ -3152,6 +3134,19 @@ onSaveDrawn(()=>{
     return !(waits()&&(refreshFailed||redrawOwed));
   })();
 });
+/** The code each page needs beyond this file, loaded with the first visit to it. */
+const pageCode:Record<string,{now:()=>unknown;load:()=>Promise<unknown>;ahead:()=>Promise<unknown>}>={schedule:plannerCode,requests:requestsCode,people:peopleCode,programmes:configCode,insights:insightsCode,rules:rulesCode,
+  configuration:configCode,access:configCode,system:configCode,feedback:feedbackForm};
+const onDesk=()=>!phoneLite()&&permits(CAPABILITY.COORDINATOR);
+/** The part of the new Schedule or Rules, where this screen shows it. */
+const lookOf=(id:string,query=new URLSearchParams())=>id==='schedule'&&workbenchOn('schedule',query)?scheduleLook:id==='rules'&&workbenchOn('rules',query)?rulesLook:null;
+const lookCode=(id:string)=>{const look=lookOf(id);return look?[look]:[];};
+/** Once the first page is drawn: the code of the pages this person can open on this screen, then what their presses open. */
+function warmPages(){
+  const phone=phoneLite();
+  warm([...Object.keys(pageCode).filter(id=>allowed(id)&&(!phone||fitsPhone(id))).flatMap(id=>[pageCode[id],...lookCode(id)]),
+    ...(onDesk()?[forms,bulkChanges]:[]),feedbackAhead],()=>latestRender);
+}
 /** `denied`: a read of this refresh was refused before its draw (refreshOnce); told as one refused in the draw. */
 function renderPage(live=false,readsBefore?:number,denied?:unknown){retireManualPress();noteVisit();return latestRender=drawPage(live,readsBefore,denied);}
 async function drawPage(live=false,readsBefore?:number,denied?:unknown){
@@ -3309,13 +3304,18 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
   // maintenance: a read meeting rules being rebuilt (api.ts projectionReady): the old content gives way to the page's skeleton.
   let waiting=sk;const updating=()=>{if(serial!==renderSerial||waiting||keep||homeNow)return;waiting=pageSkeleton();body.inert=false;body.replaceChildren(waiting);};
   window.addEventListener('projection-updating',updating);
+  // The page's code comes beside its lists.
+  const code=pageCode[view]?.now()?null:pageCode[view]?.load();code?.catch(()=>undefined);
+  lookOf(view,routeQuery)?.ahead().catch(()=>undefined);  // its page loads it, and says so when it cannot
   // Pages that use deferred lists wait for them; Home and messages read their own bounded endpoints.
   const keepScheduleCatalogues=keep&&reuseFor===serial&&plannerMemo?.id===workspaceId&&plannerMemo.offset===workspaceListOffset;
   try{if(denied)throw denied;
     if(needsDeferredCatalogues()&&!keepHeldCatalogues(keepScheduleCatalogues)){await ensureCatalogues();
-      // Overtaken while it waited: the newer draw is the page being built. One built here would take that place from it, and
-      // its panels, which wait to be mounted, would never open.
-      if(serial!==renderSerial){window.removeEventListener('projection-updating',updating);return;}}
+    }
+    if(code)await code;
+    // Overtaken while it waited: the newer draw is the page being built. One built here would take that place from it, and
+    // its panels, which wait to be mounted, would never open.
+    if(serial!==renderSerial){window.removeEventListener('projection-updating',updating);return;}
     if(serial===renderSerial){quietRenderSerial=frameShown||keep&&quiet?serial:0;deferredPlannerBar=null;}
     const content=el('div',{});buildingPage(content);const renderer:Record<string,(target:HTMLElement)=>Promise<void>>={
     home:t=>{const phone=phoneLite();return homePage(ctx(),t,{shown:homeNow,openNotice,openCatalogue:k=>setupOpeners().catalogue(k),auditWords,selfApproved:selfApprovedPanel,subscription:calendarVisit(),readDutyCalendar,phone,fixList:id=>openIssues(id),reviewCount:setScheduleReviews,setupProgress:(rotas,counts)=>{if(rotas!==null)rotaTotal=rotas;syncSetupProgress(counts);},allowed:pageAllowed()});},
@@ -3357,7 +3357,7 @@ async function drawPage(live=false,readsBefore?:number,denied?:unknown){
           :opts.lineId?`rules/${encodeURIComponent(entry.id)}/${encodeURIComponent(opts.lineId)}`
           :`rules/${encodeURIComponent(entry.id)}`);
       }
-      if(ruleCatalogueOn())await (workbenchOn('rules',routeQuery)?(await import('./wb_rules.js')).rulesPage:ruleCataloguePage)(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,earlierRules:async()=>{await loadRetired();return referencePolicy;},
+      if(ruleCatalogueOn())await (workbenchOn('rules',routeQuery)?(await rulesLook.load()).rulesPage:ruleCataloguePage)(ctx(),t,{parts:routeParts,opening:waited,openTag,navigate,setLeave:dirty=>setLeaveCheck(serial,dirty),whichRule:canLookupRules()?id=>whichRuleDialog(id||''):undefined,exceptions:exceptionsPanel,earlierRules:async()=>{await loadRetired();return referencePolicy;},
         staffing:permits(CAPABILITY.ADMIN,CAPABILITY.APPROVER)?()=>dutyStaffingReviews(ctx()):undefined,openRule:p=>{void openRuleSource(p.id);},openSheet:p=>{void openRuleSource(p.id,{sheet:true}).catch(reportError);},
         resolveSource:(id,opts)=>openRuleSource(id,{lineId:opts?.lineId,personId:opts?.personId,quiet:true}),
         openLine:openRuleRow,openNotice,inDraft:draftHealth,impact:previewImpact,ahead:rulesRead,
@@ -4870,6 +4870,7 @@ function rotaTargetsDialog(rotaId:string,again=false){
 }
 /** This rota's rules, from anywhere (the Fix list, Score check, a finding's action): the schedule opens first. */
 function openRotaPanel(rotaId:string,ruleId=''){
+  if(!plannerCode.now()){void plannerCode.later(()=>openRotaPanel(rotaId,ruleId));return;}
   if(openRotaRulesFor(rotaId,ruleId))return;
   workspaceId=rotaId;draftNone=false;void navigate(routeHash('schedule',[schedView,planDay],{edit:rotaId}).slice(1));
 }
@@ -5160,7 +5161,7 @@ let openTabs:import('./wb_page.js').PageView|null=null;
  *  draw that went on would take the rules panel and the planner's state over for a page that is never shown). */
 async function schedulePage(target:HTMLElement,mySerial:number){const viewAtStart=plannerViewId;
   // `?look=` is kept now: the page writes its own address next. The new look loads its own part; a phone keeps today's.
-  const newLook=workbenchOn('schedule',routeQuery)&&!phoneQuery.matches&&!['issues','benchmark'].includes(routeParts[0]),wb=newLook?await import('./wb_schedule.js'):null,askedView=routeView;
+  const newLook=workbenchOn('schedule',routeQuery)&&!phoneQuery.matches&&!['issues','benchmark'].includes(routeParts[0]),wb=newLook?await scheduleLook.load():null,askedView=routeView;
   if(newLook&&mySerial!==renderSerial)return;if(!wb)weekView.look=null;
   // A change made in the tabs or on the page since the last draw: both are read here, before anything is asked for.
   const addressed={view:routeParts[0]===schedView?schedView:null,range:rangeNow()},linked=wb&&scheduleLinked?{reveal:scheduleLinked==='link',session:!!(routeShift||routeShifts.length)}:null;
@@ -9066,7 +9067,7 @@ function catalogueSources():[string,string[]][]{
   return [['configuration',allowed('configuration')?configKinds().filter(k=>!isSettings(k)&&catalogueEditable(k)&&configSections().includes(k)):[]],
     ['programmes',allowed('programmes')?['programmes','cohorts','rotation_types','programme_calendar_entries']:[]]];
 }
-let catalogueSource:(ReturnType<typeof catalogueForm>&{clear:()=>void})|null=null;
+let catalogueSource:(Awaited<ReturnType<typeof catalogueForm>>&{clear:()=>void})|null=null;
 let tagSource:HTMLElement|null=null;
 function clearSourceRoute(page:string,kind:string,id:string){
   if(view===page&&sectionOf(routeParts[0]||'')===kind&&routeQuery.get('open')===id){routeQuery.delete('open');
@@ -9086,7 +9087,9 @@ function openCatalogueSource(target:HTMLElement){
       closed:leaving=>{if(tagSource!==opened)return;tagSource=null;if(!leaving)clearSourceRoute(page,kind,id);}});
     return;
   }
-  const form=catalogueForm(ctx(),kind,row);
+  const code=forms.now();
+  if(!code){void forms.later(()=>{if(target.isConnected)openCatalogueSource(target);});return;}
+  const form=code.catalogueForm(ctx(),kind,row);
   const clear=()=>{
     if(catalogueSource?.dialog!==form.dialog)return;catalogueSource=null;
     clearSourceRoute(page,kind,id);
@@ -9499,7 +9502,8 @@ function inlineField(kind:string,fieldName:string,edit:Omit<EditSpec<Row>,'save'
   return {...spec,value:spec.value||(r=>r[fieldName]),...(fieldName==='active'?{afterSave:recount,quiet:true}:{}),save:async(list,value)=>{
     const payload={catalogue:kind,items:list.map(r=>({id:r.id,revision:r.revision})),
       set:{[fieldName]:write?write(value):fieldName==='short_code'?String(value).toUpperCase():value},reason:'Inline edit'};
-    const result=fieldName==='active'&&value===false?await new Promise<Row|null>(resolve=>{
+    const off=fieldName==='active'&&value===false;if(off&&!peopleCode.now())await peopleCode.load();
+    const result=off?await new Promise<Row|null>(resolve=>{
       const {dialog}=coverConfirmation('Switch off','The earlier records stay in history.','Switch off',
         reason=>({kind:'catalogue.bulk_update',payload:{...payload,reason}}),resolve);
       dialog.addEventListener('close',()=>resolve(null),{once:true});
@@ -9865,6 +9869,7 @@ function newPerson(){
   catalogueForm(ctx(),'people',undefined,undefined,{note:'',run:()=>{const made=rows('people').find(p=>!before.has(p.id));if(made)personDetails(made);}});
 }
 function personDetails(person:Row,position?:PanelPosition,tab='overview'){
+  if(!peopleCode.now()){void peopleCode.later(()=>personDetails(person,position,tab));return;}
   const today=departmentToday();
   const stateOf=(r:Row)=>r.revoked?'Revoked':r.ends_on&&r.ends_on<=today?'Ended':r.starts_on>today?'Upcoming':'Current';
   const tone:Record<string,Tone|''>={Upcoming:'info',Ended:'',Revoked:'neutral'};
@@ -10101,6 +10106,11 @@ function openFactSheet(fact:Row,opts:{requestedRevision?:number|null;revisionMis
 }
 /** Findings keep their approved source identity; its reviewed destination is navigation metadata only. */
 async function openRuleSource(id:string,target?:string|(RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];sheet?:boolean})):Promise<boolean>{
+  if(!rulesCode.now()){
+    // Asked by a page, not a press: nothing to drop.
+    if(typeof target==='object'&&target.quiet)await rulesCode.load();
+    else return await rulesCode.later(()=>openRuleSource(id,target))??true;
+  }
   const opts:RuleSourceTarget&{quiet?:boolean;notices?:RuleNotice[];/** The detail sheet, also for a catalogue rule. */sheet?:boolean}=typeof target==='string'?{personId:target}:(target||{});
   type FactOpenOutcome='opened'|'not_found'|'handled';
   const openFact=async():Promise<FactOpenOutcome>=>{
@@ -10366,7 +10376,7 @@ function draftHealth(policy:Row):HTMLElement{
 const rankedReadOnly=(policy:Row)=>policy.definition.rule.aim===RANKED_TURNS&&!me?.candidate_tier_writes;
 /** What a rule changes in the rotas being planned (a retired one: what restoring it would): the sheet's and the rule page's
  *  one dialog. */
-async function previewImpact(policy:Row){const result=await get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact');const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
+async function previewImpact(policy:Row){const [result]=await Promise.all([get<{impact:Row[];restoration?:{active:boolean;retiring:string[]}}>('/api/policies/'+policy.id+'/impact'),plannerCode.load()]);const after=result.restoration;showDialog('What this rule changes',after?'Rotas being planned that restoring this rule would change. Published rotas keep the rules they were approved under.':'Rotas being planned that this rule would affect. Published rotas keep the rules they were approved under.',b=>{if(after)b.append(note([applies({active:after.active,definition:policy.definition})?'Restored, it applies again as it was approved.':'Restored, it comes back without applying to rotas, as it was before it was retired.',after.retiring.length?`The ${after.retiring.length===1?'version':plural(after.retiring.length,'version')} in force now ${after.retiring.length===1?'is':'are'} retired again, as shown.`:''].filter(Boolean).join(' ')));if(!result.impact.length)b.append(note(after?'Restoring it changes nothing in the rotas being planned.':'It changes nothing in the rotas being planned.'));for(const i of result.impact)b.append(el('h3',{},i.workspace_name+' · '+i.status),...(after?[note([`Restoring it adds ${plural(i.findings.length,'issue')} and clears ${plural((i.cleared||[]).length,'issue')}.`,'The full check below is the rota after the restore.'].join(' ')),...(i.findings.length?[el('h4',{},'Added'),findingsTable(i.findings)]:[]),...((i.cleared||[]).length?[el('h4',{},'Cleared'),findingsTable(i.cleared)]:[])]
     :[note(`${plural(i.findings.length,'issue')} from this rule. The full check below also lists open places and the rota's other issues.`)]),findingsBlock(i.evaluation,{rota:i.workspace_name}));});}
 function ruleSheet(policy:Row,title:string,{inForce=limitsInForce(),review,position,notices,lineId}:{/** The line a finding named, for the way to it in the rule in force. */lineId?:string|null;inForce?:Set<string>;review?:()=>unknown;position?:PanelPosition;/** What the page it was opened from already says about its dates. */notices?:RuleNotice[]}={}){
   const definition=policy.definition,rule=definition.rule,scope=definition.scope||{};
@@ -10727,6 +10737,7 @@ async function proposeLine(line:Row,change:(definition:Row)=>void,dates?:{starts
  *  new person). */
 /** `prefill`: a number to propose instead (Make it the department default, from a rota's change). */
 function ruleChangeForm(c:Context,policy:Row,at?:number,prefill?:number){
+  if(!rulesCode.now()){void rulesCode.later(()=>ruleChangeForm(c,policy,at,prefill));return;}
   const d=policy.definition,rule=d.rule,quota=rule.kind==='block_quota',key=VALUE_KEY[rule.kind];
   const {dialog}=formDialog('Change '+labelOf(policy),'Proposed as a new version; once approved it replaces this one. Published rotas keep the rules they were approved under.',form=>{
     form.dataset.reviewTitle='Review & propose';
@@ -10871,6 +10882,7 @@ async function groupRulesDialog(focus:string[]=[]){
 /** Which active rules apply to a person on a day, the number they get, and why (their own line, the rule's
  *  conditions, or another rule that replaces it for them). */
 function whichRuleDialog(personId=''){
+  if(!peopleCode.now()){void peopleCode.later(()=>whichRuleDialog(personId));return;}
   showDialog('Which rule applies?','Every active department rule that applies to a person on a day, the number they get and why.',body=>body.append(whichRuleLookup(personId)));
 }
 /** A rule's reach on the planner: opens the planner with everything the rule applies to highlighted. */
@@ -10903,10 +10915,10 @@ function exceptionsTable(changed:()=>Promise<void>=refresh,personId?:string,link
     // Which rule applies? for that person.
     // A linked record (Home › Rule exception) is marked and brought into view.
     decorate:(r,node)=>{if(r.id===linked){node.classList.add('dt-linked');node.setAttribute('aria-current','true');requestAnimationFrame(()=>node.scrollIntoView({block:'nearest'}));}},
-    rowButtons:r=>r.can_approve===true?[formButton('Approve',()=>{const p=find('policies',r.policy_id),asks=p?.definition?.rule?ruleSentence(p.definition.rule,p.definition):'',covers=whoShort(p?.definition?.scope||{},name,Infinity);
+    rowButtons:r=>r.can_approve===true?[formButton('Approve',()=>rulesCode.later(()=>{const p=find('policies',r.policy_id),asks=p?.definition?.rule?ruleSentence(p.definition.rule,p.definition):'',covers=whoShort(p?.definition?.scope||{},name,Infinity);
       confirmAction('Approve bounded exception',[name('policies',r.policy_id),asks,covers==='Everyone'?'':'Applies to '+covers,name('people',r.person_id),`${formatDate(r.starts_on,zone())} – ${formatDate(lastIncludedDate(r.ends_on),zone())}`,r.reason?`“${r.reason}”`:''].filter(Boolean).join(' · '),
         async reason=>{await command('exception.approve',{reason},r.id,r.revision);await changed();},'Confirm',
-        canLookupRules()?el('p',{},formButton('Which rule applies?',()=>whichRuleDialog(r.person_id),'',{class:'link-button'})):undefined);},'small',{'aria-label':'Approve exception'}),
+        canLookupRules()?el('p',{},formButton('Which rule applies?',()=>whichRuleDialog(r.person_id),'',{class:'link-button'})):undefined);}),'small',{'aria-label':'Approve exception'}),
       // Declining is the server's end of a request (exception.end: kept in the history as withdrawn, audited; Undo restores it).
       ...(r.can_end===true?[formButton('Decline',()=>confirmAction('Decline exception request',`${name('people',r.person_id)} · ${name('policies',r.policy_id)}. The request is kept in the history; Undo restores it.`,
         async reason=>{await command('exception.end',{reason},r.id,r.revision);notify('Exception request declined.');await changed();},'Decline'),'secondary small',{'aria-label':'Decline exception'})]:[])]:[],
@@ -12234,7 +12246,7 @@ function runErrorNode(code:string,refusal:unknown,runId:string,close?:()=>void,k
     e.action==='rules'?el('div',{class:'actions'},button('Open Rules',()=>go(routeHash('rules')),'secondary small')):
     e.action==='feedback'?el('div',{class:'actions'},formButton('Send feedback',()=>{close?.();openFeedback({error:`Reference: ${code}${runId?` · Run ${runId}`:''}`});},'secondary small')):'');
 }
-async function inspectSchedulingJob(job:Row){const result=(await get('/api/jobs/'+job.id)).job;
+async function inspectSchedulingJob(job:Row){const [{job:result}]=await Promise.all([get('/api/jobs/'+job.id),plannerCode.load()]);
   const rota=await rotaWhole(result.workspace_id).catch(()=>null);
   const currentDraft=!!rota&&rota.workspace.status==='draft'&&!rota.workspace.archived_at&&permits(CAPABILITY.COORDINATOR);
   const fits=rota?currency(result,rota.current_fingerprint):'unknown',
@@ -14626,7 +14638,7 @@ window.addEventListener('session-expired',e=>{const code=(e as CustomEvent).deta
 document.addEventListener('click',e=>{const a=(e.target as Element|null)?.closest?.('a.skip-link');if(!a)return;e.preventDefault();focusSkipTarget(a);});
 window.addEventListener('hashchange',()=>{if(location.hash==='#main'||location.hash===`#${SECTION_CONTENT_ID}`){const id=location.hash.slice(1);writeAddress(routeHash(view,routeParts,routeQuery));document.getElementById(id)?.focus();return;}
   const consentRoute=parseConsentHash(location.hash);
-  if(consentRoute){closeDialogs();if(consentRoute.kind==='error')renderConsentError(root,consentRoute.code,{deployment:me?.deployment,onBack:leaveConsentToApp});else void boot();return;}
+  if(consentRoute){closeDialogs();if(consentRoute.kind==='error')void consentPages.load().then(m=>m.renderConsentError(root,consentRoute.code,{deployment:me?.deployment,onBack:leaveConsentToApp}),reportError);else void boot();return;}
   if(document.querySelector('.agent-consent-card')){void boot();return;}
   // Back on the entry of the page shown: the step back over a refused Back (below) arriving.
   const at=stepOf();if(at===shownStep){rememberAddress();return;}
@@ -15364,7 +15376,11 @@ installFeedback({me:()=>covered()?null:me,navigate,zone:()=>me?zone():'UTC',page
   return paths[r.page]?[paths[r.page].title,tab?.label].filter(Boolean).join(' › '):r.page||'Home';}});
 // Start-up waits like any page (N-26): the moving line alone, then "Still loading · 0:15" after 15 s; a read that never
 // answers ends (READ_TIMEOUT) in the start-up failure screen with Retry.
-readBranding();if(accountLink)void accountLinkPage(root,accountLink[1]);else if(initialConsent?.kind==='error'){endEarlyReads();void agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp});}else if(runProviderRecoveryTab())endEarlyReads();else{
+readBranding();
+// The first page's code beside the account read, not after it.
+if(!accountLink&&!initialConsent&&hasSessionCookie())pageCode[parseRoute(location.hash).page]?.ahead().catch(()=>undefined);
+const linkPageFailed=(e:unknown)=>bootFailure(e,()=>location.reload());
+if(accountLink)void accountPages.load().then(m=>m.accountLinkPage(root,accountLink[1]),linkPageFailed);else if(initialConsent?.kind==='error'){endEarlyReads();void consentPages.load().then(m=>m.agentConsentPage(root,initialConsent,{deployment:undefined,onBack:leaveConsentToApp}),linkPageFailed);}else if(runProviderRecoveryTab())endEarlyReads();else{
   // The static start-up screen (index.html) keeps its emblem and name; its line becomes the shared wait at once
   // (no blink): the whole screen waits its 300 ms (startup.ts).
   const wait=skeleton('boot',`Connecting to ${brand().app_name}…`);wait.classList.remove('sk-wait');

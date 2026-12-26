@@ -1,7 +1,8 @@
 import {plural,formatDate,EMPTY_DASH} from './dom.js';
 import {lastIncludedDate} from './date_picker.js';
-import {treeText,numbersText,daysText,validText,type Namer} from './rule_catalogue.js';
-import {staffNeeded,SETTING_LABELS} from './forms.js';
+import {type Namer} from './rule_catalogue.js';
+import {treeText,numbersText,daysText,validText} from './rule_words.js';
+import {staffNeeded,SETTING_LABELS} from './form_facts.js';
 import {type RuleLine} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
 import type {Row} from './types.js';

@@ -176,7 +176,8 @@ def test_the_shipped_bundle_is_a_few_minified_files_each_compressed_twice():
     dist = ROOT / 'apps/web/dist'
     bundle = bundle_directory(dist)
     start = ['app.js', 'startup.js', 'app.css', 'schedule_teams.css', *module_names(dist)]
-    assert len(start) <= 20, start
+    assert len(start) <= 45, start  # one for each set of pages that share it
+    start = [name for name in start if (bundle / name).stat().st_size > 200]  # a smaller one has nothing to gain
     for name in start:
         file = bundle / name
         zipped, smaller = (file.with_name(name + suffix).read_bytes() for suffix in ('.gz', '.br'))

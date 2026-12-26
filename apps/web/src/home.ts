@@ -1,3 +1,4 @@
+import {workspaceForm} from './openers.js';
 import {brand} from './brand.js';
 import {skeleton,swapWhen,sizeMounted,observeSize,SLOW_AFTER} from './loading.js';
 import {needRow,factLine,nameWords,el,grants,button,iconButton,badge,popover,menuItem,area,formDialog,notify,icon,statusBadge,empty,emptyLine,unlinkedEmpty,note,sectionHead,footerStatus,legend,formatDate,toLocal,formatTime,formatDay,formatDutySpan,plural,moreWords,withIcon,colourOf,type Child,type BadgeTone,type Tone,needText,needCount,CAPABILITY,PUBLICATION_READERS,showDialog,departmentToday,phoneQuery} from './dom.js';
@@ -6,13 +7,13 @@ import {couldntLoad,keepFocus,closeOrphanPopover} from './dom.js';  // couldntLo
 import {rotaOutdated,statusLabel} from './dom.js';  // one rota verdict
 import {openAsOf,openFiltered} from './table_view.js';
 import {setupSteps,missingSetupWords,stepDone,setupCounts,canActOnSetup} from './setup_guide.js';
-import {workspaceForm,type Context} from './forms.js';
+import {type Context} from './forms.js';
 import {upcoming,upcomingPaths,type DutyCalendar} from './agenda.js';
 import {restNode,weekOf,weeksModel,weeksView,READ_DAYS} from './home_weeks.js';
 import {onSessionReset,get,command,download,sessionChanged,ApiError,pageReadSignal} from './api.js';
 import {summaryCheckWords} from './rule_check_api.js';
 import {publishedAbsenceLabel,leaveDates,leaveShown,leaveTypes} from './findings.js';
-import {fixSummaryOf,checkedAgo,couldWords} from './fix_list.js';
+import {fixSummaryOf,checkedAgo,couldWords} from './fix_facts.js';
 import type {Row} from './types.js';
 import {teamView} from './team_view.js';
 import {personPill} from './person_pill.js';
@@ -20,15 +21,16 @@ import {todayView} from './home_today.js';
 import {personLink,personRef,personName} from './person_label.js';
 import {addDays} from './planner_logic.js';
 import {CONTENT_PAGE_SIZE,ABSENCE_REPORTER_CATEGORIES,ABSENCE_REPORT_LABEL,type PublishedOperationalAction,type DepartmentContentPage,type HomeExpiringCredentials,type HomeRotaRow,type RequestListPage} from './generated.js';
-import {canCreateRequest,factWords,requestTitle,ownRequestTitle,requestWhen,requestStageWord,isAbsenceReport,withdrawReport,withdrawRequest} from './requests.js';
+import {canCreateRequest,factWords,ownRequestTitle,requestStageWord,withdrawReport,withdrawRequest,title as requestTitle,when as requestWhen} from './request_words.js';
 import {reportAbsence,openAbsenceReplacement,absenceWords,absenceCategoryWord} from './published_changes_api.js';
 import {SUPERSEDED} from './planning_context.js';
-import {actsOn} from './schedule.js';  // D-162: only a rota this reader acts on shows its planner state
 import {dutyPlaceWords} from './schedule_item.js';
-import {unlinkedStaff} from './terms.js';
+import {unlinkedStaff,isAbsenceReport} from './terms.js';
+import {actsOn} from './schedule_data.js';
 import {openAmendment} from './published_amendment.js';
 import {offerRow,offerAlertsAfterReport} from './pwa.js';
-import {freshReceiptSends,sendReceipts,type ReceiptSends} from './notifications.js';  // the one acknowledgement step
+import {type ReceiptSends} from './notifications.js';
+import {freshReceiptSends,sendReceipts} from './inbox_alerts.js';  // the one acknowledgement step
 import {clearOfflineDuties,saveOfflineDuties,offlineDutiesGeneration} from './offline_duties.js';
 import {menu,opens,type MenuItem,opensForm,formButton} from './dom.js';  // the shared menu (UX › controls S2b)
 import {whenPressEnds} from './dom.js';  // a button held down keeps its place

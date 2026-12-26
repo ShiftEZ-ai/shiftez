@@ -12,20 +12,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from packages.web_assets import PRECOMPRESSED, bundle_directory, bundle_version
 
 
-def module_names(dist: Path, *, later: bool = False) -> list[str]:
+# What opening the Schedule imports (page_code.ts plannerCode and scheduleLook).
+SCHEDULE = ("planner_pages", "wb_schedule", "wb_dims")
+
+
+def module_names(dist: Path, *, later: bool = False, entry: str = "app.js") -> list[str]:
     """The files app.js imports, directly or through another file; cycles and shared imports appear once. With `later`,
     also those behind an import(). Reads the bundler's output and the compiler's."""
     assets = dist / 'assets'
     if not (assets / 'app.js').is_file():
         assets = bundle_directory(dist)
     imports = re.compile(r"""\b(?:from|import)\s*%s["']\./([\w-]+\.js)["']""" % (r"\(?\s*" if later else ""))
-    seen, todo = set(), ["app.js"]
+    seen, todo = set(), [entry]
     while todo:
         name = todo.pop()
         if name not in seen:
             seen.add(name)
             todo += imports.findall((assets / name).read_text(encoding="utf-8"))
-    return sorted(seen - {"app.js"})
+    return sorted(seen - {entry})
 
 
 def add_preloads(dist: Path) -> None:
@@ -34,7 +38,13 @@ def add_preloads(dist: Path) -> None:
     html = index.read_text(encoding="utf-8")
     # Only what app.js needs to start, never a file behind an import(). Low: over one slow connection the app's code,
     # asked for at once, kept the logo waiting behind it for 13 s.
-    links = "".join(f'<link rel="modulepreload" fetchpriority="low" href="/assets/{name}">' for name in module_names(dist))
+    names = module_names(dist)
+    links = "".join(f'<link rel="modulepreload" fetchpriority="low" href="/assets/{name}">' for name in names)
+    # The Schedule's, which a coordinator's desktop fetches while its first page waits for its reads (lazy.ts preload).
+    pages = [path.name for page in SCHEDULE for path in sorted((dist / "assets").glob(f"{page}-????????.js"))]
+    files = {name for page in pages for name in [page, *module_names(dist, entry=page)]}.difference(names, ["app.js"])
+    if files:
+        links += f'<meta name="rota-schedule" content="{" ".join(sorted(files))}">'
     index.write_text(html.replace('<script type="module"', links + "\n" + '<script type="module"', 1), encoding="utf-8")
     stamp_commit(dist)
     version_assets(dist)

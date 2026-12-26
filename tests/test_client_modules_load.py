@@ -11,6 +11,8 @@ NEEDS_A_PAGE = {
     'drafts': 'listens to the window',
     'sheet': 'listens to the window',
     'wb_rules': 'asks how wide the screen is',
+    'config_pages': 'loads sheet',
+    'planner_pages': 'loads drafts',
 }
 LOAD = """
 const failed = {};

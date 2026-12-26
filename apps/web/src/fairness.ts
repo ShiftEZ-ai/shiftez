@@ -1,16 +1,18 @@
+import {EXPORTS_UNLINKED_LINE} from './terms.js';
 import {skeleton,observeSize} from './loading.js';
 import {el,svg,sparkline,legend,icon,select,field,inlineCheck,multiPick,button,iconButton,helpButton,popover,closeOrphanPopover,keepFocus,footerStatus,empty,emptyLine,note,badge,sectionHead,panelSearch,showDialog,readFailed,couldntLoad,table,dateUnits,formatDate,formatTime,formatDay,labelOf,plural,withIcon,check,notify,reportError,alive,WEEKDAYS,departmentTimeZone,type Child,type Choice,type Field,CAPABILITY,departmentToday} from './dom.js';
 import {describePerson,nameText,personName,shownName,fullName,fullNameOf} from './person_label.js';
 import {dateRange,dateValue,dayOf,lastDayIncluded,showDay,lastIncludedDate} from './date_picker.js';
 import {request,keptRead,keptAnswers,sessionChanged,type KeptReadOptions,type ApiError,type Undone} from './api.js';
 import {conditionBuilder,conditionsSummary,conditionsText,scopeAsConditions,RULE_FIELDS,SESSION_FIELDS,type ConditionField} from './conditions.js';
-import {ruleConditionFields,type Context} from './forms.js';
+import {type Context} from './forms.js';
+import {ruleConditionFields} from './form_facts.js';
 import {tagLabel} from './tags.js';
 import {readViews,openingView,savedViewItems,collectionToolbar,keepPageState,keptPageState,type BuiltinView,type SavedView} from './table_view.js';
 import {tableColumnMenus} from './table_menu.js';
 import {recordMatcher,type SearchOptions} from './search.js';
 import {scoreWhy,scoreTone,COMPONENT_LABELS} from './score.js';
-import {levelWords} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import {dockPanel} from './side_panel.js';
 import {goalDates,goalPeriodWords,METRIC_WORDS,UNIT_ONE} from './balance_goal.js';
 import {periodNav} from './planner_week.js';
@@ -538,7 +540,7 @@ export const workloadEmptyLine=(canOpenSchedule:boolean)=>canOpenSchedule
   ?'No one has a published duty in this version; choose another version or open Schedule.'
   :'No one has a published duty in this version; choose another version.';
 export const EXPORTS_NO_PEOPLE_LINE='No people in this version; choose another version to download a calendar.';
-export const EXPORTS_UNLINKED_LINE='Link your account to a person record to subscribe to your own duties in a calendar app.';
+export {EXPORTS_UNLINKED_LINE};
 
 /** One download row on Insights › Exports: disables Download until a required picker has an explicit choice. */
 export function exportDownloadRow(

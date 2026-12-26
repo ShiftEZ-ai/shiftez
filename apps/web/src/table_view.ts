@@ -1,11 +1,11 @@
-import {shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
+import {openChange,sheetCode,stagedNotice} from './openers.js';
+import {readFailed,shownName,ownDefault,phoneQuery,el,checkTarget,icon,popover,adoptPopover,closeOrphanPopover,multiPick,menuItem,menu,menuSource,opens,badge,empty,field,select,check,button,iconButton,formDialog,notify,note,couldntLoad,unavailableNote,departmentToday,plural,alive,whenPageMounts,PAGE_WHY,type Child,type Choice,type IconName,CAPABILITY} from './dom.js';
 import {dateInput,dateValue,setDateValue,showDay} from './date_picker.js';
 import {treeMatches,conditionBuilder,conditionsText,negativeOp,type BuilderOptions,exclusiveLastDay,shownLastDay,lineMatches,relativeLines,relativeSummary,resolveOperands,resolvedNow,resolvable,resolveFailure,retryResolve,operandText,type ConditionField,type ResolveScope,type ValueKind} from './conditions.js';
 import type {Condition,Conditions,TableViewDefaults} from './generated.js';
 import {background,command,requireSession,sessionChanged,sessionKey,applyUndone,onSessionReset,readOutcome,outcomeData,type ReadOutcome,type Undone} from './api.js';
 import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {bulkSelection,canChange,recentlyChanged,forgetChanged,lastUndo,actOn,bulkContext,type BulkAction} from './bulk.js';
-import {openChange,stagedNotice} from './bulk_change.js';
 import {showTheir} from './bulk_children.js';
 import {registry} from './bulk.js';
 import {columnHeader,wrapAllColumns,columnGrip,headerReorder,trackWidths,sized,sizeColumn} from './table_menu.js';
@@ -15,7 +15,8 @@ import {skeleton,observeSize,delayed,say,unsay,WAIT_WORDS} from './loading.js';
 import {filteredWords,findReferences,kindLabel,normalSearch,ownKind,recordMatcher,searchCollection,searchWords,serverCapability,type SearchCapability,type SearchEntityKind,type SearchOptions,type SearchScope} from './search.js';
 import {SEARCH_MODES,SEARCH_SCOPES,WEB_KEPT_READS} from './generated.js';
 import {openPicker} from './picker.js';
-import {timelineSettings,timelineWindow,plusMonths,type Layer,type Zoom} from './timeline.js';
+import {timelineSettings,type Layer,type Zoom} from './timeline.js';
+import {timelineWindow,plusMonths} from './timeline_dates.js';
 import type {TimelineViewSettings} from './generated.js';
 import {popup} from './dom.js';  // what a button opens (UX › controls S4)
 import {collator} from './dom.js';  // the one collator for every list's sort and value order
@@ -303,12 +304,10 @@ type View=Definition&{page:number;collapsed:string[];widths?:Record<string,numbe
 type Saved=SavedView<Definition>;
 const LAYOUTS:[Layout,string,IconName][]=[['table','Table','menu'],['cards','Cards','grid'],['board','Board','layers'],['calendar','Calendar','calendar'],['timeline','Timeline','timeline'],['sheet','Sheet','edit']];
 /** The Sheet layout (View settings › Layout) of a list in the bulk registry: the Bulk editor's grid (sheet.ts) draws
- *  the same collection in place. sheet.ts registers it, so this module does not depend on it. */
+ *  the same collection in place, loaded with its first use (openers.ts sheetCode). */
 export type SheetLayout=(o:{collection:string;table:string;rows:unknown[];rowId:(row:unknown)=>string;refresh:()=>void;
   /** The visible columns' keys, in order, and the grouping, as the list shows them. */columns:string[];group:string;sort?:[string,'asc'|'desc']|null;
   /** Staged-change status shown beside the list's row count in the footer. */onStatus?:(text:string)=>void})=>HTMLElement;
-let sheetLayout:SheetLayout|null=null;
-export const useSheetLayout=(draw:SheetLayout)=>{sheetLayout=draw;};
 type Node=Condition|Conditions;
 const isGroup=(n:Node):n is Conditions=>'conditions' in n;
 /** The Filter's tree, split into its plain rows (`filters`, a property is any of values, joined by And: what server-paged
@@ -1462,7 +1461,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   const defaultDefinition=():Definition=>({layout:spec.defaults?.layout||'table',hidden:spec.defaults?.hidden||[],filters:{...spec.defaults?.filters},group:spec.defaults?.group||'',sort:spec.defaults?.sort||null,q:'',then:spec.defaults?.then||'',wrap:spec.defaults?.wrap||[],order:[]});
   const baseDefinition=():Definition=>pin?{...defaultDefinition(),...pin.definition,filters:{...defaultDefinition().filters,...pin.definition.filters}}:defaultDefinition();
   const sameAsSaved=(d:Definition)=>same(definitionOf(v,spec.id),pin?.definition.layout?{...d,layout:pin.definition.layout}:d);
-  const layouts=LAYOUTS.filter(l=>(!pin||l[0]===pin.definition.layout)&&(l[0]!=='board'||facetCols.length)&&(l[0]!=='calendar'||!!spec.calendar)&&(l[0]!=='timeline'||!!spec.timeline)&&(l[0]!=='sheet'||!!sheetLayout&&!!spec.collection));
+  const layouts=LAYOUTS.filter(l=>(!pin||l[0]===pin.definition.layout)&&(l[0]!=='board'||facetCols.length)&&(l[0]!=='calendar'||!!spec.calendar)&&(l[0]!=='timeline'||!!spec.timeline)&&(l[0]!=='sheet'||!!spec.collection));
   // Built-in views (a status tab strip, as views): each sets the filters it names; the shown one is the one whose
   // filters match on those properties, so filtering by hand names it too.
   // Before the toolbar: its views count rows as it is built.
@@ -1989,7 +1988,7 @@ export function dataTable<T>(spec:TableSpec<T>){
   function layoutNow(){
     // On a phone a wide table is hard to read: cards by default, unless the person picked a layout.
     const narrow=!spec.print&&!v.chosen&&!v.viewId&&v.layout==='table'&&narrowQuery.matches;
-    const layout=narrow?'cards':v.layout==='board'&&!facetCols.length||v.layout==='calendar'&&!spec.calendar||v.layout==='timeline'&&!spec.timeline||v.layout==='sheet'&&!(sheetLayout&&spec.collection)?'table':v.layout;
+    const layout=narrow?'cards':v.layout==='board'&&!facetCols.length||v.layout==='calendar'&&!spec.calendar||v.layout==='timeline'&&!spec.timeline||v.layout==='sheet'&&!spec.collection?'table':v.layout;
     return {layout,groupKey:layout==='board'?(v.group||facetCols[0]?.key||''):v.group};
   }
   let reported:string|null=null,reportedSearch:string|null=null,reportedSort:string|null=null;
@@ -2115,7 +2114,10 @@ export function dataTable<T>(spec:TableSpec<T>){
       }
       else drawLayout();}
     function drawLayout(){
-    if(layout==='sheet')body.replaceChildren(sheetLayout!({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
+    const sheet=layout==='sheet'?sheetCode.now():null;
+    if(layout==='sheet'&&!sheet){body.replaceChildren(skeleton('table','Loading the Sheet…'));
+      void sheetCode.load().then(()=>draw(),e=>{if(layoutNow().layout==='sheet')body.replaceChildren(readFailed('the Sheet',e,()=>draw()));});}
+    else if(sheet)body.replaceChildren(sheet.sheetLayout({collection:spec.collection!,table:spec.id,rows,rowId:spec.rowId as (r:unknown)=>string,refresh:()=>void reload(),
       // The view's columns as record fields, the grouped column first after the record, rows in their groups' order.
       columns:[...new Set([...(groupKey?[groupKey]:[]),...shownCols().map(c=>c.key)].map(k=>spec.columns.find(c=>c.key===k)?.field||k))],group:groupKey,sort:v.sort,
       onStatus:s=>{footStatus.textContent=s;},

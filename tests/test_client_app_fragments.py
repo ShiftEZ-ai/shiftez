@@ -740,7 +740,7 @@ def test_a_draw_overtaken_while_it_waits_for_the_lists_builds_no_page(client_mod
 let renderSerial=0,quietRenderSerial=0,deferredPlannerBar=null,answer;
 const lists=new Promise(done=>{answer=done;}),built=[],stopped=[],window={removeEventListener:(_,f)=>stopped.push(f.draw)};
 const needsDeferredCatalogues=()=>true,keepHeldCatalogues=()=>false,keepScheduleCatalogues=false,ensureCatalogues=()=>lists,
-  frameShown=false,keep=false,quiet=false;
+  frameShown=false,keep=false,quiet=false,code=null;
 const draw=async()=>{const serial=++renderSerial,el=()=>serial,buildingPage=page=>built.push(page),updating=Object.assign(()=>{},{draw:serial});
 """ + build + r"""
 };

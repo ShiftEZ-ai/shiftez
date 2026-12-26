@@ -456,3 +456,12 @@ export function byCondition(anchor:HTMLElement,noun:[string,string],base:Selecti
     panel.append(el('div',{class:'dt-pop-label'},'Select by condition'),b.root,count,el('div',{class:'actions'},...acts.reverse()));
   },{label:'Select by condition',placement:'below',edits:true});
 }
+
+// Rows of a bulk change held back to resolve (owner's own, until they expire). Whether this person has any: the session's
+// own replies say so, and the signed-in summary (`stagedCount`) for rows kept earlier; only then is the list of kept
+// changes read (a list opens with no extra request otherwise).
+let keptHere=false;
+onSessionReset(()=>{keptHere=false;});
+export const keepRows=()=>{keptHere=true;};
+/** One's own kept rows, or another's change sent for review that this person may review (a different qualified person). */
+export const stagedRows=()=>{const ctx=bulkContext();return {kept:keptHere||ctx.stagedCount?.(),review:ctx.reviewCount?.()};};

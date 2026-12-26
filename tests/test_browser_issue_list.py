@@ -60,7 +60,7 @@ def test_an_issue_item_moves_the_schedule_across_a_week_boundary(browser, live_s
         open_view(page, w, 'Week')
         page.get_by_role('button', name='Next week').first.click()
         expect(spot(page, gaps[0])).to_have_count(0)
-        page.evaluate("""async f=>{const m=await import(document.querySelector('script[type=module]').src.replace(/app\\.js.*$/,'issue_marker.js'));
+        page.evaluate("""async f=>{const m=await import(document.querySelector('script[type=module]').src.replace(/[^/]*$/,'issue_marker.js'));
           const host=document.createElement('div');host.id='issue-host';host.append(m.issueList([m.findingIssue(f,'Thu 8 Oct')]));document.body.append(host);}""", finding)
         page.locator('#issue-host button.iss-go').click()
         expect(spot(page, gaps[0]).and_(page.locator('.issue-spot')).first).to_be_visible()

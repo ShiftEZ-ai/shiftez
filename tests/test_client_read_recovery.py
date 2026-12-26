@@ -270,7 +270,7 @@ assert.deepEqual(bulk.keptSelection(key(['a'])),['first','later']);
 
 def test_staged_work_reports_known_counts_recovers_and_drops_session_replies(client_modules):
     run(client_modules, r"""
-const bulk=await mod('bulk.js'),{stagedNotice}=await mod('bulk_change.js');
+const bulk=await mod('bulk.js'),{stagedNotice}=await mod('openers.js');
 let answer=()=>fail();
 globalThis.fetch=async()=>answer();
 const show=async(own,review)=>{

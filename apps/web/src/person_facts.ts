@@ -1,19 +1,20 @@
 /** People › a person › Quotas & offers: the person's own workload quotas,
  *  personal targets and overtime offers are data on the person, not copies of a rule. Each change is a proposal another
  *  person approves (person.workload.* / person.overtime.*), audited, with Undo; the server resolves what applies. */
+import {previewBulk,ruleReview} from './openers.js';
 import {formButton,el,button,confirmAction,field,formDialog,area,notify,select,multiPick,check,labelOf,statusBadge,formatDate,weekdayNames,type Child,CAPABILITY} from './dom.js';
-import {previewBulk} from './bulk_change.js';
 import {coverConfirmation} from './configuration_impact.js';
 import {get,command,WITHDRAWN} from './api.js';
 import {QUOTA_AMOUNT_MAX,type RuleCatalogueEntry,type RuleLine} from './generated.js';
 import {RULE_CATALOGUE,RULE_CATALOGUE_V2} from './generated_tables.js';
-import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,validEditor,daysEditor,countFields,newLine,numberFields,settingsPopover,quotaAdjustmentIssues,wire,countingEndText,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
+import {daysEditor,countFields,numberFields,settingsPopover,quotaAdjustmentIssues,wire,type Settings,type Entry,type Inherited} from './rule_catalogue.js';
+import {validEditor} from './counting_window.js';
+import {namer,treeText,daysText,hasConvertedLimits,convertedLimitNotice,overtimeCapWords,validText,numbersText,measureText,periodText,newLine,countingEndText} from './rule_words.js';
 import {conditionBuilder,SESSION_FIELDS} from './conditions.js';
-import {ruleConditionFields,catalogueEntryOf} from './forms.js';
-import {ruleReview} from './rule_review.js';
+import {ruleConditionFields,catalogueEntryOf} from './form_facts.js';
 import {GOAL_METRICS,GOAL_PERIODS} from './balance_goal.js';
 import {profileSection,profileRow} from './person_profile.js';
-import {levelWords} from './rule_view.js';
+import {levelWords} from './rule_numbers.js';
 import type {Context} from './forms.js';
 import type {Row} from './types.js';
 import {mayDecide} from './independence.js';

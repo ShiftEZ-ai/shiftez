@@ -37,7 +37,7 @@ def _run_node(client_modules, body: str, payload: dict | None = None):
         f"const cat=await import({json.dumps((client_modules / 'rule_catalogue.js').as_uri())});\n"
         f"const view=await import({json.dumps((client_modules / 'rule_view.js').as_uri())});\n"
         f"const tree=await import({json.dumps((client_modules / 'rules_tree.js').as_uri())});\n"
-        f"const gen=await import({json.dumps((client_modules / 'generated.js').as_uri())});\n"
+        f"const gen=await import({json.dumps((client_modules / 'generated_tables.js').as_uri())});\n"
         f"const dom=await import({json.dumps((client_modules / 'dom.js').as_uri())});\n"
         "dom.setWeekStart(6);\n"
         "const p=JSON.parse(process.argv[1]);\n"

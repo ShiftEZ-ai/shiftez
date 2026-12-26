@@ -5,7 +5,7 @@ import {shiftPlace} from './schedule_item.js';
 import {dressSessions,issuesMark,markMore,sessionCard,sessionEntries,withMenu} from './schedule_dress.js';
 import {clashMark} from './double_booking.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
+import {factsOf,headed,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,weekdayName,dayNumber,type LayoutBoard,type Shown} from './schedule_layout.js';
 import {wbIcon,type WbIcon} from './wb_icons.js';
 import type {SessionState} from './schedule_facts.js';
 import type {Row} from './types.js';
@@ -47,7 +47,7 @@ export function boardLayout(host:HTMLElement,b:LayoutBoard,o:{/** The view's own
       more.addEventListener('click',()=>{const next=cards.children.length-1;li.remove();draw(from+limit);cards.children[next]?.querySelector('button')?.focus();});cards.append(li);};
     draw(0);
     root.append(el('section',{class:'wl-col',role:'listitem','aria-label':`${shown.name}, ${plural(list.length,'session')}`},
-      el('h3',{class:'wl-col-head'},shown.icon()?el('span',{class:'wl-ico duty-'+shown.hue,'aria-hidden':'true'},shown.icon()):null,el('span',{class:'truncate'},shown.name),el('small',{},String(list.length)),el('span',{class:'grow'}),b.groupLabel||o.columns?waitOf(b,list):null,b.groupLabel||o.columns?fixCount(b.legend,facts.toFix(list)):null),
+      el('h3',{class:'wl-col-head'},shown.icon()?el('span',{class:'wl-ico duty-'+shown.hue,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('span',{class:'truncate'},shown.name)),el('small',{},String(list.length)),el('span',{class:'grow'}),b.groupLabel||o.columns?waitOf(b,list):null,b.groupLabel||o.columns?fixCount(b.legend,facts.toFix(list)):null),
       list.length?cards:emptyLine('No sessions')));
   }
   host.replaceChildren(root);

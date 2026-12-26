@@ -14,7 +14,7 @@ from apps.api.db import make_engine, transaction
 from apps.api.services import pwa_transport
 from apps.worker import cover_alerts, email_delivery, main as worker, push_delivery
 from packages.domain.time import aware
-from .background_readers import watched
+from .background_readers import guard_published_rotas, watched
 from .test_cover_lead_alerts import enable_channels, record_absence, reopen
 from .test_postgres_roles import runtime  # noqa: F401 (the worker's own connection)
 from .test_published_operational import update_duty
@@ -239,8 +239,8 @@ def ordinary(h):
 
 def looks(engine, monkeypatch):
     """The number of looks so far, from here on."""
-    count, look = [], cover_alerts.has_dropped
-    monkeypatch.setattr(cover_alerts, 'has_dropped', lambda db, now: count.append(1) or look(db, now))
+    count, look = [], cover_alerts.organisations_with_dropped
+    monkeypatch.setattr(cover_alerts, 'organisations_with_dropped', lambda db, now: count.append(1) or look(db, now))
     return lambda: len(count)
 
 
@@ -256,7 +256,7 @@ def test_ordinary_notifications_go_out_whatever_the_catch_up_does(h, engine, clo
     clock.now = before(DUTIES[0], hours=10)
     first, count = ordinary(h), looks(engine, monkeypatch)
 
-    def broken(db, now):
+    def broken(db, organisation_id, now):
         assert first(), 'The catch-up ran before the ordinary notifications'
         raise RuntimeError('Synthetic fault')
     monkeypatch.setattr(cover_alerts, 'catch_up', broken)
@@ -343,12 +343,12 @@ def test_two_workers_at_once_send_one_notice(pg, runtime, clock, monkeypatch):  
     clock.now = before(DUTIES[0], hours=10)
     url = runtime.worker_engine.url.render_as_string(hide_password=False)
     engines, both = [make_engine(url), make_engine(url)], threading.Barrier(2, timeout=30)
-    look, arrived = cover_alerts.has_dropped, threading.local()
+    look, arrived = cover_alerts.organisations_with_dropped, threading.local()
 
     def together(db, now):
         found = look(db, now)
         if not getattr(arrived, 'once', False):
-            arrived.once = found
+            arrived.once = bool(found)
             both.wait()  # Each has found the dropped checks by now, and neither has written yet.
         return found
 
@@ -357,7 +357,7 @@ def test_two_workers_at_once_send_one_notice(pg, runtime, clock, monkeypatch):  
             worker._dropped_alerts_looked.pop(engine, None)
             worker.dispatch_pending(engine)
         return arrived.once
-    monkeypatch.setattr(cover_alerts, 'has_dropped', together)
+    monkeypatch.setattr(cover_alerts, 'organisations_with_dropped', together)
     try:
         with watched(engines[0]) as seen, ThreadPoolExecutor(2) as pool:
             assert list(pool.map(passes, engines)) == [True, True]
@@ -366,3 +366,15 @@ def test_two_workers_at_once_send_one_notice(pg, runtime, clock, monkeypatch):  
             engine.dispose()
     seen.check('dropped alerts')
     told_once(pg, '3 duties need cover')
+
+
+@pytest.mark.postgres
+def test_each_organisations_dropped_alerts_are_looked_up_in_its_own_name(pg, runtime, clock, monkeypatch):  # noqa: F811
+    """With row security on for published rotas too, a look without the name would find no duty and mark every check."""
+    dropped(pg, clock, monkeypatch, duties=DUTIES, places=[home(pg), neighbour(pg)])
+    clock.now = before(DUTIES[0], hours=10)
+    guard_published_rotas(pg.app.state.engine)
+    with watched(runtime.worker_engine) as seen:
+        worker.dispatch_pending(runtime.worker_engine)
+    seen.check('dropped alerts')
+    assert pg.seed['identities']['b_coordinator'] in told_once(pg, '3 duties need cover')

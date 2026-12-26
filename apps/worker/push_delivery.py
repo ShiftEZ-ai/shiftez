@@ -369,6 +369,8 @@ def claim_pending(engine, settings):
     claims = []
     for organisation_id, event_ids in batch.items():
         try:
+            # retry_write opens a write transaction, which is BEGIN IMMEDIATE on SQLite. PostgreSQL retains the
+            # claim query's FOR UPDATE SKIP LOCKED row locks inside that transaction.
             claims += retry_write(organisation_engine(engine, organisation_id), lambda db: claim_batch(db, settings, event_ids))
         except Exception as exc:
             if not organisation_faults.failed(engine, 'pushes', organisation_id, exc, 'push_claim_failed'):

@@ -143,3 +143,26 @@ def test_import_requires_review_skips_duplicates_and_preserves_other_leave(h):
         rows = list(db.scalars(select(m.Availability).where(m.Availability.id.in_([untouched['id'], old['id']]))))
         assert {row.id: row.retracted for row in rows} == {untouched['id']: False, old['id']: True}
     assert check(overlap) == [{'overlaps': []}]
+
+
+def test_leave_import_reports_pending_request_as_waiting_and_duplicate(h):
+    from .test_rotation_leave_policy import resident
+
+    resident(h, policy='needs_approval')
+    leave_type = h.get('admin', '/api/catalogues')['leave_types'][0]
+    line = {'person_id': h.seed['people'][0], 'leave_type_id': leave_type['id'],
+            'start': '2026-10-04T08:00:00+02:00', 'end': '2026-10-04T12:00:00+02:00',
+            'private_reason': 'Synthetic spreadsheet leave'}
+    body = {'item_kind': 'availability.record', 'items': [{'payload': {**line, 'kind': 'recorded_leave'}}],
+            'leave_import_retractions': {}, 'reason': 'Synthetic leave spreadsheet'}
+
+    checked = preview(h, 'coordinator', body)
+    assert checked['counts']['waiting'] == 1
+    applied = h.command('coordinator', 'bulk.apply', body,
+                        expected_fingerprint=checked['source_fingerprint'])
+    assert applied['counts']['waiting'] == 1
+    assert applied['counts'].get('changed', 0) == 0
+    duplicate = h.client('coordinator').post('/api/bulk/leave-file/check',
+        json=[{key: value for key, value in line.items() if key != 'private_reason'}])
+    assert duplicate.status_code == 200, duplicate.text
+    assert duplicate.json() == [{'duplicate': True}]

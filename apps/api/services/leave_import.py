@@ -62,6 +62,11 @@ def findings(db, actor, items, *, list_overlaps=True):
         A.retracted, availability._decision_time('availability').label('retracted_at')).where(
         A.department_id == actor.department_id, A.person_id.in_(people), A.kind.in_(leave_types.LEAVE_KINDS),
         A.start < ends, A.end > starts, availability.visible_record_clause()).order_by(A.start, A.id))
+    pending_requests = db.execute(select(m.RequestRecord.person_id, m.RequestRecord.start, m.RequestRecord.end,
+        m.RequestRecord.leave_type_id).where(
+        m.RequestRecord.department_id == actor.department_id, m.RequestRecord.person_id.in_(people),
+        m.RequestRecord.kind == 'leave', m.RequestRecord.status == 'submitted',
+        m.RequestRecord.start < ends, m.RequestRecord.end > starts))
     exact, previous, active = set(), {}, defaultdict(list)
     legacy_types = {}
     zone = ZoneInfo(db.get(m.Organisation, actor.organisation_id).timezone)
@@ -84,6 +89,8 @@ def findings(db, actor, items, *, list_overlaps=True):
             exact.add(key)
             if list_overlaps:
                 active[row.person_id].append((start, end, type_id))
+    for row in pending_requests:
+        exact.add((row.person_id, row.leave_type_id, aware(row.start), aware(row.end)))
 
     result = []
     for item in items:

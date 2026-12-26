@@ -1,6 +1,6 @@
 /** Day by the hour: who is on duty at each time, and every session as a bar as long as it lasts, in rows by the view's
  *  group. Sessions at the same time take lanes of their own, so nothing covers anything. */
-import {el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,LEGEND_ORDER} from './dom.js';
+import {el,badge,formatDate,formatTime,hoverCard,plural,toLocal,svg,untilLeft,LEGEND_ORDER} from './dom.js';
 import {serverNow} from './api.js';
 import {addDays,isClosed} from './planner_logic.js';
 import {ownDutyNotice,markToday,roving} from './planner_week.js';
@@ -114,6 +114,6 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
   const place=()=>{const now=toLocal(new Date(serverNow()).toISOString(),b.zone),m=Number(now.slice(11,13))*60+Number(now.slice(14,16));
     for(const {line,day} of nows){const x=now.slice(0,10)===day?m:now.slice(0,10)===addDays(day,1)?m+DAY:-1;line.hidden=x<axis.from||x>axis.to;
       if(!line.hidden){line.style.setProperty('left',axis.at(x)+'%');key.mark(line,'now',el('span',{class:'wl-now key','aria-hidden':'true'}),'Now',LEGEND_ORDER.day);}}};
-  if(nows.length){place();const timer=window.setInterval(()=>{if(root.isConnected)place();else window.clearInterval(timer);},60_000);}
+  if(nows.length){place();const timer=window.setInterval(place,60_000);untilLeft(root,()=>window.clearInterval(timer));}
   return {changes:differ?b.sessions.filter(s=>!s.context&&differ.has(String(s.id))).length:0};
 }

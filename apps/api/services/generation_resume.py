@@ -235,6 +235,20 @@ def may_run(db, identity, job):
     return "coordinator" in roles or (job.kind in {"feasibility", "catalogue_proof"} and "approver" in roles)
 
 
+def requester_refused(db, identity, job):
+    """Whether whoever asked for this job may no longer have it run.
+
+    A disabled, removed or other-department sign-in never may. The one exception is the department's own swap automation:
+    it is stored as disabled because nobody signs in with it, and it asks only for the colleagues of an open offer that
+    goes on after a publication. Its issuer and subject name it. No sign-in can be registered or linked with that issuer
+    (access.require_sign_in), and a display name says nothing."""
+    if identity is not None and job.kind == "swap_audience":
+        from .access import SWAP_AUTOMATION_ISSUER
+        if (identity.issuer, identity.subject) == (SWAP_AUTOMATION_ISSUER, job.department_id):
+            return False
+    return identity is None or identity.disabled or not may_run(db, identity, job)
+
+
 def proposal_digest(result):
     """Names the schedule a checkpoint belongs to."""
     return digest([result.get('additions') or [], result.get('removals') or []])

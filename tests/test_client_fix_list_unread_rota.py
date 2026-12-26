@@ -105,7 +105,7 @@ console.log(JSON.stringify(await draw(failed({status},'{code}'))));""")
 def test_only_the_same_rotas_fix_list_stays_when_a_read_fails(client_modules):
     source = (client_modules / 'app.js').read_text(encoding='utf-8')
     draw_page = cut(source, r'\n(async function drawPage\(live = false, readsBefore, denied\) \{.*?\n\})\n')
-    kept = ''.join(re.findall(r'\n(\s*const draftIn = [^\n]*)\n', draw_page)) + '\n' + cut(draw_page, r'\n(\s*const shownBefore = [^\n]*)\n')
+    kept = ''.join(re.findall(r'\n(\s*const draftIn = [^\n]*)\n', draw_page)) + '\n' + cut(draw_page, r'\n(\s*let shownBefore = [^\n]*)\n')
     got = run_node(client_modules, r"""
 const {el}=await loadModule('dom.js');
 const main=el('main',{id:'main','data-loaded-view':'schedule','data-loaded-tab':'issues'},el('p',{},'The list'));document.body.append(main);

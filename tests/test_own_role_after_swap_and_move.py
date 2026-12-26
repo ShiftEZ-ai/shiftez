@@ -78,7 +78,7 @@ class Department:
 
     def in_a_draft(self, gives='T', takes='P', status=200, **more):
         w = self.h.workspace(base=self.publication)
-        one, two = sorted(self.h.detail(w)['shifts'], key=lambda row: row['start'])
+        one, two, *_ = sorted(self.h.detail(w)['shifts'], key=lambda row: row['start'])
         return self.h.command('coordinator', 'draft.swap', {
             'workspace_id': w['id'], 'first_assignment_id': self.place(one, gives), 'second_assignment_id': self.place(two, takes),
             'reason': 'Exchange two duties', **more}, revision=w['revision'], status=status)
@@ -158,6 +158,39 @@ def test_after_a_move_in_a_draft_they_have_their_own_role_and_no_lead(rota, seco
     assert department.stored(reply['workspace'])[1]['T'] == (TRAINEE if second == 'paired' else STAFF)
     with transaction(rota.app.state.engine) as db:
         assert not db.get(m.Assignment, department.place(one, 'T')).team_lead
+
+
+@pytest.mark.parametrize('way', [*WAYS, 'moved in the list', 'moved in a draft'])
+def test_the_overtime_of_a_place_never_hides_hours_from_a_mandatory_limit(rota, way):  # noqa: F811
+    """T and P may each work four ordinary hours a week and do, on the third day; their other duty is overtime. The duty
+    they come to is not, so it counts and nobody gets it."""
+    for person in rota.seed['people'][:2]:
+        rota.policy({'kind': 'max_hours', 'hours': 4, 'window': 'week', 'include_overtime': False}, {'person_id': person})
+    department = Department(rota, 'ordinary', places=3 if way == 'moved in a draft' else 2)
+    department.draft = fast_shift(rota, department.draft, *THIRD, people=[
+        booked(department.ids[name], THIRD) for name in 'TP'])['workspace']
+    one, two, _ = sorted(rota.detail(department.draft)['shifts'], key=lambda row: row['start'])
+    with transaction(rota.app.state.engine, write=True) as db:
+        db.get(m.Assignment, department.place(two, 'P')).overtime = True
+    move = {'reason': 'Needed on the other day'}
+    if way == 'moved in a draft':
+        refused = rota.command('coordinator', 'draft.move', {
+            **move, 'workspace_id': department.draft['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id']},
+            revision=department.draft['revision'], status=422)
+        assert refused['error']['code'] == 'MOVE_INVALID'
+        return
+    department.publish()
+    department.duties = one, two = department.duties[:2]
+    if way == 'in_a_draft':
+        assert department.in_a_draft(status=422)['error']['code'] == 'SWAP_INVALID'
+    elif way == 'between_colleagues':
+        assert department.between_colleagues(kind='give', status=422)['error']['code'] == 'SWAP_INELIGIBLE'
+    else:
+        reply = department.in_the_list() if way == 'in_the_list' else rota.command('coordinator', 'publication.change', {
+            **move, 'kind': 'move', 'shift_id': one['id'], 'assignment_id': department.place(one, 'T'), 'target_shift_id': two['id']},
+            target=department.publication)
+        assert codes(reply), 'the coordinator sees it before sending'
+        assert send(rota, department.publication, reply, status=422)['error']['code'] == 'VALIDATION_FAILED'
 
 
 def test_resolve_issues_gives_the_replacement_their_own_role(rota):  # noqa: F811

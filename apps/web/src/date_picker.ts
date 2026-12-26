@@ -158,7 +158,7 @@ export function parseTime(text:string):string|null{
  *  that is a WAI-ARIA spinbutton: type 0830 or 8:30, ↑/↓ step 5 minutes (off the grid it snaps first: 08:03 ↑ 08:05),
  *  PageUp/PageDown an hour, wrapping at midnight. A step fires input and change like typing does. */
 export function timeInput(time:HTMLInputElement,standalone=true):HTMLInputElement{
-  time.type='text';time.classList.add('time-text');time.inputMode='numeric';time.autocomplete='off';time.maxLength=5;
+  time.type='text';time.classList.add('time-text');time.inputMode='numeric';time.autocomplete='off';  // no length limit: "8:30 pm" cut short would be a morning
   time.setAttribute('role','spinbutton');time.setAttribute('aria-valuemin','0');time.setAttribute('aria-valuemax','1439');if(!time.placeholder)time.placeholder='08:00';
   const minutes=()=>{const t=parseTime(time.value);return t?+t.slice(0,2)*60+ +t.slice(3):null;};
   const sync=()=>{const raw=time.value,t=raw.trim(),n=minutes();

@@ -1044,9 +1044,20 @@ const peopleDirectory=()=>!holdsLists(catalogues)||phoneLite('people')&&!may('sc
 // shared link and Back bring it back, and Back returns to the list as it was (table_view keeps its filter and scroll).
 // The same address on a phone (People is on every phone, maintenance), where Back closes the person's card. A reader People
 // cannot show them to (no People page, or not in its projection) gets the hub in place, from the name it was shown with.
-onPersonOpen((id,label)=>{const row=(holdsLists(catalogues)?rows('people'):directoryRows||[]).find(p=>p.id===id);
+// On Home, a reader without the lists gets a colleague at the name (colleagueCard): the page stays as it is.
+onPersonOpen((id,label,from)=>{
+  if(view==='home'&&!phoneQuery.matches&&!holdsLists(catalogues)&&id!==me?.person_id){colleagueCard(id,label,from);return;}
+  const row=(holdsLists(catalogues)?rows('people'):directoryRows||[]).find(p=>p.id===id);
   if(row&&allowed('people')){navigate('people?'+new URLSearchParams({open:id}));return;}
   personDetails(row||{id,display_name:label} as Row);});
+/** A colleague for a reader without the lists: the same card (person_card.ts), but it has only a few lines for them, so on
+ *  Home it stands at the name and the page keeps its width. After a redraw it moves to that name, or closes with it. */
+function colleagueCard(id:string,name:string,from:HTMLElement){
+  const words=from.textContent;
+  popover(from,(panel,close)=>{panel.classList.add('person-pop');
+    panel.append(el('div',{class:'popover-head'},el('strong',{class:'grow'},bidi(name)),iconButton('Close','close',close,{class:'bare'})),personCard(ctx(),{id,display_name:name} as Row));},
+    {label:name,keep:()=>[...document.querySelectorAll<HTMLElement>('#main .person-link')].find(b=>b.textContent===words)||null});
+}
 // The details panel (details.ts): what each kind opens beyond the records it draws itself.
 const DETAILS_FILTER:Partial<Record<DetailsKind,[field:string,param:string]>>={clinic:['service_ids','service'],place:['location_ids','location'],duty:['assignment_type_ids','type'],rank:['category_ids',''],programme:['programme_ids','']};
 const DETAILS_LIST:Partial<Record<DetailsKind,string>>={clinic:'services',place:'locations',duty:'assignment_types',rank:'categories',programme:'programmes',cohort:'cohorts',rotation:'rotation_types',skill:'capabilities',tag:'tags'};
@@ -15048,7 +15059,8 @@ const plannerEditingNow=()=>!!document.activeElement?.matches(EDITABLE_INPUT)&&!
 // A timeline gesture (its ghost) is someone using the page too: a pulse never redraws the board under it.
 // A command on its way too: a redraw would replace the panel or dialog that waits for its reply (an approval closing
 // itself before the activation commits); the pulse waits and is replayed after it, once the page has refreshed itself.
-const readerBusy=()=>editingNow()||savingNow()||!!document.querySelector('dialog[open],.popover,.tl-ghost');
+// A colleague's card (colleagueCard) only shows: it follows the change itself and finds its name in the page drawn again.
+const readerBusy=()=>editingNow()||savingNow()||!!document.querySelector('dialog[open],.popover:not(.person-pop),.tl-ghost');
 /** A redraw that waited for a press, and then for what the press opened (a dialog, a menu, a field): drawn as soon as that
  *  is closed, not at the next live check. The page counts as out of date, with Submit closed, until then (dom.ts behind). */
 let payTimer=0;

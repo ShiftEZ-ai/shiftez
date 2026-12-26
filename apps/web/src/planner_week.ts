@@ -25,7 +25,7 @@ import type {DutyTurnaround,LeadContextInput,StaffingSupervisionPlan} from './ge
 import {whyTab,whyOne,effectWords,signed,type WhyState,type WhyRules} from './planner_why.js';
 import type {Column,TableSpec,ToolbarSpec,SortKey} from './table_view.js';
 import {columnGrip,gripHeadingName,trackWidths} from './table_menu.js';
-import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf} from './person_label.js';
+import {displayName,distinctNames,paperLabels,namesHidden,personLink,fullNameOf,describePerson} from './person_label.js';
 import {whoHead} from './person_chips.js';
 import {ABSENT_WORD,PLANNER_TEAM_ROWS_DEFAULT,type ViewProperty,type PlannerTotal} from './generated.js';
 import {propertiesOf,sessionCode,sessionPlace,shiftPlace,itemParts,itemNodes,itemWords,ITEM_DRAWS,type ItemSurface,type PropKey} from './schedule_item.js';
@@ -1625,8 +1625,8 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
       // Published around the draft: names only, grey (the pill's .sd-greychip modifier), read-only (opens its details).
       // Each is the one person pill, given the person: the same short forms in a narrow cell, tip and name as a draft chip,
       // and the same data-person mark (a person's highlight and a published change's leaving mark reach it too).
-      const grey=(label:string,name:string,id?:string)=>ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
-        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));
+      const grey=(label:string,name:string,id?:string)=>{const pill=ctxMark(personPill({base:el('button',{type:'button',class:'sd-greychip','data-open':'view','data-shift':s.id,...(id?{'data-person':id}:{}),'aria-label':name}),
+        label,full:id?fullNameOf(people.get(id)):undefined,person:id}));return id?describePerson(pill,id,fullNameOf(people.get(id))):pill;};
       if(isClosed(s))return [grey('Closed',`${s.type_snapshot.name} closed, published`)];
       const others=hiddenChip(s);
       return s.participants.length?[...teamGroups(drawnPeople(s).shown,s.participants as Row[]).flatMap(team=>drawnMarks(()=>teamBox(s,team,team.map(({p})=>{const person=people.get(p.person_id);

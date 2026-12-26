@@ -467,16 +467,26 @@ def preview_many(db, actor, items, *, disclose=True, check_on=None, retained_ids
     data['availability'] += list({row['id']: row for start, stop in availability_windows for row in expand_availability(
         db, data['department_ids'], list(data['people']), start, stop, org.timezone)}.values())
     conflicts, grouped = [], []
+    # All pending series share the same stored duties, virtual peers and availability. Evaluate that
+    # immutable overlap graph once, then project the findings back to each pending series. Stored
+    # occurrences of the series being edited remain in the graph for the other pending series, so
+    # remove only the self-replacement pairs from each item's projection.
+    all_focus = {sid for ids in focuses for sid in ids}
+    virtual_for_combined = [row for row in virtual
+        if row['id'] in all_focus or (row.get('series_id'), row.get('occurrence_on')) not in materialised]
+    context = {**data, 'shifts': [*stored, *virtual_for_combined]}
+    virtual_ids = {row['id'] for row in virtual_for_combined}
+    found = evaluate_overlaps(context, focus_ids=all_focus, include_fixed=True)
+    by_session = per_session_overlaps(context, found, focus_ids=all_focus)
     for item, ids in zip(items, focuses):
-        own = set(ids)
-        # Saving a template leaves peers' saved duties intact, including manual changes and cancellations.
-        context = {**data, 'shifts': [row for row in stored
-            if item.series_id is None or row.get('series_id') != item.series_id] + [row for row in virtual
-            if row['id'] in own or (row.get('series_id'), row.get('occurrence_on')) not in materialised]}
-        found = evaluate_overlaps(context, focus_ids=own, include_fixed=True)
-        conflicts.extend(found)
-        by_session = per_session_overlaps(context, found, focus_ids=own)
-        grouped.append([conflict for sid in ids for conflict in by_session.get(sid, [])])
+        rows = [conflict for sid in ids for conflict in by_session.get(sid, [])]
+        if item.series_id is not None:
+            rows = [conflict for conflict in rows if not (
+                conflict.get('other_shift_id') not in virtual_ids
+                and conflict.get('other_series_id') == item.series_id
+            )]
+        conflicts.extend(rows)
+        grouped.append(rows)
     conflicts.sort(key=lambda row: (row['date'], row['person_id'], row['shift_id'], row['other_shift_id'] or '', row['availability_id'] or ''))
     token = snapshot_hash({'department_id': actor.department_id,
         'items': [item.model_dump(mode='json') for item in items], 'conflicts': conflicts,

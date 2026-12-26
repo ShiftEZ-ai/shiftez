@@ -476,6 +476,26 @@ def test_combined_live_preview_batches_catalogue_reference_queries(series_harnes
     assert state(h) == before
 
 
+def test_combined_preview_evaluates_shared_overlap_graph_once(series_harness, monkeypatch):
+    from apps.api.services import series_conflicts
+
+    h = series_harness
+    rows = pair(h)
+    values = person_values(rows, h.seed['people'][2])
+    calls = []
+    original = series_conflicts.evaluate_overlaps
+
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(series_conflicts, 'evaluate_overlaps', counted)
+    checked = combined(h, rows, values)
+
+    assert len(calls) == 1
+    assert all(item['conflicts'] for item in checked['items'])
+
+
 def test_combined_root_acknowledgement_supersedes_stale_per_item_tokens(series_harness):
     h = series_harness
     rows = pair(h)

@@ -140,3 +140,19 @@ def test_relations_exclude_a_line_whose_dated_population_does_not_reach_the_pers
     ])
     first, second = rule['definition']['rule']['lines']
     assert line_relations(rule, {first['id']: {B}, second['id']: {A}}) == {}
+
+
+@pytest.mark.parametrize('first,second,both', [
+    ({'where': clinic()}, {'where': clinic()}, [(0, 1)]),
+    ({'where': clinic()}, {'where': clinic(match='any')}, [(0, 1)]),  # one condition says the same either way
+    ({'where': clinic()}, {}, []),  # one clinic inside all
+    ({'where': clinic()}, {'where': clinic(OTHER)}, []),
+    ({'where': {'conditions': [{'field': 'assignment_type_ids', 'values': [A]}]}}, {}, []),  # one duty type inside all
+    ({'where': {'match': 'all', 'conditions': [*clinic()['conditions'], {'field': 'assignment_type_ids', 'values': [A]}]}}, {'where': clinic()}, []),
+    ({'weekdays': [0, 1]}, {}, []),
+], ids=['same clinic', 'same clinic, written differently', 'clinic in all', 'other clinic', 'duty type in all', 'duty type at the clinic', 'some days'])
+def test_two_lines_both_apply_only_at_the_same_places_on_the_same_days(first, second, both):
+    """A page offers to let one of two such lines win by taking its people out of the other. That is safe only because
+    the lines name the same places: people taken out of a wider line would have no number elsewhere."""
+    rule = made('duties_per_week', WEEK, [{'who': rank(), 'numbers': most(4), **first}, {'who': tag(), 'numbers': most(5), **second}])
+    assert both_apply(rule) == both

@@ -10916,6 +10916,8 @@ class SettingsHistoryEntry(Schema):
     # A shared setting saved from another department of the organisation: its name.
     department: str | None = None
     undo: SettingsUndo | None = None
+    # Its page has a restore, but the version this save made was not found: nothing is offered instead of a neighbour.
+    no_restore: bool = False
 
 
 # Where the next page goes on: the next save of each table it reads, '.' between them.

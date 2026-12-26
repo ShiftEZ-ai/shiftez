@@ -649,7 +649,7 @@ def test_old_routes_land_on_the_schedule_with_the_right_view(browser, live_serve
 # ---- 7. Every role ----
 @pytest.mark.parametrize('role', ROLE_NAMES)
 def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(browser, live_server, h, role):
-    if role not in ('credentialer', 'operator', 'installation_admin'):
+    if role not in ('credentialer', 'operator', 'installation_admin', 'billing'):
         _, draft = october(h)
     if role not in h.seed['identities']:
         identity(h, role, [role])
@@ -659,7 +659,7 @@ def test_every_role_opens_the_schedule_on_desktop_in_light_and_phone_in_dark(bro
         try:
             page.emulate_media(color_scheme=scheme)
             nav = page.locator('#department-nav [data-route=schedule]')
-            if role in ('credentialer', 'operator', 'installation_admin'):
+            if role in ('credentialer', 'operator', 'installation_admin', 'billing'):
                 expect(nav).to_have_count(0)
                 page.evaluate("() => {location.hash = 'schedule'}")
                 expect(page.get_by_role('heading', name='Restricted page')).to_be_visible()

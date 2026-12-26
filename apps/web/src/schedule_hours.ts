@@ -8,7 +8,7 @@ import {dateMarks} from './date_sets.js';
 import {draftDifferences,onDuty} from './schedule_facts.js';
 import {dressSessions,issuesMark,sessionEntries,withMenu} from './schedule_dress.js';
 import {sessionPeople} from './schedule_people.js';
-import {factsOf,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
+import {factsOf,headed,planned,troublesOn,lockOf,lockWords,waitOf,waitWords,fixCount,dayHead,dayHeadWords,dayKeys,type DayNumbers,type LayoutBoard} from './schedule_layout.js';
 import {ITEM_DRAWS,itemNodes,itemParts,propertiesOf,type PropKey} from './schedule_item.js';
 import type {ViewProperty} from './generated.js';
 import type {Row} from './types.js';
@@ -109,7 +109,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
           el('p',{},f.need?`${f.have} of ${f.need} places filled`:plural((s.participants as Row[]).length,'person','people'))]);
         if(!published&&!o.still){dressSessions(b,bar,[s],{menu:false});withMenu(b,head,'Actions for '+type.name,()=>sessionEntries(b,[s]));}
         return bar;})));
-      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,el('b',{class:'clamp-2 wl-rh-name'},shown.name),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
+      grid.append(el('div',{class:'wl-hr',role:'row'},el('div',{class:'wl-rh',role:'rowheader'},shown.icon()?el('span',{class:`wl-ico duty-${shown.hue}`,'aria-hidden':'true'},shown.icon()):null,headed(b,shown,el('b',{class:'clamp-2 wl-rh-name'},shown.name)),waitOf(b,own),fix?fixCount(key,fix):el('small',{class:'wl-rh-n','aria-label':plural(count,'session')},String(count))),track(day,el('div',{class:'wl-lanes'},...bars))));
     }
   }
   scroll.append(grid);root.append(scroll);host.replaceChildren(root);if(!o.still)roving(grid,scroll);

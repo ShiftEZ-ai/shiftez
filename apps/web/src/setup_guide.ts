@@ -3,6 +3,7 @@ import {closeDock,dockPanel} from './side_panel.js';
 import {closePicker,selectEmptyState} from './picker.js';
 import {TERMS} from './terms.js';
 import {CONFIG_KINDS,purposeOf} from './config_kinds.js';
+import type {OperatingCalendarDefinition} from './generated.js';
 import type {Context} from './forms.js';
 import {seriesGroups} from './series_groups.js';
 import {background,outcomeData,type ReadOutcome} from './api.js';
@@ -36,6 +37,8 @@ function canCap(ctx:Context,open:SetupOpeners,capability:Capability,kind?:string
   return typeof ctx.permits==='function'?ctx.permits(capability):false;
 }
 
+/** Whether these hours ever open: on a weekday, on a day of its own, or on a date set. */
+export const everOpen=(d:Partial<OperatingCalendarDefinition>)=>[...d.week||[],...d.overrides||[],...d.date_set_rules||[]].some(x=>x.windows?.length);
 /** Ordered department setup: what a form chooses from comes before that form (C-04). Opening hours, location types,
  *  places and services, ranks, duty types, people, rules, the first rota; optional steps last. Status comes only from records that already exist. */
 export function setupSteps(ctx:Context,open:SetupOpeners,workspaces:number|null,counts:Record<string,number>={}):SetupStep[]{

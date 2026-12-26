@@ -51,7 +51,7 @@ def test_missing_location_types_and_services_are_said_from_the_boot_lists(client
 
 
 def test_hours_open_on_a_weekday_a_day_of_its_own_or_a_date_set(client_modules):
-    module = (client_modules / 'resource_forms.js').as_uri()
+    module = (client_modules / 'setup_guide.js').as_uri()
     window = [{'start_time': '08:00', 'end_time': '16:00'}]
     shut = {'week': [{'weekday': 0, 'windows': []}], 'overrides': [{'on': '2026-12-25', 'windows': []}], 'date_set_rules': []}
     cases = [shut, {}, {**shut, 'week': [{'weekday': 0, 'windows': window}]},

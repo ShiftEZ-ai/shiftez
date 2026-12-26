@@ -12,7 +12,7 @@ import {readOutcome,command,get,plainWords,request,rotaMeta,sessionChanged} from
 import {fillOptions} from './candidates.js';
 import {type OverlapValue,type Overlaps} from './schedule.js';
 import {overlapChoice} from './schedule_data.js';
-import {everOpen,operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
+import {operatingCalendarFields,resourceRequirementsBuilder} from './resource_forms.js';
 import {configurationImpact,notifyPublishedImpact,type Impacts} from './configuration_impact.js';
 import {pendingDutyStaffing} from './duty_staffing.js';
 import {renderPager} from './table_view.js';
@@ -20,7 +20,7 @@ import {warningLines} from './findings.js';
 import {TERMS,onlyRotaCoordinator} from './terms.js';
 import {singularOf} from './config_kinds.js';
 import {dockPanel,rowMark} from './side_panel.js';
-import {attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
+import {everOpen,attachEmptySetup,missingSetup,notifyAdded,type SetupOpeners} from './setup_guide.js';
 import type {Me,Catalogues,Row,WorkspaceData} from './types.js';
 import {peoplePickerScope} from './people_picker.js';
 import {untilLoaded} from './needed_read.js';

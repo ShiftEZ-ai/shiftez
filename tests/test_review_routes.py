@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import copy
 import uuid
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.exc import IntegrityError
 from apps.api import models as m
 from apps.api.db import transaction
@@ -378,3 +378,62 @@ def test_review_notice_is_settled_on_final_approval_and_resubmission_is_one_new_
         active = list(db.scalars(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
                                                         m.Outbox.state.in_(("queued", "retry")))) )
         assert len(active) == 1
+
+
+def test_submitter_is_excluded_even_when_self_approval_is_allowed(h):
+    submitter = identity(h, "self_reviewer", ["coordinator", "approver"], h.seed["people"][2])
+    h.command("admin", "self_approval.grant", {
+        "role": "approver", "actions": ["rota.approve"], "starts_on": "2026-01-01",
+        "ends_on": "2027-01-01", "reason": "Synthetic self approval coverage"})
+    w = h.command("self_reviewer", "workspace.create", {
+        "name": "Self approval rota", "starts_on": "2026-10-04", "ends_on": "2026-10-11"})["workspace"]
+    w = h.shift(w, people=[h.seed["people"][2]], role="self_reviewer")["workspace"]
+    w = h.command("self_reviewer", "workspace.submit", {"reason": "Ready for review"}, w["id"], w["revision"])["workspace"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+        deliver_notifications(db, event_row)
+        notes = {note.identity_id for note in db.scalars(select(m.Notification).where(m.Notification.outbox_id == event_row.id))}
+    assert submitter not in notes
+    assert h.seed["identities"]["approver"] in notes
+
+
+@pytest.mark.parametrize("action", ["returned", "reopened", "archived", "approved"])
+def test_review_notice_is_settled_by_every_review_end(h, action):
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event_id = db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+    if action == "approved":
+        h.lifecycle(w, "approve", "approver")
+    elif action == "returned":
+        h.lifecycle(w, "reopen", "approver")
+    elif action == "reopened":
+        h.lifecycle(w, "reopen", "coordinator")
+    else:
+        h.command("coordinator", "workspace.archive", {"reason": "Archive submitted test rota"}, w["id"], w["revision"])
+    with transaction(h.app.state.engine, write=True) as db:
+        settled = db.get(m.Outbox, event_id)
+        assert settled.state == "superseded"
+        assert db.scalar(select(m.Outbox.id).where(m.Outbox.event_key.like(f"review:{w['id']}:%"),
+                                                   m.Outbox.state.in_(("queued", "retry")))) is None
+
+
+def test_review_audience_stays_bounded_for_a_medium_department(h):
+    with transaction(h.app.state.engine, write=True) as db:
+        people = [m.Person(organisation_id=h.seed["organisation_id"], display_name=f"Synthetic notice person {n:03}")
+                  for n in range(150)]
+        db.add_all(people)
+    for n in range(12):
+        identity(h, f"notice_reviewer_{n:02}", ["approver"], h.seed["people"][n % len(h.seed["people"])])
+    w = submitted(h)
+    with transaction(h.app.state.engine, write=True) as db:
+        event_row = db.scalar(select(m.Outbox).where(m.Outbox.event_key.like(f"review:{w['id']}:%")))
+    statements = []
+    def count_statement(*args):
+        statements.append(args[2])
+    event.listen(h.app.state.engine, "before_cursor_execute", count_statement)
+    try:
+        with transaction(h.app.state.engine, write=True) as db:
+            deliver_notifications(db, event_row)
+    finally:
+        event.remove(h.app.state.engine, "before_cursor_execute", count_statement)
+    assert len(statements) <= 100, len(statements)

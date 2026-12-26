@@ -365,3 +365,36 @@ def test_replacement_audience_covers_old_changed_unchanged_and_new_people_once(h
     assert notes[h.seed["identities"]["staff_b"]].title == "Replacement matrix published"
     assert h.seed["identities"]["staff_c"] in notes
     assert notes[h.seed["identities"]["staff_c"]].title == "Replacement matrix published"
+
+
+def test_replacement_does_not_report_a_duty_that_started_before_the_takeover(h):
+    person = h.seed["people"][0]
+    old = h.workspace("Overnight predecessor", "2026-10-04", "2026-10-11")
+    old = h.shift(old, "2026-10-07T23:00:00+02:00", "2026-10-08T02:00:00+02:00", people=[person])["workspace"]
+    old_id = h.publish(old)["publication_id"]
+    replacement_workspace = h.command("coordinator", "workspace.create", {
+        "name": "Overnight replacement", "starts_on": "2026-10-08", "ends_on": "2026-10-15",
+        "replaces_publication_id": old_id})["workspace"]
+    replacement_workspace = h.shift(replacement_workspace, "2026-10-08T08:00:00+02:00",
+                                    "2026-10-08T12:00:00+02:00", people=[h.seed["people"][1]])["workspace"]
+    new_id = h.publish(replacement_workspace)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{new_id}"))
+        assert person not in event.payload["person_changes"]
+        deliver_notifications(db, event)
+        assert not db.scalar(select(m.Notification.id).where(m.Notification.outbox_id == event.id,
+                                                             m.Notification.identity_id == h.seed["identities"]["staff"]))
+
+
+def test_replacement_chain_only_reports_the_current_predecessor_once(h):
+    first = published_rota(h)
+    second = h.publish(replacement(h, first))["publication_id"]
+    third_workspace = replacement(h, second, start="2026-10-09", end="2026-10-16",
+                                 people=[h.seed["people"][2]])
+    third = h.publish(third_workspace)["publication_id"]
+    with transaction(h.app.state.engine, write=True) as db:
+        event = db.scalar(select(m.Outbox).where(m.Outbox.event_key == f"publication:{third}"))
+        assert event.payload["replaces_publication_id"] == second
+        assert event.payload["supersedes_id"] is None
+        assert len(event.payload["person_changes"]) == len(set(event.payload["person_changes"]))
+        assert h.seed["people"][0] not in event.payload["person_changes"]

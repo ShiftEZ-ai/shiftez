@@ -1053,14 +1053,14 @@ def on_reviewed(db, actor, workspace, reason):
                             'start': spans[0]['start'], 'end': spans[-1]['end'], 'spans': spans})
     if workspace.status in {'draft', 'approved'}:
         # A return, final approval, withdrawal, or archive settles every pending seat notice.
-        supersede_outbox(db, actor, prefixes=(f'review:{workspace.id}:',))
+        supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',))
     if workspace.status == 'submitted':
         # Swap automation writes this event itself after submitting its amendment.
         automated = db.scalar(select(m.Identity.id).where(
             m.Identity.id == actor.identity_id, m.Identity.issuer == swaps.SWAP_AUTOMATION_ISSUER))
         if not automated:
             # Replace the previous seat notice when the next sequential step opens.
-            supersede_outbox(db, actor, prefixes=(f'review:{workspace.id}:',))
+            supersede_outbox(db, actor, [], prefixes=(f'review:{workspace.id}:',))
             pending = reviews.progress(db, workspace, stale_inputs=False).get('pending_step')
             if pending is not None:
                 decisions = reviews.decisions(db, workspace)

@@ -773,6 +773,39 @@ def whole_list_if_waiting(page):
         whole_list(page)
 
 
+def drawn_people(scope, name):
+    """The people of this name drawn on the Schedule. A card may say a short form ("S. 01"); its accessible name says it whole."""
+    return scope.locator(f':is(.pchip,.wl-line)[aria-label*="{name}"]')
+
+
+def drawn_duty(scope, shift, person):
+    """This person's place on this session. The new Month draws a session with several people as one line for them all."""
+    return scope.locator(f':is(.pchip,.wl-line)[data-shift="{shift}"][data-person="{person}"], .wl-line[data-shift="{shift}"]:not([data-person])')
+
+
+def month_day(scope, day):
+    """A day of Month ("2026-10-04"): a cell of today's grid, a card of the new page."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.get_by_role("gridcell", name=re.compile(rf"^{said} · ")).or_(scope.locator(f'.wl-day:has(.wl-day-head[data-day="{day}"])'))
+
+
+def year_day(scope, day):
+    """A day of Year ("2026-10-04"), by the date its name begins with."""
+    said = f"{int(day[8:])} {'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[int(day[5:7]) - 1]} {day[:4]}"
+    return scope.locator(f':is(.sd-yday[aria-label^="{said}"],.wl-yc[data-day="{day}"])')
+
+
+def day_bars(scope):
+    """The sessions of Day, each a bar on the hours."""
+    return scope.locator('button.sd-bar:not(.key),.wl-session')
+
+
+def cover_cells(scope, state=""):
+    """The cells of Coverage, all or in one state: "short", "over", "issue" (something must be fixed), "full"."""
+    new = {"": "", "short": ".short", "over": ".over", "issue": ".bad", "full": ".ok"}[state]
+    return scope.locator(f"button.cov-cell{'.' + state if state else ''},button.wl-cell{new}")
+
+
 # A draft session's person chip (planner_week.ts). The published chips around a draft (.sd-greychip) carry data-person
 # too, so a person reads the same everywhere (highlight, leaving marks): a check of a draft chip uses this, and a check
 # of a published one says .sd-greychip.
@@ -901,9 +934,42 @@ def keyboard_focus(locator):
     locator.focus()
 
 
+# The new Schedule (wb_schedule.ts) has a tab for each view and one settings panel with pages of its own. The helpers here
+# find both by their accessible names, so a test runs in either look. Its own names for today's views, rows and choices:
+NEW_LOOK_TABS = {"People": "People by rank", "Timeline": "People by rank"}
+NEW_LOOK_ROWS = {"Layers": "Leave, wishes, drafts", "Properties": "Order and style", "Person label": "Rank, codes and what else a name says"}
+NEW_LOOK_GROUPS = {"Range": "Period", "Show drafts": "Second draft"}
+NEW_LOOK_CHOICES = {"Calendar": "Grid", "Duty codes": "Codes", "Duties and hours": "Duties"}
+
+
+def new_look(panel):
+    """Whether a panel `toolbar` or `view_settings` gave belongs to the new Schedule."""
+    return "wb-panel" in (panel.get_attribute("class") or "").split()
+
+
+def expect_schedule_view(page, name, drafts=None, seconds=45):
+    """The Schedule shows this view: today's View settings button names it, on the new page its tab is the open one.
+    `drafts` is how a second draft is shown ("Off", "Side by side", "Overlay"), None where the test asks nothing of it."""
+    today = page.locator(".planner-toolbar:not(.wb-bar)").get_by_role("button", name=re.compile(r"^View settings"))
+    shown = today.or_(page.locator(".wb-bar").get_by_role("tab", selected=True))
+    mode = {None: "", "Off": "$"}.get(drafts, rf" · {drafts}$")
+    expect(shown).to_have_accessible_name(re.compile(rf"^(View settings: {re.escape(name)}{mode}|{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$))"),
+                                          timeout=seconds * 1000)
+    if drafts and page.locator(".wb-bar").count():
+        panel = view_settings(page.locator(".planner-toolbar"), "Layers")
+        expect(panel.get_by_role("radiogroup", name="Second draft").get_by_role("radio", name=drafts, exact=True)).to_be_checked()
+        close_popover(page)
+
+
 def view_settings(scope, row=None):
     """The toolbar's View settings popover, on its main page or (with `row`) on that setting's page."""
     panel = toolbar(scope, "View settings")
+    if new_look(panel):
+        if row:
+            panel.get_by_role("button", name=re.compile(rf"^{re.escape(NEW_LOOK_ROWS.get(row, row))}")).click()
+            panel = panel.page.locator(".wb-panel")
+            expect(panel).not_to_have_attribute("aria-label", "View settings")
+        return panel
     back = panel.get_by_role("button", name=re.compile("^Back to "))
     while back.count():
         back.first.click()
@@ -915,6 +981,8 @@ def view_settings(scope, row=None):
 
 def choose_radio(panel, group, name):
     """A single choice in View settings: a row of radio buttons, or (Rows, Columns) the shared dropdown."""
+    if new_look(panel):
+        group, name = NEW_LOOK_GROUPS.get(group, group), NEW_LOOK_CHOICES.get(name, name)
     if group in ("Rows", "Columns"):
         box = panel.get_by_label(group, exact=True)
         box.select_option(label=name)
@@ -936,8 +1004,11 @@ def choose_layout(panel, name):
         choose_radio(panel, "Layout", name)
         return
     rows, cells = GRID_LAYOUTS[name]
-    choose_radio(panel, "Layout", "Calendar")
-    choose_radio(panel, "Rows", rows)
+    if new_look(panel) and rows == "People":  # a layout of its own there
+        choose_radio(panel, "Layout", "People")
+    else:
+        choose_radio(panel, "Layout", "Calendar")
+        choose_radio(panel, "Rows", rows)
     if cells:
         choose_radio(panel, "Cells show", cells)
 
@@ -945,10 +1016,16 @@ def choose_layout(panel, name):
 def pick_view(page, name):
     """Schedule views (Year … List) are a layout and range in View settings; other names are saved views."""
     bar = page.locator(".planner-toolbar")
-    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab (one without room is in its menu)
-        tab = {"People": "People by rank", "Timeline": "People by rank"}.get(name, name)
-        # The open tab opens its own menu instead.
-        page.locator(".wb-bar").get_by_role("tab", name=tab, exact=True, include_hidden=True).evaluate("t => t.ariaSelected === 'true' || t.click()")
+    bar.first.wait_for(state="attached")
+    if page.locator(".wb-bar").count():  # the new Schedule: each view is a tab; one without room is in All views
+        named = re.compile(rf"^{re.escape(NEW_LOOK_TABS.get(name, name))}( ?,|$)")  # "…, only you, not saved"
+        tab = bar.get_by_role("tab", name=named)
+        if tab.count():
+            if tab.get_attribute("aria-selected") != "true":  # the open one opens its own menu instead
+                tab.click()
+        else:
+            toolbar(bar, "Saved views").get_by_role("menuitemradio", name=re.compile(rf"^{re.escape(NEW_LOOK_TABS.get(name, name))}")).click()
+        expect(bar.get_by_role("tab", name=named)).to_have_attribute("aria-selected", "true")
         expect(page.locator("#main")).to_have_attribute("data-loaded-view", "schedule")
         return
     if name in SCHEDULE_VIEWS:
@@ -1106,9 +1183,15 @@ def toolbar(scope, name):
     """Open a collection toolbar popover (Filter, Group, Sort, View, Saved views) and return it; an open one is reused."""
     page = getattr(scope, "page", scope)
     button = scope.locator("button.dt-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])")))
+    # The new Schedule's tools open pages of one panel, and its saved views are among All views.
+    button = button.or_(scope.locator(".wb-tabs").get_by_role("button", name="All views", exact=True) if name == "Saved views" else
+                        scope.locator("button.wb-tool").and_(scope.get_by_role("button", name=re.compile(rf"^{re.escape(name)}($|[:,])"))))
+    workbench = "wb-ib" in button.get_attribute("class").split()
     if button.get_attribute("aria-expanded") != "true":
+        if workbench:
+            close_popover(page)  # the open page covers the tools
         button.click()
-    panel = page.get_by_role("dialog", name=name, exact=True)
+    panel = page.get_by_role("menu", name="All views", exact=True) if workbench and name == "Saved views" else page.get_by_role("dialog", name=name, exact=True)
     expect(panel).to_be_visible()
     return panel
 
@@ -1131,14 +1214,22 @@ def close_popover(page):
     """Escape closes the open toolbar popover (and any picker inside it)."""
     for _ in range(3):
         if not page.locator(".popover").count():
-            return
+            break
         page.keyboard.press("Escape")
     expect(page.locator(".popover")).to_have_count(0)
+    panel = page.locator(".wb-panel")  # the new Schedule's settings stay open beside it until they are closed
+    if panel.count() and panel.is_visible():
+        panel.get_by_role("button", name="Close", exact=True).click()
+        expect(panel).to_be_hidden()
 
 
 def set_layout(scope, name):
     """Choose a layout (Table/Cards/Board, or the planner's Calendar/People/Coverage/List) in the View settings popover."""
     panel = toolbar(scope, "View settings")
+    if new_look(panel):
+        choose_layout(panel, name)
+        close_popover(getattr(scope, "page", scope))
+        return
     radio = panel.get_by_role("radiogroup", name="Layout", exact=True).get_by_role("radio", name=name, exact=True)
     radio.click()
     expect(radio).to_have_attribute("aria-checked", "true")
@@ -1149,6 +1240,18 @@ def choose(scope, tool, menu, item):
     """Pick one entry of a toolbar menu, e.g. choose(page, "Group", "Group by", "Duty"). A list's Sort with keys already is
     a sort list (Sort › property, direction, + Add sort): its first key changes, and "No sorting" deletes the list."""
     panel = toolbar(scope, tool)
+    if new_look(panel):
+        if tool == "Sort":
+            used = panel.get_by_role("button", name=re.compile("^Remove "))
+            while used.count():
+                used.first.click()
+            if item != "No sorting":
+                panel.get_by_role("button", name=item, exact=True).click()
+        else:
+            field = panel.get_by_label(menu, exact=True)
+            field.select_option(label="None" if item in ("No grouping", "No subgroup") else item)
+        close_popover(getattr(scope, "page", scope))
+        return
     rows = panel.locator(".dt-sort-row")
     if tool == "Sort" and rows.count():
         if item == "No sorting":
@@ -1175,7 +1278,11 @@ def choose(scope, tool, menu, item):
 
 def sort_direction(scope, direction, row=0):
     """Set a sort key's direction ("Ascending" / "Descending") in the open or reopened Sort popover."""
-    toolbar(scope, "Sort").locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
+    panel = toolbar(scope, "Sort")
+    if new_look(panel):  # each key in its own words: A–Z and Z–A, Fewest and Most
+        panel.get_by_role("radiogroup", name=re.compile(": direction$")).nth(row).get_by_role("radio").nth(1 if direction == "Descending" else 0).click()
+        return
+    panel.locator(".dt-sort-row").nth(row).get_by_label("Direction", exact=True).select_option(label=direction)
 
 
 def filter_by(scope, label, names):
@@ -1237,8 +1344,8 @@ def planner_tool(page, item):
     """Run an entry of the schedule's "Rota tools" menu (Rules & targets, recurring series…). Side by side lives in
     View settings › Layers (SR-05); Export… is the Print or export dialog, Print sheet… its Published sheet… (SR-11)."""
     if item in ("Compare rotas", "Compare side by side"):
-        view_settings(page.locator(".planner-toolbar"), "Layers").get_by_role("radiogroup", name="Show drafts").get_by_role("radio", name="Side by side", exact=True).click()
-        page.keyboard.press("Escape")
+        choose_radio(view_settings(page.locator(".planner-toolbar"), "Layers"), "Show drafts", "Side by side")
+        close_popover(page)
         return
     if item in ("Export…", "Print sheet…"):
         planner_tool(page, "Print or export…")
@@ -1256,9 +1363,13 @@ def show_names(page, value):
     """How the schedule names people: View settings › Properties › Person label (the shared editor, view_settings.ts
     labelBody) with only this name format and nothing added but the title (Staff number: no name, the number alone)."""
     name = {"full": "Full name", "short": "F. Lastname", "code": "Short code", "number": "No name"}[value]
-    panel = view_settings(page.locator(".planner-toolbar"), "Properties")
-    panel.locator(".vs-row", has_text="Person label").click()
-    expect(panel.locator(".vs-back strong")).to_have_text("Person label")
+    panel = view_settings(page.locator(".planner-toolbar"))
+    if new_look(panel):
+        panel = view_settings(page.locator(".planner-toolbar"), "Person label")
+    else:
+        panel = view_settings(page.locator(".planner-toolbar"), "Properties")
+        panel.locator(".vs-row", has_text="Person label").click()
+        expect(panel.locator(".vs-back strong")).to_have_text("Person label")
     keep = {"title", "number"} if value == "number" else {"title"}
     if value == "number" and not panel.locator('.vs-prop[data-part="number"]').count():
         panel.get_by_label("Add to the name", exact=True).select_option("number")
@@ -1360,6 +1471,8 @@ def row_action(row,item):
 
 def condition(scope,field,names,op="any"):
     """Add "Where <field> is any of / none of <names>" in the shared condition builder (an empty line is reused)."""
+    if scope.locator(".wb-filter").count() and not scope.locator(".cond-line").count():
+        add_filter(scope)  # the new Schedule's Filter starts without an empty line
     line=scope.locator(".cond-line").last
     if "Choose" not in line.locator(".pick-button").inner_text():
         add_filter(scope)
@@ -1448,13 +1561,13 @@ def decide(page,label):
     save_dialog(dialog,label)
 
 
-SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
+SMOKE_PATHS={"admin":["overview","people","configuration","rules","programmes","governance","inbox","access"],"coordinator":["overview","setup","planner","published","people","rules","availability","programmes","reports","data","governance","swaps","inbox"],"approver":["overview","planner","published","rules","availability","reports","governance","swaps","inbox"],"credentialer":["people","inbox"],"staff":["published","availability","reports","swaps","inbox"],"operator":["operations","audit","inbox"],"installation_admin":["configuration","access","inbox"],"billing":["configuration","inbox"],"auditor":["planner","published","reports","operations","audit"],"programme_lead":["published","people","programmes","fairness","inbox","access"]}
 
 
 def test_every_permitted_surface_loads_without_javascript_errors(browser,live_server,h):
     scripts=[]
     assert set(SMOKE_PATHS)==set(ROLE_NAMES)
-    for role in ('programme_lead', 'installation_admin'):
+    for role in ('programme_lead', 'installation_admin', 'billing'):
         identity(h, role, [role])
     paths={role:list(surfaces) for role,surfaces in SMOKE_PATHS.items()}
     for role,surfaces in paths.items():

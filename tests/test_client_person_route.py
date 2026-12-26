@@ -28,7 +28,7 @@ console.log(JSON.stringify({{went,opened}}));process.exit(0);
 
 def test_the_registered_opener_navigates_to_the_address_when_people_can_show_them():
     source = APP.read_text(encoding='utf-8')
-    opener = source[source.index('onPersonOpen((id,label)=>'):]
+    opener = source[source.index('onPersonOpen((id,label,from)=>'):]
     opener = opener[:opener.index('as Row);});') + 11]
     assert "navigate('people?'+new URLSearchParams({open:id}))" in opener, opener
     assert "allowed('people')" in opener and 'personDetails(' in opener, opener

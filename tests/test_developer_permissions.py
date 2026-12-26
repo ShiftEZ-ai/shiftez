@@ -49,6 +49,10 @@ def test_permission_contract_and_generated_values_are_identical():
     assert all(set(roles) <= set(s.ROLE_NAMES) for roles in s.PERMISSIONS.values())
 
 
+# The explicit roles that only a Developer grants. An Installation admin grants the others.
+DEVELOPER_GRANTED = {role for role in s.EXPLICIT_ROLES if s.ROLE_GRANT_PERMISSIONS[role] == "access.system_roles"}
+
+
 @pytest.mark.parametrize("role", s.ROLE_NAMES)
 def test_admin_expansion_preserves_department_roles_and_explicit_system_bindings(role):
     expected = frozenset(s.ROLE_NAMES) - s.EXPLICIT_ROLES
@@ -66,7 +70,7 @@ def test_admin_expansion_preserves_department_roles_and_explicit_system_bindings
 
 
 @pytest.mark.parametrize("actor", ["admin", "operator"])
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 def test_explicit_role_grants_require_system_role_permission(h, actor, role):
     target = h.seed["identities"]["admin" if actor == "admin" else "staff"]
     result = h.command(actor, "role.grant", {"identity_id": target, "role": role, "starts_on": "2020-01-01",
@@ -80,7 +84,7 @@ def test_explicit_role_grants_require_system_role_permission(h, actor, role):
 
 
 @pytest.mark.parametrize("actor", ["admin", "operator"])
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 def test_explicit_role_revocations_require_system_role_permission(h, actor, role):
     identity(h, "replacement", ["operator"])
     with transaction(h.app.state.engine) as db:
@@ -97,7 +101,7 @@ def test_explicit_role_revocations_require_system_role_permission(h, actor, role
 
 
 @pytest.mark.parametrize("state", ["live", "pending", "accepted", "temporary", "future", "expired", "revoked", "disabled", "other_department"])
-@pytest.mark.parametrize("system_role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("system_role", sorted(DEVELOPER_GRANTED))
 def test_admin_cannot_bootstrap_explicit_roles_regardless_of_developer_cover(h, state, system_role):
     with transaction(h.app.state.engine, write=True) as db:
         binding = db.scalar(select(m.RoleBinding).where(m.RoleBinding.identity_id == h.seed["identities"][system_role]))
@@ -189,7 +193,7 @@ def test_access_projects_role_targets_and_keeps_admin_account_details(h, tmp_pat
     assert not row["disabled"]
 
 
-@pytest.mark.parametrize("role", ["staff", *sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE})])
+@pytest.mark.parametrize("role", ["staff", *sorted(DEVELOPER_GRANTED)])
 @pytest.mark.parametrize("developer", [False, True])
 def test_account_invitation_cannot_bypass_system_role_permission(h, tmp_path, role, developer):
     with_users_file(h, tmp_path)
@@ -209,7 +213,7 @@ def test_account_invitation_cannot_bypass_system_role_permission(h, tmp_path, ro
             assert json.loads(h.users.read_text()) == {"users": {}}
 
 
-@pytest.mark.parametrize("role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("role", sorted(DEVELOPER_GRANTED))
 def test_account_invitation_bootstrap_requires_system_role_permission(h, tmp_path, role):
     with_users_file(h, tmp_path)
     with transaction(h.app.state.engine, write=True) as db:
@@ -224,10 +228,11 @@ def test_account_invitation_bootstrap_requires_system_role_permission(h, tmp_pat
         assert db.scalar(select(m.Account).where(m.Account.username == "bootstrap")) is None
 
 
-def test_department_admin_cannot_invite_an_installation_admin(h, tmp_path):
+@pytest.mark.parametrize("role", [s.INSTALLATION_ADMIN_ROLE, s.BILLING_ROLE])
+def test_department_admin_cannot_invite_a_role_an_installation_admin_grants(h, tmp_path, role):
     with_users_file(h, tmp_path)
     before = h.get("admin", "/api/access")
-    refused = invite(h, roles=(s.INSTALLATION_ADMIN_ROLE,), status=403)
+    refused = invite(h, roles=(role,), status=403)
     assert refused["error"]["code"] == "FORBIDDEN"
     assert h.get("admin", "/api/access") == before
     assert json.loads(h.users.read_text()) == {"users": {}}
@@ -403,7 +408,7 @@ def test_legacy_feedback_receipt_uses_current_permission_without_rewriting_histo
 
 @pytest.mark.parametrize("action", ["role.revoke", "identity.disable"])
 @pytest.mark.parametrize("replacement", [None, "live", "pending", "accepted", "disabled", "future", "expired", "temporary", "revoked", "same_identity", "other_department"])
-@pytest.mark.parametrize("system_role", sorted(s.EXPLICIT_ROLES - {s.INSTALLATION_ADMIN_ROLE}))
+@pytest.mark.parametrize("system_role", sorted(DEVELOPER_GRANTED))
 def test_last_developer_requires_enabled_current_permanent_cover(h, action, replacement, system_role, monkeypatch):
     monkeypatch.setattr(s, "SYSTEM_ROLES", (system_role,))
     target = h.seed["identities"][system_role]

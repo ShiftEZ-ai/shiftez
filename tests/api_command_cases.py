@@ -425,6 +425,23 @@ def _(h, kind):
     return Change('operator', {'reason': REASON}, saved, allowed=OPERATOR)
 
 
+@case('billing.plan.save', 'billing.plan.choose', 'billing.subscription.end', 'billing.subscription.resume')
+def _(h, kind):
+    value = {'name': 'Synthetic plan', 'currency': 'SAR', 'interval': 'month', 'price_minor': 50000, 'available': True,
+             'reason': REASON}
+    plan = h.command('operator', 'billing.plan.save', value)['record']
+    if kind == 'billing.plan.save':
+        return Change('operator', {**value, 'price_minor': 60000}, plan)
+    choice = {'trial': False, 'subscription_revision': None, 'reason': REASON}
+    h.client('billing')
+    if kind == 'billing.plan.choose':
+        return Change('billing', choice, plan)
+    row = h.command('billing', 'billing.plan.choose', choice, plan['id'], plan['revision'])['subscription']
+    if kind == 'billing.subscription.resume':
+        row = h.command('billing', 'billing.subscription.end', {'reason': REASON}, row['id'], row['revision'])['subscription']
+    return Change('billing', {'reason': REASON}, row)
+
+
 @case('notification.policy.update')
 def _(h, kind):
     policy = {'department_id': h.seed['department_id'], 'push_enabled': True, 'reason': REASON}
@@ -968,6 +985,13 @@ def _(h, kind):
 @case('closure.create')
 def _(h, kind):
     return Change('coordinator', {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON})
+
+
+@case('closure.update', 'closure.remove')
+def _(h, kind):
+    value = {'location_id': h.seed['locations'][0], 'start': at(6), 'end': at(6, '12:00'), 'reason': REASON}
+    row = h.command('coordinator', 'closure.create', value)['record']
+    return Change('coordinator', {'reason': REASON} if kind.endswith('remove') else {**value, 'end': at(6, '13:00')}, row)
 
 
 @case('staff_import.preview')

@@ -2169,7 +2169,7 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     known = cache.setdefault('own_hours', {}) if cache is not None else {}
     entry = known.get(id(scope))
     if entry is None or entry[0] is not scope:
-        rest = without_level(scope, OVERRIDDEN)
+        rest = unreplaced(scope)
         clock = {key: scope[key] for key in _CLOCK_KEYS if scope.get(key) is not None}
         entry = (scope, rest, {key: value for key, value in rest.items() if key not in _CLOCK_KEYS},
                  None if v.every_day_all_day(clock) else clock)
@@ -2203,6 +2203,16 @@ def own_hours(data, policy, person_id, shift, a, b, *, rotation_at=None, exact=N
     return hours
 
 
+def unreplaced(scope):
+    """The scope without what names the rules that replace its limit (`replacing_rules`). A group of conditions stays whole."""
+    tree = scope.get('conditions')
+    if not tree or not any(line.get('field') in {OVERRIDDEN, COUNT_BUCKET} for line in tree['conditions']):
+        return scope
+    plain = without_level({'conditions': {**tree, 'conditions': [line for line in tree['conditions'] if 'conditions' not in line]}}, OVERRIDDEN)
+    lines = [line for line in tree['conditions'] if 'conditions' in line] + (plain['conditions'] or {'conditions': []})['conditions']
+    return {**scope, 'conditions': {**tree, 'conditions': lines} if lines else None}
+
+
 def replacing_rules(data, scope):
     """The rules that replace the limit of this scope for a part of its work."""
     by = {value for line in (scope.get('conditions') or {}).get('conditions', ()) if line.get('field') == OVERRIDDEN
@@ -2213,7 +2223,7 @@ def replacing_rules(data, scope):
 def _own_points(data, policy, scope, person_id, a, b, replaced=False):
     """The start of a duty and each midnight inside it at which this limit or a fact of the person begins or ends
     (`replaced`: also one that replaces it)."""
-    zone, tree = data['organisation']['timezone'], without_level(scope, OVERRIDDEN).get('conditions')
+    zone, tree = data['organisation']['timezone'], unreplaced(scope).get('conditions')
     points = {*_condition_points(data, tree, person_id, a, b),
               *(day for field in ('starts_on', 'ends_on') if policy.get(field) and a < (day := local_midnight(str(policy[field]), zone)) < b)}
     for other in replacing_rules(data, scope) if replaced else ():
@@ -2715,7 +2725,7 @@ def _beside(live, made, replaced_by):
         if whole:  # nobody and no work is left for it to stand beside
             return standing
         if others and all(others):  # beside its limit for the others only, or one finding would be told twice
-            copy = {**copy, 'definition': {**copy['definition'], 'scope': and_scope_conditions(
+            copy = {**copy, '_counted_scope': own, 'definition': {**copy['definition'], 'scope': and_scope_conditions(
                 copy['definition']['scope'], [{'match': 'any', 'conditions': [line for lines in others for line in lines]}])}}
         return [copy, *standing]
     return read

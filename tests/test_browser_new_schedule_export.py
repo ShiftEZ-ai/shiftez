@@ -6,7 +6,7 @@ import re
 import pytest
 from playwright.sync_api import expect
 
-from .test_browser import browser, close_popover, live_server, sign_in  # noqa: F401
+from .test_browser import browser, close_popover, live_server, planner_tool, reads_settled, sign_in  # noqa: F401
 
 pytestmark = pytest.mark.browser
 
@@ -150,12 +150,38 @@ def test_a_locked_tab_and_a_saved_view_of_another_layout_print_as_asked(browser,
         context.close()
 
 
+def test_export_opens_while_the_page_behind_is_still_being_drawn(browser, live_server, h):
+    """A press on Export during a draw that still waits for an answer (here the academic calendar of a People tab)."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import october, watch
+    _, d = october(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
+        page.evaluate("""() => {const send = window.fetch; window.held = []; window.letGo = () => {window.fetch = send; window.held.forEach(go => go());};
+          window.fetch = async (...a) => {const answer = await send(...a); if (String(a[0]?.url || a[0]).includes('/api/calendar?')) await new Promise(go => window.held.push(go)); return answer;};}""")
+        page.evaluate(f"async () => {{const s = {STORE}; s.open(s.tabs.find(t => t.name === 'People by rank').id);}}")
+        page.wait_for_function('() => window.held.length > 0')
+        reads_settled(page)  # every other answer is in: the draw stands at the one held here
+        planner_tool(page, 'Export…')
+        dialog = page.get_by_role('dialog', name='Print or export', exact=True)
+        expect(dialog).to_be_visible()
+        page.evaluate('() => window.letGo()')
+        expect(dialog.locator('.export-page').first).to_be_visible()
+        expect(page.locator('.toast.error')).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
 def test_print_settings_kept_with_the_open_view_are_not_somebody_elses_change(browser, live_server, h):
     from .test_browser_new_schedule_layouts import show_new
-    from .test_browser_schedule import october, settled
+    from .test_browser_schedule import october, settled, watch
     from .test_browser_schedule_export import open_export, press_print
     _, d = october(h)
     context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
     try:
         show_new(page, f"schedule/week/2026-10-14?edit={d['id']}&look=new")
         page.evaluate(f"async () => {{await {STORE}.add('Mine', 'users', {{group: 'location'}});}}")
@@ -175,6 +201,8 @@ def test_print_settings_kept_with_the_open_view_are_not_somebody_elses_change(br
         expect(page.locator('.wb-bar').get_by_role('button', name='Save', exact=True)).to_have_count(0)
         dialog, _ = open_export(page)
         expect(dialog.get_by_label('Paper', exact=True)).to_have_value('a3')
+        expect(page.locator('.toast.error')).to_have_count(0)
+        assert not errors, errors
     finally:
         context.close()
 
@@ -234,9 +262,13 @@ def test_a_save_right_after_print_is_not_refused(browser, live_server, h, held):
                            target=view['id'], revision=view['revision'])['view']
         page.evaluate(CHANGE, {'group': 'service'})
         save.click()
-        expect(page.locator('.wb-tabs')).to_contain_text('Theirs')
-        expect(save).to_be_visible()
-        assert stored()['revision'] == theirs['revision']
+        expect(page.locator('.wb-bar [role=tab][aria-selected=true]')).to_have_accessible_name(re.compile('^Theirs.*changed by someone else, not saved'))
+        # What was changed here stays on screen and can be kept as a view of one's own; the stored view is theirs.
+        for name in ('Save as new', 'Undo changes to this view'):
+            expect(page.locator('.wb-bar').get_by_role('button', name=name, exact=True)).to_be_visible()
+        expect(save).to_have_count(0)
+        assert page.evaluate(TAB)['view']['group'] == 'service'
+        assert [stored()[k] for k in ('revision', 'name', 'definition')] == [theirs[k] for k in ('revision', 'name', 'definition')]
     finally:
         context.close()
 

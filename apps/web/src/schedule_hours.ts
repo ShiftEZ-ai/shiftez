@@ -39,7 +39,7 @@ export function packLanes<T extends {from:number;to:number}>(items:readonly T[])
 }
 export const hourWords=(m:number)=>`${String(Math.floor((m%DAY)/60)).padStart(2,'0')}:${String(m%60).padStart(2,'0')}`;
 
-export interface HoursOptions{window?:{start:string;end:string}|null;/** The week around a single day: press one to go there. */week?:readonly string[];numbers?:(day:string)=>DayNumbers|null;
+export interface HoursOptions{window?:{start:string;end:string}|null;/** The week around a single day: press one to go there. */week?:readonly string[];numbers?:(day:string)=>DayNumbers|null;/** When `numbers` knows the other days: they are filled in then. */later?:Promise<unknown>;
   /** A session's time and people, as the view shows them. */show?:{time:boolean;people:boolean};/** The view's own card properties, in their order; unset, the bar says its time and people. */props?:ViewProperty[]|null;/** For paper: nothing to press, no Now line. */still?:boolean;}
 
 /** Returns how many sessions differ from what is published, where both are drawn. */
@@ -53,6 +53,7 @@ export function hoursLayout(host:HTMLElement,b:LayoutBoard,o:HoursOptions={}):{c
     for(const day of o.week){const n=o.numbers?.(day)||null,on=day===b.days[0];
       const btn=el('button',{type:'button',class:'wl-dh'+(on?' on':''),'data-day':day,'aria-label':dayHeadWords(b,day,n),...(on?{'aria-current':'true'}:{})},...dayHead(b,day,n));
       if(day===b.today)markToday(key,btn);
+      if(!on)void o.later?.then(()=>{const read=o.numbers?.(day)||null;if(!read)return;btn.replaceChildren(...dayHead(b,day,read));btn.setAttribute('aria-label',dayHeadWords(b,day,read));});
       btn.addEventListener('click',()=>{if(on)b.open('day',day,o.week);else b.go(day,'day');});buttons.set(day,btn);strip.append(btn);}
     dayKeys(strip,buttons,b.weekStart,b.days[0],day=>b.go(day,'day'));root.append(strip);
   }

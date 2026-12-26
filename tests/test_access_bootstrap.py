@@ -5,6 +5,7 @@ from sqlalchemy import select
 from apps.api import models as m
 from apps.api.db import transaction
 from scripts.system_command import apply, maintenance_identity
+from tests.governance_support import identity
 
 
 @pytest.mark.parametrize('backend', ['h', pytest.param('pg', marks=pytest.mark.postgres)])
@@ -30,3 +31,27 @@ def test_admin_cannot_self_grant_but_owner_can_recover_developer_access(request,
         assert db.get(m.CommandReceipt, result['receipt_id']) is not None
     granted = h.command('admin', 'role.grant', {**payload, 'identity_id': h.seed['identities']['staff']})
     assert granted['record']['role'] == 'operator'
+
+
+def test_admin_cannot_disable_the_last_auditor(h):
+    auditor_id = identity(h, 'sole-auditor', ['auditor'])
+    with transaction(h.app.state.engine) as db:
+        seeded_auditor = h.seed['identities']['auditor']
+        seeded_revision = db.get(m.Identity, seeded_auditor).revision
+
+    # The shared harness has a normal Auditor for role sweeps. Remove that holder through the
+    # command boundary after adding the synthetic replacement, so the replacement is sole.
+    h.command('admin', 'identity.disable', {'reason': 'Set up sole Auditor regression'}, seeded_auditor, seeded_revision)
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Identity, auditor_id).revision
+
+    refused = h.command('admin', 'identity.disable', {'reason': 'Remove synthetic access'}, auditor_id, revision, status=409)
+    assert refused['error']['code'] == 'LAST_AUDITOR'
+
+    second_id = identity(h, 'second-auditor', ['auditor'])
+    with transaction(h.app.state.engine) as db:
+        revision = db.get(m.Identity, auditor_id).revision
+    h.command('admin', 'identity.disable', {'reason': 'Remove synthetic access'}, auditor_id, revision)
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Identity, auditor_id).disabled is True
+        assert db.get(m.Identity, second_id).disabled is False

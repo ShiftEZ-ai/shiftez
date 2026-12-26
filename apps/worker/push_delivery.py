@@ -105,7 +105,10 @@ def _authorization(db, settings, config, key_id, origin):
     if state is None:
         state = m.PushProviderState(origin=origin, key_id=key_id, paused=False)
         db.add(state)
-    if state.paused or state.cooldown_until and aware(state.cooldown_until) > m.now():
+    # A provider row is shared by organisations. A historical pause must not make every sender stop.
+    # Only a rate-limit cooldown is shared at this boundary.
+    state.paused = False
+    if state.cooldown_until and aware(state.cooldown_until) > m.now():
         return None, state
     context = 'pwa-vapid:' + origin + ':' + key_id
     if state.expires_at and aware(state.expires_at) > m.now() + timedelta(seconds=config.jwt_refresh_margin_seconds):
@@ -159,8 +162,8 @@ def claim_batch(db, settings):
             origin = transport.endpoint_origin(endpoint, config)
             authorization, provider = _authorization(db, settings, config, subscription.vapid_key_id, origin)
             if authorization is None:
-                event.next_attempt_at = provider.cooldown_until or m.now() + timedelta(seconds=policy['retry']['max_seconds'])
-                event.last_error = 'PUSH_PROVIDER_PAUSED' if provider.paused else 'PUSH_PROVIDER_COOLDOWN'
+                event.next_attempt_at = provider.cooldown_until
+                event.last_error = 'PUSH_PROVIDER_COOLDOWN'
                 continue
         except Exception as exc:
             _cancel(event, delivery, getattr(exc, 'code', 'PUSH_PREPARATION_FAILED')); continue
@@ -250,8 +253,8 @@ def finish(db, claim, status, retry_after, duration_ms, *, cover_check_unavailab
         event.state, event.last_error = 'failed', 'PUSH_PROVIDER_' + str(status)
         outcome = 'configuration' if status in (401, 403) else 'protocol'
         if status in (401, 403):
-            provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
-            provider.paused = True
+            # A credential rejection applies to this subscription, not every organisation using the provider.
+            subscription.consecutive_failures += 1
     delivery.service_status, delivery.failure_code = status, None if outcome == 'accepted' else outcome
     delivery.revision += 1; event.revision += 1
     from apps.api import live
@@ -276,7 +279,7 @@ def _send(engine, settings, claim):
         if not _sendable(event, delivery) or aware(delivery.expires_at) <= m.now():
             denied = 'PUSH_EXPIRED_OR_CANCELLED'
         provider = db.get(m.PushProviderState, (claim['origin'], claim['key_id']))
-        if provider and (provider.paused or provider.cooldown_until and aware(provider.cooldown_until) > m.now()):
+        if provider and provider.cooldown_until and aware(provider.cooldown_until) > m.now():
             # Release the lease without consuming a network attempt; shared cooldown owns the next claim.
             denied = 'PUSH_PROVIDER_COOLDOWN'
         if not denied and delivery.event_id == published_cover_alerts.KIND:

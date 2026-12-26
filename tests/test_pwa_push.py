@@ -337,8 +337,9 @@ def test_outbox_acceptance_expiry_retries_and_pause(ready, status):
             assert child.state == 'failed'
         assert db.scalar(select(func.count()).select_from(m.Notification)) == count
         assert db.scalar(select(m.PushAttempt)).status == status
-        if status == 403:
-            assert db.get(m.PushProviderState, (claim['origin'], claim['key_id'])).paused
+        if status in (401, 403):
+            assert not db.get(m.PushProviderState, (claim['origin'], claim['key_id'])).paused
+            assert subscription.consecutive_failures == 1
     assert h.get('staff', '/api/me/push')['unread']['count'] == h.get('staff', '/api/notifications')['unread_total']
 
 

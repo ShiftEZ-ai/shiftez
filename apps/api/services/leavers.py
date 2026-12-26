@@ -30,7 +30,7 @@ from .leave_disclosure import canonical_absence_category
 from .audit_log import (AMBIGUOUS_DECISION_REASON, FORMER_STAFF_MEMBER, former_staff_label,
                         project_shared_decision, shared_decision_narratives,
                         shared_overtime_fact, withdrawal_wording)
-from .access import keep_admin, keep_developer, keep_installation_admin
+from .access import keep_admin, keep_auditor, keep_developer, keep_installation_admin
 from .agent_grants import lock_agent_identity, revoke_grants
 from .common import bump_inputs, expected, materialise_defaults
 from .independence import today as local_today
@@ -141,6 +141,7 @@ def anonymise(db, actor, command, settings):
     identity_ids = {identity.id for identity in identities}
     if identities:
         keep_developer(db, identity_ids)
+        keep_auditor(db, identity_ids)
         keep_installation_admin(db, actor, identity_ids=identity_ids)
         keep_admin(db, actor.department_id, identity_ids)
     _require_left_other_departments(db, actor, person.id, identity_ids)

@@ -144,6 +144,24 @@ def test_anonymising_a_leaver_preserves_the_last_installation_admin(h):
     assert h.get("staff", "/api/admin/branding")["can_edit"]
 
 
+def test_anonymising_a_leaver_cannot_remove_the_last_auditor(h):
+    person = h.configure("people", {"display_name": "Synthetic auditor leaver", "active": False})["record"]
+    auditor_id = identity(h, "auditor-leaver", ["auditor"], person=person["id"])
+    with transaction(h.app.state.engine) as db:
+        seeded_auditor = h.seed["identities"]["auditor"]
+        seeded_revision = db.get(m.Identity, seeded_auditor).revision
+        revision = db.get(m.Person, person["id"]).revision
+
+    h.command("admin", "identity.disable", {"reason": "Set up sole Auditor regression"},
+              seeded_auditor, seeded_revision)
+
+    refused = h.command("admin", "person.anonymise", {"reason": "Remove synthetic former staff details"},
+                        person["id"], revision, status=409)
+    assert refused["error"]["code"] == "LAST_AUDITOR"
+    with transaction(h.app.state.engine) as db:
+        assert db.get(m.Identity, auditor_id).disabled is False
+
+
 # Each refusal says what has to happen first.
 LAST_ADMIN = (409, "LAST_ADMIN", "Keep at least one admin: first give the Admin role, with no end date, to someone else "
               "who can sign in. Then remove this person's details")

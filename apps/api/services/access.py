@@ -201,6 +201,19 @@ def keep_developer(db, identity_ids, department_id=None):
                     "Keep at least one Developer: give someone else the Developer role first", 409)
 
 
+def keep_auditor(db, identity_ids, department_id=None):
+    """Disabling or removing a sign-in must leave an enabled Auditor in each affected department."""
+    from .independence import today as local_today
+    query = select(m.RoleBinding).where(
+        m.RoleBinding.identity_id.in_(identity_ids), m.RoleBinding.role == "auditor")
+    if department_id is not None:
+        query = query.where(m.RoleBinding.department_id == department_id)
+    for binding in db.scalars(query):
+        if live_role_holder(db, binding, local_today(db, binding.department_id)):
+            require(other_role_holders(db, binding.department_id, identity_ids, "auditor"), "LAST_AUDITOR",
+                    "Keep at least one Auditor: give someone else the Auditor role first", 409)
+
+
 def keep_admin(db, department_id, identity_ids):
     """Removing sign-ins that hold or will hold Admin here must leave another lasting Admin. Commands run one at a time
     (the writer lock), so two removals cannot each count on the other."""
@@ -633,6 +646,7 @@ def access_command(db, actor, command, settings):
         account = lock_link_account(db, row.id)
         if not enable:
             keep_developer(db, {row.id})
+            keep_auditor(db, {row.id})
             keep_installation_admin(db, actor, identity_ids={row.id})
         row.disabled = not enable
         row.revision += 1

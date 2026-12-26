@@ -3,7 +3,7 @@ from datetime import date, datetime, time
 from functools import cache
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import JSON, column, func, literal, select, true, union_all
+from sqlalchemy import JSON, column, func, select, true
 from sqlalchemy.exc import DataError
 from sqlalchemy.orm import defer
 
@@ -11,7 +11,6 @@ from packages.contracts import schemas as s
 from packages.domain.time import UTC, aware
 
 from .. import models as m
-from .. import undo_copies
 from ..snapshots import workspace_shifts
 from .access import department_person, require_role, scoped
 
@@ -19,12 +18,6 @@ EDITS = 60
 PERSON_FIELDS = (("start", "Assignment start"), ("end", "Assignment end"), ("participation", "Participation"),
                  ("fixed", "Fixed assignment"), ("overtime", "Overtime"), ("team_lead", "Team lead"),
                  ("supervisor_person_id", "Supervision"), ("segments", "Assignment segments"))
-
-
-def marked_copy(change):
-    """Whether a copy carries either form marker, including an unknown or malformed marker."""
-    return (change.before_snapshot.op("->")("_form").is_not(None)
-            | change.before_snapshot.op("->")("_shared").is_not(None))
 
 
 def view(shift):
@@ -70,13 +63,11 @@ def words(before, after, people):
     return changes or ["Details changed"]
 
 
-def whole_copies(db, change_ids, ids=None):
+def whole_copies(db, change_ids):
     """(edit id, session) for every session of the rota copies these edits keep for Undo, one copy in memory at a time."""
     for change_id in change_ids:
-        copy = db.scalar(select(m.ChangeSet.before_snapshot).where(m.ChangeSet.id == change_id))
-        for row in undo_copies.content(copy).get("shifts", []):
-            if ids is None or row["id"] in ids:
-                yield change_id, row
+        for row in db.scalar(select(m.ChangeSet.before_snapshot).where(m.ChangeSet.id == change_id)).get("shifts", []):
+            yield change_id, row
 
 
 def kept_sessions(db):
@@ -97,41 +88,16 @@ def read(db, query, otherwise):
         return otherwise()
 
 
-def copy_rows(db, change_ids, *, ids=None, near=None):
-    """Read old-form rows in the database and return marker rows for copies that need decoding.
-
-    The old form follows the original one-statement JSON query. Marked copies are excluded from that JSON expansion, so their
-    full content is opened only when their marker row proves that decoding is needed.
-    """
-    C = m.ChangeSet
-    kept = kept_sessions(db)
-    value = kept.c.value
-    marker = marked_copy(C)
-    old = select(C.id.label("change_id"), value.label("value"), literal(False).label("marked")).select_from(C).join(
-        kept, true()).where(C.id.in_(change_ids), ~marker)
-    if ids is not None:
-        old = old.where(value["id"].as_string().in_(ids))
-    if near is not None:
-        old = old.where(func.substr(value["start"].as_string(), 1, 10).in_([x.isoformat() for x in near]))
-    marked = select(C.id.label("change_id"), literal(None, JSON).label("value"), literal(True).label("marked")).where(
-        C.id.in_(change_ids), marker)
-    near_days = {x.isoformat() for x in near} if near is not None else None
-    rows = read(db, union_all(old, marked), lambda: [
-        (change_id, row, False) for change_id, row in whole_copies(db, change_ids, ids)
-        if near_days is None or str(row["start"])[:10] in near_days])
-    rows = [(row.change_id, row.value, row.marked) if hasattr(row, "change_id") else row for row in rows]
-    marked_ids = {change_id for change_id, _, marked in rows if marked}
-    decoded = whole_copies(db, marked_ids, ids)
-    return [(change_id, value, False) for change_id, value, marked in rows if not marked] + [
-        (change_id, value, True) for change_id, value in decoded]
-
-
 def sessions_on(db, workspace_id, change_ids, day, on_day):
     """Ids of the sessions that start on the day now, or did in any kept copy. The database narrows to the days around it,
     which hold every time zone's idea of the day; `on_day` decides."""
     n = day.toordinal()
     near = [date.fromordinal(x) for x in range(max(n - 2, 1), min(n + 2, date.max.toordinal()) + 1)]
-    before = ((row["id"], row["start"]) for _, row, _ in copy_rows(db, change_ids, near=near))
+    kept = kept_sessions(db)
+    key, start = (kept.c.value[name].as_string().label(name) for name in ("id", "start"))
+    query = (select(key, start).select_from(m.ChangeSet).join(kept, true()).where(
+        m.ChangeSet.id.in_(change_ids), func.substr(start, 1, 10).in_([x.isoformat() for x in near])).distinct())
+    before = read(db, query, lambda: ((row["id"], row["start"]) for _, row in whole_copies(db, change_ids)))
     now = db.execute(select(m.Shift.id, m.Shift.start).where(m.Shift.workspace_id == workspace_id,
         m.Shift.start >= datetime.combine(near[0], time.min, UTC), m.Shift.start <= datetime.combine(near[-1], time.max, UTC)))
     return {key for rows in (before, now) for key, start in rows if on_day(start)}
@@ -157,7 +123,10 @@ def edits(db, actor, workspace_id, wanted):
 
     copies, after = {change.id: {} for change in sets}, {}
     if ids := wanted(workspace.id, list(copies)):
-        for change_id, row, _ in copy_rows(db, list(copies), ids=ids):
+        kept = kept_sessions(db)
+        query = (select(C.id, kept.c.value).select_from(C).join(kept, true())
+                 .where(C.id.in_(copies), kept.c.value["id"].as_string().in_(ids)))
+        for change_id, row in read(db, query, lambda: (x for x in whole_copies(db, copies) if x[1]["id"] in ids)):
             copies[change_id][row["id"]] = row
         after = {row["id"]: row for row in workspace_shifts(db, workspace.id, shift_ids=ids)}
     steps = []

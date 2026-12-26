@@ -7,7 +7,6 @@ from sqlalchemy import select, update
 from apps.api import models as m, undo_copies
 from apps.api.db import transaction
 from apps.api.errors import Problem
-from apps.api.services import session_history
 from apps.api.snapshots import workspace_content
 from packages.contracts import schemas
 from tests.test_be18_command_latency import optional_type
@@ -114,23 +113,6 @@ def history(h, w, shift, **expected):
 
 
 @BOTH
-def test_old_form_session_history_keeps_one_copy_read(request, monkeypatch, database):
-    h = request.getfixturevalue(database)
-    edited = move_to(h, rota(h), h.seed['people'][1])
-    shift = h.detail(edited)['shifts'][0]['id']
-    reads = []
-    original = session_history.read
-
-    def counted(db, query, otherwise):
-        reads.append(query)
-        return original(db, query, otherwise)
-
-    monkeypatch.setattr(session_history, 'read', counted)
-    assert history(h, edited, shift)['entries']
-    assert len(reads) == 1
-
-
-@BOTH
 @pytest.mark.parametrize('form', ['whole', 'shared'])
 def test_undo_and_redo_walk_a_chain_of_edits_alike_in_both_forms(request, monkeypatch, database, form):
     h = request.getfixturevalue(database)
@@ -154,7 +136,7 @@ def test_undo_and_redo_walk_a_chain_of_edits_alike_in_both_forms(request, monkey
 
 @BOTH
 def test_a_stored_copy_gives_the_same_answers_after_it_changed_its_form(request, writing, database):
-    """Undo, its availability and the session's history: the same edits, one copy stored each way."""
+    """Undo, session history and day history give the same answers from either stored copy form."""
     h = request.getfixturevalue(database)
     schemas.UNDO_SHARED_PARTS_WRITES = False
     second = h.seed['people'][1]
@@ -162,8 +144,10 @@ def test_a_stored_copy_gives_the_same_answers_after_it_changed_its_form(request,
     before = saved(h, start)
     edited = move_to(h, start, second)
     shift = h.detail(edited)['shifts'][0]['id']
+    day = h.detail(edited)['shifts'][0]['start'][:10]
     whole = copies(h, edited)
-    answers = h.detail(edited)['workspace']['undo_edit'], history(h, edited, shift)
+    answers = (h.detail(edited)['workspace']['undo_edit'], history(h, edited, shift),
+               h.get('coordinator', f"/api/workspaces/{edited['id']}/days/{day}/history"))
     schemas.UNDO_SHARED_PARTS_WRITES = True
     with transaction(h.app.state.engine, write=True) as db:
         for change in db.scalars(select(m.ChangeSet).where(m.ChangeSet.workspace_id == edited['id'])):
@@ -172,7 +156,8 @@ def test_a_stored_copy_gives_the_same_answers_after_it_changed_its_form(request,
     shared = copies(h, edited)
     assert all('_form' in copy for copy in shared)
     assert [json.dumps(undo_copies.content(copy)) for copy in shared] == [json.dumps(copy) for copy in whole]
-    assert (h.detail(edited)['workspace']['undo_edit'], history(h, edited, shift)) == answers
+    assert (h.detail(edited)['workspace']['undo_edit'], history(h, edited, shift),
+            h.get('coordinator', f"/api/workspaces/{edited['id']}/days/{day}/history")) == answers
     undone = undo(h, edited)['workspace']
     after = json.loads(saved(h, undone))
     expected = json.loads(before)

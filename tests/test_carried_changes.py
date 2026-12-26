@@ -14,6 +14,7 @@ from apps.api.db import transaction
 from apps.api.services.carried_changes import ENDINGS, carry, edited_since_sent
 from apps.worker.main import deliver_notifications
 
+from . import test_added_person_has_own_role as own_role
 from .governance_support import identity
 from .unit_seed import fast_publish, fast_shift, fast_workspace
 
@@ -116,14 +117,30 @@ def test_a_change_ends_when_what_it_changes_is_gone_or_different(change, now, co
     assert ended[0]['ended']['message'] == ENDINGS[code]
 
 
-def test_the_supervisor_of_a_replaced_trainee_may_have_been_replaced():
-    issued = session('s', person('ann', supervisor_person_id='sue'), 'sue')
-    now = session('s', person('ann', supervisor_person_id='tom'), 'tom')
-    change = waiting('replace', [issued], [session('s', person('cy', supervisor_person_id='sue'), 'sue')],
-                     assignment_id='place-ann', person_id='cy')
-    going, ended = carried([change], [issued], [now])
+def test_whoever_comes_keeps_what_was_decided_for_them_and_nothing_of_who_leaves():
+    """Role, overtime and supervisor were decided when the change was made; the hours are those of the place."""
+    trainee = person('ann', participation='trainee', overtime=True, supervisor_person_id='sue', override_reason='Given for Ann')
+    issued = session('s', trainee, 'sue')
+    now = session('s', trainee, 'sue', 'dee')
+    going, ended = carried([waiting('replace', [issued], [session('s', 'cy', 'sue')], assignment_id='place-ann', person_id='cy')],
+                           [issued], [now])
     assert not ended
-    assert {p['person_id']: p['supervisor_person_id'] for p in going[0]['after'][0]['participants']} == {'cy': 'tom', 'tom': None}
+    new = next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')
+    assert (new['participation'], new['overtime'], new['supervisor_person_id'], new['override_reason']) == ('staff', False, None, None)
+    assert people(going[0]['after'][0]) == ['cy', 'dee', 'sue']
+
+
+@pytest.mark.parametrize('kind', ['replace', 'add'])
+@pytest.mark.parametrize('supervisor, code', [('sue', None), ('tom', 'supervisor_left')])
+def test_a_named_supervisor_has_to_be_there_still(kind, supervisor, code):
+    new = person('cy', participation='trainee', supervisor_person_id='sue')
+    issued = session('s', 'ann', 'sue')
+    change = waiting(kind, [issued], [session('s', new, 'sue', *([] if kind == 'replace' else ['ann']))], person_id='cy',
+                     **({'assignment_id': 'place-ann'} if kind == 'replace' else {}))
+    going, ended = carried([change], [issued], [session('s', 'ann', supervisor)])
+    assert [c['ended']['code'] for c in ended] == ([code] if code else [])
+    if not code:
+        assert next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')['supervisor_person_id'] == 'sue'
 
 
 def test_a_replacement_keeps_its_own_origin_and_never_todays_reason():
@@ -412,6 +429,52 @@ def test_an_edit_in_a_reopened_change_is_never_lost_without_a_word(h, edit):
     now = [row['person_ids'] for row in change['ended']['sessions']]
     assert (yours, now) == (([([one], [three]), ([two], [three])], [[one], [two]]) if edit == 'other-session'
                             else ([([one], [two])], [[one]]))
+
+
+def seat(h, pub, start, person_id):
+    row = next(row for row in sessions(h, pub) if row['start'] == start)
+    return next(p for p in row['participants'] if p['person_id'] == person_id)
+
+
+def sent_overtaken_and_sent_again(h, pub):
+    """The waiting change was sent; another publication came first; it is sent again and published."""
+    send(h, pub)
+    new = h.publish(h.workspace('Another change', base=pub))['publication_id']
+    assert only(pending(h, new)['changes'])['send_again']
+    return h.lifecycle(approved(h, send(h, new)), 'publish')['publication_id']
+
+
+@both_databases
+@pytest.mark.parametrize('kind', ['replace', 'add'])
+def test_whoever_comes_has_their_own_reason_and_overtime_after_the_change_was_sent_again(h, kind):
+    """#4985: a typed reason and overtime belong to the person they were given for. Carrying the change on keeps that."""
+    first, _, new = h.seed['people'][:3]
+    start, end = '2026-10-04T08:00:00+02:00', '2026-10-04T12:00:00+02:00'
+    h.command('coordinator', 'availability.record', {'person_id': first, 'start': start, 'end': end, 'kind': 'actual_absence',
+                                                     'private_reason': 'Synthetic leave'})
+    w = fast_shift(h, fast_workspace(h), start, end, people=[{'person_id': first, 'start': start, 'end': end, 'overtime': True}])
+    pub = fast_publish(h, w['workspace'])['publication_id']
+    shift = only(sessions(h, pub))
+    assert shift['participants'][0]['overtime'] and shift['participants'][0]['override_reason']
+    prepare(h, pub, shift, kind)
+    final = sent_overtaken_and_sent_again(h, pub)
+    came = seat(h, final, shift['start'], new)
+    assert (came['participation'], came['overtime'], came['override_reason'], came['source']) == ('staff', False, None, 'manual')
+    if kind == 'add':
+        stays, was = seat(h, final, shift['start'], first), shift['participants'][0]
+        assert all(stays[key] == was[key] for key in ('participation', 'overtime', 'override_reason', 'source', 'source_actor_id'))
+    else:
+        assert on(h, final) == [{new}]
+
+
+@both_databases
+def test_whoever_replaces_a_trainee_has_their_own_role_after_the_change_was_sent_again(h):
+    pub, shift, _ = own_role.supervised(h, new='colleague')
+    trainee = next(p for p in shift['participants'] if p['participation'] == 'trainee')
+    made = prepare(h, pub, shift, 'replace', assignment_id=trainee['id'])['change']
+    assert made['role'] == 'staff'
+    came = seat(h, sent_overtaken_and_sent_again(h, pub), shift['start'], h.seed['people'][2])
+    assert (came['participation'], came['supervisor_person_id']) == ('staff', None)
 
 
 @both_databases

@@ -17,6 +17,12 @@ export interface PublishedChange{id:string;kind:ChangeKind;shift_id:string;assig
   target_shift_id?:string|null;target_assignment_id?:string|null;absence_reason?:string;reason?:string;status:ChangeStatus;workspace_id:string;created_at:string;
   /** The sessions it changed, with who was on them before and after (still readable after an urgent subset publishes). */
   sessions?:{id:string;start:string;end:string;location_id:string;service_ids:string[];before_person_ids:string[];after_person_ids:string[];cancelled:boolean}[];
+  /** The new person's role on the duty, decided by the server from their rank and skills; null when nobody comes to it. */
+  role?:'staff'|'trainee'|'supervisor'|null;
+  /** Who supervises that person, when they are a trainee there. */
+  supervisor_person_id?:string|null;
+  /** The person who left worked overtime there, and the new one does not. */
+  overtime_left?:boolean;
   /** The change's own Must fix: mandatory findings of the scoped check on its sessions or people (the finding shape). */
   must_fix?:Row[];
   /** How a submitted change was sent and when (maintenance); null once withdrawn, absent on older rows. */
@@ -34,7 +40,7 @@ export interface UrgentRoute{active:boolean;approver_count:number}
 /** The publication's hidden change list: its draft workspace (null before the first change) and its changes. */
 export interface ChangeSet{workspace:Row|null;changes:PublishedChange[];urgent_route:UrgentRoute}
 export interface ChangeCommand{kind:ChangeKind;shift_id:string;assignment_id?:string;person_id?:string;target_shift_id?:string;
-  target_assignment_id?:string;absence_reason?:string;reason:string}
+  target_assignment_id?:string;supervisor_person_id?:string|null;absence_reason?:string;reason:string}
 /** A change's reply: the hidden workspace (its revision binds the next change), the scoped check (summary) and the
  *  findings it added. */
 export interface ChangeReply{workspace:Row;change:PublishedChange;changes:PublishedChange[];validation?:Row;issues?:{added:Row[]};urgent_route:UrgentRoute}

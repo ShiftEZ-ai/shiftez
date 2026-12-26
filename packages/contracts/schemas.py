@@ -3211,7 +3211,8 @@ def validate_field_value(field: CustomField, value: Any) -> None:
     elif field.kind == "date":
         if not isinstance(value, str) or len(value) != 10:
             raise ValueError(f"{field.label}: ISO date required")
-        date.fromisoformat(value)
+        if date.fromisoformat(value).isoformat() != value:  # An ISO week date also has ten characters.
+            raise ValueError(f"{field.label}: date must use YYYY-MM-DD")
     elif field.kind == "choice":
         if value not in field.options:
             raise ValueError(f"{field.label}: select a declared option")
@@ -7111,6 +7112,8 @@ class PublicationChangeInput(Decision):
     person_id: ID | None = None
     target_shift_id: ID | None = None
     target_assignment_id: ID | None = None
+    # Replace and Add: who supervises the new person, only when they are a trainee on this duty.
+    supervisor_person_id: ID | None = None
     absence_reason: str = Field(default='', max_length=500)
 
 
@@ -11781,7 +11784,7 @@ class ReviewDelegationInput(Schema):
     @field_validator("starts_at", "expires_at")
     @classmethod
     def timezone_required(cls, value):
-        if value.tzinfo is None:
+        if value.utcoffset() is None:  # Also a tzinfo that knows no offset.
             raise ValueError("Delegation instants require an explicit UTC offset")
         return _utc_instant(value)
 
@@ -13776,6 +13779,10 @@ TEAM_PROBLEM_WORDS = {
     'unpaired': 'Unpaired',
     'over': '{n} · limit {limit}',
 }
+# What a session says instead of its coverage while someone on it is double-booked or absent: the List and every file.
+# Someone who cannot come, beside their name: every screen and file.
+ABSENT_WORD = 'absent'
+SESSION_STATE_LABELS = {'double_booked': 'Double-booked', 'absent': 'Absent · needs cover'}
 
 
 FINDING_MESSAGES = {

@@ -23,12 +23,15 @@ ENDINGS = {
     'moved': 'This session has another time, place, clinic or duty type now',
     'person_left': 'The person it changes is no longer on this session',
     'person_changed': 'The hours or role of the person it changes are different now',
+    'supervisor_left': 'Who was to supervise the person it adds is no longer on this session',
     'person_joined': 'The person it adds is on this session already',
     'session_changed': 'This session changed since you prepared the closing',
     'edited': 'It was edited after it was reopened. The edited draft is under Archived rotas',
     'together': 'Another change to the same session ended',
 }
 PROVENANCE = ('source', 'source_run_id', 'source_actor_id', 'source_at', 'override_reason')
+# Decided for the person who comes when the change was made, never taken from the one who leaves (`joining_fields`).
+OWN_FIELDS = ('participation', 'overtime', 'supervisor_person_id')
 
 
 def waiting(row, published_workspace_id):
@@ -130,6 +133,10 @@ def _ending(change, matched):
         old, new = ({p['person_id'] for p in row['participants']} for row in matched[ident])
         if person in new - old:
             return 'person_joined'
+        made = next((row for row in change['after'] if _lineage(row) == _lineage(matched[ident][0])), {'participants': []})
+        named = next((p.get('supervisor_person_id') for p in made['participants'] if p['person_id'] == person), None)
+        if change['kind'] != 'swap' and named in old - new:
+            return 'supervisor_left'
     return None
 
 
@@ -175,10 +182,11 @@ def _apply(db, change, matched, current):
     if None in leaving.values():
         return None
     if change['kind'] in {'replace', 'swap'}:
+        own = PROVENANCE + (OWN_FIELDS if change['kind'] == 'replace' else ())
         for (ident, person), record in joining.items():
-            # The newcomer takes the place as it is now, with the origin recorded when the change was made.
+            # The newcomer takes the place as it is now, with what was decided for them when the change was made.
             after[ident]['participants'] = [
-                {**p, **{key: record.get(key) for key in PROVENANCE}} if p['id'] == leaving[ident]['id'] else p
+                {**p, **{key: record.get(key) for key in own}} if p['id'] == leaving[ident]['id'] else p
                 for p in replaced_participants(after[ident]['participants'], {leaving[ident]['id']: person})]
     else:
         for ident, person in leaving.items():

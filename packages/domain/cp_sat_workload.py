@@ -331,7 +331,7 @@ def add_workload_limits(model, data, by_person, pairings, penalise, *, allowance
                         gates = [] if all(id(row) in focal_ids for day in window for row in groups[day]) else [either(focal_here)]
                         breaks = kept_runs[window[-1]]
                         if decisive is not None:  # only the last day has this limit's number
-                            breaks = kept(decisive[window[-1]])
+                            breaks = breaks and kept(decisive[window[-1]])
                             gates += [either(decisive[window[-1]])] + ([ended[window[-1]]] if window[-1] in ended else [])
                         bound = max(k, len(counting) - 1, context_count if breaks else 0)
                         constraint = model.add(expression <= bound + excused_count * len(counting)).with_name(focal_name())

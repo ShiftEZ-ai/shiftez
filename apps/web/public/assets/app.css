@@ -1244,6 +1244,8 @@ button.cov-cell:is(.short,.advisory):hover{border-color:var(--warn-text)}
 .boot>.brand-logo+h1[data-brand-name],.login-brand>.brand-logo+strong{margin-top:calc(-1 * var(--space-1-5));font-size:var(--text-base);font-weight:650;line-height:20px;letter-spacing:-.2px;color:var(--ink-2)}
 /* Signed out mid-work: the sign-in covers the kept page completely (nothing of it shows through). */
 .login-resume{border:0;padding:0;margin:0;width:100vw;height:100vh;max-width:none;max-height:none;background:var(--bg);color:var(--ink)}
+/* The page under it, its windows and its messages wait until the sign-in is finished (signin_cover.ts). */
+html[data-signin-cover]>body>:not(.login-resume){visibility:hidden!important}
 .login-resume[open]{display:flex}
 .login-resume::backdrop{background:var(--bg)}
 /* The card hangs from a fixed line, so its logo never moves when a step or a message makes the card taller. */

@@ -393,7 +393,7 @@ def test_a_change_heard_while_an_open_stream_reads_is_left_for_the_next(h, monke
 
 @BOTH
 @pytest.mark.parametrize('what', ['the sign-in', 'an installation right'])
-def test_rights_changed_from_another_department_are_told_where_the_person_sits(h, monkeypatch, what):
+def test_an_open_page_refreshes_after_an_access_change(h, monkeypatch, what):
     here, elsewhere = h.seed['department_id'], second_department(h)
     reader = identity(h, 'reader', ['staff'])
     h.client('reader'), h.client('separate-admin')  # signed in while there is no department to choose

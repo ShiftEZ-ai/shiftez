@@ -817,7 +817,7 @@ def _note_rights(db, _context, _instances):
 
 
 def announce_rights(db, actor, changes):
-    """Somebody whose rights changed may sit in any department they have a place in: each hears it, as this one does."""
+    """Open pages refresh after an access change: it is announced in each department the person has a place in."""
     db.flush()
     if not (identities := db.info.pop('_rights_changed', None)):
         return

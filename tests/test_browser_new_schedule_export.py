@@ -2,6 +2,8 @@
 from any tab, and the open tab keeps its view, its unsaved changes, its lock and its days."""
 from datetime import timedelta
 import re
+from xml.sax.saxutils import escape
+from zipfile import ZipFile
 
 import pytest
 from playwright.sync_api import expect
@@ -62,7 +64,7 @@ def test_an_export_from_any_tab_has_the_days_and_filters_shown_and_leaves_the_ta
         dialog, preview = open_export(page)
         expect(preview.locator('.export-title').first).to_have_text('Needs cover')
         dialog.get_by_label('Active filters', exact=True).check()
-        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Quick filter: Open places or Breaks a rule · 1 of 2 sessions')
+        expect(preview.locator('.export-filters').first).to_have_text('Filtered: Open places or Breaks a rule · 1 of 2 sessions')
         text = as_data(dialog, 'As in the list')
         expect(text).to_contain_text('15 Oct')
         week = text.inner_text()
@@ -167,7 +169,18 @@ def test_export_opens_while_the_page_behind_is_still_being_drawn(browser, live_s
         planner_tool(page, 'Export…')
         dialog = page.get_by_role('dialog', name='Print or export', exact=True)
         expect(dialog).to_be_visible()
+        # What the page shows is not known yet, so no file of it is offered.
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
+        what = dialog.get_by_role('radiogroup', name='What', exact=True)
+        expect(what.get_by_role('radio').first).to_be_visible()
+        expect(what.get_by_role('radio', name='Shown here', exact=True)).to_have_count(0)
+        what.get_by_role('radio').last.click()
+        chosen = what.get_by_role('radio', checked=True).inner_text()
         page.evaluate('() => window.letGo()')
+        # Once it is drawn the open window offers it, and keeps what was chosen.
+        expect(what.get_by_role('radio', name='Shown here', exact=True)).to_be_visible()
+        expect(what.get_by_role('radio', name=chosen, exact=True)).to_be_checked()
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
         expect(dialog.locator('.export-page').first).to_be_visible()
         expect(page.locator('.toast.error')).to_have_count(0)
         assert not errors, errors
@@ -529,15 +542,15 @@ def test_every_wide_view_is_whole_on_its_pages(browser, live_server, h):
         context.close()
 
 
-def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(browser, live_server, h):
-    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page;
-    a published sheet has the count alone, a draft the word searched for too, and a whole one no such line."""
+def test_every_file_says_how_many_are_left_out_and_never_whom_was_searched_for(browser, live_server, h):
+    """A search keeps one of three people. Print, picture, web page and data say so with *Active filters* off, on every page,
+    published or draft: that a search did it and how many are left, never the word. A whole one has no such line."""
     from .test_browser_export_supervisors import transaction, m
     from .test_browser_new_schedule_layouts import show_new
     from .test_browser_published_changes import published
     from .test_browser_schedule import settled, watch
     from .test_browser_schedule_export import open_export
-    _, later = published(h)
+    first, later = published(h)  # two days apart, so the two weeks shown begin with the first one's
     with transaction(h.app.state.engine) as db:
         third = db.get(m.Person, h.seed['people'][2]).display_name
     draft = h.workspace('Own draft', later.isoformat(), (later + timedelta(days=7)).isoformat())
@@ -555,16 +568,32 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
             expect(shown.first, name).to_be_visible()
             expect(preview, name).not_to_have_attribute('aria-busy', 'true')
             if line:
-                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered: ' + line)
+                expect(preview.locator('.export-filters').first, name).to_have_text('Filtered ' + line)
             expect(preview.locator('.export-filters'), name).to_have_count(shown.count() if line else 0)
         # A machine reads the data: its columns stay the same, and the window says what is left out.
         rows, said = as_data(dialog, 'As in the list').inner_text().split('\n'), dialog.locator('#export-summary')
         assert 'Filtered' not in rows[0], rows
-        expect(said).to_have_text(re.compile(f' · Filtered: {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
+        expect(said).to_have_text(re.compile(f' · Filtered {re.escape(line)}$' if line else r'^\d+ rows? · (?!.*Filtered)'))
+
+    def workbook(dialog, line):
+        """The server's file of what is shown says it in the window, in its name and on a sheet of its own; its table begins with the header."""
+        dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
+        dialog.get_by_role('radiogroup', name='What', exact=True).get_by_role('radio', name='Shown here', exact=True).click()
+        told = dialog.locator('.export-tabular-facts > div', has_text='Filtered').locator('dd')
+        expect(told).to_have_text([line] if line else [])
+        with page.expect_download() as saved:
+            dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
+        assert saved.value.suggested_filename.endswith('-filtered.xlsx') == bool(line), saved.value.suggested_filename
+        with ZipFile(saved.value.path()) as book:
+            table = book.read('xl/worksheets/sheet1.xml').decode()
+            header = re.search(r'<row r="1">(.*?)</row>', table)[1]
+            assert ('<row r="3"' in table) == (not line), 'the two sessions, or the one the search keeps'
+            assert '>Date<' in header and (f'>{escape(line)}<' in book.read('xl/worksheets/sheet2.xml').decode() if line else 'xl/worksheets/sheet2.xml' not in book.namelist())
+        expect(dialog).to_have_count(0)
 
     try:
-        for route, line in (('none', '1 of 3 people'), (draft['id'], f'“{third}” · 1 of 2 people')):
-            show_new(page, f'schedule/week/{later.isoformat()}?edit={route}&look=new')
+        for route, line, counted in (('none', 'by search · 1 of 3 people', 'by search · 1 of 2 sessions'), (draft['id'], 'by search · 1 of 2 people', 'by search · 1 of 2 sessions')):
+            show_new(page, f'schedule/week/{first.isoformat()}?edit={route}&look=new')
             for search in ('', third):
                 page.evaluate(CHANGE, {'layout': 'grid', 'range': '2weeks', 'search': search})
                 settled(page)
@@ -573,8 +602,7 @@ def test_every_file_says_who_is_left_out_and_a_published_one_never_by_whom(brows
                 # The next one opens with the format last chosen.
                 dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Print / PDF', exact=True).click()
                 expect(preview.locator('.export-page').first).to_be_visible()
-                page.keyboard.press('Escape')
-                expect(dialog).to_have_count(0)
+                workbook(dialog, search and counted)
         assert not errors, errors
     finally:
         context.close()
@@ -611,6 +639,176 @@ def test_a_session_outside_the_hours_or_days_shown_is_counted_where_the_sheet_do
             expect(preview.locator('.export-page').first).to_be_visible()
             page.keyboard.press('Escape')
             expect(dialog).to_have_count(0)
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+PLACE = {'match': 'all', 'conditions': [{'field': 'location_ids', 'op': 'any', 'values': ['PLACE']}]}
+# Each way to narrow the page, for the draft below: what changes in the open tab, the sessions the page then has, and how the file
+# names it ('' where it only counts, None where nothing is left out).
+NARROWED = {
+    'whole': ({}, 'open alex twice late night closed weekend', None),
+    'search': ({'search': 'THIRD'}, 'late night', 'by search'),
+    'place': ({'filter': PLACE}, 'weekend', 'PLACE'),
+    'open': ({'status': ['open']}, 'open', 'Open places'),
+    'breaks': ({'status': ['breaks']}, 'open night', 'Breaks a rule'),  # nobody on it, and too soon after the late one
+    'group': ({'group': 'location', 'hiddenGroups': ['PLACE']}, 'open alex twice late night closed', '1 group hidden'),
+    'mine': ({'layers': {'draft': True, 'leave': False, 'wishes': False, 'rotations': False, 'mine': True, 'mode': 'edit', 'onlyDiff': False}}, 'late night', 'Only my duties'),
+    'weekdays': ({'weekdays': [0, 1, 2, 3, 4]}, 'open alex twice late night closed', 'Without Sat, Sun'),
+    'hours in a week': ({'window': {'start': '07:00', 'end': '13:00'}}, 'open alex twice late night closed weekend', None),  # its cards have no hours to cut
+    'hours': ({'layout': 'hours', 'window': {'start': '07:00', 'end': '13:00'}}, 'open alex night closed weekend', '5 of 7 sessions'),
+    'people': ({'layout': 'people', 'search': 'THIRD'}, 'late night', 'by search'),
+    'list': ({'layout': 'list'}, 'open alex twice late night closed weekend', None),
+    'list open': ({'layout': 'list', 'status': ['open']}, 'open', 'Open places'),
+    'board place': ({'layout': 'board', 'filter': PLACE}, 'weekend', 'PLACE'),
+    'day by hours': ({'layout': 'hours', 'range': 'day', 'window': {'start': '07:00', 'end': '13:00'}}, 'open', None),
+    'coverage': ({'layout': 'coverage'}, 'open alex twice late night closed weekend', None),
+    'month': ({'layout': 'month'}, 'open alex twice late night closed weekend', None),
+    'counts': ({'cells': 'counts'}, 'open alex twice late night weekend', ''),
+    'folded': ({'group': 'location', 'open': 'none', 'flipped': []}, 'open alex twice late night closed weekend', None),
+    'more': ({'layout': 'people'}, 'open alex twice late night weekend', None),
+}
+# On the page but without a mark of its own until a group is opened or "+1" is pressed, or, with nobody on it, only counted at the
+# head of its day: in the file, and nothing to say.
+FOLDED = {'folded': 'open alex twice late night closed weekend', 'more': 'open twice'}
+
+
+def narrowed_week(h):
+    """A checked draft 5-11 Oct: nobody on Monday; Alex twice on Tuesday; the third person late on Wednesday and too early after it
+    on Thursday; a closed session on Friday; Jordan at the other place on Saturday."""
+    from .test_browser_schedule import at, checked
+    a, b, c = h.seed['people']
+    h.policy({'kind': 'min_rest', 'hours': 11})
+    d, ids = h.workspace('Own draft', '2026-10-05', '2026-10-12'), {}
+    for name, when, who, place in (('open', at(5), [], 0), ('alex', at(6), [a], 0), ('twice', at(6, '14', '18'), [a], 0), ('late', at(7, '17', '21'), [c], 0), ('night', at(8, '05', '09'), [c], 0),
+                                   ('closed', at(9), [b], 0), ('weekend', at(10), [b], 1)):
+        made = h.shift(d, *when, people=who, location=place)
+        d, ids[name] = made['workspace'], made['shift_id']
+    d = h.command('coordinator', 'shift.action', {'workspace_id': d['id'], 'action': 'cancel', 'shift_ids': [ids['closed']], 'reason': 'Synthetic closure'},
+                  revision=d['revision'])['workspace']
+    return checked(h, d), ids
+
+
+def not_the_page(drawn, saved, folded):
+    """What stands on the page and is not in the file, or the other way round; `folded`: what the page has without a mark of its own."""
+    return (drawn - saved) | (saved - drawn - set(folded.split()))
+
+
+def offers_shown(dialog):
+    dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
+    what = dialog.get_by_role('radiogroup', name='What', exact=True)
+    expect(what.get_by_role('radio').first).to_be_visible()
+    return what.get_by_role('radio', name='Shown here', exact=True).count() == 1
+
+
+def shown_and_saved(page, ids):
+    """The sessions the page draws, those the Excel file of "Shown here" asks for, and its Filtered line (None: no such line)."""
+    from .test_browser_schedule_export import open_export
+    drawn = {name for name, id in ids.items() if page.locator(f'#schedule-view :is([data-shift="{id}"],[data-session~="{id}"],[data-sessions~="{id}"])').count()}
+    dialog, _ = open_export(page)
+    dialog.get_by_role('radiogroup', name='Format').get_by_role('radio', name='Excel (.xlsx)', exact=True).click()
+    dialog.get_by_role('radiogroup', name='What', exact=True).get_by_role('radio', name='Shown here', exact=True).click()
+    line = dialog.locator('.export-tabular-facts > div', has_text='Filtered').locator('dd').all_inner_texts()
+    with page.expect_request(lambda r: r.url.endswith('/api/schedule/export')) as asked:
+        dialog.get_by_role('button', name='Save Excel (.xlsx)', exact=True).click()
+    body = asked.value.post_data_json
+    expect(dialog).to_have_count(0)
+    assert body.get('filtered') == (line[0] if line else None)
+    return drawn, {name for name, id in ids.items() if id in body['shift_ids']}, body.get('filtered')
+
+
+@pytest.mark.parametrize('ways', [list(NARROWED)[:4], list(NARROWED)[4:7], list(NARROWED)[7:11], list(NARROWED)[11:15], list(NARROWED)[15:18], list(NARROWED)[18:]],
+                         ids=['filters', 'own_and_groups', 'days_and_people', 'layouts', 'more_layouts', 'folded_and_more'])
+def test_the_file_of_what_is_shown_has_the_sessions_on_the_page_and_no_other(browser, live_server, h, ways):
+    """However the page is narrowed, the file asks for exactly the sessions drawn, and says that something is left out."""
+    from .test_browser_export_supervisors import transaction, m
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import settled, watch
+    d, ids = narrowed_week(h)
+    with transaction(h.app.state.engine) as db:
+        words = {'PLACE': h.seed['locations'][1], 'THIRD': db.get(m.Person, h.seed['people'][2]).display_name}
+        place = db.get(m.Location, h.seed['locations'][1]).name
+        db.get(m.Identity, h.seed['identities']['coordinator']).person_id = h.seed['people'][2]  # a planner with duties of their own
+    fill = lambda x: words.get(x, x) if isinstance(x, str) else {k: fill(v) for k, v in x.items()} if isinstance(x, dict) else [fill(v) for v in x] if isinstance(x, list) else x
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors, wrong = watch(page), []
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={d['id']}&look=new")
+        start = page.evaluate(f"async () => structuredClone({STORE}.view)")
+        for way in ways:
+            part, want, said = NARROWED[way]
+            page.evaluate(CHANGE, {**start, **fill(part)})
+            settled(page)
+            drawn, saved, line = shown_and_saved(page, ids)
+            if saved != set(want.split()) or not_the_page(drawn, saved, FOLDED.get(way, '')) or (line is None) != (said is None) or said and (place if said == 'PLACE' else said) not in line:
+                wrong.append((way, sorted(drawn), sorted(saved), line))
+        if 'day by hours' in ways:
+            # A year says nothing of the sessions it draws, so no file of them is offered.
+            from .test_browser_schedule_export import open_export
+            page.evaluate(CHANGE, {**start, 'layout': 'year'})
+            settled(page)
+            assert not offers_shown(open_export(page)[0])
+            page.keyboard.press('Escape')
+        assert not wrong, wrong
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('view', ['week', 'month', 'list', 'people', 'coverage'])
+def test_the_file_has_the_sessions_on_the_page_in_the_earlier_look_too(browser, live_server, h, view):
+    """Whole, and with each of the two switches above the earlier Filter. Its Coverage has no place for a closed session."""
+    from .test_browser import navigate, planner_filter
+    from .test_browser_schedule import settled, watch
+    d, ids = narrowed_week(h)
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors, wrong = watch(page), []
+    folded = 'open twice' if view == 'people' else ''
+    try:
+        navigate(page, f"schedule/{view}/2026-10-05?edit={d['id']}"); settled(page)
+        for name, want, said in ((None, set(ids) - ({'closed'} if view == 'coverage' else set()), 'sessions' if view == 'coverage' else ''),
+                                 ('Only sessions with open places', {'open'}, 'Open places'), ('Only sessions that break a rule', {'open', 'night'}, 'Breaks a rule')):
+            if name:
+                planner_filter(page).get_by_role('checkbox', name=name, exact=True).check()
+                close_popover(page); settled(page)
+            drawn, saved, line = shown_and_saved(page, ids)
+            if saved != want or not_the_page(drawn, saved, folded) or (said not in line if said and line else bool(said) != bool(line)):
+                wrong.append((view, name, sorted(drawn), sorted(saved), line))
+            if name:
+                planner_filter(page).get_by_role('checkbox', name=name, exact=True).uncheck()
+                close_popover(page); settled(page)
+        assert not wrong, wrong
+        assert not errors, errors
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize('layout', ['grid', 'board'])
+def test_beside_another_rota_no_file_of_what_is_shown_is_offered(browser, live_server, h, layout):
+    """Side by side draws two rotas with the same grids, the other one last: its list is never taken for the open rota's. Back
+    alone, the open rota's is offered again."""
+    from .test_browser_new_schedule_layouts import show_new
+    from .test_browser_schedule import at, checked, settled, watch
+    from .test_browser_schedule_export import open_export
+    d, ids = narrowed_week(h)
+    other = checked(h, h.shift(h.workspace('Another draft', '2026-10-05', '2026-10-12'), *at(6), people=[])['workspace'])
+    context, page = sign_in(browser, live_server, 'coordinator', {'width': 1440, 'height': 900})
+    errors = watch(page)
+    try:
+        show_new(page, f"schedule/week/2026-10-05?edit={d['id']}&look=new")
+        page.evaluate(CHANGE, {'layout': layout})
+        settled(page)
+        show_new(page, f"schedule/week/2026-10-05?edit={d['id']}&mode=side&compare={other['id']}&look=new")
+        two = page.locator('.wl-compare')
+        expect(two.locator(f'[data-shift="{ids["alex"]}"],[data-session="{ids["alex"]}"]').first).to_be_visible()  # both rotas are drawn
+        assert not offers_shown(open_export(page)[0])
+        page.keyboard.press('Escape')
+        two.get_by_role('button', name='Close comparison').click()
+        expect(two).to_have_count(0)
+        settled(page)
+        _, saved, line = shown_and_saved(page, ids)
+        assert (saved, line) == (set(ids), None)
         assert not errors, errors
     finally:
         context.close()

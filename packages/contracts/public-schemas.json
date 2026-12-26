@@ -118417,6 +118417,12 @@
         "default": false,
         "title": "Include Findings",
         "type": "boolean"
+      },
+      "filtered": {
+        "default": "",
+        "maxLength": 300,
+        "title": "Filtered",
+        "type": "string"
       }
     },
     "required": [

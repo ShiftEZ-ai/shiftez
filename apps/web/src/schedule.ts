@@ -367,7 +367,7 @@ export function dayTimeline(ctx:Context,data:WorkspaceData,visible:Row[],period:
   const cover=coverOf(data),gapOf=(s:Row)=>{const c=cover.get(s.id);return c?.basic||(c?.gap?-1:0);};
   const kept=visible.filter(s=>touchesDay(s,day,zone)&&(!weekView.onlyOpen||gapOf(s)||waitsForCheck(data.workspace,s))),drawn=window?kept.filter(s=>minute(s.end)>clock(window.start)&&minute(s.start)<clock(window.end)):kept;
   // A night that began the day before is that day's.
-  weekView.outside=window?kept.filter(s=>!s.context&&minute(s.start)>=0&&!drawn.includes(s)).map(s=>String(s.id)):null;
+  weekView.kept=kept.map(s=>String(s.id));weekView.outside=window?kept.filter(s=>!s.context&&minute(s.start)>=0&&!drawn.includes(s)).map(s=>String(s.id)):null;
   const shifts=drawn.sort((a,b)=>String(a.start).localeCompare(String(b.start)));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)(shifts.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
     people.get(String(p.person_id)),

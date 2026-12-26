@@ -297,6 +297,8 @@ export function scheduleView(ctx:Context,target:HTMLElement,data:WorkspaceData,f
   const v=data.workspace.validation;
   const gaps=new Set(coverageNow(data.workspace).filter(r=>r.status==='gap').map(r=>r.shift_id)),errs=new Set(findingsNow(data.workspace).filter((f:Row)=>f.severity==='error'&&f.shift_id).map((f:Row)=>f.shift_id));
   const visible=filterShifts(data.shifts,ctx.catalogues,filters).filter(s=>(range==='rota'||period.days.some(d=>touchesDay(s,d,zone)))&&(waitsForCheck(data.workspace,s)||(!weekView.onlyOpen||gaps.has(s.id))&&(!weekView.onlyIssues||errs.has(s.id))));
+  // The List has a night that began the day before; People draws a duty on its first day alone. Week and Coverage say themselves.
+  weekView.kept=visible.filter(s=>layout!=='person'||period.days.includes(toLocal(s.start,zone).slice(0,10))).map(s=>String(s.id));
   // Every planner layout registers the same panel owner; published renderers never enter this path.
   const narrowed=!!(filtered||filters.search||filters.location_id||filters.assignment_type_id||filters.person_id||weekView.onlyOpen||weekView.onlyIssues);
   const withPanels=(body:HTMLElement)=>{
@@ -425,6 +427,7 @@ function coverageMatrix(ctx:Context,data:WorkspaceData,visible:Row[],period:Retu
   for(const s of visible.filter(s=>!s.cancelled)){const k=`${s.assignment_type_id}|${hhmm(s)}|${s.location_id}`;if(!types.has(k))types.set(k,{name:s.type_snapshot.name,sub:`${hhmm(s)} · ${labelOf(ctx.catalogues.locations.find(l=>l.id===s.location_id))}`,colour:dutyClass(s),shifts:[]});types.get(k)!.shifts.push(s);}
   const rows=[...types.values()].sort((a,b)=>a.name.localeCompare(b.name)||a.sub.localeCompare(b.sub));
   const weekShifts=rows.flatMap(r=>r.shifts.filter(s=>period.days.includes(toLocal(s.start,zone).slice(0,10))));
+  weekView.kept=weekShifts.map(s=>String(s.id));  // after its last filter: a cancelled session has no place in it
   const totalCell=(items:Row[])=>{const t=count(items),gaps=items.filter(s=>gapIds.has(s.id)).length;
     // A short day or duty says its gap in words too, so it reads at a glance.
     if(checked&&t.need&&(t.short||gaps))return el('td',{class:'cov-total'},el('span',{class:'short'},`${t.have}/${t.need}`),el('small',{class:'short'},t.open?`${t.open} open`:'Role gap'));

@@ -1076,6 +1076,7 @@ export function weekGrid(ctx:Context,data:WorkspaceData,visible:Row[],period:Per
     return mark;
   }
   const unit=period.unit||'week',days=period.days,inWeek=visible.filter(s=>days.includes(dayOf(s))&&(waitsForCheck(w,s)||(!weekView.onlyOpen||!!cover.get(s.id)?.gap)&&(!weekView.onlyIssues||errorsFor(s.id).length>0)));
+  weekView.kept=inWeek.map(s=>String(s.id));
   const viewName=hooks.name===displayName?(weekView.forPrint?paperLabels:distinctNames)([
     ...inWeek.flatMap(s=>((s.participants||[]) as Row[]).flatMap(p=>[
       people.get(String(p.person_id)),

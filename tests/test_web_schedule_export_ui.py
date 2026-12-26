@@ -167,6 +167,41 @@ def test_build_request_maps_range_shift_ids_and_role_scoped_person_id(run):
     assert out['staffShown']['person_id'] == 'p-staff' and out['staffShown']['shift_ids'] == ['s-1']
 
 
+def test_a_server_file_is_told_what_the_view_leaves_out(run):
+    """Counted in the dates chosen, by the sessions the file will hold; a whole rota and an unfiltered view have no line."""
+    rota = {'source': {'kind': 'draft', 'id': 'ws-1', 'revision': 5}, 'name': 'Draft rota', 'starts_on': '2026-10-04', 'ends_on': '2026-10-11', 'draft': True}
+    everything = [{'id': f's-{n}', 'day': f'2026-10-0{n}'} for n in range(4, 9)]
+    out = run('''
+        const {rota, all} = input, few = [all[0], all[3]];
+        const said = more => exp.buildScheduleExportRequest({rota, format: 'xlsx', what: 'shown', rangeMode: 'rota', teamRead: true, myPersonId: 'p-me',
+            shownShifts: few, allShifts: all, filters: ['Clinic A'], ...more}).filtered ?? null;
+        return [said({}), said({filters: ['Clinic A', 'Clinic B', 'Clinic C']}), said({filters: []}),
+            said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-08']}), said({rangeMode: 'dates', customDates: ['2026-10-07', '2026-10-07']}),
+            said({shownShifts: all}), said({shownShifts: all, filteredPersonId: 'p-1', filters: ['by person']}), said({shownShifts: all, filteredPersonId: 'p-1', filters: []}),
+            said({shownShifts: all, hiddenDays: ['2026-10-10', '2026-10-04']}), said({hiddenDays: ['2026-10-10']}),
+            said({rangeMode: 'dates', customDates: ['2026-10-05', '2026-10-07'], shownShifts: all, hiddenDays: ['2026-10-10']}), said({what: 'rota', hiddenDays: ['2026-10-10']}),
+            said({what: 'rota'}), said({what: 'mine'}), said({what: 'mine', teamRead: false}), said({filters: ['x'.repeat(90)]}).length < 70];
+    ''', {'rota': rota, 'all': everything})
+    assert out == ['Clinic A · 2 of 5 sessions', 'Clinic A · Clinic B · +1 · 2 of 5 sessions', '2 of 5 sessions', 'Clinic A · 1 of 2 sessions', None,
+                   None, 'by person · 1 person', '1 person', 'Without Sat, Sun', 'Clinic A · 2 of 5 sessions · Without Sat', None, None,
+                   None, 'Only my duties', None, True]
+
+
+def test_a_file_of_what_is_shown_is_of_the_days_shown(run):
+    """It holds sessions of the screen's days alone, so it names no other days, whatever range is chosen."""
+    rota = {'source': {'kind': 'draft', 'id': 'ws-1', 'revision': 5}, 'name': 'Draft rota', 'starts_on': '2026-10-01', 'ends_on': '2026-11-01', 'draft': True}
+    out = run('''
+        const shown = [{id: 's-1', day: '2026-10-04', endDay: '2026-10-05'}, {id: 's-2', day: '2026-10-07', endDay: '2026-10-07'}];
+        const asked = more => {const x = exp.buildScheduleExportRequest({rota: input, format: 'xlsx', what: 'shown', rangeMode: 'rota', teamRead: true,
+            screenDays: ['2026-10-05', '2026-10-11'], shownShifts: shown, ...more}); return [x.range ? [x.range.start, x.range.end] : null, x.shift_ids ?? null];};
+        const dates = (a, b) => ({rangeMode: 'dates', customDates: [a, b]});
+        return [asked({}), asked({rangeMode: 'view'}), asked(dates('2026-10-01', '2026-10-31')), asked(dates('2026-10-06', '2026-10-31')), asked({what: 'rota', ...dates('2026-10-01', '2026-10-31')}), asked({what: 'rota'})];
+    ''', rota)
+    week = ['2026-10-05', '2026-10-12']
+    assert out == [[week, ['s-1', 's-2']], [week, ['s-1', 's-2']], [week, ['s-1', 's-2']], [['2026-10-06', '2026-10-12'], ['s-2']],
+                   [['2026-10-01', '2026-11-01'], None], [None, None]]
+
+
 def test_schedule_export_error_mapping_for_403_404_409_422_and_429(run):
     now_ms = 1_791_000_000_000  # fixed synthetic timestamp for deterministic HTTP-date delta
     out = run('''

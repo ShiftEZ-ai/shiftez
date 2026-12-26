@@ -14500,6 +14500,7 @@ class ScheduleWindow(ReadProjection):
 SCHEDULE_EXPORT_PATH = "/api/schedule/export"
 SCHEDULE_EXPORT_MAX_SHIFTS = 2000
 SCHEDULE_EXPORT_MAX_ROWS = 25_000
+SCHEDULE_EXPORT_FILTERED_MAX = 300
 FAIRNESS_SESSIONS_LIMIT = 500  # Sessions listed behind one fairness number.
 ScheduleExportGrouping = Literal["day", "person", "service"]
 
@@ -14531,6 +14532,8 @@ class ScheduleExportInput(Schema):
     shift_ids: list[ID] = Field(default_factory=list, max_length=SCHEDULE_EXPORT_MAX_SHIFTS)
     person_id: ID | None = None
     include_findings: bool = False
+    # What the client's view leaves out, already in words ("Clinic A · 12 of 40 sessions"): the file's name says that something is, and Excel has the words.
+    filtered: str = Field(default="", max_length=SCHEDULE_EXPORT_FILTERED_MAX)
 
     @model_validator(mode="after")
     def download_scope(self):

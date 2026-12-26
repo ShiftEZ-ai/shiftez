@@ -160,16 +160,16 @@ export function keptSessions<T>(b:Board,list:T[]):T[]{
   return (list as Row[]).filter(s=>(!quick.status.length||(v.statusMatch==='all'?v.status.every(k=>b.dims.keepsStatus(s,k)):v.status.some(k=>b.dims.keepsStatus(s,k))))
     &&(by==='none'||!v.hiddenGroups.length||b.dims.sessionKeys(by,s).some(k=>!v.hiddenGroups.includes(k)))) as T[];
 }
-/** The quick filters and groups a published sheet may name: nothing in them says something of a person. */
-const OPENLY:readonly string[]=['open','staffed','locked'],PRIVATE:readonly string[]=['tag','team','person','status'];
+/** The one quick filter no sheet names (it says that somebody on it is on leave), and the groups named by their kind alone. */
+const UNSAID='away',PRIVATE:readonly string[]=['tag','team','person','status'];
 /** What `keptSessions` leaves out, as an export names it. `said`: the quick filters the page's own filter names. A hidden
  *  rank counts with nobody on duty in it too: its people are missing all the same. */
-export function keptNames(b:Board,list:readonly unknown[],said:readonly string[],published:boolean):FilterName[]{
+export function keptNames(b:Board,list:readonly unknown[],said:readonly string[]):FilterName[]{
   const v=b.view,by=v.group,keys=v.status.filter(k=>!said.includes(k)),quick=keys.map(k=>STATUS_FILTERS.find(x=>x.key===k)!.name).join(v.statusMatch==='all'?' and ':' or '),out:FilterName[]=[];
-  if(quick&&(!published||keys.every(k=>OPENLY.includes(k))))out.push({text:quick,full:`Quick filter: ${quick}`});
+  if(quick)out.push(keys.includes(UNSAID)?{text:'by status',full:'by status'}:{text:quick,full:`Quick filter: ${quick}`});
   if(by==='none'||!v.hiddenGroups.length)return out;
   const dim=wbDim(by),there=dim.person?null:new Set((list as Row[]).flatMap(s=>b.dims.sessionKeys(by,s))),hidden=v.hiddenGroups.filter(k=>!there||there.has(k)),text=`${plural(hidden.length,'group')} hidden`;
-  if(hidden.length)out.push({text,full:published&&PRIVATE.includes(by)?text:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});
+  if(hidden.length)out.push({text,full:PRIVATE.includes(by)?`${dim.label}: ${text}`:`${dim.label}: without ${hidden.map(k=>b.dims.name(by,k)).join(', ')}`});
   return out;
 }
 /** The row above the view, in place of today's toolbar: tabs, the period, the tools; and what is hidden, in words. */

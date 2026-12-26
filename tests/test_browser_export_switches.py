@@ -23,6 +23,7 @@ FLAGS = {  # Customise, its checkboxes
 INCLUDE = {  # Include
     'title': 'Own title|Own department', 'period': 'Own period|16 Dec 2026|2026-12-07 2026', 'status': 'Own rota|losed|ublished|Status', 'key': 'view-legend|Weekend', 'filters': 'Filtered|Own filter',
     'page_numbers': 'Page 1 of', 'printed_by': 'Printed|Saved|Own author', 'signature': 'Checked by'}
+SHUT = '1 closed session left out'
 # A field whose column has the same heading as a checkbox: off with it, so what is left is the checkbox's own.
 TWINS = {'coverage': 'places', 'totals': 'hours'}
 # Kept on purpose, with why.
@@ -93,6 +94,9 @@ def test_what_is_switched_off_is_in_no_part_of_any_file(browser, live_server, h)
             continue
         pattern = words[x['kind']][x['name']]
         for file, text in x['files'].items():
+            if x['name'] in ('closed', 'status'):  # what these two leave out is counted on the page, and nothing else says closed
+                assert (SHUT in text) == (file in ('page', 'html')), (x['key'], x['name'], file)
+                text = text.replace(SHUT, '')
             found = re.search(pattern, text)
             if found and (x['name'], x['key'], file) not in KEPT:
                 left.append((x['key'], x['name'], file, text[max(0, found.start() - 60):found.end() + 20]))

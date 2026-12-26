@@ -2,7 +2,7 @@
  *  colours things) becomes the board each layout is drawn from. The page loads this only when it draws one of them. */
 import {el,labelOf,toLocal} from './dom.js';
 import {addDays,isWeekend,waitsForCheck} from './planner_logic.js';
-import {coverOf} from './planner_week.js';
+import {coverOf,weekView} from './planner_week.js';
 import {bucketsOf} from './schedule_axes.js';
 import {isTime} from './schedule_dimensions.js';
 import {openPlacesOf} from './schedule.js';
@@ -89,7 +89,7 @@ export function awayByDay(leave:readonly {person_id:string;start:string;end:stri
 export interface Drawn{/** The layout's own switch, beside the key. */tools?:HTMLElement;/** Year: days that need attention. */attention?:number;/** Day: sessions that differ from what is published. */changes?:number}
 export function drawLayout(host:HTMLElement,given:LayoutsInput):Drawn{
   const f=factsOf(given),cover=coverOf(given.data),kept=given.sessions.filter(s=>waitsForCheck(given.data.workspace,s)||(!given.only?.open||!!cover.get(s.id)?.gap)&&(!given.only?.fix||f.of(s).must.length>0)),flat=given.view.layout==='month'||given.view.layout==='board';
-  const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
+  const i={...given,sessions:inDays(flat?planned(given,kept):kept,given.days,given.zone,given.view.layout==='hours')},{view:v,dims}=i,b=boardOf(i);if(v.layout!=='year')weekView.kept=i.sessions.map(s=>String(s.id));host.classList.add('wl-host');host.classList.toggle('wl-paper',!!i.paper);
   if(v.size.text)host.style.setProperty('--wl-text',v.size.text+'px');
   if(v.layout==='year'){if(i.year)return yearLayout(host,b,i.year.days,{year:i.year.of,show:v.yearShow,setShow:show=>i.change(x=>{x.yearShow=show;}),drafts:i.year.drafts,create:i.paper?undefined:i.year.create,checks:i.year.checks});return {};}
   const none=i.empty&&!i.sessions.length?i.empty():null;

@@ -7752,6 +7752,43 @@ class RuleRelation(Schema):
     default_settings: dict[str, Any] | None = None
 
 
+class RuleNumberAfter(Schema):
+    line_id: ID
+    number: str
+    level: Level
+
+
+class RuleDays(Schema):
+    starts_on: date | None
+    ends_on: date | None = Field(description='Exclusive; null: from then on.')
+
+
+class RuleLeftOut(Schema):
+    line_id: ID
+    people: int = Field(ge=1)
+
+
+class RuleLeaver(Schema):
+    """People for whom one mandatory number of a line stops, or begins, to hold with the proposed version."""
+    line_id: ID
+    number: str
+    after: Literal['nothing', 'wish', 'partly', 'weaker'] = Field(
+        description='What holds instead (for who joins: what held before): nothing, only a wish, fewer days, hours or places, or a weaker mandatory number.')
+    people: int = Field(ge=0)
+    person_ids: list[ID]
+    now: list[RuleNumberAfter] = Field(description='The numbers that hold instead.')
+    days: list[RuleDays] = Field(description='The days it stops, when the person keeps the number on others; empty: on every day it held.')
+    left_out_of: list[RuleLeftOut] = Field(description='The mandatory lines that would hold these people if they were not left out of them ("is not").')
+
+
+class RuleLeavers(Schema):
+    """Whom a proposed version of a rule takes out of, or brings under, a mandatory line, from today on. Not complete: it could not
+    be worked out, which never means nobody."""
+    complete: bool
+    leave: list[RuleLeaver]
+    join: list[RuleLeaver]
+
+
 class PromoteAdjustmentInput(Schema):
     workspace_id: ID
     adjustment_id: ID

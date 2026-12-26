@@ -49,9 +49,19 @@ def waiting(kind, before, after, **values):
             'after': [republished(r, 'old') for r in after], **values}
 
 
-def carried(changes, issued, now):
+SUPERVISED = {'name': 'Clinic', 'definition': {'supervision': {'trainee_category_ids': ['junior'], 'capability_id': 'lead'}}}
+
+
+def facts(*trainees):
+    """The checked inputs that say who is a trainee on a supervised duty."""
+    always = {'starts_on': '2020-01-01', 'ends_on': None}
+    return {'organisation': {'timezone': 'UTC'}, 'categories': {'junior': always},
+            'memberships': [{'person_id': name, 'category_id': 'junior', **always} for name in trainees]}
+
+
+def carried(changes, issued, now, trainees=()):
     now = [republished(row) for row in now]
-    going, ended = carry(None, changes, issued, now, [republished(row, 'copy') for row in now])
+    going, ended = carry(None, changes, issued, now, [republished(row, 'copy') for row in now], lambda: facts(*trainees))
     # The ids are the ones of the new publication and of its copy.
     for change in going:
         assert change['shift_id'].startswith('new-') and all(row['id'].startswith('copy-new-') for row in change['after'])
@@ -118,11 +128,11 @@ def test_a_change_ends_when_what_it_changes_is_gone_or_different(change, now, co
     assert ended[0]['ended']['message'] == ENDINGS[code]
 
 
-def test_whoever_comes_keeps_what_was_decided_for_them_and_nothing_of_who_leaves():
-    """Role, overtime and supervisor were decided when the change was made; the hours are those of the place."""
+def test_whoever_comes_has_nothing_of_who_leaves():
+    """Their role is their own on that duty, by the rule for a new change; the hours are those of the place."""
     trainee = person('ann', participation='trainee', overtime=True, supervisor_person_id='sue', override_reason='Given for Ann')
-    issued = session('s', trainee, 'sue')
-    now = session('s', trainee, 'sue', 'dee')
+    issued = session('s', trainee, 'sue', type_snapshot=SUPERVISED)
+    now = session('s', trainee, 'sue', 'dee', type_snapshot=SUPERVISED)
     going, ended = carried([waiting('replace', [issued], [session('s', 'cy', 'sue')], assignment_id='place-ann', person_id='cy')],
                            [issued], [now])
     assert not ended
@@ -132,16 +142,72 @@ def test_whoever_comes_keeps_what_was_decided_for_them_and_nothing_of_who_leaves
 
 
 @pytest.mark.parametrize('kind', ['replace', 'add'])
-@pytest.mark.parametrize('supervisor, code', [('sue', None), ('tom', 'supervisor_left')])
-def test_a_named_supervisor_has_to_be_there_still(kind, supervisor, code):
-    new = person('cy', participation='trainee', supervisor_person_id='sue')
-    issued = session('s', 'ann', 'sue')
-    change = waiting(kind, [issued], [session('s', new, 'sue', *([] if kind == 'replace' else ['ann']))], person_id='cy',
-                     **({'assignment_id': 'place-ann'} if kind == 'replace' else {}))
-    going, ended = carried([change], [issued], [session('s', 'ann', supervisor)])
+@pytest.mark.parametrize('on_duty, trainees, code', [
+    (['sue', 'bea'], ['cy'], None), (['sue'], ['cy'], 'supervisor_left'), (['bea'], ['cy'], None),
+    (['sue', 'bea'], [], 'role_changed')], ids=['both-there', 'chosen-one-gone', 'other-one-gone', 'no-trainee-any-more'])
+def test_the_supervisor_the_planner_chose_counts_and_has_to_be_there(kind, on_duty, trainees, code):
+    """Sue supervised Ann on the published duty. For Cy the planner chose Bea."""
+    ann = person('ann', participation='trainee', supervisor_person_id='sue')
+    issued = session('s', ann, 'sue', 'bea', type_snapshot=SUPERVISED)
+    now = session('s', {**ann, 'supervisor_person_id': on_duty[0]}, *on_duty, type_snapshot=SUPERVISED)
+    change = waiting(kind, [issued], [session('s', person('cy', participation='trainee', supervisor_person_id='bea'), 'sue', 'bea')],
+                     person_id='cy', supervisor_person_id='bea', **({'assignment_id': 'place-ann'} if kind == 'replace' else {}))
+    going, ended = carried([change], [issued], [now], trainees)
     assert [c['ended']['code'] for c in ended] == ([code] if code else [])
     if not code:
-        assert next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')['supervisor_person_id'] == 'sue'
+        new = next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')
+        assert (new['participation'], new['supervisor_person_id']) == ('trainee', 'bea')
+
+
+@pytest.mark.parametrize('there, codes', [(['sue'], ['supervisor_left']), (['sue', 'bea'], [])], ids=['not-there', 'there'])
+def test_a_chosen_supervisor_counts_also_when_the_published_duty_never_had_them(there, codes):
+    ann = person('ann', participation='trainee', supervisor_person_id='sue')
+    issued = session('s', ann, 'sue', type_snapshot=SUPERVISED)
+    change = waiting('replace', [issued], [session('s', person('cy', participation='trainee', supervisor_person_id='bea'), 'sue')],
+                     assignment_id='place-ann', person_id='cy')
+    going, ended = carried([change], [issued], [session('s', ann, *there, type_snapshot=SUPERVISED)], ['cy'])
+    assert [c['ended']['code'] for c in ended] == codes
+    assert [p['supervisor_person_id'] for c in going for p in c['after'][0]['participants'] if p['person_id'] == 'cy'] == ([] if codes else ['bea'])
+
+
+@pytest.mark.parametrize('held, named, now', [('sue', None, None), ('sue', 'sue', 'sue'), ('bea', None, 'bea')],
+                         ids=['taken-along', 'same-one-chosen', 'other-one-chosen'])
+def test_a_change_tells_by_its_own_before_and_after_what_was_chosen(held, named, now):
+    """Equal to what the place had: taken along with it (as changes were stored before a supervisor could be named), and a new
+    change names nobody then. Different, or named in the change: chosen."""
+    ann = person('ann', participation='trainee', supervisor_person_id='sue')
+    issued = session('s', ann, 'sue', 'bea', type_snapshot=SUPERVISED)
+    change = waiting('replace', [issued], [session('s', person('cy', participation='trainee', supervisor_person_id=held), 'sue', 'bea')],
+                     assignment_id='place-ann', person_id='cy', supervisor_person_id=named)
+    going, ended = carried([change], [issued], [issued], ['cy'])
+    assert not ended
+    assert next(p for p in going[0]['after'][0]['participants'] if p['person_id'] == 'cy')['supervisor_person_id'] == now
+
+
+@pytest.mark.parametrize('kind', ['move', 'swap'])
+def test_a_supervisor_who_only_came_along_is_the_one_of_today(kind):
+    """Sue supervised Ann when the change was made; Tom does now."""
+    ann = person('ann', participation='trainee', supervisor_person_id='sue')
+    issued, now = session('s', ann, 'sue'), session('s', {**ann, 'supervisor_person_id': 'tom'}, 'tom')
+    to = {**B, 'participants': [person('bob')]}
+    after = [session('s', *(['bob'] if kind == 'swap' else []), 'sue'), {**B, 'participants': [ann, *([] if kind == 'swap' else [person('bob')])]}]
+    change = waiting(kind, [issued, to], after, assignment_id='place-ann', target_shift_id='t',
+                     **({'target_assignment_id': 'place-bob'} if kind == 'swap' else {}))
+    going, ended = carried([change], [issued, to], [now, to])
+    assert not ended
+    came = next(p for p in going[0]['after'][1 if kind == 'move' else 0]['participants'] if p['person_id'] == ('ann' if kind == 'move' else 'bob'))
+    assert came['supervisor_person_id'] == 'tom'
+
+
+def test_when_one_change_cannot_be_made_the_others_on_that_session_end_with_it():
+    """The first adds Cy, the second somebody whose supervisor left: neither goes on, and the session is as it is published."""
+    issued = session('s', 'ann', 'bea', type_snapshot=SUPERVISED)
+    other = waiting('add', [B], [{**B, 'participants': [person('bob'), person('eve')]}], person_id='eve', ident='c3')
+    first = waiting('add', [issued], [session('s', 'ann', 'bea', 'dee')], person_id='dee', ident='c1')
+    second = waiting('add', [issued], [session('s', 'ann', 'bea', 'dee', 'cy')], person_id='cy', supervisor_person_id='bea', ident='c2')
+    going, ended = carried([first, second, other], [issued, B], [session('s', 'ann', type_snapshot=SUPERVISED), B], ['cy'])
+    assert [(c['id'], c['ended']['code']) for c in ended] == [('c1', 'together'), ('c2', 'supervisor_left')]
+    assert [(c['id'], people(c['after'][0])) for c in going] == [('c3', ['bob', 'eve'])]
 
 
 def test_a_replacement_keeps_its_own_origin_and_never_todays_reason():
@@ -540,6 +606,68 @@ def test_a_carried_change_is_the_same_as_one_made_fresh(h, kind, comes):
     again = {key: change[key] for key in PublicationChangeInput.model_fields if change.get(key)}
     h.command('coordinator', 'publication.change', again, target=new, revision=pending(h, new)['workspace']['revision'])
     assert in_list(h, new) == carried
+
+
+def supervised_duty(h):
+    """Ann, a trainee, under Sue, with Bea beside them; the next day Tom alone. Cy is a trainee, too."""
+    ann, sue, bea = h.seed['people'][:3]
+    cy, tom = (h.configure('people', {'display_name': name}, role='coordinator')['record']['id'] for name in ('Synthetic Cy', 'Synthetic Tom'))
+    typ = h.configure('assignment_types', {'name': 'Supervised duty', 'starts_on': '2020-01-01', 'definition': {
+        'requirements': [], 'supervision': {'trainee_category_ids': [h.seed['trainee_category']],
+            'capability_id': h.seed['supervisor_capability'], 'trainees_per_supervisor': 2, 'require_pairing': False}}})['record']['id']
+    for trainee in (ann, cy):
+        h.command('coordinator', 'membership.create', {'person_id': trainee, 'category_id': h.seed['trainee_category'], 'starts_on': '2020-01-01'})
+    w = fast_workspace(h)
+    for day, people in ((4, [{'person_id': ann, 'participation': 'trainee', 'supervisor_person_id': sue}, {'person_id': sue}, {'person_id': bea}]),
+                        (5, [{'person_id': tom}])):
+        start, end = f'2026-10-0{day}T08:00:00+02:00', f'2026-10-0{day}T12:00:00+02:00'
+        w = fast_shift(h, w, start, end, typ=typ, people=[{**p, 'start': start, 'end': end} for p in people])['workspace']
+    pub = fast_publish(h, w)['publication_id']
+    return dict(ann=ann, sue=sue, bea=bea, cy=cy, tom=tom), pub, *sorted(sessions(h, pub), key=lambda row: row['start'])
+
+
+@both_databases
+@pytest.mark.parametrize('kind, chosen, there, ends', [
+    ('move', None, ['bea'], None),                      # taken along: Bea supervises Ann by now
+    ('replace', 'bea', ['sue', 'bea'], None),           # chosen, and still there
+    ('replace', 'bea', ['bea'], None),                  # chosen; the published one has gone
+    ('replace', 'bea', ['sue'], 'supervisor_left'),     # chosen, and gone
+    ('replace', None, ['bea'], None),                   # nobody named
+], ids=['move-taken-along', 'replace-chosen', 'replace-chosen-other-gone', 'replace-chosen-gone', 'replace-nobody-named'])
+def test_a_supervisor_is_the_one_a_fresh_change_would_have(h, kind, chosen, there, ends):
+    who, pub, first, second = supervised_duty(h)
+    values = ({'person_id': None, 'target_shift_id': second['id']} if kind == 'move' else
+              {'person_id': who['cy'], **({'supervisor_person_id': who[chosen]} if chosen else {})})
+    ann = next(p for p in first['participants'] if p['person_id'] == who['ann'])
+    prepare(h, pub, first, kind, assignment_id=ann['id'], **values)
+    # Published meanwhile: `there` are on the first duty, and the first of them supervises Ann.
+    draft = h.workspace('Another change', base=pub)
+    duty = next(row for row in h.detail(draft)['shifts'] if row['start'] == first['start'])
+    span = {key: duty[key] for key in ('start', 'end')}
+    draft = h.command('coordinator', 'shift.update', {'workspace_id': draft['id'], 'shift_id': duty['id'], **span,
+        **{key: duty[key] for key in ('assignment_type_id', 'location_id', 'service_ids', 'attributes')},
+        'participants': [{'person_id': who['ann'], 'participation': 'trainee', 'supervisor_person_id': who[there[0]], **span},
+                         *({'person_id': who[name], **span} for name in there)]}, revision=h.detail(draft)['workspace']['revision'])['workspace']
+    new = h.publish(draft)['publication_id']
+    assert seat(h, new, first['start'], who['ann'])['supervisor_person_id'] == who[there[0]]
+    change = only(pending(h, new)['changes'])
+    now = {row['start']: row for row in sessions(h, new)}
+    fresh = {'kind': kind, 'shift_id': now[first['start']]['id'], 'reason': 'Arrange cover', **values,
+             'assignment_id': seat(h, new, first['start'], who['ann'])['id'],
+             **({'target_shift_id': now[second['start']]['id']} if kind == 'move' else {})}
+    if ends:
+        assert (change['status'], change['ended']['code']) == ('withdrawn', ends)
+        reply = h.command('coordinator', 'publication.change', fresh, target=new, revision=pending(h, new)['workspace']['revision'], status=422)
+        assert reply['error']['code'] == 'SUPERVISOR_SELECTION_INVALID'
+        return
+    assert change['status'] == 'draft'
+    carried_list = in_list(h, new)
+    h.command('coordinator', 'publication.change.undo', {'change_id': change['id'], 'reason': 'Make it again'}, target=new,
+              revision=pending(h, new)['workspace']['revision'])
+    h.command('coordinator', 'publication.change', fresh, target=new, revision=pending(h, new)['workspace']['revision'])
+    assert carried_list == in_list(h, new)
+    came = next(p for row in carried_list for p in row['participants'] if p['person_id'] == who['ann' if kind == 'move' else 'cy'])
+    assert came['supervisor_person_id'] == {'move': who['bea'], 'replace': who[chosen] if chosen else None}[kind]
 
 
 @both_databases

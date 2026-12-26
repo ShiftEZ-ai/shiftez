@@ -750,11 +750,58 @@ def restore_rows(db, actor, workspace, rows):
     db.flush()
 
 
-def mark_edited(kind, sh):
-    """A recurring session that a change touched is its own from then on."""
-    sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
-    if kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
-        sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
+def changed_sessions(db, change, kept, seats, data, origin):
+    """`kept` (the session, then the target of a move or a swap) as this change leaves them.
+
+    The one answer for a change that is made and for one that goes on after another publication, so both give the same:
+    what the planner chose comes from `change`, everything else from the sessions as they are. `seats`: the places it takes
+    somebody from. `data`: the checked inputs, for the role of who is added or replaces. `origin`: `assignment_source` of who comes."""
+    changed = copy.deepcopy(kept)
+    source = changed[0]
+    selected = next(p for p in source['participants'] if p['id'] == seats[0]) if seats else None
+    if change.kind == 'cancel':
+        source.update(cancelled=True, cancellation_reason=change.reason)
+    elif change.kind == 'absence':
+        source['participants'].remove(selected)
+    elif change.kind in {'replace', 'add'}:
+        require(change.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
+        # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
+        # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
+        from packages.domain.validation import joining_fields, trainee_intervals
+        joining = joining_fields(data, source, change.person_id, selected)
+        if selected:
+            source['participants'] = replaced_participants(source['participants'], {selected['id']: change.person_id})
+        else:
+            source['participants'].append({
+                'id': command_id(db), 'shift_id': source['id'], 'person_id': change.person_id, 'revision': 1,
+                'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
+                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
+        seat = next(p for p in source['participants'] if p['person_id'] == change.person_id)
+        seat.update(**joining, supervisor_person_id=change.supervisor_person_id)
+        require(change.supervisor_person_id is None or trainee_intervals(data, source, seat) and change.supervisor_person_id in {
+            p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
+            'Only a trainee gets a named supervisor, and only somebody on this duty', 422)
+    elif change.kind == 'move':
+        moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
+                 'end': changed[1]['end'], 'segments': [], 'team_lead': False}
+        source['participants'].remove(selected)
+        changed[1]['participants'].append(moved)
+    elif change.kind == 'swap':
+        other = next(p for p in changed[1]['participants'] if p['id'] == seats[1])
+        replacements = {selected['id']: other['person_id'], other['id']: selected['person_id']}
+        for sh in changed:
+            sh['participants'] = replaced_participants(sh['participants'], replacements)
+    # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
+    stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
+    for sh in changed:
+        for p in sh['participants']:
+            if stays.get(p['id']) != p['person_id']:
+                p.update(origin)
+        # A recurring session that a change touched is its own from then on.
+        sh['series_modified'] = bool(sh.get('series_id')) or sh.get('series_modified', False)
+        if change.kind in {'replace', 'add', 'move', 'swap'} and sh.get('series_snapshot'):
+            sh['series_snapshot'] = {**sh['series_snapshot'], 'definition': {**sh['series_snapshot']['definition'], 'close_when_all_usual_unavailable': False}}
+    return changed
 
 
 def change_assignment_blockers(data, before, after):
@@ -833,63 +880,29 @@ def command(db, actor, command, settings):
             'CHANGE_IN_REVIEW', 'Withdraw the submitted change before editing its sessions', 409)
     before = workspace_content(db, workspace)
     kept = copy.deepcopy([source, *([target] if target else [])])
-    changed = copy.deepcopy(kept)
-    source = changed[0]
-    selected = data = None
+    seats, data = [], None
     require(value.supervisor_person_id is None or value.kind in {'replace', 'add'}, 'SUPERVISOR_SELECTION_INVALID',
             'Only Replace and Add name a supervisor', 422)
     if value.kind in {'replace', 'absence', 'move', 'swap'}:
         assignment = db.get(m.Assignment, value.assignment_id)
         require(assignment is not None and assignment.shift_id == issued['id'], 'NOT_FOUND', 'Choose a person on this session', 404)
-        selected = participant(source['participants'], assignment)
+        seats.append(participant(source['participants'], assignment)['id'])
     if value.kind == 'cancel':
         require(value.assignment_id is None, 'SESSION_ACTION_REQUIRED', 'Cancel session is a session-level action')
-        source.update(cancelled=True, cancellation_reason=value.reason)
-    elif value.kind == 'absence':
-        source['participants'].remove(selected)
     elif value.kind in {'replace', 'add'}:
         require(value.person_id is not None, 'PERSON_REQUIRED', 'Choose a replacement')
         from apps.api.auth import person_access
         person_access(db, actor, value.person_id)
-        require(value.person_id not in {p['person_id'] for p in source['participants']}, 'DUPLICATE_PARTICIPATION', 'Already assigned')
-        # Role, overtime and supervisor were decided for the person who was there: this one gets their own by `joining_fields`, and
-        # a supervisor only by name and only as a trainee. Whether that person may supervise them is for the check.
-        from packages.domain.validation import joining_fields, trainee_intervals
-        data = domain_snapshot(db, workspace)
-        joining = joining_fields(data, source, value.person_id, selected)
-        if selected:
-            source['participants'] = replaced_participants(source['participants'], {selected['id']: value.person_id})
-        else:
-            source['participants'].append({
-                'id': command_id(db), 'shift_id': source['id'], 'person_id': value.person_id, 'revision': 1,
-                'created_at': m.now().isoformat(), 'start': source['start'], 'end': source['end'],
-                'fixed': False, 'supervisor_person_id': None, 'team_lead': False, 'segments': []})
-        seat = next(p for p in source['participants'] if p['person_id'] == value.person_id)
-        seat.update(**joining, supervisor_person_id=value.supervisor_person_id)
-        require(value.supervisor_person_id is None or trainee_intervals(data, source, seat) and value.supervisor_person_id in {
-            p['person_id'] for p in source['participants'] if p is not seat}, 'SUPERVISOR_SELECTION_INVALID',
-            'Only a trainee gets a named supervisor, and only somebody on this duty', 422)
-    elif value.kind == 'move':
-        moved = {**selected, 'id': command_id(db), 'shift_id': changed[1]['id'], 'start': changed[1]['start'],
-                 'end': changed[1]['end'], 'segments': [], 'team_lead': False}
-        source['participants'].remove(selected)
-        changed[1]['participants'].append(moved)
     elif value.kind == 'swap':
         other = db.get(m.Assignment, value.target_assignment_id)
         require(other is not None and other.shift_id == destination['id'], 'NOT_FOUND', 'Choose a target assignment', 404)
-        other = participant(changed[1]['participants'], other)
-        replacements = {selected['id']: other['person_id'], other['id']: selected['person_id']}
-        for sh in changed:
-            sh['participants'] = replaced_participants(sh['participants'], replacements)
-    # A typed reason and its author belong to one person on one duty: whoever comes to a duty starts without them.
-    stays = {p['id']: p['person_id'] for sh in kept for p in sh['participants']}
-    for sh in changed:
-        for p in sh['participants']:
-            if stays.get(p['id']) != p['person_id']:
-                p.update(planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual'))
-        mark_edited(value.kind, sh)
+        seats.append(participant(target['participants'], other)['id'])
     if value.kind in {'replace', 'add', 'move', 'swap'}:
-        blockers = change_assignment_blockers(data or domain_snapshot(db, workspace), kept, changed)
+        data = domain_snapshot(db, workspace)
+    changed = changed_sessions(db, value, kept, seats, data,
+                               planning.assignment_source(actor, 'swap' if value.kind == 'swap' else 'manual'))
+    if value.kind in {'replace', 'add', 'move', 'swap'}:
+        blockers = change_assignment_blockers(data, kept, changed)
         require(not blockers, 'PERSON_UNAVAILABLE',
                 'A published change cannot assign someone during leave or an external rotation', 409,
                 {'findings': blockers})

@@ -1,0 +1,86 @@
+"""Regression coverage for stale in-flight kept reads and startup replies."""
+import json
+import subprocess
+
+from .test_client_autoschedule_live import GLOBALS
+
+
+def run(script):
+    result = subprocess.run(['node', '--input-type=module', '-e', script], capture_output=True, text=True, check=True, timeout=15)
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def test_invalidated_fairness_read_reloads_once_and_reuses_fresh_answer(client_modules):
+    fair = (client_modules / 'fairness.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.fetch=async path=>{sent.push(path);if(sent.length===1){await held;return new Response(JSON.stringify({version:'old'}));}"
+        "return new Response(JSON.stringify({version:'new'}));};"
+        f"const api=await import({json.dumps((client_modules / 'api.js').as_uri())}),fair=await import({json.dumps(fair)});"
+        "const pending=fair.fairnessRead('/api/fairness/goals');api.forgetReads(new Set(['publication']));release();"
+        "const got=await pending,fresh=await fair.fairnessRead('/api/fairness/goals');"
+        "console.log(JSON.stringify({got,fresh,sent:sent.length}));"
+    )
+    got = run(script)
+    assert got == {'got': {'version': 'new'}, 'fresh': {'version': 'new'}, 'sent': 2}
+
+
+def test_held_read_and_refresh_do_not_deadlock_or_issue_third_request(client_modules):
+    fair = (client_modules / 'fairness.js').as_uri()
+    api = (client_modules / 'api.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.fetch=async path=>{sent.push(path);if(sent.length===1){await held;return new Response(JSON.stringify({version:'old'}));}"
+        "return new Response(JSON.stringify({version:'new'}));};"
+        f"const api=await import({json.dumps(api)}),fair=await import({json.dumps(fair)});"
+        "const first=fair.fairnessRead('/api/fairness/goals');api.forgetReads(new Set(['publication']));"
+        "const second=await fair.fairnessRead('/api/fairness/goals');release();const firstValue=await first;"
+        "console.log(JSON.stringify({second,firstValue,sent:sent.length}));"
+    )
+    got = run(script)
+    assert got == {'second': {'version': 'new'}, 'firstValue': {'version': 'new'}, 'sent': 2}
+
+
+def test_taken_early_reply_is_discarded_after_forget_and_abort_guards_do_not_retry(client_modules):
+    api = (client_modules / 'api.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.rotaEarly={cookies:'',taken:false,replies:new Map([['/api/fairness/goals',"
+        "{reply:held,at:Date.now(),answered:0,stop:new AbortController()}]])};"
+        "globalThis.fetch=async path=>{sent.push(path);return new Response(JSON.stringify({version:'new'}));};"
+        f"const api=await import({json.dumps(api)});const early=api.request('/api/fairness/goals');"
+        "api.forgetReads(new Set(['publication']));release(new Response(JSON.stringify({version:'old'})));"
+        "const earlyGot=await early;const o={scopes:['rules'],cap:4};let answer;"
+        "const slow=new Promise(r=>answer=r);globalThis.fetch=async path=>{sent.push(path);await slow;return new Response('{}');};"
+        "const dropped=api.keptRead('/drop',s=>api.request('/drop',{signal:s}),o);api.forgetRead('/drop',o);answer();"
+        "let droppedCode;try{await dropped.p;}catch(e){droppedCode=e.code;}"
+        "const changed=api.keptRead('/session',s=>api.request('/session',{signal:s}),o);api.clearSessionState();"
+        "let changedCode;try{await changed.p;}catch(e){changedCode=e.code;}"
+        "const left=api.keptRead('/left',s=>api.request('/left',{signal:s}),o);api.leavePage();await left.p;"
+        "console.log(JSON.stringify({earlyGot,droppedCode,changedCode,sent}));"
+    )
+    got = run(script)
+    assert got == {
+        'earlyGot': {'version': 'new'},
+        'droppedCode': 'PAGE_LEFT',
+        'changedCode': 'SESSION_CHANGED',
+        'sent': ['/api/fairness/goals', '/drop', '/session', '/left'],
+    }
+
+
+def test_projection_invalidation_keeps_in_flight_kept_read_shared(client_modules):
+    api = (client_modules / 'api.js').as_uri()
+    script = (
+        GLOBALS + "globalThis.localStorage={getItem:()=>null,setItem(){},removeItem(){}};"
+        "let release;const held=new Promise(r=>release=r),sent=[];"
+        "globalThis.fetch=async path=>{sent.push(path);await held;return new Response(JSON.stringify({version:'same'}));};"
+        f"const api=await import({json.dumps(api)}),o={{scopes:['catalogue'],cap:2}};"
+        "const first=api.keptRead('/catalogue',s=>api.request('/catalogue',{signal:s}),o);"
+        "api.forgetReads(new Set(['catalogue']),null,true);const second=api.keptRead('/catalogue',s=>api.request('/catalogue',{signal:s}),o);"
+        "release();console.log(JSON.stringify({same:first===second,first:await first.p,second:await second.p,sent:sent.length}));"
+    )
+    got = run(script)
+    assert got == {'same': True, 'first': {'version': 'same'}, 'second': {'version': 'same'}, 'sent': 1}

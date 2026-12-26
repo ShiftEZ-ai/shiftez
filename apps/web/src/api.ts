@@ -334,9 +334,10 @@ async function projectionReady(path:string,busy:CatalogueUpdating,header:string|
 /** The replies startup.ts asked for before this code was here, each taken once by the first ordinary read of its path.
  *  The live baseline is the oldest of them, so whatever changed after any of them is news to the live updates that
  *  follow (app.ts boot, onPulse). That holds only for the start they were asked for. */
-type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController};
+type EarlyReply={reply:Promise<Response>;at:number;answered:number;stop:AbortController;stale?:boolean};
 type EarlyReplies={cookies:string;taken:boolean;replies:Map<string,EarlyReply>};
 const earlyReplies=()=>(globalThis as {rotaEarly?:EarlyReplies}).rotaEarly;
+const earlyTaken=new Set<EarlyReply>();
 /** Lets go of every read asked ahead of its page: a start that is over or is made again, and a page that needs none. What
  *  nobody takes also ends, as an unread answer would hold its connection. */
 export function endEarlyReads(){
@@ -354,6 +355,7 @@ function earlyReply(path:string,signal?:AbortSignal|null):EarlyReply|null{
     ||[...early.replies.values()].some(r=>Date.now()-r.at>=READ_TIMEOUT)){endEarlyReads();return null;}
   const asked=early.replies.get(path);if(!asked)return null;
   early.replies.delete(path);
+  earlyTaken.add(asked);
   // The asker's own limit or leaving ends it, as it ends a request of its own.
   const stop=()=>asked.stop.abort(signal!.reason);
   if(signal?.aborted)stop();else signal?.addEventListener('abort',stop,{once:true});
@@ -376,7 +378,7 @@ export function endFirstReads(me:Me,address:string){
     localStorage.setItem(FIRST_READS,JSON.stringify({account,day,reads:Object.fromEntries([...others.slice(1-FIRST_READ_ADDRESSES),[address,[...reads]]])}));
   }catch{/* not kept: the app asks */}
 }
-async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe):Promise<T> {
+async function sent<T>(path:string, options:RequestOptions, answered:(down:boolean|null,waiting?:boolean)=>void, catalogueAttempt=0,replayed=false,onSession?:SessionProbe,staleAttempt=0):Promise<T> {
   const {question,page,...http}=options;
   const generation=sessionGeneration,reading=question||readMethod(http.method);
   const binding=path.startsWith('/api/')&&!onSession?sessionBinding:null;
@@ -397,6 +399,7 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
   const left=()=>{if(options.signal?.aborted)throw new ApiError('PAGE_LEFT','The page that asked for this was left.',0);};
   try {response=await (early?.reply??fetch(path,{...http,headers,credentials:'same-origin',cache:'no-store'}));}
   catch {
+    if(early)earlyTaken.delete(early);
     if(!options.signal?.aborted)answered(true);
     requireSession(generation);left();
     const endpoint=path.split('?')[0];
@@ -416,6 +419,12 @@ async function sent<T>(path:string, options:RequestOptions, answered:(down:boole
     // Sign-in save, reset and Undo bypass sendCommand but also change replies used on other pages.
     if(path==='/api/admin/auth-config'||path==='/api/admin/auth-config/undo')keptEpoch++;
   }}
+  if(early)earlyTaken.delete(early);
+  if(early?.stale){
+    unread(response);
+    if(staleAttempt>=2)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
+    return sent<T>(path,options,answered,catalogueAttempt,replayed,onSession,staleAttempt+1);
+  }
   // Only a save's outcome is kept past its session, never its reply.
   try{requireSession(generation,reading?undefined:response.ok?SAVE_OUTCOME.saved:response.status<500?SAVE_OUTCOME.refused:SAVE_OUTCOME.unknown);left();}
   catch(e){unread(response);throw e;}
@@ -1795,17 +1804,20 @@ export type KeptReadOptions={keepScopes?:readonly LiveScope[];scopes?:readonly L
   /** Nothing of a draft is in these answers: an edit of one leaves them. */pastDraftEdits?:boolean};
 /** One kept answer: `data` once it landed (a rebuilt page paints from it at once), `stop` aborts a read nobody wants. */
 export type KeptRead<T>={p:Promise<T>;data?:T;done:boolean;stop:AbortController;page:AbortSignal};
-type KeptGroup={o:KeptReadOptions;entries:Map<string,KeptRead<any>>;running:Map<string,Promise<any>>;queued:Map<string,Promise<any>>};
+type KeptEntry<T>=KeptRead<T>&{stale?:boolean;dropped?:boolean};
+type KeptGroup={o:KeptReadOptions;entries:Map<string,KeptEntry<any>>;running:Map<string,Promise<any>>;queued:Map<string,Promise<any>>;dropped:Set<string>};
 const keptGroups=new Map<KeptReadOptions,KeptGroup>();
-const groupOf=(o:KeptReadOptions)=>{let g=keptGroups.get(o);if(!g)keptGroups.set(o,g={o,entries:new Map(),running:new Map(),queued:new Map()});return g;};
+const groupOf=(o:KeptReadOptions)=>{let g=keptGroups.get(o);if(!g)keptGroups.set(o,g={o,entries:new Map(),running:new Map(),queued:new Map(),dropped:new Set()});return g;};
 /** The consumer's kept answers by key, for its own housekeeping (an alias of one answer under a second key, aborting
  *  what a draw no longer wants). */
 export const keptAnswers=(o:KeptReadOptions)=>groupOf(o).entries;
-export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:KeptReadOptions):KeptRead<T>{
+const MAX_STALE_RETRIES=2;
+export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:KeptReadOptions,retries=0):KeptRead<T>{
   const g=groupOf(o),had=g.entries.get(key),mine=pageReads.signal;
   // A page read on its way for a page since left is aborted (leavePage): the newer page's join then asks again.
   if(had)return had.done||had.page===mine?had:{...had,p:had.p.catch(e=>{
     if(e instanceof ApiError&&e.code==='PAGE_LEFT'&&!mine.aborted)return keptRead(key,fetch,o).p;throw e;})};
+  g.dropped.delete(key);
   const stop=new AbortController();
   const begin=()=>{const p=fetch(stop.signal);
     if(o.queueBehindInFlight){const clear=()=>{if(g.running.get(key)===p)g.running.delete(key);};p.then(clear,clear);g.running.set(key,p);}
@@ -1814,9 +1826,20 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
   const ahead=o.queueBehindInFlight?g.running.get(key):undefined,next=()=>{g.queued.delete(key);return begin();};
   const p:Promise<T>=!ahead?begin():g.queued.get(key)||(()=>{
     const q=ahead.then(next,e=>{if(e instanceof ApiError&&e.code==='SESSION_CHANGED'){g.queued.delete(key);throw e;}return next();});g.queued.set(key,q);return q;})();
-  const entry:KeptRead<T>={stop,page:mine,done:false,p:p.then(d=>{entry.data=d;entry.done=true;return d;},
+  const entry:KeptEntry<T>={stop,page:mine,done:false,p:p.then(async d=>{
+    entry.done=true;
+    if(entry.stale){
+      // A live change removed this read while it was on the wire. The old response is never handed to its caller.
+      // Join a replacement already in the group, or create one. Explicit drops and page/session aborts do not retry.
+      if(entry.dropped||g.dropped.has(key)||entry.stop.signal.aborted||entry.page.aborted)return d;
+      if(retries>=MAX_STALE_RETRIES)throw new ApiError('READ_STALE','The answer changed while it was loading.',0);
+      const current=g.entries.get(key);
+      return (current&&current!==entry?current:keptRead(key,fetch,o,retries+1)).p;
+    }
+    entry.data=d;return d;
+  },
     e=>{for(const [k,v] of g.entries)if(v===entry)g.entries.delete(k);throw e;})};  // never kept, under any alias
-  g.entries.set(key,entry);while(g.entries.size>o.cap)g.entries.delete(g.entries.keys().next().value!);
+  g.entries.set(key,entry);while(g.entries.size>o.cap){const oldest=g.entries.keys().next().value!,evicted=g.entries.get(oldest);if(evicted&&!evicted.done)evicted.stale=true;g.entries.delete(oldest);}
   return entry;
 }
 /** Drop one consumer-owned answer (and any queued replacement) before a retry. Other kept-read groups and keys keep
@@ -1824,7 +1847,7 @@ export function keptRead<T>(key:string,fetch:(signal:AbortSignal)=>Promise<T>,o:
  * the guard that prevents a replacement read from joining it or a late answer from being shown. */
 export function forgetRead(key:string,o:KeptReadOptions){
   const g=keptGroups.get(o),entry=g?.entries.get(key);if(!g||!entry)return;
-  g.entries.delete(key);g.running.delete(key);g.queued.delete(key);entry.stop.abort();
+  g.entries.delete(key);g.running.delete(key);g.queued.delete(key);g.dropped.add(key);entry.dropped=true;entry.stop.abort();
 }
 /** A refresh with the live scopes it reads (null: anything may have changed) and, when known, the changes behind them
  *  (their ids): each group drops what they can alter. */
@@ -1836,22 +1859,23 @@ export function forgetReads(scopes:ReadonlySet<LiveScope>|null,changes:readonly 
   // Any change forgets every reply kept for openings: a reply carries more than its reader shows (/api/catalogues holds
   // people and settings), so no page's scopes can say it is unaffected. Its ETag stays: the next use is conditional.
   keptEpoch++;
+  if(!answered)for(const entry of earlyTaken)entry.stale=true;
   if(typeof window!=='undefined')window.dispatchEvent?.(new CustomEvent('reads-forgotten',{detail:{scopes,changes,answered,steady}}));
   const drafts=saved.length>0&&saved.every(k=>draftOnly(k)||k==='workspace.validate'||k==='job.create');
   for(const g of keptGroups.values()){const {keepScopes,scopes:drops,byId=[]}=g.o;if(drafts&&g.o.pastDraftEdits)continue;
-    const clear=()=>{for(const [k,v] of [...g.entries])if(!answered||v.done)g.entries.delete(k);};
+    const clear=()=>{for(const [k,v] of [...g.entries])if(!answered||v.done){if(!v.done)v.stale=true;g.entries.delete(k);}};
     if(!scopes){clear();continue;}
     const named=[...scopes].filter(s=>!byId.includes(s));
     if(!(keepScopes?named.every(s=>keepScopes.includes(s)):named.every(s=>!drops?.includes(s)))){clear();continue;}
     for(const scope of byId.filter(s=>scopes.has(s))){const ids=changes?changes.filter(c=>c.scope===scope).map(c=>c.id):null;
       // A change that names no id (or a refresh that does not say which) may be any record's.
       if(!ids?.length||ids.includes(null)){clear();break;}
-      for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|')))g.entries.delete(key);}}
-}
-const clearKeptEntries=(kind='')=>{const draft=draftOnly(kind);for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits)g.entries.clear();};
+      for(const [key,v] of [...g.entries])if((!answered||v.done)&&ids.some(id=>key.startsWith(id+'|'))){if(!v.done)v.stale=true;g.entries.delete(key);}}
+}}
+const clearKeptEntries=(kind='')=>{const draft=draftOnly(kind);for(const g of keptGroups.values())if(!draft||!g.o.pastDraftEdits){for(const [key,v] of g.entries){if(!v.done)v.stale=true;g.entries.delete(key);}}for(const entry of earlyTaken)entry.stale=true;};
 if(typeof window!=='undefined')window.addEventListener('rota-saved',e=>{const d=(e as CustomEvent).detail||{};
   if(!automatic(String(d.kind||''),d.payload))clearKeptEntries(String(d.kind||''));});
-const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();}};
+const forgetKept=()=>{for(const g of keptGroups.values()){g.entries.clear();g.running.clear();g.queued.clear();g.dropped.clear();}};
 /** Any change of the signed-in identity starts with no diagnostics or prior session caches: a sign-out that failed or
  *  timed out leaves the previous account's trace in the feedback context and kept reads in memory, so sign-in clears both. */
 const signedIn=<T>(reply:T):T=>{nextSession();sessionBinding=null;inflight.clear();kept.clear();keptChars=0;forgetKept();clearFeedbackContext();rotatedNow();return reply;};

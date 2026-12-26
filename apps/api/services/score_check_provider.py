@@ -454,6 +454,15 @@ def _post(endpoint, headers, body, timeout, allow_private, transport=None):
         with client.stream("POST", endpoint, headers=headers, json=body) as response:
             if not 200 <= response.status_code < 300 or response.headers.get("content-encoding", "identity").lower() != "identity":
                 raise ProviderError("SCORE_PROVIDER_HTTP")
+            declared_length = response.headers.get("content-length")
+            if declared_length is not None:
+                try:
+                    declared_size = int(declared_length)
+                except ValueError:
+                    # A malformed length is untrusted. The streamed byte cap below remains authoritative.
+                    declared_size = None
+                if declared_size is not None and declared_size > MAX_RESPONSE_BYTES:
+                    raise ProviderError("SCORE_PROVIDER_UNAVAILABLE")
             data = bytearray()
             for chunk in response.iter_bytes(chunk_size=64 * 1024):
                 if len(data) + len(chunk) > MAX_RESPONSE_BYTES:

@@ -439,6 +439,27 @@ def test_large_response_is_bounded_without_repair(setup, monkeypatch):
     assert [event["result"] for event in events] == ["started", "error"]
 
 
+def test_declared_large_response_is_rejected_before_streaming(setup, monkeypatch):
+    monkeypatch.setattr(provider, "MAX_RESPONSE_BYTES", 20)
+    events = []
+
+    class ExplodingStream(httpx.SyncByteStream):
+        def __iter__(self):
+            raise AssertionError("oversized response body was streamed")
+
+        def close(self):
+            return None
+
+    def handle(request):
+        return httpx.Response(200, headers={"content-length": "21"}, stream=ExplodingStream())
+
+    with pytest.raises(provider.ProviderError) as error:
+        provider.extract(setup[1], "read", [setup[2]], Reply, settings=setup[0], audit=events.append,
+                         transport=httpx.MockTransport(handle))
+    assert error.value.code == "SCORE_PROVIDER_UNAVAILABLE"
+    assert [event["result"] for event in events] == ["started", "error"]
+
+
 def test_compressed_response_is_refused_without_decompression(setup):
     settings, profile, source = setup
     events = []

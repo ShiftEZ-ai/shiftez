@@ -1092,6 +1092,11 @@ def explicit_window_proration(data, policy, pid, amount, cache, budget):
         status, raw, effective = 'fixed', configured, amount
     elif days and not full:
         raise ValueError('Rotation days are open but the department calendar has no working days for proration')
+    elif not full and mandatory_minimum(policy) and rule.get('proration_basis') in {'countable_session_days', 'eligible_duty_days'}:
+        # A session-based mandatory minimum still applies when the planned period
+        # contains no matching sessions. A zero denominator means no opportunity
+        # existed, unlike a person with no eligible days in an otherwise populated period.
+        status, raw, effective = 'full', configured, amount
     elif not days or freed and freed[1] and not freed[0]:
         status, raw, effective = 'zero', Fraction(0), 0
     elif not horizon and days >= full and _left(freed) == 1:

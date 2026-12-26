@@ -92,7 +92,15 @@ const root=pw.weekGrid(grid,data,shifts,{days:['2026-10-05','2026-10-06'],page:0
 body.append(root);
 const cells=root.querySelectorAll('div').filter(n=>n.classList.contains('wk-cell'));
 const marks=id=>cells.filter(c=>c.dataset.session===id).flatMap(c=>c.querySelectorAll('button').filter(b=>b.classList.contains('iss-mark')).map(b=>b.getAttribute('aria-label')));
-console.log(JSON.stringify({empty:marks('empty'),some:marks('some'),failures}));process.exit(0);""")
+// Opened, a marker reads its issues again from the draft as held now.
+const {openIssues}=await import(ISSUE_MARKER);
+const opened=id=>cells.filter(c=>c.dataset.session===id).flatMap(c=>c.querySelectorAll('button').filter(b=>b.classList.contains('iss-mark'))).map(b=>{
+  openIssues(b);const pop=[...document.querySelectorAll('div')].filter(n=>n.classList.contains('iss-pop')).at(-1);return pop?.textContent||'';});
+console.log(JSON.stringify({empty:marks('empty'),some:marks('some'),opened:opened('empty'),openedSome:opened('some'),failures}));process.exit(0);"""
+        .replace('ISSUE_MARKER', json.dumps((client_modules / 'issue_marker.js').as_uri())))
     assert got['failures'] == [], got
     assert len(got['empty']) == 1 and 'Fewer people than the minimum' in got['empty'][0] and 'LEAD_GAP words' in got['empty'][0], got
     assert len(got['some']) == 2, got  # someone is on it: the open place's marker, and the cell's own
+    # Each opens on the very issues it counts, split as they were when drawn.
+    assert len(got['opened']) == 1 and 'Fewer people' in got['opened'][0] and 'LEAD_GAP words' in got['opened'][0], got
+    assert ['LEAD_GAP words' in words for words in got['openedSome']] == ['LEAD_GAP words' in name for name in got['some']], got

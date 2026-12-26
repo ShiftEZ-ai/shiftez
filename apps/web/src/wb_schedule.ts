@@ -49,6 +49,7 @@ const gridLook=(b:Board|null):GridLook=>{
   let away:Promise<Map<string,number>>|null|undefined;
   const session=(by:string)=>by!=='none'&&by!=='person'&&by!=='rank'&&by!=='programme'&&by!=='tag';
   const look:GridLook={
+    facts:()=>b?.view,
     heading:(toggle,by,open,all)=>{
       const name=toggle.querySelector('strong')?.textContent,key=!b||!all.length||by==='none'?'':session(by)?b.dims.keys(by as WbDim,all[0])[0]:b.dims.groups(all,by as WbDim).find(g=>g.name===name)?.key||'';
       toggle.prepend(wbIcon(open?'chevron-down':'chevron-right',14),iconTile(key&&b!.dims.icon(by as WbDim,key)||HEAD_ICON[by],key?b!.view.palette[by as WbDim]?.[key]?.hue:undefined));},

@@ -188,11 +188,12 @@ def test_the_lead_is_handed_over_when_the_other_lead_is_not_enough(rota, why):  
     leaving, stays, new = h.seed['people']
     two, half, barred = (why == reason for reason in (
         'the rules ask for two', 'the other one leads half the time', 'the other one may not lead any more'))
-    activate(h, proposal(h, [line(h.seed['type'], [leaving, stays, new], minimum=2 if two else 1, maximum=2, continuity='continuous')]))
+    rule = activate(h, proposal(h, [line(h.seed['type'], [leaving, stays, new], minimum=2 if two else 1, maximum=2, continuity='continuous')]))
     publication_id, duty = published(h, None, booked(leaving, team_lead=True),
-                                     booked(stays, team_lead=True, **({'end': '2026-10-06T10:00:00+02:00'} if half else {})))
+                                     booked(stays, team_lead=True, **({'segments': [{'start': FIRST[0], 'end': '2026-10-06T10:00:00+02:00'}]} if half else {})))
     if barred:
-        activate(h, proposal(h, [line(h.seed['type'], [leaving, new], maximum=2, continuity='continuous')]))
+        activate(h, proposal(h, [line(h.seed['type'], [leaving, new], maximum=2, continuity='continuous')],
+                             expected_policy_id=rule['id'], expected_revision=rule['revision']))
     rows, workspace = listed(h, publication_id, leaving)
     assert choices(rows[new], 'team_lead') == ([new], new), rows[new]
     asked = replace(h, publication_id, duty, leaving, new, workspace, status=422)['error']
@@ -372,7 +373,7 @@ def test_an_old_page_is_refused_and_a_repeated_press_is_one_change(rota):  # noq
     identity(h, 'second_coordinator', ['coordinator'])
     payload = {'kind': 'replace', 'shift_id': duty['id'], 'assignment_id': duty['participants'][0]['id'], 'person_id': able,
                'reason': 'Arrange cover for a published duty', 'handover': {'team_lead_person_id': able, 'supervisors': []}}
-    once, again = (h.command('coordinator', 'publication.change', payload, publication_id, workspace['revision'], key='4747-same-press')
+    once, again = (h.command('coordinator', 'publication.change', payload, publication_id, workspace['revision'], key='4747-the-same-press')
                    for _ in range(2))
     assert once['change']['id'] == again['change']['id'] and count(h, publication_id) == 1
     late = h.command('second_coordinator', 'publication.change', {**payload, 'person_id': other, 'handover': {

@@ -33,7 +33,8 @@ def test_the_coordinator_names_who_leads_and_who_supervises_and_the_approver_rea
     name = next(x['display_name'] for x in h.get('admin', '/api/catalogues?include=people')['people'] if x['id'] == leaves)
 
     def pending():
-        return h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']
+        rows = h.get('coordinator', f'/api/publications/{publication}/pending-changes')['changes']
+        return [row for row in rows if row['status'] != 'withdrawn']
     context, page = sign_in(browser, live_server, 'coordinator', DESKTOP)
 
     def replace():

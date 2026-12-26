@@ -3890,18 +3890,19 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
     wakes their main loop, which owns dispatch, keep-alive refreshes and the bounded polling fallback.
     """
     listener = None
+    reconnect_delay = 1
+    reconnect_at = 0.0
+    conninfo = None
     if getattr(getattr(engine, 'dialect', None), 'name', None) == 'postgresql':
-        try:
-            import psycopg
-            from sqlalchemy.engine import make_url
-            conninfo = make_url(settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
-            listener = psycopg.connect(conninfo, autocommit=True)
-            listener.execute(f"LISTEN {live.CHANNEL}")
-        except Exception as exc:
-            log.warning('notification_listener_unavailable', extra={'error_code': type(exc).__name__})
-            if listener is not None:
-                listener.close()
-                listener = None
+        from sqlalchemy.engine import make_url
+        conninfo = make_url(settings.database_url).set(drivername='postgresql').render_as_string(hide_password=False)
+
+    def connect_listener():
+        import psycopg
+        connection = psycopg.connect(conninfo, autocommit=True)
+        connection.execute(f"LISTEN {live.CHANNEL}")
+        return connection
+
     try:
         while not stopped.is_set():
             if dispatch:
@@ -3916,18 +3917,33 @@ def notification_loop(engine, settings, stopped, wake=None, *, dispatch=True):
                 if worked:
                     continue
             timeout = settings.worker_notification_poll_seconds
+            if listener is None and conninfo is not None and time.monotonic() >= reconnect_at:
+                try:
+                    listener = connect_listener()
+                    reconnect_delay = 1
+                except Exception as exc:
+                    log.warning('notification_listener_unavailable', extra={'error_code': type(exc).__name__})
+                    reconnect_at = time.monotonic() + reconnect_delay
+                    reconnect_delay = min(reconnect_delay * 2, 60)
             if listener is None:
-                stopped.wait(timeout)
+                stopped.wait(min(timeout, max(0, reconnect_at - time.monotonic())
+                              if reconnect_at else timeout))
                 continue
             try:
                 notification = next(listener.notifies(timeout=timeout), None)
                 if notification is not None:
+                    reconnect_delay = 1
                     _wake_job_waiter(notification, wake,
                                      wake_scope=live.WORKER_JOB_WAKE_SCOPE if dispatch else None)
             except Exception as exc:
                 log.warning('notification_listener_reconnect', extra={'error_code': type(exc).__name__})
-                listener.close()
+                try:
+                    listener.close()
+                except Exception:
+                    pass
                 listener = None
+                reconnect_at = time.monotonic() + reconnect_delay
+                reconnect_delay = min(reconnect_delay * 2, 60)
     finally:
         if listener is not None:
             listener.close()

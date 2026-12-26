@@ -40,6 +40,12 @@ def _scope(db, actor):
 NOTICE_KINDS: ContextVar[frozenset] = ContextVar('notice_kinds', default=frozenset())
 
 
+def _undo_id_chunks(db, ids):
+    """Keep Undo lookups below SQLite's bind-variable ceiling."""
+    size = 400 if db.get_bind().dialect.name == "sqlite" else 1000
+    return (ids[start:start + size] for start in range(0, len(ids), size))
+
+
 def shown(notice_kinds=None):
     """A predecessor tab would put an Inbox row's text on a lock screen unchecked, so it never receives a kind it
     cannot project safely. Current tabs name such kinds in NOTICE_KINDS_HEADER. Every list, count, badge and
@@ -336,11 +342,16 @@ def unack(db, actor, value):
     if undone:
         return {"undo_of": source.id, "notification_ids": [], "unread": 0, "unread_total": unread_total(db, actor)}
     N, R = m.Notification, m.AnnouncementReceipt
-    notes = {row.id: row for row in db.scalars(select(N).join(m.Outbox).where(
-        *_scope(db, actor), N.id.in_(value.notification_ids)))}
+    notes = {}
+    for chunk in _undo_id_chunks(db, value.notification_ids):
+        notes.update({row.id: row for row in db.scalars(select(N).join(m.Outbox).where(
+            *_scope(db, actor), N.id.in_(chunk)))})
     receipt_before = source.result.get("previous_receipts", [])
-    receipts = {row.id: row for row in db.scalars(select(R).where(R.identity_id == actor.identity_id,
-        R.id.in_([item["id"] for item in receipt_before])))}
+    receipts = {}
+    receipt_ids = [item["id"] for item in receipt_before]
+    for chunk in _undo_id_chunks(db, receipt_ids):
+        receipts.update({row.id: row for row in db.scalars(select(R).where(R.identity_id == actor.identity_id,
+            R.id.in_(chunk)))})
     require(len(notes) == len(previous) and len(receipts) == len(receipt_before),
             "NOT_FOUND", "Notification not found", 404)
     for before, rows in ((previous, notes), (receipt_before, receipts)):

@@ -345,6 +345,8 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         page.route('**/api/' + read, lambda route: held.append(route))
         again()
         wait_until(page, lambda: held, 'the page was not drawn afresh')
+        if read == 'pulse':  # asked for at once; the refusal comes once the page is drawn
+            reads_settled(page, held)
         end_sessions(h, page)
         page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
         if wait:

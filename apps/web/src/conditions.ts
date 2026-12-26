@@ -1,6 +1,7 @@
 import {el,select,multiPick,iconButton,button,icon,menu as openMenu,opens,departmentToday,departmentTimeZone,toLocal,rankColour,type Choice,type IconName,type MenuItem} from './dom.js';
 import type {Condition,Conditions,RelativeOperand,ConditionDateParseResult} from './generated.js';
-import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE,TABLE_CONDITION_DEFINITIONS} from './generated.js';
+import {CONDITION_FIELD_DEFINITIONS,CONDITION_OPERATORS,RELATIVE_TOKEN_CATALOGUE} from './generated.js';
+import {TABLE_CONDITION_DEFINITIONS} from './generated_tables.js';
 import {openPicker} from './picker.js';
 import {dateInput,dateValue,parseDay,showDay,lastIncludedDate} from './date_picker.js';
 import {background,request,sessionKey,sessionChanged,onSessionReset} from './api.js';
@@ -606,7 +607,7 @@ export function withoutFields(tree:Conditions|null|undefined,keys:string[]):Cond
 /** The entries a date-set line narrows to, in words: " (Eid al-Fitr, National Day)"; every entry: nothing. */
 export const entriesWords=(c:Condition)=>c.entry_names?.length?` (${c.entry_names.join(', ')})`:'';
 /** The word before a where: "on Public holidays" for a date set (a day, not a place), "at" for every other where. */
-export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&c.op!=='none';
+export const isDateCondition=(c:Condition|Conditions)=>!('conditions' in c)&&c.field==='date_set_ids'&&!negativeOp(c.op);
 export const placeWord=(tree:Conditions|null|undefined)=>{const c=tree?.conditions?.[0];return !c?'at':isDateCondition(c)?'on':!('conditions' in c)&&c.field==='date'?'when':'at';};
 
 /** A condition tree in plain words: "Rank is any of R1, R2 · Tag has all of #a + #b · except rank Consultants ·
@@ -615,9 +616,9 @@ export function conditionsText(tree:Conditions|null|undefined,label:(field:strin
   if(!tree?.conditions?.length)return '';
   return tree.conditions.map(c=>'conditions' in c?'('+conditionsText(c,label,fieldLabel)+')'+(c.count==='each'?' each':'')
     :NO_VALUE.has(c.op||'any')?`${fieldLabel(c.field)} ${opWord(c.op!).toLowerCase()}`
-    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}`
-    :(c.op==='none'?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
-      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&c.op!=='none'?' each':'')).join(tree.match==='any'?' or ':' · ');
+    :c.value!=null?`${fieldLabel(c.field)} ${opWord(c.op||'any').toLowerCase()} ${[c.value].flat().map(x=>operandText(x,v=>label(c.field,v))).join(' and ')}${entriesWords(c)}`
+    :(negativeOp(c.op)?'except '+fieldLabel(c.field).toLowerCase()+' ':fieldLabel(c.field)+(c.op==='all'?' has all of ':c.values.length>1?' is any of ':' is '))
+      +c.values.map(v=>label(c.field,v)).join(c.op==='all'?' + ':', ')+entriesWords(c)+(c.count==='each'&&!negativeOp(c.op)?' each':'')).join(tree.match==='any'?' or ':' · ');
 }
 
 /** A scope in one short line, the one summary every surface shows (Recent runs, a run's setup line): one value is named
@@ -629,7 +630,7 @@ export function conditionsSummary(tree:Conditions|null|undefined,label:(field:st
     if(isGroup(c))return conditionsSummary(c,label);
     if(NO_VALUE.has(c.op||'any')||c.value!=null||!c.values?.length)return conditionsText({match:'all',conditions:[c]},label);
     const counted=c.values.length===1?label(c.field,c.values[0]):`${c.values.length} ${(DEFS.get(c.field) as {plural?:string}|undefined)?.plural||c.field}`;
-    return c.op==='none'?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
+    return negativeOp(c.op)?`except ${counted}`:counted;}).join(tree.match==='any'?' or ':' · ');
 }
 /** What a saved view's relative values mean today, for its menu: "1–31 Oct" for its first relative date, "per viewer"
  *  for a viewer's value (Me, My clinics); '' when it holds none (it is fixed). */

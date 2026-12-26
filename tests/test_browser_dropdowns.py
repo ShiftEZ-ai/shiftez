@@ -11,6 +11,7 @@ from apps.api import models as m
 from tests.governance_support import add_department_people
 from apps.api.db import transaction
 from .test_browser import browser, live_server, sign_in, navigate, open_rule  # noqa: F401
+from .test_browser_message_room import home_drawn
 from .test_rule_templates import propose, activate
 
 pytestmark = pytest.mark.browser
@@ -76,6 +77,7 @@ def test_no_visible_dropdown_label_is_clipped(browser, live_server, h, width, sc
         try:
             for screen in screens:
                 navigate(page, screen)
+                home_drawn(page)
                 no_clipped_dropdowns(page, f'{role} {screen}')
                 toolbar = page.locator('#main .dt-toolbar').first
                 if toolbar.count() and toolbar.get_by_role('button', name=re.compile('^Filter')).count():

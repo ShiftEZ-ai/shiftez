@@ -756,7 +756,7 @@ def test_an_expired_swap_is_not_forgotten_when_a_change_is_published_before_the_
         assert h.get('staff', '/api/swaps/' + swap['id'])['swap']['status'] == 'published'
 
 
-pytest.mark.parametrize('role', ['staff', 'staff_two'])
+@pytest.mark.parametrize('role', ['staff', 'staff_two'])
 def test_either_person_can_withdraw_a_swap_that_waits_again(h, monkeypatch, role):  # noqa: F811
     row, *_ = agreed_before_the_update(h, monkeypatch)
     assert watched(h) == 1

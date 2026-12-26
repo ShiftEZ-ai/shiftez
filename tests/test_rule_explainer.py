@@ -354,6 +354,13 @@ def test_explainer_cover_counts_people_in_the_right_number(ranks, minimum, expec
     assert f': {expected} (' in _cover_sentence(ranks, minimum)
 
 
+def test_explainer_keeps_complex_scope_details_out_of_the_short_sentence():
+    text = _text({'definition': {'rule': {'kind': 'restriction'}}}, 'Everyone', 'Clinic 2',
+                 'every day, 08:00–16:00', 'no duties', restriction_allowed='Clinic 2', exceptions=True)
+    assert text == 'Everyone: must have no duties, with exceptions (every day, 08:00–16:00).'
+    assert 'Clinic 2' not in text
+
+
 @pytest.mark.parametrize('condition', ['', 'rank is not Resident R1 (old)', '(conditions apply — see lines)'])
 @pytest.mark.parametrize('level', ['mandatory', 'advisory'])
 def test_explainer_short_summary_drops_dates_when_the_condition_has_brackets(condition, level):

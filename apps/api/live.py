@@ -29,13 +29,13 @@ _history_size = Settings.live_history_size
 _history_topics = Settings.live_history_topics
 _stop = threading.Event()
 _draining: asyncio.Event | None = None
+_listener_thread: threading.Thread | None = None
 
 
 def attach(loop):
     global _loop, _stop, _draining
-    _stop.set()
+    _stop_listener()
     _clear_history()
-    # A retired listener must never be revived by a later app clearing its stop event.
     _stop = threading.Event()
     _loop = loop
     _draining = asyncio.Event() if loop is not None else None
@@ -343,11 +343,20 @@ def invalidate():
 def detach(loop):
     global _loop, _draining, _history_size, _history_topics
     if _loop is loop:
-        _stop.set()
+        _stop_listener()
         _loop = None
         _clear_history()
         _draining = None
         _history_size, _history_topics = Settings.live_history_size, Settings.live_history_topics
+
+
+def _stop_listener():
+    """Stop and join the process listener before its lifetime can be replaced."""
+    global _listener_thread
+    _stop.set()
+    listener, _listener_thread = _listener_thread, None
+    if listener is not None and listener is not threading.current_thread():
+        listener.join(15)
 
 
 def begin_draining():
@@ -511,7 +520,7 @@ def listen(database_url):
         delay = 1
         while not lifetime.is_set():
             try:
-                with psycopg.connect(conninfo, autocommit=True) as conn:
+                with psycopg.connect(conninfo, autocommit=True, connect_timeout=5) as conn:
                     conn.execute(f"LISTEN {CHANNEL}")
                     _schedule(loop, lifetime, invalidate)
                     delay = 1
@@ -523,4 +532,7 @@ def listen(database_url):
                 lifetime.wait(delay)
                 delay = min(delay * 2, 60)
 
-    threading.Thread(target=run, name="live-listener", daemon=True).start()
+    global _listener_thread
+    listener = threading.Thread(target=run, name="live-listener", daemon=True)
+    _listener_thread = listener
+    listener.start()

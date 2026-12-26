@@ -111,20 +111,227 @@ def _live_server_env(h,origin):
             "ROTA_GENERATION_ENGINE":h.settings.generation_engine,**getattr(h,"server_env",{})}
 
 
-@pytest.fixture
-def live_server(h,monkeypatch,tmp_path,request):
-    """The real API over real HTTP (uvicorn) in its own process, as a deployment runs it, forked from this test worker
-    (which has already imported everything) instead of started as a new interpreter: no seconds of start-up per test.
-    Where fork does not exist (Windows) it is served from a thread of this worker instead.
-    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
-    import multiprocessing
+class _ReusableLiveServerApp:
+    """Dispatch requests to the app for the current test while Uvicorn stays alive."""
+
+    def __init__(self):
+        import asyncio
+        import threading
+
+        self._app = None
+        self._loop = None
+        self._loop_ready = threading.Event()
+        self._lock = threading.Lock()
+        self._asyncio = asyncio
+        self._tasks_before_app = set()
+
+    async def __call__(self, scope, receive, send):
+        self._loop = self._asyncio.get_running_loop()
+        self._loop_ready.set()
+        app = self._app
+        if app is None:
+            # The reusable Uvicorn process is ready before the first test app is installed.
+            from starlette.responses import JSONResponse
+            status = 200 if scope["type"] == "http" and scope["path"] in {"/health/live", "/health/ready"} else 503
+            await JSONResponse({"status": "unavailable"}, status_code=status)(scope, receive, send)
+            return
+        await app(scope, receive, send)
+
+    def run(self, coroutine):
+        if not self._loop_ready.wait(15):
+            raise RuntimeError("Reusable Uvicorn server did not expose its event loop")
+        return self._asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(30)
+
+    def activate(self, app):
+        async def enter():
+            self._tasks_before_app = set(self._asyncio.all_tasks())
+            context = app.router.lifespan_context(app)
+            await context.__aenter__()
+            self._app = app
+            return context
+
+        with self._lock:
+            return self.run(enter())
+
+    def deactivate(self, app, context):
+        async def leave():
+            if self._app is app:
+                self._app = None
+            await context.__aexit__(None, None, None)
+            current = self._asyncio.current_task()
+            pending = [task for task in self._asyncio.all_tasks()
+                       if task not in self._tasks_before_app and task is not current and not task.done()]
+            for task in pending:
+                task.cancel()
+            if pending:
+                await self._asyncio.gather(*pending, return_exceptions=True)
+            self._tasks_before_app.clear()
+
+        with self._lock:
+            self.run(leave())
+
+
+_BROWSER_PROCESS_CACHES = (
+    ("apps.api.oidc", "_JWKS_CACHE"),
+    ("apps.api.services.home", "_HOME_CACHE"),
+    ("apps.api.services.schedule_view", "_summaries"),
+    ("apps.api.services.schedule_view", "_schedule_etags"),
+    ("apps.api.services.schedule_view", "_operational_cache"),
+    ("apps.api.services.fairness", "_department_data_cache"),
+    ("apps.api.services.fairness", "_department_data_building"),
+    ("apps.api.services.fairness", "_eligibility_cache"),
+    ("apps.api.services.fairness", "_eligibility_building"),
+    ("apps.api.services.fairness", "_goals_building"),
+    ("apps.api.services.staffing", "_STAFFING_INDEX_CACHE"),
+    ("apps.api.services.staffing", "_WHY_SOURCE_CACHE"),
+    ("apps.api.services.staffing", "_WHY_RESULT_CACHE"),
+    ("apps.api.services.bulk_selection", "_ROWS_CACHE"),
+    ("apps.api.services.issues", "PLANS"),
+    ("apps.api.services.rule_catalogue", "_catalogue_cache"),
+    ("apps.api.services.rule_catalogue", "_catalogue_building"),
+    ("apps.api.services.rule_catalogue", "_baseline_catalogue_cache"),
+    ("apps.api.services.rule_masks", "_MASKS"),
+    ("apps.api.services.workspace_reads", "_SHARED_INPUTS_CACHE"),
+    ("apps.api.services.read_projection_warming", "_last_warmed"),
+    ("apps.api.services.common", "_PUBLICATION_LABELS"),
+    ("apps.api.services.duty_reminders", "_positions"),
+    ("apps.api.workspace_baselines", "_VERIFIED_BASELINES"),
+    ("apps.api.serialization", "_RECORD_PLAN"),
+    ("apps.api.serialization", "_SHIFT_LINK_PLAN"),
+)
+
+_BROWSER_PROCESS_CACHE_FUNCTIONS = (
+    ("apps.api.db", "_live_relationship_options"),
+    ("apps.api.db", "live_mentorship_clause"),
+    ("apps.api.schema", "supported_revision"),
+    ("apps.api.schema", "earlier_schema"),
+    ("apps.api.services.catalogue", "_referencing_tables"),
+    ("apps.api.services.catalogue", "_json_reference_columns"),
+    ("apps.api.services.schedule_view", "_revision_stamp_query"),
+    ("apps.api.workspace_baselines", "_review_adapter"),
+    ("packages.domain.conditions", "_is_date_field"),
+    ("packages.domain.conditions", "_bucket_descriptor"),
+    ("packages.domain.conditions", "_bucket_tree"),
+    ("packages.domain.conditions", "_choice_scope"),
+    ("packages.domain.conditions", "_own_bucket"),
+    ("packages.domain.date_sets", "_resolved_entry"),
+    ("packages.domain.participation", "_cached_presence_intervals"),
+    ("packages.domain.rule_lines", "_valid"),
+    ("packages.domain.rule_lines", "_sources"),
+    ("packages.domain.rule_lines", "_expanded"),
+    ("packages.domain.rule_conflicts", "_answer"),
+    ("packages.domain.rule_damage", "_judged"),
+    ("packages.domain.time", "_parsed"),
+    ("packages.domain.time", "local_midnight"),
+    ("packages.domain.time", "_local_stamp"),
+    ("packages.domain.time", "local_clock"),
+    ("packages.domain.time", "zone_info"),
+    ("packages.domain.time", "parse_date"),
+    ("packages.domain.validation", "_authority_intervals"),
+    ("packages.domain.validation", "_workload_windows"),
+)
+
+
+def _clear_browser_process_state():
+    """Drop tenant-keyed process state after an app is retired from the reusable server."""
+    for module_name, attribute in _BROWSER_PROCESS_CACHES:
+        module = sys.modules.get(module_name)
+        if module is None:
+            continue
+        value = getattr(module, attribute, None)
+        clear = getattr(value, "clear", None)
+        if clear is not None:
+            clear()
+    for module_name, attribute in _BROWSER_PROCESS_CACHE_FUNCTIONS:
+        module = sys.modules.get(module_name)
+        clear = getattr(getattr(module, attribute, None), "cache_clear", None) if module is not None else None
+        if clear is not None:
+            clear()
+    from apps.api import auth, db, oidc
+    from threading import BoundedSemaphore
+    auth.PASSWORD_VERIFICATIONS = BoundedSemaphore(4)
+    db._faults.clear()
+    db._engine_faults.clear()
+    db._quarantined.clear()
+    oidc._JWKS_CACHE.clear()
+    executor = oidc._PUBLIC_FETCHES
+    from concurrent.futures import ThreadPoolExecutor
+    shutdown = getattr(executor, "shutdown", None)
+    if shutdown is not None:
+        shutdown(wait=True, cancel_futures=True)
+    oidc._PUBLIC_FETCHES = ThreadPoolExecutor(max_workers=16, thread_name_prefix="public-json")
+
+
+def _restore_environment(snapshot):
+    """Restore the worker environment even when application code changed it directly."""
+    for key in tuple(os.environ):
+        if key not in snapshot:
+            del os.environ[key]
+    os.environ.update(snapshot)
+
+
+def _clear_app_list_cache(app):
+    """Clear the per-app catalogue cache before the app object is released."""
+    import inspect
+    seen, waiting = set(), [route.endpoint for route in app.routes
+                            if inspect.isfunction(getattr(route, "endpoint", None))]
+    while waiting:
+        function = waiting.pop()
+        if id(function) in seen:
+            continue
+        seen.add(id(function))
+        for name, cell in zip(function.__code__.co_freevars, function.__closure__ or ()):
+            value = cell.cell_contents
+            if name == "list_cache":
+                clear = getattr(value, "clear", None)
+                if clear is not None:
+                    clear()
+            elif inspect.isfunction(value):
+                waiting.append(value)
+
+
+@pytest.fixture(scope="module")
+def _reusable_live_server(tmp_path_factory):
+    """One Uvicorn listener per browser module, with apps installed per test."""
     import logging
+    import socket
     import threading
     import uvicorn
+
+    proxy = _ReusableLiveServerApp()
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+    instance = uvicorn.Server(uvicorn.Config(
+        proxy, log_level="warning", access_log=False, timeout_graceful_shutdown=1,
+        headers=[("connection", "close")], lifespan="off", log_config=None))
+    thread = threading.Thread(target=instance.run, kwargs={"sockets": [sock]},
+                              name="reusable-live-server", daemon=True)
+    thread.start()
+    startup_log = tmp_path_factory.mktemp("reusable-live-server") / "startup.log"
+    try:
+        _wait_for_live_server(origin, thread.is_alive, startup_log)
+        yield proxy, origin, thread, instance
+    finally:
+        instance.should_exit = True
+        thread.join(15)
+        if thread.is_alive():
+            instance.force_exit = True
+            thread.join(5)
+        sock.close()
+
+
+@pytest.fixture
+def live_server(h,monkeypatch,tmp_path,request,_reusable_live_server):
+    """The real API over HTTP, reusing one Uvicorn listener while isolating each test's app and process state.
+    PW_API_DELAY_MS adds independent async API delays without blocking Playwright's dispatcher."""
+    import logging
+    import threading
     from starlette.responses import JSONResponse
     from apps.api.main import create_app
     from apps.api.logging_setup import JsonFormatter
     from apps.api.settings import Settings
+    environment_before = dict(os.environ)
     # Keep each attempt outside pytest's retry basetemp: a recovered failure still needs its first server log.
     log_dir=Path(os.getenv("PW_API_LOG_DIR",str(tmp_path)))
     log_dir.mkdir(parents=True,exist_ok=True)
@@ -142,13 +349,14 @@ def live_server(h,monkeypatch,tmp_path,request):
         logging.getLogger("uvicorn").removeHandler(handler)
         handler.close()
     request.addfinalizer(close_log)
-    sock=socket.socket();sock.bind(("127.0.0.1",0))
-    origin=f"http://127.0.0.1:{sock.getsockname()[1]}"
+    proxy, origin, thread, _ = _reusable_live_server
     for key,value in _live_server_env(h,origin).items():
         monkeypatch.setenv(key,value)
-    forked="fork" in multiprocessing.get_all_start_methods()
-    backend="process" if forked else "thread"
-    def server():
+    backend="thread"
+    app=None
+    context=None
+    activation_started=False
+    try:
         _live_server_event(log_path,"before_create_app",backend=backend,pid=os.getpid())
         app=create_app(Settings.from_env())
         def without_job_worker(app):
@@ -161,11 +369,6 @@ def live_server(h,monkeypatch,tmp_path,request):
             return serve
         if not getattr(h, "live_worker", False):
             app.add_middleware(without_job_worker)
-        if forked:
-            from apps.api import auth
-            diagnostic_log = logging.getLogger("rota.test_server")
-            auth._admit_activity = _observe_session_activity(auth._admit_activity, diagnostic_log)
-            diagnostic_log.info("browser_diagnostic_binding", extra={"database_backend": app.state.engine.dialect.name})
         _live_server_event(log_path,"app_constructed",backend=backend,pid=os.getpid())
         if delay_ms:=os.getenv("PW_API_DELAY_MS"):
             import asyncio
@@ -176,35 +379,31 @@ def live_server(h,monkeypatch,tmp_path,request):
                 if request.url.path.startswith("/api/"):
                     await asyncio.sleep(random.random()*delay)
                 return await call_next(request)
-        # Tell clients to discard each socket before it can race Uvicorn's idle close.
-        instance=uvicorn.Server(uvicorn.Config(app,log_level="warning",access_log=False,timeout_graceful_shutdown=1,
-                                               headers=[("connection","close")]))
-        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
         logging.getLogger("uvicorn").addHandler(handler)
         logging.getLogger("rota.test_server").info("api_server_start",extra={"pid":os.getpid()})
-        return instance
-    process=None
-    if forked:
-        process=multiprocessing.get_context("fork").Process(target=lambda:server().run(sockets=[sock]),daemon=True)
-        process.start()
-        alive=process.is_alive
-        def stop():
-            process.terminate();process.join(15)
-            if process.is_alive():process.kill();process.join()
-    else:
-        instance=server()
-        thread=threading.Thread(target=instance.run,kwargs={"sockets":[sock]},name="live-server",daemon=True)
-        thread.start()
-        alive=thread.is_alive
-        def stop():
-            instance.should_exit=True;thread.join(15)
-            instance.config.app.state.engine.dispose()
-    try:
-        _wait_for_live_server(origin,alive,log_path,process=process)
+        activation_started=True
+        context=proxy.activate(app)
+        _live_server_event(log_path,"server_start",backend=backend,pid=os.getpid())
+        _wait_for_live_server(origin,thread.is_alive,log_path)
         yield origin
     finally:
-        stop()
-        sock.close()
+        try:
+            if app is not None and context is not None:
+                proxy.deactivate(app, context)
+            elif activation_started:
+                from apps.api import live
+                if proxy._loop is not None:
+                    live.detach(proxy._loop)
+        finally:
+            try:
+                if app is not None:
+                    _clear_app_list_cache(app)
+                    app.state.engine.dispose()
+            finally:
+                try:
+                    _clear_browser_process_state()
+                finally:
+                    _restore_environment(environment_before)
 
 # A synthetic storage prefix of a previous web bundle (storage_names.ts), never a real one.
 PRIOR_APP="prior_app"

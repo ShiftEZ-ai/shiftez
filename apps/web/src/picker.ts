@@ -425,7 +425,12 @@ export function openPicker(anchor: HTMLElement, host: HTMLElement, cfg: PickerCo
     }
     // Announce the count once typing pauses.
     clearTimeout(announce);
-    announce = window.setTimeout(() => { status.textContent = q ? `${shown.length} ${shown.length === 1 ? 'result' : 'results'}` : ''; }, 400);
+    // Keep the live region aligned with the visible state. A remote lookup has no results yet while it is
+    // pending, and announcing "0 results" makes an in-flight search sound like a completed empty search.
+    const announcement = waiting
+      ? (lookFailed === q ? 'Could not search. Type again to retry.' : 'Searching…')
+      : q ? `${shown.length} ${shown.length === 1 ? 'result' : 'results'}` : '';
+    announce = window.setTimeout(() => { status.textContent = announcement; }, 400);
     const current = cfg.multiple ? -1 : rows.findIndex(r => r.classList.contains('chosen'));
     setActive(reset ? (words.length ? 0 : Math.max(0, current)) : keep, reset);
     // Re-placed at once: a list opened upwards keeps its edge on the field while typing changes its height.

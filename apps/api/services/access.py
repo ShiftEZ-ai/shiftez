@@ -56,16 +56,22 @@ def require_unlinked_person(db, person_id, *, identity_id=None):
 def in_department_only(bindings, department_id):
     """Whether a sign-in is one department's to manage. A role revoked elsewhere does not take it away from the department
     where a role still stands."""
+    if not bindings:
+        return False
     elsewhere = [row for row in bindings if row.department_id != department_id]
     return not elsewhere or (all(row.revoked for row in elsewhere)
                              and any(row.department_id == department_id and not row.revoked for row in bindings))
 
 
-def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True):
+def require_sign_in_manager(db, actor, identity_id, *, organisation_wide=True, not_found_message="Sign-in not found"):
     """The sign-in's grants, for its department's admin or an admin of the whole organisation it lies in."""
     bindings = list(db.scalars(select(m.RoleBinding).where(m.RoleBinding.identity_id == identity_id)))
     # A role in another organisation, a revoked one included, leaves the sign-in to the institutional operator.
     departments = set(db.scalars(select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)))
+    if not bindings:
+        require(db.scalar(select(m.Identity.id).where(m.Identity.id == identity_id, managed_identity_scope(db, actor))) is not None,
+                "NOT_FOUND", not_found_message, 404)
+        return bindings
     allowed = all(row.department_id in departments for row in bindings) and (
         in_department_only(bindings, actor.department_id)
         or organisation_wide and can_edit_organisation_settings(db, actor))
@@ -80,7 +86,7 @@ def identity_for_change(db, actor, target_id):
     row = db.scalar(select(m.Identity).where(m.Identity.id == target_id, organisation_identities(actor)))
     require(row is not None, "NOT_FOUND", "Identity not found", 404)
     require_sign_in(row)
-    require(require_sign_in_manager(db, actor, target_id), "OPERATOR_REQUIRED", "Cross-department sign-in changes require the institutional operator", 403)
+    require_sign_in_manager(db, actor, target_id, not_found_message="Identity not found")
     return row
 
 
@@ -239,14 +245,35 @@ def organisation_identities(actor):
                 or_(m.Identity.person_id.is_(None), m.Identity.person_id.in_(people)))
 
 
+def managed_identity_scope(db, actor):
+    """Scope sign-in management to the organisation, with registration required for unbound sign-ins."""
+    bindings = select(m.RoleBinding.id).where(m.RoleBinding.identity_id == m.Identity.id)
+    bound = and_(organisation_identities(actor), bindings.exists())
+    unbound = department_identities(actor)
+    if can_edit_organisation_settings(db, actor):
+        departments = select(m.Department.id).where(m.Department.organisation_id == actor.organisation_id)
+        registered = select(m.AuditEvent.id).where(
+            m.AuditEvent.department_id.in_(departments),
+            m.AuditEvent.action.in_(("identity.bind", "account.invite")),
+            m.AuditEvent.target_id == m.Identity.id,
+        ).exists()
+        registration_receipts = select(m.CommandReceipt.result["record"]["id"].as_string()).where(
+            m.CommandReceipt.department_id.in_(departments),
+            m.CommandReceipt.command_kind.in_(("identity.bind", "account.invite")),
+        )
+        unbound = or_(unbound, and_(~bindings.exists(), or_(registered, m.Identity.id.in_(registration_receipts))))
+    return or_(bound, and_(organisation_identities(actor), unbound))
+
+
 def department_identities(actor):
     """An unbound sign-in is selectable by the department that registered it."""
     bindings = select(m.RoleBinding.id).where(m.RoleBinding.identity_id == m.Identity.id)
     registered = select(m.AuditEvent.id).where(m.AuditEvent.department_id == actor.department_id,
-        m.AuditEvent.action == "identity.bind", m.AuditEvent.target_id == m.Identity.id).exists()
+        m.AuditEvent.action.in_(("identity.bind", "account.invite")), m.AuditEvent.target_id == m.Identity.id).exists()
     # Older registrations have a receipt but no audit target ID.
     registration_receipts = select(m.CommandReceipt.result["record"]["id"].as_string()).where(
-        m.CommandReceipt.department_id == actor.department_id, m.CommandReceipt.command_kind == "identity.bind")
+        m.CommandReceipt.department_id == actor.department_id,
+        m.CommandReceipt.command_kind.in_(("identity.bind", "account.invite")))
     people = select(m.Person.id).where(department_person(actor.organisation_id, actor.department_id))
     unlinked = and_(m.Identity.person_id.is_(None), or_(
         bindings.where(m.RoleBinding.department_id == actor.department_id).exists(),

@@ -8,8 +8,9 @@ from apps.api import models as m
 from apps.api.db import transaction
 from .api_refusal_sweep import ATTEMPT_RECORDS, RECEIPTS, changed, headers, prepared, stored, worlds  # noqa: F401
 from .api_route_cases import ROUTES
-from .api_security_support import LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, enumerate_routes, seed_security_world, text_body
+from .api_security_support import END, LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, START, enumerate_routes, seed_security_world, text_body
 from .test_api_get_role_privacy_sweep import GET_EXPECTATIONS, PUBLIC_ROUTES, _dynamic_params, _resolve_path
+from .test_events import event, event_type, occurrences
 from .test_organisation_isolation import OTHER, tenants  # noqa: F401
 from .test_postgres_roles import runtime  # noqa: F401
 
@@ -19,6 +20,10 @@ LEAVE_TYPE, CATEGORY = "SYNTHETIC_LEAVE_TYPE_77k", "sick"
 TYPED = "SYNTHETIC_TYPED_WHY_AWAY_"  # what somebody types while they decide, change or cover an absence
 # What the approval does not offer: the organisation's billing, and a way into its online events.
 CHOSEN, REFUSED, JOIN = "SYNTHETIC_PLAN_CHOICE_81p", "PLAN_LIMIT_REACHED", "https://meet.example.test/synthetic-join-55q"
+EVENT_TYPE_LISTS = {"/api/event-types", "/api/catalogues", "/api/bulk/collections"}
+# An event for one person, such as a meeting after sick leave.
+PRIVATE = {name: f"SYNTHETIC_PRIVATE_EVENT_{name.upper()}_29w" for name in ("heading", "description", "place")}
+PRIVATE_TYPE = "SYNTHETIC_PRIVATE_EVENT_TYPE_29w"
 LEAVE_TYPE_LISTS = {"/api/leave-types", "/api/catalogues", "/api/bulk/collections"}
 
 
@@ -105,6 +110,9 @@ def type_reasons(h, owner, person):
         db.add(m.RoleBinding(identity_id=colleague.id, department_id=h.seed["department_id"], role="staff", starts_on=date(2020, 1, 1)))
     h.command("staff", "swap.offer", {"kind": "give", "publication_id": publication, "assignment_id": shift["participants"][0]["id"],
         "expires_at": (m.now() + timedelta(hours=6)).isoformat(), "reason": why("swap.offer")})
+    # An answer on an event for one person: the web app sends a fixed text, another client can send any.
+    occurrence, = [row for row in occurrences(h) if row["data"]["heading"] == PRIVATE["heading"]]
+    h.command("staff", "event.rsvp", {"response": "not_going", "reason": why("event.rsvp")}, occurrence["id"], occurrence["revision"])
     return typed
 
 
@@ -124,14 +132,18 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
                                        ("command.refused", "Command refused", {"command_kind": "billing.subscription.end", "error_code": CHOSEN})):
             db.add(m.AuditEvent(department_id=h.seed["department_id"], actor_id=h.seed["identities"]["admin"], action=action,
                                 target_id=m.uid(), reason=reason, correlation_id="synthetic", detail=detail))
-        occurrences = db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == h.seed["department_id"])).all()
-        assert occurrences
-        for occurrence in occurrences:
-            occurrence.data = {**occurrence.data, "format": "online", "url": JOIN}
+        for_all = db.scalars(select(m.EventOccurrence).where(m.EventOccurrence.department_id == h.seed["department_id"])).all()
+        assert for_all
+        for occurrence in for_all:
+            occurrence.data = {**occurrence.data, "audience": {"everyone": True}, "format": "online", "url": JOIN}
+    event(h, event_type(h, name=PRIVATE_TYPE, rsvp=True), **PRIVATE, audience={"person_ids": [h.seed["people"][0]]})
     typed = type_reasons(h, owner, h.seed["people"][1])
     auditor, support = h.client("auditor"), h.client(OPERATOR)
     into_support(owner, h.seed)
     assert support.get("/api/me").json()["department"]["leave_reason_display"] == "none"
+    listed = {row["data"]["heading"]: row for row in support.get("/api/events/occurrences", params={"starts_on": START, "ends_on": END}).json()["occurrences"]}
+    hidden = listed["Private event"]
+    assert set(listed) == {"Private event", "Synthetic meeting"} and hidden["start"] and hidden["end"] and hidden["audience_summary"] != "Everyone"
     problems, told = [f"{path} opens to support" for path in ("/api/billing", "/api/billing/plans")
                       if support.get(path).status_code != 403], set()
     for path in sorted(path for method, path, _ in enumerate_routes(h.app) if method == "GET" and ("GET", path) not in PUBLIC_ROUTES):
@@ -139,7 +151,8 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
         if spec.expected_status("auditor") != 200:
             continue
         address, params = _resolve_path(path, world, spec), {**spec.params, **_dynamic_params(world, path)}
-        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
+        secrets = (LOCAL_LEAVE_REASON, PEER_LEAVE_REASON, f'"absence_category":"{CATEGORY}"', *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE.values(),
+                   *(() if path in EVENT_TYPE_LISTS else (PRIVATE_TYPE,)), *(() if path in LEAVE_TYPE_LISTS else (LEAVE_TYPE, type_id)))
         shown = text_body(auditor.get(address, params=params))
         told |= {secret for secret in secrets if secret in shown}
         reply = support.get(address, params=params)
@@ -155,5 +168,5 @@ def test_no_read_tells_support_what_the_approval_leaves_out(tenants):  # noqa: F
                 problems.append(f"{path} {search}: the auditor no longer finds the reason of {command}")
             if hidden != text_body(nothing):
                 problems.append(f"{path} {search}: a search tells support that the words of {command} are there")
-    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN}, "the auditor reads them, so this test can fail"
+    assert told >= {LEAVE_TYPE, PEER_LEAVE_REASON, *typed.values(), CHOSEN, REFUSED, JOIN, *PRIVATE.values(), PRIVATE_TYPE}, "the auditor reads them, so this test can fail"
     assert not problems, "\n".join(problems)

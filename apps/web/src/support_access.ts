@@ -59,7 +59,7 @@ export async function supportAccessPage(target:HTMLElement,zone:string,refresh:(
       {key:'decided',label:'Answered by',text:g=>g.decided_by||'',cell:g=>g.decided_by||''},
     ],
     rowButtons:g=>g.state==='active'?[decide(g,'end','End this support access?',`${g.requested_by} loses access at once.`,'End access','Support access ended.')]
-      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.hours)}. They see names, rotas and drafts, wishes, rules, events, announcements, reports, feedback with its screenshots, and the audit log. They see that someone is away, not why, and nothing about your plan or billing. They can change nothing, and you can end it at any time.`,'Approve','Support access approved.'),
+      :g.state==='pending'?[decide(g,'approve',`Let ${g.requested_by} read ${g.department}?`,`For ${length(g.hours)}. They see names, rotas and drafts, wishes, rules, events, announcements, reports, feedback with its screenshots, and the audit log. They see that someone is away, not why. Of an event for certain people they see only the time. They see nothing about your plan or billing. They can change nothing, and you can end it at any time.`,'Approve','Support access approved.'),
         decide(g,'decline','Decline this request?','They get no access.','Decline','Request declined.')]:[],
   }).root);
 }

@@ -760,9 +760,9 @@ def expand(query, run_id):
 
 
 # What somebody types while recording, deciding or covering an absence can say why the person is away. So can a swap
-# note, which the swap form promises only to the colleague and the reviewers.
+# note, which the swap form promises only to the colleague and the reviewers, and the reason of an event's answer or change.
 ABSENCE_REASON_ACTIONS = ('availability.', 'availability_pattern.', 'request.', 'absence_report.', 'publication.change', 'swap.',
-                          'bulk.')
+                          'bulk.', 'event.')
 
 
 def tells_why_away(event):

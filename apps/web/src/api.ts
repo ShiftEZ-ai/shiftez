@@ -1865,9 +1865,12 @@ async function recoverRotation(before:SessionBinding,generation:number,owner?:Ab
 async function proves(id:string,token:string,signal:AbortSignal){
   const proof=await fetch('/auth/session',{method:'HEAD',signal,credentials:'same-origin',cache:'no-store',
     headers:clientHeaders({[SESSION_HEADER]:id,'X-CSRF-Token':token})});
-  if(proof.status===429||proof.status>=500)throw new Error('not checked');
+  // Nor has a network's own page, which names no session.
+  if(proof.status===429||proof.status>=500||proof.ok&&!proof.headers.get(SESSION_HEADER))throw new Error('not checked');
   return proof.ok&&proof.headers.get(SESSION_HEADER)===id;
 }
+/** A read was refused, and whether the session still holds is not known yet. */
+export const sessionInDoubt=()=>doubt?.generation===sessionGeneration;
 /** Whether this page's own session still holds, or the one named. null: it could not be asked. */
 export async function sessionHolds(id=sessionBinding?.id):Promise<boolean|null>{
   if(!id)return false;

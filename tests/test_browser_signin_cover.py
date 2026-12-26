@@ -218,13 +218,26 @@ def test_an_open_search_closes_and_works_again_afterwards(browser, live_server, 
 REFUSED = {'error': {'code': 'SESSION_EXPIRED', 'message': 'ended'}}
 
 
+def refuse_reads(page, renew):
+    """Every read is refused, from when `renew` has changed the session's key: refused before that, the session has ended."""
+    reads, early, changed = re.compile('/api/'), [], []
+
+    def refuse(route):
+        route.fulfill(status=401, json=REFUSED)
+    page.route(reads, lambda route: refuse(route) if changed else early.append(route))
+    renew()
+    changed.append(True)
+    for route in early:
+        refuse(route)
+    return reads
+
+
 def unchecked(page, renew, late=False):
     """Every read is refused and nothing can be asked about the session, whose key `renew` has changed; `again` ends that.
     `late`: the question gets its answer, but only then."""
-    reads, asked = re.compile('/api/'), []
-    page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
+    asked = []
     page.route('**/auth/session', lambda route: (asked.append(route), late or route.abort()))
-    renew()
+    reads = refuse_reads(page, renew)
     page.evaluate("window.dispatchEvent(new Event('online'))")
     wait_until(page, lambda: asked, 'the session was not asked about')
     shade = page.locator(SHADE)
@@ -363,6 +376,44 @@ def test_a_session_that_ends_while_the_page_is_drawn_keeps_it_covered(browser, l
         context.close()
 
 
+NO_ANSWER = {'busy': lambda route: route.fulfill(status=503), 'no connection': lambda route: route.abort(),
+             'another page': lambda route: route.fulfill(status=200, content_type='text/html', body='')}
+
+
+@pytest.mark.parametrize(('answer', 'session'), [('busy', 'ended'), ('busy', 'holds'), ('no connection', 'ended'), ('another page', 'holds')])
+def test_the_page_behind_waits_for_an_answer(browser, live_server, h, answer, session):
+    """A read was refused while the page was drawn afresh. The question is asked again until it has an answer."""
+    context, page = sign_in(browser, live_server, 'coordinator', route='people')
+    try:
+        shade, again = unchecked(page, lambda: renewed(page))
+        held, asked, question = [], [], re.compile('/auth/session$')
+        page.route('**/api/pulse', lambda route: held.append(route))
+        again()
+        wait_until(page, lambda: held, 'the page was not drawn afresh')
+        reads_settled(page, held=held)
+        if answer == 'no connection':  # the refusal itself is in doubt then
+            renewed(page)
+        if session == 'ended':
+            end_sessions(h, page)
+        page.evaluate('() => { const seen = ' + FRAME + '; window.__seen = 0; const look = () => { if (seen()) window.__seen++; requestAnimationFrame(look); }; look(); }')
+        page.route(question, lambda route: (asked.append(route), NO_ANSWER[answer](route)))
+        for route in held:  # before unroute, which would let them go itself
+            route.fulfill(status=401, json=REFUSED)
+        page.unroute('**/api/pulse')
+        wait_until(page, lambda: len(asked) > 2 or page.evaluate('() => window.__seen'), 'the session was not asked about again')
+        assert page.evaluate('() => window.__seen') == 0
+        expect(shade).to_contain_text('could not be checked')
+        page.unroute(question)
+        if session == 'holds':
+            expect(shade).to_have_count(0, timeout=20_000)
+            assert page.evaluate(FRAME)
+        else:
+            expect(shade).to_contain_text('your session was ended', timeout=20_000)
+            assert page.evaluate('() => window.__seen') == 0
+    finally:
+        context.close()
+
+
 @pytest.mark.timeout(300)
 @pytest.mark.parametrize('session', ['holds', 'ended'])
 @pytest.mark.parametrize('answer', ['no connection', 'silence'])
@@ -383,12 +434,11 @@ def test_the_page_is_covered_again_when_the_session_stays_in_doubt(browser, live
             else:
                 route.abort()
         again()
-        asks, reads = re.compile('/auth/session$'), re.compile('/api/')
+        asks = re.compile('/auth/session$')
         page.route(asks, question)
         expect(shade).to_have_count(0, timeout=90_000)  # a question without an answer ends after a minute
         assert asked[-1]  # that question was asked, and nobody answered
-        page.route(reads, lambda route: route.fulfill(status=401, json=REFUSED))
-        renewed(page)
+        reads = refuse_reads(page, lambda: renewed(page))
         if session == 'ended':
             end_sessions(h, page)
         page.evaluate("window.dispatchEvent(new Event('online'))")
